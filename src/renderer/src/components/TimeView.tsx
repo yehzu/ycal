@@ -138,7 +138,7 @@ export function TimeView({
   loadWindow, loadBands,
 }: Props) {
   const hours = Array.from({ length: END_HOUR - START_HOUR + 1 }, (_, i) => i + START_HOUR);
-  const colTemplate = `60px repeat(${days.length}, 1fr)`;
+  const colTemplate = `60px repeat(${days.length}, minmax(0, 1fr))`;
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
