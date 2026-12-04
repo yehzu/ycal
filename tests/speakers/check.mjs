@@ -316,6 +316,74 @@ const explain = (r) => `exit ${r.code}\n${r.stderr.split('\n').filter((l) => l.s
       && r.speakers?.systemChannel === 'digital-silence' && labels(r.transcript).join(',') === 'Me', explain(r));
 }
 
+// The room guess comes from levels, and a remote participant who only ever
+// says a word or two looks like chimes. What whisper found on the system
+// channel corrects the guess — but never an explicit override.
+{
+  const mic = track(180);
+  voice(mic, 2, 170, { f0: 110, seed: 36 });
+  const sys = track(180);
+  const sysSegs = [];
+  for (let i = 0; i < 6; i++) {
+    const t = 10 + i * 30;
+    voice(sys, t, t + 0.8, { f0: 190, seed: 37 + i });
+    sysSegs.push(seg(t, t + 0.8, `short remote answer ${i}`));
+  }
+  const base = {
+    channels: [mic, sys], sys: sysSegs,
+    mic: [seg(2, 9, 'the user asks'), seg(12, 170, 'the user carries on')],
+    turns: [{ Start: 0, End: 180, Speaker: 1 }],
+  };
+  const r = run({ ...base, env: { DIARIZE: true } });
+  check('mode: remote people speaking only in 0.8 s bursts — room guess corrected to REMOTE',
+    r.code === 0 && r.speakers?.channels?.system?.burstS < 2
+      && r.speakers?.mode === 'remote' && r.speakers?.modeSource === 'auto-corrected'
+      && /whisper found 6 segments on the system channel \(6 distinct\)/.test(r.speakers?.modeCorrection ?? '')
+      && /mode room → remote/.test(r.log) && labels(r.transcript).includes('Me')
+      && !/recorded in a room on a single microphone/.test(r.prompt),
+    `${JSON.stringify(r.speakers?.channels?.system)}\n${explain(r)}`);
+  check('mode: after the correction diarization runs on the SYSTEM channel',
+    /--audio \S*ycal-whisper-sys\S*\.wav/.test(r.diarizeCalls[0] ?? '') && r.speakers?.diarizeChannel === 'system',
+    r.diarizeCalls.join('\n'));
+  check('mode: the system channel is still transcribed under an auto room guess',
+    [...r.whisperCalls].sort().join(',') === 'mic,sys');
+
+  const forced = run({ ...base, env: { YCAL_SPEAKER_MODE: 'room' } });
+  check('mode: an explicit YCAL_SPEAKER_MODE=room is never corrected',
+    forced.speakers?.mode === 'room' && forced.speakers?.modeSource === 'override'
+      && !labels(forced.transcript).includes('Me'), explain(forced));
+}
+{
+  // A real room, and a phone rings once on the Mac (two 0.5 s rings inside
+  // 3 s). Whisper writes one line for it; the room stays a room.
+  const mic = track(60);
+  voice(mic, 1, 58, { f0: 120, seed: 44 });
+  const sys = track(60);
+  voice(sys, 30, 30.5, { f0: 880, seed: 45, amp: 0.5 });
+  voice(sys, 32, 32.5, { f0: 880, seed: 46, amp: 0.5 });
+  const r = run({
+    channels: [mic, sys],
+    mic: [seg(1, 28, 'people in the room'), seg(34, 58, 'still the room')],
+    sys: [seg(30, 33, '(phone ringing)')],
+  });
+  check('mode: a true room with one 3 s ringtone stays as decided (room, auto)',
+    r.speakers?.mode === 'room' && r.speakers?.modeSource === 'auto' && !labels(r.transcript).includes('Me'),
+    explain(r));
+
+  // What whisper really does around chimes (seen on a real 81-minute room
+  // recording): many segments, but the same stock phrase or two.
+  const stock = run({
+    channels: [mic, sys],
+    mic: [seg(1, 28, 'people in the room'), seg(34, 58, 'still the room')],
+    sys: [seg(26, 28, 'Thank you.'), seg(29, 30, 'Thanks for watching.'), seg(31, 32, 'Thank you.'),
+      seg(33, 34, 'Thanks for watching.'), seg(35, 36, 'Thank you.'), seg(37, 37.5, 'Thank you.')],
+  });
+  check('mode: six lines of two stock phrases around a chime do not un-room a room',
+    stock.speakers?.mode === 'room' && stock.speakers?.modeSource === 'auto'
+      && /room check: whisper left 6 segments on the system channel, 2 distinct/.test(stock.log)
+      && !labels(stock.transcript).includes('Me'), explain(stock));
+}
+
 // ── S2 · audio bleed ─────────────────────────────────────────────────────
 // Loudspeakers + open mic. The far end plays at time t; the mic hears it at
 // t (−20 dB), the system channel records it LAG seconds later. The user
@@ -538,6 +606,73 @@ for (const [name, seconds, how] of [['5 min', 300, 'minute-vote'], ['70 s', 70, 
   check('repeat collapse: identical replies given at different moments are all kept',
     r.code === 0 && r.speakers?.merge?.repeatsCollapsed === 0
       && labels(r.transcript).filter((l) => l === 'Me').length === 6, explain(r));
+}
+{
+  // A round of "Yes." from different remote people is not a decoder loop:
+  // three or four identical lines within 2 s of each other are all kept.
+  const mic = track(60);
+  voice(mic, 1, 8, { f0: 110, seed: 75 });
+  voice(mic, 20, 20.6, { f0: 110, seed: 76 });
+  voice(mic, 21, 21.6, { f0: 110, seed: 77 });
+  voice(mic, 22, 22.6, { f0: 110, seed: 78 });
+  const sys = track(60);
+  const sysSegs = [seg(10, 18, 'does everyone agree')];
+  voice(sys, 10, 18, { f0: 190, seed: 79 });
+  [40.0, 41.2, 42.5, 43.6].forEach((t, i) => {
+    voice(sys, t, t + 0.7, { f0: 150 + i * 40, seed: 84 + i });
+    sysSegs.push(seg(t, t + 0.7, 'Yes.'));
+  });
+  const r = run({
+    channels: [mic, sys], sys: sysSegs,
+    mic: [seg(1, 8, 'the user asks'), seg(20, 20.6, 'right'), seg(21, 21.6, 'right'), seg(22, 22.6, 'right')],
+  });
+  check('repeat collapse: four identical "Yes." from the system channel within 2 s gaps are all kept',
+    r.code === 0 && r.speakers?.merge?.repeatsCollapsed === 0 && (r.transcript.match(/Yes\./g) ?? []).length === 4, explain(r));
+  check('repeat collapse: three identical lines back to back on the mic are all kept',
+    (r.transcript.match(/\bright\b/g) ?? []).length === 3, r.transcript);
+
+  const five = run({
+    channels: [mic, sys],
+    mic: [seg(1, 8, 'the user asks')],
+    sys: [seg(10, 18, 'does everyone agree'), ...[40.0, 40.8, 41.6, 42.4, 43.2].map((t) => seg(t, t + 0.7, 'Yes.'))],
+  });
+  check('repeat collapse: five identical lines back to back do collapse to one',
+    five.speakers?.merge?.repeatsCollapsed === 4 && (five.transcript.match(/Yes\./g) ?? []).length === 1, explain(five));
+}
+{
+  // Steady hiss at −40 dBFS with speech only ~3 dB above it. Whisper can
+  // transcribe that; measured against the noise floor it looked like silence.
+  const mic = track(60);
+  noise(mic, 0.0173, 95);
+  voice(mic, 10, 14, { f0: 110, seed: 96, amp: 0.035 });
+  voice(mic, 30, 34, { f0: 110, seed: 97, amp: 0.035 });
+  const sys = track(60);
+  voice(sys, 40, 58, { f0: 190, seed: 98 });
+  const r = run({
+    channels: [mic, sys],
+    mic: [seg(10, 14, 'speech buried in hiss'), seg(30, 34, 'more of it')],
+    sys: [seg(40, 58, 'the far end')],
+  });
+  const m = r.speakers?.channels?.mic ?? {};
+  check('silence gate: speech a few dB above steady hiss is kept (gate is absolute, −70 dBFS)',
+    r.code === 0 && m.floorDb > -45 && m.gateDb === -70 && (r.speakers.merge.silenceDropped ?? 0) === 0
+      && r.transcript.includes('speech buried in hiss') && r.transcript.includes('more of it'),
+    `mic: ${JSON.stringify(m)}\n${r.log}\n${explain(r)}`);
+}
+{
+  // Pinned, not endorsed: when the gate removes every segment the script
+  // fails with "transcript empty" (exit 3) rather than write an empty note.
+  const mic = track(60);
+  voice(mic, 1, 2, { f0: 110, seed: 99 });
+  const sys = track(60);
+  voice(sys, 1, 2, { f0: 190, seed: 100 });
+  const r = run({
+    channels: [mic, sys],
+    mic: [seg(30, 32, 'Thanks for watching.')], sys: [seg(40, 42, 'Subscribe.')],
+  });
+  check('all segments gated: exit 3 "transcript empty", each drop logged',
+    r.code === 3 && /transcript empty — bailing/.test(r.stderr) && r.speakers?.merge?.silenceDropped === 2
+      && (r.log.match(/^silence-gate (mic|system) .* DROP:/gm) ?? []).length === 2, explain(r));
 }
 {
   // In a room three people can answer "好" back to back; speakers are not

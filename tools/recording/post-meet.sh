@@ -209,18 +209,29 @@ ROOM_SYS_BURST_S = 2.0
 ROOM_LINE_MS = 30000      # room mode: start a new transcript line at least this often
 
 # --- hallucination gate --------------------------------------------------
-# A whisper segment is dropped only when there is nothing audible within
-# SEG_PAD_MS on either side of it — text invented over a genuinely silent
-# stretch. The window is wide because whisper's timestamps can be seconds
-# early, and "audible" here is anything above the channel's noise floor
-# (or above digital silence), not the stricter speech level above.
+# A whisper segment is dropped only when there is next to nothing above
+# digital silence (SILENT_PEAK_DB) within SEG_PAD_MS on either side of it —
+# text invented over a dead stretch. Absolute on purpose: measured against
+# the channel's own noise floor, speech a few dB above steady hiss was
+# "silence" and got dropped. The window is wide because whisper's timestamps
+# can be seconds early.
 SEG_MIN_ACTIVE_S = 0.10
 SEG_PAD_MS = 5000
-# A decoder loop: three or more identical lines back to back (each starting
-# within REPEAT_MAX_GAP_MS of the previous one's end). The same reply given
-# minutes apart is not a loop and is never touched.
-REPEAT_RUN = 3
+# A decoder loop is long: five or more identical lines back to back (each
+# starting within REPEAT_MAX_GAP_MS of the previous one's end). A round of
+# "Yes." from three or four people is not a loop, and the same reply given
+# minutes apart is never touched.
+REPEAT_RUN = 5
 REPEAT_MAX_GAP_MS = 2000
+# Room mode is a guess from levels, and a remote participant who only ever
+# says a word or two looks like chimes. Whisper settles it: this many
+# surviving segments on the system channel, saying this many DIFFERENT
+# things, means someone is talking there. Different, because whisper also
+# writes lines around the chimes themselves, and those are stock phrases: on
+# a real 81-minute room recording 16 segments survived the gate, and they
+# were 2 sentences repeated. A count alone would have un-roomed it.
+ROOM_CORRECT_SYS_SEGMENTS = 3
+ROOM_CORRECT_SYS_DISTINCT = 3
 
 # --- audio bleed ---------------------------------------------------------
 LAG_MIN_MS, LAG_MAX_MS = -2000, 10000   # system minus mic, same as the text vote
@@ -316,7 +327,6 @@ def channel_stats(db):
     power = sum(10.0 ** (x / 10.0) for x in db) / n
     floor = sorted(db)[n // 10]
     thr = min(max(ACTIVE_ABS_DB, floor + ACTIVE_REL_DB), ACTIVE_CAP_DB)
-    gate = min(max(SILENT_PEAK_DB, floor + ACTIVE_REL_DB), ACTIVE_CAP_DB)
     pre = active_prefix(db, thr)
     active = pre[n]
     w = ROOM_BURST_WINDOW_MS // FRAME_MS
@@ -328,7 +338,7 @@ def channel_stats(db):
         "peakDb": round(peak, 1),          # loudest 20 ms frame
         "floorDb": round(floor, 1),
         "thresholdDb": round(thr, 1),      # speech-level activity
-        "gateDb": round(gate, 1),          # "anything at all" for the silence gate
+        "gateDb": SILENT_PEAK_DB,          # "anything at all" for the silence gate
         "activeS": round(active * FRAME_MS / 1000.0, 2),
         "burstS": round(burst * FRAME_MS / 1000.0, 2),   # most activity in any 5 s
         "digitalSilence": peak < SILENT_PEAK_DB,
@@ -699,6 +709,25 @@ def merge(argv, text_only):
         report["silenceDropped"] = d1 + d2
         if d1 + d2:
             log(f"silence gate dropped {d1} mic + {d2} system segments transcribed over silence", echo=True)
+        # === Room mode, checked against what whisper found ==============
+        # Only a guess (auto) is corrected; YCAL_SPEAKER_MODE is the user's
+        # word. Counted after the gate, so lines invented over the dead
+        # channel do not vote.
+        distinct = len({o['norm'] for o in sys_segs if o['norm']})
+        if room and status.get("modeSource") == "auto" and sys_segs:
+            log(f"room check: whisper left {len(sys_segs)} segments on the system channel, "
+                f"{distinct} distinct (correction needs ≥ {ROOM_CORRECT_SYS_SEGMENTS} and "
+                f"≥ {ROOM_CORRECT_SYS_DISTINCT} distinct)")
+        if (room and status.get("modeSource") == "auto" and len(sys_segs) >= ROOM_CORRECT_SYS_SEGMENTS
+                and distinct >= ROOM_CORRECT_SYS_DISTINCT):
+            why = (f"whisper found {len(sys_segs)} segments on the system channel "
+                   f"({distinct} distinct): someone is talking there in short bursts")
+            log(f"mode room → remote: {why}", echo=True)
+            room = False
+            for m in mic:
+                m['label'] = "Me"
+            status.update({"mode": "remote", "modeSource": "auto-corrected", "modeCorrection": why})
+            write_status(status_path, status)
     if not text_only:
         # Not on the room's mic: three people answering "好" one after another
         # look exactly like a loop, and who spoke is not known yet.
@@ -930,6 +959,8 @@ def merge(argv, text_only):
     if status_path:
         status["merge"] = report
         write_status(status_path, status)
+    # The mode as it ended up, for the caller (diarization picks its channel by it).
+    print("room" if room else "remote")
     return 0
 
 
@@ -999,9 +1030,9 @@ SPEAKERS_PY
   fi
 
   # Merge by timestamp (the `merge` step of the helper above). In order:
-  #   1. silence gate — a whisper segment with nothing audible within ±5 s
-  #      of it was invented; a decoder loop (3+ identical lines back to
-  #      back) collapses to one line;
+  #   1. silence gate — a whisper segment with nothing above digital silence
+  #      within ±5 s of it was invented; a decoder loop (5+ identical lines
+  #      back to back) collapses to one line;
   #   2. channel alignment — the system channel is written late; the offset
   #      comes from the text vote, else from the audio lag;
   #   3. bleed — without headphones the mic re-captures the loudspeakers,
@@ -1021,10 +1052,14 @@ SPEAKERS_PY
   segs_file="$(mktemp -t ycal-segs)"
   merge_env="$env_prefix"
   [[ -s "${env_prefix}.mic" && -s "${env_prefix}.system" ]] || merge_env=""
-  if ! python3 "$speakers_py" merge "${mic_json_base}.json" "${sys_json_base}.json" \
-         "$transcript" "$align_file" "$segs_file" "$merge_env" "$speakers_json" "$speakers_log" 2>&2; then
+  if ! merge_mode="$(python3 "$speakers_py" merge "${mic_json_base}.json" "${sys_json_base}.json" \
+         "$transcript" "$align_file" "$segs_file" "$merge_env" "$speakers_json" "$speakers_log")"; then
     echo "[post-meet] merge failed — bailing" >&2; exit 3
   fi
+  # The merge prints the mode it ended on: an auto "room" guess is corrected
+  # to "remote" when whisper found people talking on the system channel, and
+  # diarization below must then run on that channel.
+  if [[ "$merge_mode" == "room" || "$merge_mode" == "remote" ]]; then mode="$merge_mode"; fi
 
   # === Speaker diarization (optional, stereo-only) =========================
   # When the GUI's recorderDiarize.enabled toggle is on AND the diarize venv

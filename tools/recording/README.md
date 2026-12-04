@@ -63,18 +63,23 @@ line instead.
 test is the busiest 5 s of the system channel, not its total or its share
 of the recording — a 3-minute call where the other side spoke for 4 s, or
 an hour-long hybrid meeting with 30 s of remote speech, stays an ordinary
-(remote) meeting. When the guess is wrong, reprocess with
+(remote) meeting. A remote participant who only ever says a word or two
+still looks like chimes, so the guess is checked against whisper: three or
+more surviving segments on the system channel, saying at least three
+different things (whisper's lines around chimes are the same stock phrase
+repeated), turn "room" back into "remote" (`"modeSource": "auto-corrected"`). When the guess is still wrong, reprocess with
 `YCAL_SPEAKER_MODE=room` or `=remote`; the sidecar records
 `"modeSource": "override"`. (There is no setting for this in the app yet.)
 
 **Silence gate.** Whisper invents text over silence. A segment is dropped
-only when there is under 0.1 s of signal within ±5 s of it — "signal"
-being anything above the channel's noise floor + 6 dB, or above −70 dBFS
-on a digitally clean channel. A quiet mic, one short sentence in a long
-call, or a timestamp that is seconds early all survive. A decoder loop —
-three or more identical lines back to back, each within 2 s of the last —
-collapses into one; the same reply given at different moments never does,
-and the room's mic is never collapsed.
+only when there is under 0.1 s of anything above −70 dBFS within ±5 s of
+it — text over a digitally dead stretch. A quiet mic, speech in steady
+hiss, one short sentence in a long call, or a timestamp that is seconds
+early all survive; the price is that lines invented over a noisy but
+speechless channel survive too. A decoder loop — five or more identical
+lines back to back, each within 2 s of the last — collapses into one; a
+round of "Yes." from four people, or the same reply given at different
+moments, never does, and the room's mic is never collapsed.
 
 **Bleed.** Without headphones the mic hears the loudspeakers. As always, a
 mic line that is text-similar to a nearby system line is dropped. On top
