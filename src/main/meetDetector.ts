@@ -36,7 +36,7 @@
 
 import { execFile } from 'node:child_process';
 import type { RecorderMeetSignal, RecorderRoomTab } from '@shared/types';
-import { meetCodeOf, parseRoomTabs } from '@shared/roomMode';
+import { meetCodeOf, parseRoomTabs, probeErrorMeansNoBrowser } from '@shared/roomMode';
 import { probeBrowserMic } from './micUsage';
 
 const POLL_MS_IDLE = 20_000;
@@ -132,15 +132,22 @@ end tell`;
 // Room-tab probe, run only when a Meet tab was found with the browser mic
 // closed. Lists every meet.google.com tab as `tab|<url>` and each window's
 // selected one as `active|<url>` too — "selected" is what separates the tab
-// somebody is looking at from one Arc merely synced into the sidebar. `|`
-// rather than a tab character: inside these tell blocks `tab` is a class.
+// somebody is looking at from one Arc merely synced into the sidebar — and
+// the front window's (window 1) as `front|<url>`. `|` rather than a tab
+// character: inside these tell blocks `tab` is a class.
 const roomTabsProbe = (app: 'Google Chrome' | 'Arc'): string => `tell application "${app}"
   if not running then return ""
   set output to ""
   repeat with winIdx from 1 to count of windows
     try
       set urlText to (URL of active tab of window winIdx) as text
-      if urlText contains "meet.google.com" then set output to output & "active|" & urlText & linefeed
+      if urlText contains "meet.google.com" then
+        if winIdx is 1 then
+          set output to output & "front|" & urlText & linefeed
+        else
+          set output to output & "active|" & urlText & linefeed
+        end if
+      end if
     end try
     try
       repeat with tabRef in tabs of window winIdx
@@ -153,6 +160,11 @@ const roomTabsProbe = (app: 'Google Chrome' | 'Arc'): string => `tell applicatio
   end repeat
   return output
 end tell`;
+
+// Which app is frontmost. With a browser's front window this says what the
+// person at this Mac is looking at; a selected tab in a window on another
+// Space, or behind everything, is not that.
+const FRONTMOST_APP_PROBE = 'tell application "System Events" to get name of first application process whose frontmost is true';
 
 // Diagnostic dumps. Three independent osascript invocations — each
 // section is reported separately so a compile failure in one (browser
@@ -246,6 +258,12 @@ const listeners = new Set<(s: MeetSignal) => void>();
 function runScript(script: string, timeout = 5_000): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile('/usr/bin/osascript', ['-e', script], { timeout }, (err, stdout, stderr) => {
+      if (err && (err as { killed?: boolean }).killed) {
+        // Timed out: say so plainly — err.message would be the whole
+        // command line, which nobody should pattern-match on.
+        reject(new Error('osascript timed out'));
+        return;
+      }
       if (err) {
         // Surface the AppleScript compile error so callers can decide
         // whether to swallow it (per-browser probe failing because the
@@ -326,7 +344,7 @@ async function probe(): Promise<MeetSignal> {
   const micInCall = await probeBrowserMic();
   if (micInCall === false) {
     const roomTab = await probeRoomTab(tab);
-    return { inMeet: false, title: null, source: null, lastProbedAt: tab.lastProbedAt, micInCall, roomTab };
+    return { inMeet: false, title: null, source: null, lastProbedAt: tab.lastProbedAt, micInCall, roomTab, tabProbe: 'ok' };
   }
   return { ...tab, micInCall };
 }
@@ -338,20 +356,34 @@ async function probe(): Promise<MeetSignal> {
 async function probeRoomTab(tab: MeetSignal): Promise<RecorderRoomTab> {
   const codes = new Set<string>();
   const activeCodes = new Set<string>();
+  const frontByApp = new Map<string, string[]>();
   for (const app of ['Google Chrome', 'Arc'] as const) {
     try {
       const found = parseRoomTabs(await runScript(roomTabsProbe(app), 8_000));
       for (const c of found.codes) codes.add(c);
       for (const c of found.activeCodes) activeCodes.add(c);
+      frontByApp.set(app, found.frontCodes);
     } catch { /* not installed / not running / timed out */ }
   }
+  // A browser's front window is in front of the user only if that browser
+  // is the frontmost app. If System Events can't say, frontCodes is null:
+  // undetermined, which room mode treats as "do not start on your own".
+  let frontCodes: string[] | null = null;
+  try {
+    const frontApp = await runScript(FRONTMOST_APP_PROBE);
+    frontCodes = frontByApp.get(frontApp) ?? [];
+  } catch { /* stays null */ }
   const own = tab.source === 'title' ? null : meetCodeOf(tab.title);
   if (own) codes.add(own);
-  return { title: tab.title, source: tab.source, codes: [...codes], activeCodes: [...activeCodes] };
+  return { title: tab.title, source: tab.source, codes: [...codes], activeCodes: [...activeCodes], frontCodes };
 }
 
 async function probeTabs(): Promise<MeetSignal> {
   const now = Date.now();
+  // Did every pass get to look? A pass that failed for any reason other
+  // than "that browser isn't here" leaves the negative below unproven:
+  // tabProbe 'unknown' tells the recorder not to read it as "tab closed".
+  let looked = true;
   // Each pass may return a "yes" that parseYes vetoes (e.g. user is on
   // the Meet landing page) — we fall through to the next pass in that
   // case so a real meeting open in another browser still gets caught.
@@ -359,26 +391,25 @@ async function probeTabs(): Promise<MeetSignal> {
     const out = await runScript(SYSTEM_EVENTS_PROBE);
     if (out.startsWith('yes:')) {
       const sig = parseYes(out, now);
-      if (sig) return sig;
+      if (sig) return { ...sig, tabProbe: 'ok' };
     }
   } catch (e) {
+    looked = false;
     console.error('[meetDetector] System Events probe failed:', (e as Error).message);
   }
-  try {
-    const out = await runScript(CHROME_PROBE);
-    if (out.startsWith('yes:')) {
-      const sig = parseYes(out, now);
-      if (sig) return sig;
+  for (const script of [CHROME_PROBE, ARC_PROBE]) {
+    try {
+      const out = await runScript(script);
+      if (out.startsWith('yes:')) {
+        const sig = parseYes(out, now);
+        if (sig) return { ...sig, tabProbe: 'ok' };
+      }
+    } catch (e) {
+      // Not installed / not running is an answer; a timeout is not.
+      if (!probeErrorMeansNoBrowser((e as Error).message)) looked = false;
     }
-  } catch { /* Chrome not available */ }
-  try {
-    const out = await runScript(ARC_PROBE);
-    if (out.startsWith('yes:')) {
-      const sig = parseYes(out, now);
-      if (sig) return sig;
-    }
-  } catch { /* Arc not available */ }
-  return { inMeet: false, title: null, source: null, lastProbedAt: now };
+  }
+  return { inMeet: false, title: null, source: null, lastProbedAt: now, tabProbe: looked ? 'ok' : 'unknown' };
 }
 
 // Called by the "Diagnose detection" button in Settings → Recording.
@@ -442,7 +473,7 @@ async function tick(): Promise<void> {
       // Idle → idle: update the timestamp so the UI sees we probed
       // recently, and carry this probe's mic verdict and room tab — a
       // room-mode recording lives entirely in this state.
-      state = { ...state, lastProbedAt: now, micInCall: next.micInCall ?? null, roomTab: next.roomTab ?? null };
+      state = { ...state, lastProbedAt: now, micInCall: next.micInCall ?? null, roomTab: next.roomTab ?? null, tabProbe: next.tabProbe, leftCall: false };
       for (const fn of listeners) fn(state);
       return;
     }
@@ -450,7 +481,9 @@ async function tick(): Promise<void> {
     if (now - outSince >= OFF_DEBOUNCE_MS) {
       // Carry the mic verdict onto the off-transition: micInCall=false
       // tells the recorder the call ended even if the tab is still open.
-      state = { inMeet: false, title: null, source: null, lastProbedAt: now, micInCall: next.micInCall ?? null, roomTab: next.roomTab ?? null };
+      // leftCall marks this one signal as the end of a call, apart from the
+      // idle signals after it.
+      state = { inMeet: false, title: null, source: null, lastProbedAt: now, micInCall: next.micInCall ?? null, roomTab: next.roomTab ?? null, tabProbe: next.tabProbe, leftCall: true };
       outSince = 0;
       reschedule();
       for (const fn of listeners) fn(state);
