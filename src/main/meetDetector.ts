@@ -36,7 +36,9 @@
 
 import { execFile } from 'node:child_process';
 import type { RecorderMeetSignal, RecorderRoomTab } from '@shared/types';
-import { meetCodeOf, parseRoomTabs, probeErrorMeansNoBrowser } from '@shared/roomMode';
+import {
+  createSingleFlight, meetCodeOf, parseRoomTabs, probeErrorMeansNoBrowser, targetedProbeVerdict,
+} from '@shared/roomMode';
 import { probeBrowserMic } from './micUsage';
 
 const POLL_MS_IDLE = 20_000;
@@ -456,7 +458,15 @@ function reschedule(): void {
   pollTimer = setInterval(() => { void tick(); }, ms);
 }
 
+// The probes can outlast the poll interval (two 8 s browser scripts and a
+// System Events call, worst case, against a 10 s interval). A tick that
+// arrives while one is still running is skipped, not stacked.
+const tickFlight = createSingleFlight();
 async function tick(): Promise<void> {
+  await tickFlight.run(runTick);
+}
+
+async function runTick(): Promise<void> {
   const next = await probe();
   const now = Date.now();
   if (next.inMeet) {
@@ -483,7 +493,8 @@ async function tick(): Promise<void> {
       // tells the recorder the call ended even if the tab is still open.
       // leftCall marks this one signal as the end of a call, apart from the
       // idle signals after it.
-      state = { inMeet: false, title: null, source: null, lastProbedAt: now, micInCall: next.micInCall ?? null, roomTab: next.roomTab ?? null, tabProbe: next.tabProbe, leftCall: true };
+      // leftCode: the room of the call that just ended, when it was known.
+      state = { inMeet: false, title: null, source: null, lastProbedAt: now, micInCall: next.micInCall ?? null, roomTab: next.roomTab ?? null, tabProbe: next.tabProbe, leftCall: true, leftCode: meetCodeOf(state.title) };
       outSince = 0;
       reschedule();
       for (const fn of listeners) fn(state);
@@ -546,20 +557,19 @@ export async function probeMeetCodeOpen(code: string): Promise<boolean | null> {
       return "no"
     end tell`;
   };
-  let sawMatch = false;
-  let everyBrowserAnswered = true;
+  const answers: Array<'yes' | 'no' | 'no-browser' | 'failed'> = [];
   for (const app of ['Google Chrome', 'Arc'] as const) {
     try {
       const out = await runScript(checkBrowser(app), 8_000);
-      if (out.startsWith('yes')) { sawMatch = true; break; }
-      // "no" is a clean negative — keep going to check the next browser.
-    } catch {
-      // App not installed / not running / timed out — can't tell from this
-      // browser. Note that we got an inconclusive answer.
-      everyBrowserAnswered = false;
+      answers.push(out.startsWith('yes') ? 'yes' : 'no');
+      if (out.startsWith('yes')) break;
+    } catch (e) {
+      // A browser that isn't installed or running has no tab: an answer.
+      // Only one that couldn't be asked (a timeout) leaves it unknown — a
+      // Mac with just one of the two browsers must still be able to
+      // confirm a tab closed.
+      answers.push(probeErrorMeansNoBrowser((e as Error).message) ? 'no-browser' : 'failed');
     }
   }
-  if (sawMatch) return true;
-  if (everyBrowserAnswered) return false;
-  return null;
+  return targetedProbeVerdict(answers);
 }
