@@ -336,18 +336,30 @@ async function probe(): Promise<MeetSignal> {
 // is folded in when it carried a URL, so a room found there is never lost
 // to a failed script here.
 async function probeRoomTab(tab: MeetSignal): Promise<RecorderRoomTab> {
+  const found = await probeRoomTabs();
+  const codes = new Set<string>(found?.codes ?? []);
+  const own = tab.source === 'title' ? null : meetCodeOf(tab.title);
+  if (own) codes.add(own);
+  return { title: tab.title, source: tab.source, codes: [...codes], activeCodes: found?.activeCodes ?? [] };
+}
+
+// Every meeting room open in a Chrome or Arc tab, and which of them is the
+// selected tab of its window. null when neither browser answered — "no
+// rooms" and "couldn't look" must not read the same to a caller that is
+// about to end a recording on the answer.
+export async function probeRoomTabs(): Promise<{ codes: string[]; activeCodes: string[] } | null> {
   const codes = new Set<string>();
   const activeCodes = new Set<string>();
+  let answered = false;
   for (const app of ['Google Chrome', 'Arc'] as const) {
     try {
       const found = parseRoomTabs(await runScript(roomTabsProbe(app), 8_000));
+      answered = true;
       for (const c of found.codes) codes.add(c);
       for (const c of found.activeCodes) activeCodes.add(c);
     } catch { /* not installed / not running / timed out */ }
   }
-  const own = tab.source === 'title' ? null : meetCodeOf(tab.title);
-  if (own) codes.add(own);
-  return { title: tab.title, source: tab.source, codes: [...codes], activeCodes: [...activeCodes] };
+  return answered ? { codes: [...codes], activeCodes: [...activeCodes] } : null;
 }
 
 async function probeTabs(): Promise<MeetSignal> {

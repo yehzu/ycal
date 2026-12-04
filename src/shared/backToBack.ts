@@ -1,0 +1,189 @@
+// Back-to-back meetings: when one recording has to make way for the next.
+//
+// Two things used to go wrong when meeting B followed meeting A:
+//
+//   1. A was still being transcribed and summarised, and anything not
+//      'done' blocked a new recording — so B started 10-17 minutes late.
+//      Only a recording that is actually capturing needs to block: the
+//      capture (ffmpeg + the audio tap) and the post-processing (whisper +
+//      the summary) share nothing but the CPU. What they must not do is
+//      overlap with THEMSELVES — one capture at a time, one post-process at
+//      a time (createSerialQueue) — or replace each other's status row,
+//      which is keyed by event id (takeStillInPipeline).
+//
+//   2. Leaving A and joining B without the browser ever letting go of the
+//      mic looks, to a detector that follows the mic, like one long call:
+//      A's recording swallowed B, and at A's scheduled end it was extended
+//      because "the mic is still open". The room code tells them apart
+//      (judgeMeetSwitch, judgeOverrunRoom).
+//
+// A different room code alone is not enough to cut a recording, though: the
+// detector reports the first Meet tab it finds, so merely opening the next
+// meeting's link while A is still running would cut A short. The switch
+// therefore also needs A's room to be off screen and the difference to
+// last, and it never goes back to a room it already left — a recording cut
+// in the wrong place is still a recording, a flapping one is fragments.
+//
+// Pure, like activeMeetPresence and roomMode (tests/back-to-back/check.mjs).
+
+import type { CalendarEvent, RecordingStatus } from './types';
+import { meetCodeOf } from './roomMode';
+
+/** How long a different room must stay detected before the recording is split. */
+export const MEET_SWITCH_DEBOUNCE_MS = 60_000;
+/** A room that was switched away from is not switched back to for this long. */
+export const MEET_SWITCH_BACK_TTL_MS = 60 * 60_000;
+
+/**
+ * Does a recording in this state stop a NEW one from starting? Only a live
+ * capture does. 'processing' and 'uploading' are the previous meeting's
+ * whisper / summary / Drive upload, which run beside the next capture.
+ */
+export function blocksNewRecording(state: RecordingStatus['state']): boolean {
+  return state === 'recording';
+}
+
+/**
+ * Is an earlier take of the SAME event still in the pipeline? Then a new
+ * take of that event must wait: the status row is keyed by event id, and
+ * the post-process in flight would write its 'uploading' / 'done' onto the
+ * new take's row — leaving a live capture that nothing will ever stop.
+ */
+export function takeStillInPipeline(state: RecordingStatus['state'] | undefined): boolean {
+  return state === 'processing' || state === 'uploading';
+}
+
+/**
+ * The room codes a recording stands for: its calendar event's, and the one
+ * the detector saw when it started (the keys resumeKeys() made then). Both,
+ * because an activeMeet start is attributed to the nearest calendar event,
+ * whose Meet link need not be the room actually joined.
+ */
+export function sessionRoomCodes(
+  meetCode: string | null | undefined,
+  startKeys: readonly string[] = [],
+): string[] {
+  const codes = new Set<string>();
+  if (meetCode) codes.add(meetCode);
+  for (const k of startKeys) if (k.startsWith('room:')) codes.add(k.slice('room:'.length));
+  return [...codes];
+}
+
+export interface MeetSwitchInput {
+  /** Room code on the detector's signal; null/undefined for a title-only signal. */
+  signalCode: string | null | undefined;
+  /** sessionRoomCodes() of the recording in progress. */
+  sessionCodes: readonly string[];
+  /** The user started this recording by hand. */
+  manual: boolean;
+  /**
+   * Rooms open in a browser tab, and those that are a window's selected
+   * tab — a fresh probe. null when no browser answered.
+   */
+  tabs: { codes: readonly string[]; activeCodes: readonly string[] } | null;
+  /** When this different room was first seen under this recording; null = just now. */
+  differsSince: number | null;
+  /** room code → ms it was switched away from. */
+  leftCodes: ReadonlyMap<string, number>;
+  now: number;
+}
+
+/**
+ * The mic is held, a recording is running, and the detector names a room.
+ * 'keep' = same meeting (or can't tell); 'wait' = it looks like the next
+ * meeting, not for long enough yet; 'split' = stop this recording and start
+ * one for the room now on screen.
+ */
+export function judgeMeetSwitch(input: MeetSwitchInput): 'keep' | 'wait' | 'split' {
+  const { signalCode, sessionCodes, manual, tabs, differsSince, leftCodes, now } = input;
+  // A manual recording is the user's; the detector never ends one.
+  if (manual) return 'keep';
+  // Title-only signal, or a recording with no room to compare: unknown is
+  // not "different".
+  if (!signalCode || sessionCodes.length === 0) return 'keep';
+  if (sessionCodes.includes(signalCode)) return 'keep';
+  // Never back to a room already left: a wrong cut stays one cut.
+  const leftAt = leftCodes.get(signalCode);
+  if (leftAt !== undefined && now - leftAt < MEET_SWITCH_BACK_TTL_MS) return 'keep';
+  if (!tabs || !tabs.codes.includes(signalCode)) return 'keep';
+  // The recording's own room is still what a window shows: the other tab is
+  // just open (the next meeting's link, clicked early).
+  if (sessionCodes.some((c) => tabs.activeCodes.includes(c))) return 'keep';
+  // Its tab is still open somewhere and no other room is on screen either:
+  // the detector merely found the other tab first.
+  const sessionOpen = sessionCodes.some((c) => tabs.codes.includes(c));
+  const otherSelected = tabs.activeCodes.some((c) => !sessionCodes.includes(c));
+  if (sessionOpen && !otherSelected) return 'keep';
+  if (differsSince === null || now - differsSince < MEET_SWITCH_DEBOUNCE_MS) return 'wait';
+  return 'split';
+}
+
+/**
+ * A mic-held recording reached its scheduled end with the mic still open.
+ * 'same' = the meeting is running over, extend as before; 'changed' = the
+ * detector names a different room, so this is the next meeting — end this
+ * recording and let that one start. A title-only signal is 'same'.
+ */
+export function judgeOverrunRoom(
+  signalCode: string | null | undefined,
+  sessionCodes: readonly string[],
+): 'same' | 'changed' {
+  if (!signalCode || sessionCodes.length === 0) return 'same';
+  return sessionCodes.includes(signalCode) ? 'same' : 'changed';
+}
+
+/**
+ * The calendar event for a known room code, with the same window and
+ * filters the activeMeet start has always used (15 min early to 60 min
+ * late, not declined, not all-day); closest start wins. null when no event
+ * carries that room — the caller records it as an ad-hoc Meet rather than
+ * pinning it on whichever event happens to be nearest.
+ */
+export function pickEventForRoom(
+  events: readonly CalendarEvent[],
+  code: string,
+  now: number,
+): CalendarEvent | null {
+  let best: CalendarEvent | null = null;
+  let bestDist = Infinity;
+  for (const ev of events) {
+    if (meetCodeOf(ev.meetUrl) !== code) continue;
+    if (ev.rsvp === 'declined' || ev.allDay) continue;
+    const start = Date.parse(ev.start);
+    const end = Date.parse(ev.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    if (now < start - 15 * 60_000 || now > end + 60 * 60_000) continue;
+    const dist = Math.abs(start - now);
+    if (dist < bestDist) { best = ev; bestDist = dist; }
+  }
+  return best;
+}
+
+export interface SerialQueue {
+  /** Run `job` after every job queued before it has settled. */
+  run<T>(job: () => Promise<T>): Promise<T>;
+  /** Jobs queued or running. */
+  readonly pending: number;
+}
+
+/**
+ * One job at a time, in order. A job that throws rejects its own promise
+ * and the queue moves on — one failed transcription must not strand the
+ * meetings behind it.
+ */
+export function createSerialQueue(): SerialQueue {
+  let tail: Promise<void> = Promise.resolve();
+  let pending = 0;
+  return {
+    get pending() { return pending; },
+    run<T>(job: () => Promise<T>): Promise<T> {
+      pending += 1;
+      const result = tail.then(job);
+      tail = result.then(
+        () => { pending -= 1; },
+        () => { pending -= 1; },
+      );
+      return result;
+    },
+  };
+}

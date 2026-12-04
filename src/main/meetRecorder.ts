@@ -50,7 +50,7 @@ import { lookupPerson, loadPeopleText, parsePeople } from './peopleStore';
 import { DEFAULT_SUMMARY_PROMPT } from '@shared/recorderPrompt';
 import {
   type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
-  onMeetChange, probeMeetCodeOpen, startMeetDetector, stopMeetDetector,
+  onMeetChange, probeMeetCodeOpen, probeRoomTabs, startMeetDetector, stopMeetDetector,
 } from './meetDetector';
 import { rlog, rtrace } from './recorderLog';
 import { MIC_USAGE_BIN } from './micUsage';
@@ -63,6 +63,10 @@ import {
   findRoomModeEvent, judgeMicReleased, judgeRoomModeStart, judgeRoomOverrun,
   judgeRoomPrompt, judgeRoomTabGone, roomPromptBlockedNow,
 } from '@shared/roomMode';
+import {
+  blocksNewRecording, createSerialQueue, judgeMeetSwitch, judgeOverrunRoom,
+  pickEventForRoom, sessionRoomCodes, takeStillInPipeline,
+} from '@shared/backToBack';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -287,6 +291,20 @@ function logMeetSkip(meetKey: string, reason: string, detail: string): void {
   console.log(`[yCal recorder] ${line}`);
   rlog(line);
 }
+// Back-to-back meetings (@shared/backToBack).
+// A different room detected under a running recording, and since when — the
+// split waits out MEET_SWITCH_DEBOUNCE_MS so a glance at the next meeting's
+// tab doesn't cut this one.
+let meetSwitchPending: { eventId: string; code: string; since: number } | null = null;
+// room code → when a recording was split away from it; never split back.
+const meetSwitchLeftCodes = new Map<string, number>();
+// An activeMeet start (or a split leading to one) is under way: it awaits
+// the calendar and the stop script, and the detector signals every 10 s.
+let activeMeetStartInFlight = false;
+// whisper + diarization + the summary, one recording at a time. Now that a
+// recording no longer waits for the previous one's post-processing, two
+// back-to-back meetings would otherwise transcribe side by side.
+const postProcessQueue = createSerialQueue();
 // Room mode (@shared/roomMode). Room codes whose recording ended on this Mac
 // → when: room mode will not start them again until the tab is closed (or
 // ROOM_BLOCK_TTL_MS passes), or a tab left open after the meeting would
@@ -941,6 +959,25 @@ async function tick(): Promise<void> {
         // Mic probe answering: the call is still on exactly while a browser
         // here holds the mic, so extend on that alone, up to the ceiling.
         const ceiling = s.startedAt + ACTIVE_MEET_MAX_SECS * 1000;
+        // "The mic is still open" only means THIS meeting is running over
+        // while the detector is still in its room. In another room it is
+        // the next meeting: end this recording at its scheduled end and
+        // hand over, instead of extending it across both.
+        const sigCode = extractMeetCode(sig.title) ?? undefined;
+        const sessionCodes = sessionRoomCodes(s.meetCode, activeMeetKeysByEventId.get(id));
+        if (sig.inMeet && sig.micInCall && sigCode && judgeOverrunRoom(sigCode, sessionCodes) === 'changed') {
+          rlog(`overrun(${id}) mic still open, but in room ${sigCode} (this recording: ${sessionCodes.join(',')}) — the next meeting; ending this one without extending`);
+          for (const c of sessionCodes) meetSwitchLeftCodes.set(c, Date.now());
+          activeMeetStartInFlight = true;
+          try {
+            await stopRecording(id, 'meet-room-changed');
+            lastActiveMeetStopAt = 0;   // a hand-over, not an ending: no cooldown
+          } finally {
+            activeMeetStartInFlight = false;
+          }
+          void handleMeetSignal(getMeetSignal(), { handOffCode: sigCode });
+          continue;
+        }
         if (sig.inMeet && sig.micInCall && s.endsAt + OVERRUN_EXTEND_MS <= ceiling) {
           if (s.originalEndsAt == null) s.originalEndsAt = original;
           s.endsAt = s.endsAt + OVERRUN_EXTEND_MS;
@@ -1035,7 +1072,12 @@ async function tick(): Promise<void> {
 // a synthetic event so they aren't surprised by yCal silently doing
 // nothing.
 
-async function handleMeetSignal(signal: MeetSignal): Promise<void> {
+async function handleMeetSignal(
+  signal: MeetSignal,
+  // Set by tick() when it ended a recording because the detector had moved
+  // to this room: the start below is that room's, attributed by its code.
+  opts: { handOffCode?: string } = {},
+): Promise<void> {
   // Release the latch on ANY drop of the signal, before the trigger and
   // toggle checks below can return — a latch set in calendar mode must not
   // outlive the Meet it was set for.
@@ -1076,21 +1118,71 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
         pushStatus();
       }
     }
+    // An earlier signal is already picking its event or handing over.
+    if (activeMeetStartInFlight) return;
     // Don't start if anything is already actively recording — the
-    // detector might fire spuriously when the user toggles tabs.
+    // detector might fire spuriously when the user toggles tabs. ONLY a
+    // live capture blocks: the previous meeting's whisper + summary run
+    // beside this one (they used to hold the next meeting up for 10-17 min).
+    //
+    // Unless the Meet now on screen is a different room: the user walked
+    // from one meeting straight into the next and the browser never let go
+    // of the mic. Then that recording ends here, so each meeting gets its
+    // own file and notes, and this one starts (judgeMeetSwitch has the
+    // rule; a title-only signal never splits).
+    // (A hand-over from tick() counts only if the signal is still that room.)
+    let handOffCode = opts.handOffCode !== undefined && opts.handOffCode === signalCode ? signalCode : undefined;
     for (const s of recordings.values()) {
-      if (s.state !== 'recording' && s.state !== 'processing') continue;
-      // Quiet when the recording IS this Meet; a line when this Meet is
-      // going unrecorded behind another recording or its post-processing.
-      const sameMeet = s.state === 'recording' && (
-        (signalCode !== undefined && s.meetCode === signalCode)
-        || (activeMeetKeysByEventId.get(s.eventId) ?? []).some((k) => startKeys.includes(k))
-      );
-      if (!sameMeet) {
-        logMeetSkip(meetKey, s.state === 'recording' ? 'another recording is running' : 'previous recording still processing',
-          `blockedBy=${s.eventId} "${s.title}" state=${s.state} room=${signalCode ?? 'n/a'} source=${signal.source ?? 'n/a'}`);
+      if (!blocksNewRecording(s.state)) continue;
+      const sessionKeys = activeMeetKeysByEventId.get(s.eventId) ?? [];
+      const sessionCodes = sessionRoomCodes(s.meetCode, sessionKeys);
+      const sameMeet = (signalCode !== undefined && sessionCodes.includes(signalCode))
+        || sessionKeys.some((k) => startKeys.includes(k));
+      if (sameMeet) {
+        if (meetSwitchPending?.eventId === s.eventId) meetSwitchPending = null;
+        return;
       }
-      return;
+      let verdict: ReturnType<typeof judgeMeetSwitch> = 'keep';
+      // Only with the mic held (the tab-only fallback can't say the call
+      // moved), and only when the new room could actually be started.
+      if (signalCode && signal.micInCall === true && !activeMeetLatched && !failedMeetCodes.has(signalCode)) {
+        const pending = meetSwitchPending?.eventId === s.eventId && meetSwitchPending.code === signalCode
+          ? meetSwitchPending : null;
+        const tabs = await probeRoomTabs();
+        if (s.state !== 'recording' || activeMeetStartInFlight) return;   // moved on while the probe ran
+        const now = Date.now();
+        verdict = judgeMeetSwitch({
+          signalCode, sessionCodes, manual: s.manual === true, tabs,
+          differsSince: pending?.since ?? null, leftCodes: meetSwitchLeftCodes, now,
+        });
+        if (verdict === 'wait' && !pending) {
+          meetSwitchPending = { eventId: s.eventId, code: signalCode, since: now };
+          rlog(`Meet room ${signalCode} on screen while ${s.eventId} records ${sessionCodes.join(',')} — confirming before splitting`);
+        } else if (verdict === 'keep' && meetSwitchPending?.eventId === s.eventId) {
+          meetSwitchPending = null;
+        }
+      }
+      if (verdict !== 'split') {
+        // A line when this Meet is going unrecorded behind another recording.
+        logMeetSkip(meetKey, 'another recording is running',
+          `blockedBy=${s.eventId} "${s.title}" rooms=${sessionCodes.join(',') || 'n/a'} room=${signalCode ?? 'n/a'} source=${signal.source ?? 'n/a'}`);
+        return;
+      }
+      // Hand over: end that recording first — its audio tap must be gone
+      // before the next one opens — and skip the cooldown, which is for a
+      // Meet that ended, not one that was followed.
+      activeMeetStartInFlight = true;
+      try {
+        rlog(`Meet room changed under ${s.eventId} "${s.title}": ${sessionCodes.join(',')} → ${signalCode} — ending it and starting the next meeting`);
+        for (const c of sessionCodes) meetSwitchLeftCodes.set(c, Date.now());
+        meetSwitchPending = null;
+        await stopRecording(s.eventId, 'meet-room-changed');
+        lastActiveMeetStopAt = 0;
+      } finally {
+        activeMeetStartInFlight = false;
+      }
+      handOffCode = signalCode;
+      break;
     }
     // Per-room block. If the previous attempt at THIS exact room failed
     // (script broken, mic permission denied, etc.), don't keep spamming
@@ -1147,7 +1239,22 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
     } else if (verdict.reason === 'resume') {
       rlog(`activeMeet restart for a meeting this Mac recorded — presence gate bypassed: ${presenceDetail}`);
     }
-    const event = await pickEventForActiveMeet(ui, signal);
+    let event: CalendarEvent;
+    activeMeetStartInFlight = true;
+    try {
+      event = await pickEventForActiveMeet(ui, signal, handOffCode);
+    } finally {
+      activeMeetStartInFlight = false;
+    }
+    // An earlier take of this very event is still being transcribed or
+    // uploaded: its status row is keyed by this event id, and a new take
+    // would be overwritten by that pipeline's 'done'. Wait for it — the
+    // one case where post-processing still holds a start back.
+    if (takeStillInPipeline(recordings.get(event.id)?.state)) {
+      logMeetSkip(meetKey, 'an earlier take of this event is still processing',
+        `event=${event.id} "${event.title}" state=${recordings.get(event.id)?.state} room=${signalCode ?? 'n/a'}`);
+      return;
+    }
     activeMeetKeysByEventId.set(event.id, startKeys);
     rememberMeet(startKeys);
     meetSkipLogged.clear();
@@ -1290,7 +1397,7 @@ async function considerRoomModeStart(ui: UiSettings, tab: RecorderRoomTab): Prom
   const tabDetail = `rooms=${tab.codes.join(',') || 'n/a'} selected=${tab.activeCodes.join(',') || 'n/a'} source=${tab.source ?? 'n/a'}`;
   const busy = (): RecordingStatus | null => {
     for (const s of recordings.values()) {
-      if (s.state === 'recording' || s.state === 'processing') return s;
+      if (blocksNewRecording(s.state)) return s;
     }
     return null;
   };
@@ -1300,8 +1407,8 @@ async function considerRoomModeStart(ui: UiSettings, tab: RecorderRoomTab): Prom
   }
   const blocker = busy();
   if (blocker) {
-    logMeetSkip(meetKey, blocker.state === 'recording' ? 'another recording is running' : 'previous recording still processing',
-      `mic closed; blockedBy=${blocker.eventId} "${blocker.title}" state=${blocker.state} ${tabDetail}`);
+    logMeetSkip(meetKey, 'another recording is running',
+      `mic closed; blockedBy=${blocker.eventId} "${blocker.title}" ${tabDetail}`);
     return;
   }
   const now = Date.now();
@@ -1336,6 +1443,13 @@ async function considerRoomModeStart(ui: UiSettings, tab: RecorderRoomTab): Prom
       return;
     }
     if (busy()) return;   // something started while the calendar answered
+    // Same rule as the mic-held start: an earlier take of this event still
+    // in the pipeline owns the event's status row.
+    if (takeStillInPipeline(recordings.get(found.event.id)?.state)) {
+      logMeetSkip(meetKey, 'browser mic closed, an earlier take of this event is still processing',
+        `event=${found.event.id} "${found.event.title}" ${tabDetail}`);
+      return;
+    }
     rlog(`room mode start — ${found.event.id} "${found.event.title}" room=${found.code} ${gate.resuming.includes(found.code) ? 'restart of a room this Mac recorded' : 'tab selected, Mac in use'}: ${tabDetail} ${presenceDetail}`);
     meetSkipLogged.clear();
     await startRecording(found.event, { activeMeet: true, room: 'tab' });
@@ -1440,7 +1554,20 @@ function sampleUserPresence(): PresenceSample {
 async function pickEventForActiveMeet(
   ui: UiSettings,
   signal: MeetSignal,
+  // A recording was just ended because the detector moved to this room.
+  // Then the event is the one that carries the room — or none: "closest
+  // start" would hand back the meeting that was just left.
+  roomCode?: string,
 ): Promise<CalendarEvent> {
+  if (roomCode) {
+    try {
+      const byRoom = pickEventForRoom(await fetchCandidates(ui), roomCode, Date.now());
+      if (byRoom) return byRoom;
+    } catch (e) {
+      console.error('[yCal recorder] candidate fetch for the next Meet failed', e);
+    }
+    return synthesizeMeetEvent(signal);
+  }
   // Find a calendar event we can attribute this Meet to. We only count
   // events with meetUrl, RSVP-not-declined, and a [start-15min,
   // end+60min] window containing now. Picks the event with the
@@ -1848,6 +1975,7 @@ async function stopRecording(eventId: string, reason = 'unspecified'): Promise<v
   rememberMeet([...resumeKeys(status.meetCode, null, null), ...(activeMeetKeysByEventId.get(eventId) ?? [])]);
   activeMeetKeysByEventId.delete(eventId);
   roomTabGoneSince.delete(eventId);
+  if (meetSwitchPending?.eventId === eventId) meetSwitchPending = null;
   // Room mode must not pick this room up again off a tab that outlives the
   // meeting — unless the recording merely fell over (dead ffmpeg).
   if (status.meetCode && !ROOM_RESTARTABLE_STOP_REASONS.has(reason)) {
@@ -1998,7 +2126,18 @@ function postProcessTimeoutMs(audioFile: string): number {
   return Math.min(POST_TIMEOUT_CAP_MS, Math.max(POST_TIMEOUT_FLOOR_MS, scaled));
 }
 
-async function postProcess(
+// One post-process at a time. Every caller — a recording that just stopped,
+// Reprocess, Re-summarize, the backfill — goes through this queue, so two
+// whispers never run side by side however the recordings overlap. The
+// status row stays 'processing' while it waits its turn.
+function postProcess(...args: Parameters<typeof runPostProcess>): Promise<void> {
+  if (postProcessQueue.pending > 0) {
+    rlog(`postProcess(${args[0]}) queued behind ${postProcessQueue.pending} running/waiting`);
+  }
+  return postProcessQueue.run(() => runPostProcess(...args));
+}
+
+async function runPostProcess(
   eventId: string,
   audioFile: string,
   title: string,
