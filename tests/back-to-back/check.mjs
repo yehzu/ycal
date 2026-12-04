@@ -401,6 +401,17 @@ const CASES = [
         before(STOP, 'if (!opts.handOver) {', 'void (lateStop ?? Promise.resolve()).then(finish)'),
       ];
     }, [true, true, true, true, true]],
+  ['the room-mode hand-over uses the same flag, the bounded stop and the same re-check',
+    () => {
+      const HO = bodyOf('async function considerRoomHandOver(');
+      return [
+        HO.includes('if (recordingStartInFlight) return false;'),
+        /\} finally \{\s*recordingStartInFlight = false;/.test(HO),
+        before(HO, 'mayStartAfterPick(', "await stopRecording(s.eventId, 'room-handed-over', { handOver: true });"),
+      ];
+    }, [true, true, true]],
+  ['a call\'s room, for "which room did that call leave", includes the one resolved for a window title',
+    () => DET.includes('leftCode: meetCodeOf(state.title) ?? state.roomCode ?? null'), true],
   ['a hand-over stop does not latch (the next meeting must be able to start)',
     () => (/LATCHING_STOP_REASONS = new Set\(\[([^\]]*)\]\)/.exec(REC)?.[1] ?? "'meet-room-changed'").includes("'meet-room-changed'"),
     false],
