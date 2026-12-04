@@ -27,6 +27,7 @@ import {
 import { refreshTraySoon, startTray, stopTray } from './tray';
 import { runCli, extractCliArgs, isCliInvocation } from './cli';
 import { startCliServer } from './cliServer';
+import { getLoginItemStatus, setOpenAtLogin, syncLoginItemAtLaunch } from './loginItem';
 import {
   getRhythm, setOverride, clearOverride, setDefault,
 } from './rhythm';
@@ -561,6 +562,9 @@ function registerIpc() {
   });
 
   // ── Drive sync (cross-device with iOS) ────────────────────────────
+  ipcMain.handle(IPC.LoginItemGetStatus, () => getLoginItemStatus());
+  ipcMain.handle(IPC.LoginItemSetEnabled, (_e, enabled: boolean) => setOpenAtLogin(!!enabled));
+
   ipcMain.handle(IPC.DriveSyncGetStatus, () => driveSyncGetStatus());
   ipcMain.handle(IPC.DriveSyncSetEnabled, (_e, enabled: boolean) =>
     driveSyncSetEnabled(!!enabled),
@@ -1045,6 +1049,9 @@ if (isCliInvocation(process.argv)) {
     startTray(win);
     startMeetRecorder(win);
     bindRecorderSetup(win);
+    // Register (or keep unregistered) the macOS login item per this Mac's
+    // preference. Installed builds only; a no-op in dev.
+    syncLoginItemAtLaunch();
 
     // Global shortcut for the quick-add popup. registerAll-style: log on
     // failure (another app may already own the chord) but don't block app

@@ -58,6 +58,9 @@ import {
   ACTIVE_MEET_IDLE_THRESHOLD_SECS, ACTIVE_MEET_RESUME_WINDOW_MS, type PresenceSample,
   isResumingMeet, judgeActiveMeetPresence, resumeKeys,
 } from '@shared/activeMeetPresence';
+import {
+  type SummaryPendingMarker, isSummaryPending, judgeSummaryRetry, nextSummaryPending,
+} from '@shared/summaryRetry';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -256,6 +259,11 @@ const pendingConfirm = new Map<string, { event: CalendarEvent; notifiedAt: numbe
 let pollTimer: NodeJS.Timeout | null = null;
 let uploadRetryTimer: NodeJS.Timeout | null = null;
 const UPLOAD_RETRY_MS = 30 * 60_000;
+// Summaries that failed are swept more often than uploads: the sweep only
+// reads marker files, and the per-marker backoff (@shared/summaryRetry)
+// decides whether anything actually runs.
+let summaryRetryTimer: NodeJS.Timeout | null = null;
+const SUMMARY_RETRY_SWEEP_MS = 10 * 60_000;
 let mainWindowRef: BrowserWindow | null = null;
 let detectorUnsub: (() => void) | null = null;
 // When the activeMeet detector last stopped a recording. Used to skip
@@ -362,6 +370,9 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
   // First pass after 2 min so launch-time Google auth isn't contended.
   setTimeout(() => { void retryPendingUploads(); }, 2 * 60_000);
   uploadRetryTimer = setInterval(() => { void retryPendingUploads(); }, UPLOAD_RETRY_MS);
+  // Same for summaries that failed (claude timeout, login, rate limit).
+  setTimeout(() => { void retryPendingSummaries(); }, 3 * 60_000);
+  summaryRetryTimer = setInterval(() => { void retryPendingSummaries(); }, SUMMARY_RETRY_SWEEP_MS);
   // First tick after 2s — gives the window time to paint and the user
   // time to grant mic permission if this is the very first launch.
   setTimeout(() => { void tick(); }, 2_000);
@@ -389,6 +400,7 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
 export function stopMeetRecorder(): void {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   if (uploadRetryTimer) { clearInterval(uploadRetryTimer); uploadRetryTimer = null; }
+  if (summaryRetryTimer) { clearInterval(summaryRetryTimer); summaryRetryTimer = null; }
   // Synchronously stop any in-flight recordings before we exit. We used
   // to leave ffmpeg + coreaudio-tap running ("the user may be mid-meeting,
   // they'll self-terminate at their -t boundary") — but that orphans a
@@ -1770,6 +1782,8 @@ async function postProcess(
     });
     const summary = stdout.trim() || audioFile.replace(/\.m4a$/, '.summary.md');
     const transcript = audioFile.replace(/\.m4a$/, '.transcript.txt');
+    // The summary step succeeded: nothing left for retryPendingSummaries.
+    clearSummaryPending(audioFile);
     const status = recordings.get(eventId);
     if (status) {
       status.state = 'uploading';
@@ -1832,6 +1846,10 @@ async function postProcess(
       pushStatus();
     }
     notify('yCal · transcription failed', message.slice(0, 140));
+    // A transcript without a summary is retried later — see
+    // retryPendingSummaries. Before the upload below, so the marker exists
+    // even if the app quits while Drive is slow.
+    noteSummaryFailure(eventId, audioFile, title, accountId, message);
     // Whatever the pipeline did produce still goes to Drive. A summary
     // that failed (claude timeout, auth) used to skip the upload outright,
     // stranding a finished transcript on this Mac — 13 recordings by
@@ -2278,6 +2296,161 @@ export async function retryPendingUploads(): Promise<{ retried: number; stillPen
   }
   if (retried > 0) rlog(`retryPendingUploads retried=${retried} stillPending=${stillPending}`);
   return { retried, stillPending };
+}
+
+// ── Summary retry ───────────────────────────────────────────────────────
+// `<base>.summary-pending.json` beside the audio marks a recording whose
+// transcript exists but whose summary step failed. Until this existed a
+// failed `claude -p` was final: the note showed a transcript and no
+// summary until somebody noticed and pressed Re-summarize. Written by
+// postProcess's failure path, removed when a summary step succeeds (the
+// automatic retry, or an explicit Re-summarize / Reprocess), swept by
+// retryPendingSummaries(). When and how often is @shared/summaryRetry.
+function summaryPendingPath(audioFile: string): string {
+  return audioFile.replace(/\.m4a$/, '.summary-pending.json');
+}
+
+function clearSummaryPending(audioFile: string): void {
+  try { fs.unlinkSync(summaryPendingPath(audioFile)); } catch { /* none */ }
+}
+
+function readSummaryPending(marker: string): Partial<SummaryPendingMarker> | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(marker, 'utf-8')) as unknown;
+    return parsed && typeof parsed === 'object' ? parsed as Partial<SummaryPendingMarker> : null;
+  } catch { return null; }
+}
+
+// Is there a transcript here that the summary on disk does not cover?
+function summaryIsPendingFor(audioFile: string): boolean {
+  const stat = (f: string): { bytes: number; mtimeMs: number } => {
+    try { const st = fs.statSync(f); return { bytes: st.size, mtimeMs: st.mtimeMs }; }
+    catch { return { bytes: 0, mtimeMs: 0 }; }
+  };
+  const t = stat(audioFile.replace(/\.m4a$/, '.transcript.txt'));
+  const m = stat(audioFile.replace(/\.m4a$/, '.summary.md'));
+  return isSummaryPending({
+    transcriptBytes: t.bytes, transcriptMtimeMs: t.mtimeMs,
+    summaryBytes: m.bytes, summaryMtimeMs: m.mtimeMs,
+  });
+}
+
+// Called from postProcess's failure path with post-meet.sh's stderr. Marks
+// the summary pending when that is what is missing — a run that died before
+// producing a transcript is not this function's business (a summary-only
+// retry could not help it) and leaves no marker.
+function noteSummaryFailure(
+  eventId: string,
+  audioFile: string,
+  title: string,
+  accountId: string | undefined,
+  message: string,
+): void {
+  if (!summaryIsPendingFor(audioFile)) return;
+  const marker = summaryPendingPath(audioFile);
+  const next = nextSummaryPending(
+    readSummaryPending(marker),
+    { eventId, title, accountId: accountId ?? null, error: message },
+    Date.now(),
+  );
+  try {
+    fs.writeFileSync(marker, JSON.stringify(next, null, 2));
+  } catch (e) {
+    rlog(`summary(${eventId}) could not write the pending marker:`, e);
+    return;
+  }
+  // post-meet.sh's summary.log holds only what claude itself printed. A
+  // timeout (we killed the script) or a failure before claude ran leaves it
+  // empty or absent, so put our side of the story there too.
+  try {
+    fs.appendFileSync(
+      audioFile.replace(/\.m4a$/, '.summary.log'),
+      `[yCal] ${new Date().toISOString()} summary attempt ${next.attempts} failed: ${message.slice(-600)}\n`,
+    );
+  } catch { /* the marker carries the error too */ }
+  const verdict = judgeSummaryRetry(next, Date.now());
+  rlog(`summary(${eventId}) failed (attempt ${next.attempts}) — ${
+    verdict.action === 'wait' ? `retry due ${new Date(verdict.dueAt).toISOString()}`
+      : verdict.action === 'give-up' ? 'no automatic retries left' : 'retry due now'
+  }`);
+}
+
+// Sweep the pending markers and re-run the summary step for each one that
+// is due. Serial, and never two sweeps at once: each retry is a `claude -p`
+// over a whole transcript.
+let summaryRetryRunning = false;
+export async function retryPendingSummaries(
+  nowMs: () => number = Date.now,
+): Promise<{ retried: number; stillPending: number; gaveUp: number }> {
+  const report = { retried: 0, stillPending: 0, gaveUp: 0 };
+  let newlyGaveUp = 0;
+  if (summaryRetryRunning) return report;
+  summaryRetryRunning = true;
+  try {
+    let names: string[];
+    try { names = fs.readdirSync(recordingsDir()); } catch { return report; }
+    for (const name of names) {
+      if (!name.endsWith('.summary-pending.json')) continue;
+      const marker = path.join(recordingsDir(), name);
+      const audioFile = marker.replace(/\.summary-pending\.json$/, '.m4a');
+      if (!fs.existsSync(audioFile)) { try { fs.unlinkSync(marker); } catch { /* */ } continue; }
+      // Somebody already fixed it (Re-summarize from another path, a file
+      // copied in by hand): nothing to do.
+      if (!summaryIsPendingFor(audioFile)) { clearSummaryPending(audioFile); continue; }
+      const m = readSummaryPending(marker) ?? {};
+      const eventId = (typeof m.eventId === 'string' && m.eventId) || eventIdFromAudioFile(audioFile);
+      if (!eventId) continue;
+      // Leave it alone while this event is in the pipeline — the same file
+      // being processed, or the meeting being recorded again right now.
+      const busy = [...recordings.values()].some((r) => (r.audioFile === audioFile || r.eventId === eventId)
+        && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading'));
+      if (busy) { report.stillPending++; continue; }
+      const verdict = judgeSummaryRetry(
+        { attempts: Number(m.attempts), lastAttemptAt: String(m.lastAttemptAt ?? '') }, nowMs(),
+      );
+      if (verdict.action === 'give-up') {
+        report.gaveUp++;
+        if (!m.gaveUp) {
+          newlyGaveUp++;
+          rlog(`summary(${eventId}) still failing after ${m.attempts} attempts — giving up; Re-summarize from the Notes view to try again. Last error: ${String(m.error ?? '').slice(-200)}`);
+          try { fs.writeFileSync(marker, JSON.stringify({ ...m, gaveUp: true }, null, 2)); } catch { /* */ }
+        }
+        continue;
+      }
+      if (verdict.action === 'wait') { report.stillPending++; continue; }
+
+      const title = (typeof m.title === 'string' && m.title) || titleFromAudioFile(audioFile);
+      const accountId = typeof m.accountId === 'string' && m.accountId ? m.accountId : undefined;
+      // postProcess clears the saved "Reprocess with context" text when it
+      // is handed none, so hand back what is on disk.
+      let extraContext: string | undefined;
+      try { extraContext = fs.readFileSync(audioFile.replace(/\.m4a$/, '.extra-context.txt'), 'utf-8'); }
+      catch { /* none saved */ }
+      rlog(`summary(${eventId}) retrying (attempt ${Number(m.attempts) + 1 || 2})`);
+      report.retried++;
+      skipped.delete(eventId);
+      recordings.set(eventId, {
+        eventId,
+        title,
+        state: 'processing',
+        startedAt: resolveOriginalStartedAt(eventId, audioFile),
+        audioFile,
+        accountId,
+      });
+      pushStatus();
+      // Never throws: a failure lands in its own catch, which bumps the
+      // marker through noteSummaryFailure; a success removes the marker.
+      await postProcess(eventId, audioFile, title, accountId, true, extraContext, false);
+      if (fs.existsSync(marker)) report.stillPending++;
+      else rlog(`summary(${eventId}) retry succeeded`);
+    }
+    if (report.retried > 0 || newlyGaveUp > 0) {
+      rlog(`retryPendingSummaries retried=${report.retried} stillPending=${report.stillPending} gaveUp=${report.gaveUp}`);
+    }
+    return report;
+  } finally {
+    summaryRetryRunning = false;
+  }
 }
 
 function eventIdFromAudioFile(audioFile: string): string | null {

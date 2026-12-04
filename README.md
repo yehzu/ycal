@@ -139,6 +139,8 @@ yCal ships a small, headless CLI that reuses the same auth and Google Calendar c
 
 If yCal isn't already running, the client launches it via `open -a yCal` and polls the socket for up to 15 seconds. The window appears once; subsequent CLI invocations go straight through the socket with the GUI still in the background.
 
+Pass `--no-launch` (or set `YCAL_NO_LAUNCH=1`) when you would rather have no answer than an app started as a side effect — a status line, a cron check, an agent polling the calendar. With yCal not running the command then fails at once with exit code 3 and a message on stderr, and nothing is launched. With yCal running the flag changes nothing. To keep yCal running in the first place, leave **Settings → General → Open yCal at login** on (the default for the installed app; it is a per-Mac setting and is not synced).
+
 The CLI can also update the installed app from the latest GitHub release.
 `update` and `upgrade` are aliases; both download the architecture-matched
 release, show live download/install progress in an interactive terminal,
@@ -460,6 +462,7 @@ Reprocess from the Notes view is the explicit way to replace it.
 | 0 | Success |
 | 1 | Usage / runtime error (details on stderr) |
 | 2 | Not configured, or no accounts signed in |
+| 3 | yCal is not running and `--no-launch` / `YCAL_NO_LAUNCH` said not to start it (`bin/ycal` only) |
 
 ### Notes
 

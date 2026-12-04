@@ -733,6 +733,20 @@ export interface CloudStorageInfo {
   icloudAvailable: boolean;
 }
 
+/// "Open yCal at login" — a per-Mac preference (device.json, not synced)
+/// and the macOS login item it controls. See main/loginItem.ts.
+export interface LoginItemStatus {
+  /// False in a dev build or off macOS: the toggle is shown disabled and
+  /// the system login item is never touched.
+  supported: boolean;
+  /// The effective preference (default ON for an installed build).
+  openAtLogin: boolean;
+  /// What macOS reports right now; null when unsupported or unreadable.
+  registered: boolean | null;
+  /// Set when applying the preference failed.
+  error?: string;
+}
+
 /// Status of cross-device Drive sync. Mirrors what iOS DriveSyncStore
 /// surfaces so the desktop and iOS panels can read consistently. Drive
 /// sync is layered on top of cloudStore — files still live on disk per
@@ -844,6 +858,9 @@ export const IPC = {
   // Cloud (iCloud / local) — covers rhythm + task schedule + future files.
   CloudGetStorageInfo: 'ycal:cloudGetStorageInfo',
   CloudSetStorage: 'ycal:cloudSetStorage',
+  // Open-at-login: per-Mac pref + the macOS login item. See main/loginItem.ts.
+  LoginItemGetStatus: 'ycal:loginItemGetStatus',
+  LoginItemSetEnabled: 'ycal:loginItemSetEnabled',
   // Cross-device sync via Google Drive's appdata folder. Layered on top
   // of cloudStore so users can keep iCloud (Mac↔Mac) AND Drive (Mac↔
   // iPhone) sync at once. See main/driveSync.ts.

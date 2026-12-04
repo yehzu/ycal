@@ -619,8 +619,25 @@ fi
 
 echo "[post-meet] summarising via $CLAUDE_BIN → $summary" >&2
 summary_raw="${base}.summary.raw"
-if ! "$CLAUDE_BIN" -p < "${base}.summary.prompt.tmp" > "$summary_raw" 2>"${base}.summary.log"; then
-  echo "[post-meet] claude failed — see ${base}.summary.log" >&2
+claude_rc=0
+"$CLAUDE_BIN" -p < "${base}.summary.prompt.tmp" > "$summary_raw" 2>"${base}.summary.log" || claude_rc=$?
+if [[ "$claude_rc" -ne 0 ]]; then
+  # Say WHY in the log. claude's stderr alone left it at 0 bytes when this
+  # step failed: `claude -p` reports most failures (not logged in, a credit
+  # or rate limit, an API error) on STDOUT, which the cleanup below then
+  # deleted. Record the exit code and the head of that stdout, and put the
+  # tail of the log on our own stderr — that is what reaches yCal's
+  # recorder.log and the summary-pending marker its retry works from.
+  {
+    echo "[post-meet] $(date -u +%Y-%m-%dT%H:%M:%SZ) ${CLAUDE_BIN} -p exited ${claude_rc} (prompt $(wc -c < "${base}.summary.prompt.tmp" | tr -d ' ') bytes, stdout $(wc -c < "$summary_raw" | tr -d ' ') bytes)"
+    if [[ -s "$summary_raw" ]]; then
+      echo "[post-meet] --- claude stdout (first 4000 bytes) ---"
+      head -c 4000 "$summary_raw"
+      echo
+    fi
+  } >> "${base}.summary.log" 2>/dev/null || true
+  echo "[post-meet] claude failed (exit ${claude_rc}) — see ${base}.summary.log" >&2
+  tail -c 1500 "${base}.summary.log" >&2 2>/dev/null || true
   rm -f "${base}.summary.prompt.tmp" "$summary_raw"
   exit 4
 fi

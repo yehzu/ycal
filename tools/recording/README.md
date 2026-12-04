@@ -12,8 +12,12 @@ yCal main process
   ▼
 ~/.ycal/record-meet.sh start <event_id> "<title>" <max_seconds>
   ├─ ~/.ycal/bin/coreaudio-tap     (ScreenCaptureKit → 16 kHz mono PCM → FIFO)
-  └─ ffmpeg                        (FIFO + default mic → amix → m4a)
-     → ~/Recordings/yCal/2026-05-19_1400__sync__<id>.m4a
+  ├─ mic feeder                    (default input device → 48 kHz mono PCM → FIFO;
+  │                                 an ffmpeg, or voiceproc-mic with echo-cancel on)
+  ├─ ffmpeg                        (both FIFOs → stereo m4a: L = mic, R = system)
+  │  → ~/Recordings/yCal/2026-05-19_1400__sync__<id>.m4a
+  └─ watcher                       (replaces the mic feeder when the mic goes away;
+                                    ends the recording if the output stays frozen)
 
   (event.end reached, or you stop manually)
   ▼
@@ -86,7 +90,9 @@ before every meeting.
 | Var                  | Default                                  | Purpose                                      |
 | -------------------- | ---------------------------------------- | -------------------------------------------- |
 | `YCAL_RECORDING_DIR` | `~/Recordings/yCal`                      | Where m4a + transcript + summary land        |
-| `YCAL_MIC_NAME`      | first device in ffmpeg's audio list      | Mic selection (substring match)              |
+| `YCAL_MIC_NAME`      | the macOS default input device           | Mic selection (substring match)              |
+| `YCAL_MIC_DIRECT`    | unset                                    | `1` = no mic feeder; ffmpeg opens the mic itself and a mic change is not recovered |
+| `YCAL_MIC_FREEZE_SECS` | `20`                                   | Output-not-growing time before the mic feeder is replaced |
 | `YCAL_COREAUDIO_TAP` | `~/.ycal/bin/coreaudio-tap`              | Path to the ScreenCaptureKit helper          |
 | `YCAL_WHISPER_MODEL` | `~/.ycal/models/ggml-large-v3-turbo.bin` | Whisper ggml model path                      |
 | `YCAL_WHISPER_BIN`   | `whisper-cli` (on PATH)                  | Alternative whisper binary                   |
@@ -101,8 +107,19 @@ before every meeting.
   Terminal). After granting, fully quit + relaunch yCal — macOS doesn't
   surface fresh permission to a running process.
 - **"ffmpeg died on startup"** — check `~/.ycal/recordings/<id>.ffmpeg.log`.
-  Usually mic permission wasn't granted, or the device index shifted
-  because of a USB unplug.
+- **"mic feeder died on startup"** — check `~/.ycal/recordings/<id>.mic.log`.
+  Usually mic permission wasn't granted, or the input device went away
+  between being chosen and being opened.
+- **Wrong microphone** — `~/Library/Logs/yCal/recorder.log` has one
+  `record-meet(<id>) mic: "<name>" [avfoundation :N] via …` line per
+  recording: `system-default` is the input selected in macOS Sound
+  settings, `pinned` is the menubar Capture choice, and `first-device`
+  means the default could not be read (the line says why).
+- **Mic changed or disconnected mid-meeting** — the watcher replaces the
+  mic feeder (`mic: … restarting the feeder` in the same log) and the
+  recording carries on in the same file, on the input device that is
+  current at that moment. The ~20 s between the stall and the restart are
+  missing from both channels.
 - **Silent recording** — confirm the m4a has audio at all. If both sides
   are silent, screen-recording permission is granted but the meeting app
   may be using a route that ScreenCaptureKit can't see (rare, mostly old
@@ -110,6 +127,10 @@ before every meeting.
 - **Empty transcript** — re-listen to the .m4a; if you can hear it, the
   whisper model may not be loaded. Verify with `whisper-cli -m
   ~/.ycal/models/ggml-large-v3-turbo.bin --help` (should not error).
-- **Claude summary fails** — `~/.ycal/recordings/<id>.summary.log`
-  has the stderr from the CLI. If you're rate-limited, drop to a faster
-  model via a `YCAL_CLAUDE_BIN` wrapper script.
+- **Claude summary fails** — `<audio>.summary.log`, next to the
+  recording, has the CLI's exit code, its stderr and the head of its
+  stdout (where `claude -p` prints most errors). yCal retries a failed
+  summary by itself, with growing waits, up to six attempts in all;
+  `<audio>.summary-pending.json` shows where that stands. If you're
+  rate-limited, drop to a faster model via a `YCAL_CLAUDE_BIN` wrapper
+  script.

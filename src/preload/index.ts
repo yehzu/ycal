@@ -13,6 +13,7 @@ import type {
   CloudStorage,
   CloudStorageInfo,
   DriveSyncStatus,
+  LoginItemStatus,
   EventGlossary,
   GlossaryEntry,
   GlossaryFile,
@@ -118,6 +119,11 @@ const api = {
   cloudGetStorageInfo: (): Promise<CloudStorageInfo> => ipcRenderer.invoke(IPC.CloudGetStorageInfo),
   cloudSetStorage: (pref: CloudStorage): Promise<Result<{ info: CloudStorageInfo }>> =>
     ipcRenderer.invoke(IPC.CloudSetStorage, pref),
+
+  // Open yCal at login — per-Mac, never synced.
+  loginItemGetStatus: (): Promise<LoginItemStatus> => ipcRenderer.invoke(IPC.LoginItemGetStatus),
+  loginItemSetEnabled: (enabled: boolean): Promise<LoginItemStatus> =>
+    ipcRenderer.invoke(IPC.LoginItemSetEnabled, enabled),
 
   // Cross-device sync via Google Drive's appdata folder. Layered on
   // top of cloudStore — see main/driveSync.ts.

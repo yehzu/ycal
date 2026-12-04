@@ -39,6 +39,11 @@ interface DeviceState {
   /// (UiSettings.recordingVoiceProcessing), true/false = explicit per-device.
   captureMic?: string | null;
   captureVoiceProcessing?: boolean;
+  /// Open yCal when this Mac's user logs in. Per-device because the macOS
+  /// login item it controls is: switching it off on one Mac must not
+  /// unregister another. Tri-state — undefined = never chosen, which
+  /// resolves to ON for an installed build (see @shared/loginItem).
+  openAtLogin?: boolean;
 }
 
 const DEFAULTS: DeviceState = {
@@ -49,6 +54,7 @@ const DEFAULTS: DeviceState = {
   appleMirrorSourceId: null,
   captureMic: null,
   captureVoiceProcessing: undefined,
+  openAtLogin: undefined,
 };
 
 const FILE = (): string => path.join(app.getPath('userData'), 'device.json');
@@ -70,6 +76,8 @@ function read(): DeviceState {
         ? parsed.captureMic : null,
       captureVoiceProcessing: typeof parsed.captureVoiceProcessing === 'boolean'
         ? parsed.captureVoiceProcessing : undefined,
+      openAtLogin: typeof parsed.openAtLogin === 'boolean'
+        ? parsed.openAtLogin : undefined,
     };
   } catch {
     return { ...DEFAULTS };
@@ -156,6 +164,20 @@ export function setCaptureVoiceProcessing(on: boolean): void {
   const cur = read();
   if (cur.captureVoiceProcessing === on) return;
   write({ ...cur, captureVoiceProcessing: on });
+}
+
+// ── Open at login ──────────────────────────────────────────────────────
+
+// Tri-state, like captureVoiceProcessing: undefined means the user never
+// chose. main/loginItem.ts turns that into the default.
+export function getOpenAtLoginPref(): boolean | undefined {
+  return read().openAtLogin;
+}
+
+export function setOpenAtLoginPref(on: boolean): void {
+  const cur = read();
+  if (cur.openAtLogin === on) return;
+  write({ ...cur, openAtLogin: on });
 }
 
 // One-shot: when upgrading from a build that wrote `cloudStorage` into
