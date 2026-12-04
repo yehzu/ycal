@@ -367,6 +367,14 @@ export interface RecorderMeetSignal {
   // another Mac — the recorder's room mode (@shared/roomMode) tells them
   // apart. null/absent when no Meet tab was seen.
   roomTab?: RecorderRoomTab | null;
+  // Could the tab probe actually look? 'unknown' when a probe failed or
+  // timed out — such a signal says nothing about whether a Meet tab is
+  // open, and must never be read as "the tab was closed".
+  tabProbe?: 'ok' | 'unknown';
+  // Set on the one signal that reports the end of a call (the detector's
+  // debounced inMeet → not-inMeet transition), as opposed to the idle
+  // signals that follow it.
+  leftCall?: boolean;
 }
 
 // The Meet tab(s) behind a mic-closed signal. `codes` are the room codes of
@@ -378,6 +386,10 @@ export interface RecorderRoomTab {
   source: string | null;
   codes: string[];
   activeCodes: string[];
+  // The subset that is the selected tab of the FRONT window of the FRONTMOST
+  // app — what the person at this Mac is looking at. null when that could
+  // not be determined (which is not the same as "nothing in front").
+  frontCodes: string[] | null;
 }
 
 // A finished recording sitting on disk under ~/Recordings/yCal/. The

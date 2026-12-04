@@ -11,26 +11,34 @@
 // another Mac look like — so every rule here leans on a second signal and
 // on the calendar for a bound:
 //
-//   START    the room's tab is the SELECTED tab of a browser window here
-//            (a synced tab sits unselected in the sidebar), this Mac is in
-//            use, and a calendar event carrying that room code is in
-//            progress. A room this Mac already recorded (a restart after
-//            ffmpeg died) needs neither the selected tab nor the presence.
+//   START    the room's tab is the SELECTED tab of a browser window here,
+//            that window has been the frontmost window of the frontmost
+//            app at least once since the event began (yesterday's stand-up
+//            tab, still selected in a window nobody looks at, must not
+//            record today's), this Mac is in use, and a calendar event
+//            carrying that room code is in progress. If "frontmost" cannot
+//            be determined there is no automatic start; the prompt below
+//            is the fallback.
 //   STOP     the tab is gone from every window for ROOM_TAB_GONE_DEBOUNCE_MS,
 //            or the event ends — extended while the tab stays open, but only
-//            up to ROOM_OVERRUN_MAX_MS, so a forgotten tab costs at most
-//            that much.
-//   NO LOOP  once a recording of a room has ended here for any reason but
-//            a dead ffmpeg, room mode does not start that room again until
-//            the tab is closed. Sleep counts as an end: a lid closed under a
-//            room session is somebody walking out, and the tab is still
-//            there when it opens again at their desk.
+//            up to ROOM_OVERRUN_MAX_MS past the event's real end.
+//   NO LOOP  once a recording of a room has ended here, room mode does not
+//            start that room again until its tab has been confirmed closed
+//            for ROOM_TAB_GONE_DEBOUNCE_MS (a failed probe is "unknown",
+//            never "closed"). The one exception is a recording that ended
+//            because ffmpeg died: that room may start again — through the
+//            same checks as any start, never around them. The table is
+//            kept on disk, so an app restart does not forget it.
 //   HANDOVER a recording that started with the mic (the green room holds
-//            it) and lost it within ROOM_HANDOVER_MAX_MS, with the tab
-//            still open and the event still running, switched to Companion
-//            mode: it carries on as a room session instead of stopping.
-//            Later than that it is somebody leaving the call, and it stops
-//            as it always did.
+//            it) and lost it within ROOM_HANDOVER_MAX_MS switched to
+//            Companion mode — if everything a fresh start needs still
+//            holds: the tab selected, this Mac in use, the event running.
+//            Otherwise it is somebody leaving the call, and it stops as it
+//            always did. A handed-over session is checked once more
+//            ROOM_HANDOVER_CHECK_MS later and stops unless the tab is
+//            still selected on a Mac in use.
+//   NEVER SILENT  every automatic move into room mode shows a notification
+//            with a Stop button.
 //   PROMPT   nothing recording a few minutes into an accepted event with
 //            other people in it (no Meet tab — a physical room — or a tab
 //            the rules above declined): ask once, on the Mac that is in
@@ -41,9 +49,7 @@
 // (tests/room-mode/check.mjs).
 
 import type { CalendarEvent, RecorderRoomTab } from './types';
-import {
-  type PresenceSample, isResumingMeet, judgeActiveMeetPresence,
-} from './activeMeetPresence';
+import { type PresenceSample, judgeActiveMeetPresence } from './activeMeetPresence';
 
 /** A room session's event end is extended in steps while its tab stays open, up to this much. */
 export const ROOM_OVERRUN_MAX_MS = 30 * 60_000;
@@ -65,18 +71,34 @@ export const ROOM_PROMPT_TAIL_MS = 5 * 60_000;
 /** Same ceiling the calendar trigger uses: longer than this is a block, not a meeting. */
 export const ROOM_MAX_EVENT_MS = 4 * 60 * 60_000;
 
+/** A handed-over session is re-checked this long after the handover. */
+export const ROOM_HANDOVER_CHECK_MS = 10 * 60_000;
+/** The browser must hold the mic in the session's own room this long before a room session follows the mic. */
+export const ROOM_PROMOTE_DEBOUNCE_MS = 60_000;
+
 /**
- * Stops after which the same room may be started again by room mode: the
+ * The one stop after which room mode may start the same room again: the
  * meeting is still on, the recording just fell over. Every other stop — the
  * event ended, the tab was closed, the user stopped it, the call was left,
- * the Mac went to sleep — closes the room until its tab goes away.
- *
- * 'system-suspend' is deliberately absent. With the mic held, a call that
- * survives a sleep proves itself by holding the mic again. A room session
- * has only its tab, and the common sleep is the lid closing at the end of
- * the meeting with the tab still open and the event not yet over.
+ * the Mac went to sleep (the lid closes when the meeting does) — closes the
+ * room until its tab goes away.
  */
-export const ROOM_RESTARTABLE_STOP_REASONS: ReadonlySet<string> = new Set(['ffmpeg-exited']);
+export const ROOM_RESTARTABLE_STOP_REASON = 'ffmpeg-exited';
+
+/** How a recording of a room last ended on this Mac. */
+export interface RoomEnded { at: number; reason: string }
+
+/** Does that ending still keep room mode from starting the room? */
+export function roomEndBlocks(ended: RoomEnded | undefined, now: number): boolean {
+  if (!ended) return false;
+  if (ended.reason === ROOM_RESTARTABLE_STOP_REASON) return false;
+  return now - ended.at < ROOM_BLOCK_TTL_MS;
+}
+
+function inUse(presence: PresenceSample): boolean {
+  const v = judgeActiveMeetPresence(presence);
+  return v.start && v.reason === 'active';
+}
 
 const CODE = '[a-z]{3,4}-[a-z]{3,4}-[a-z]{3,4}';
 
@@ -101,23 +123,63 @@ export function meetingPageCode(url: string): string | null {
 }
 
 /**
- * Parse the room-tab probe's output: one `active|<url>` line per window
- * whose selected tab is on meet.google.com, one `tab|<url>` line per such
- * tab anywhere. Only meeting pages count.
+ * Parse the room-tab probe's output for ONE browser: `tab|<url>` per
+ * meet.google.com tab anywhere, `active|<url>` per window whose selected
+ * tab is one, and `front|<url>` when that is the browser's front window.
+ * Only meeting pages count. Whether `frontCodes` is "in front of the user"
+ * depends on that browser being the frontmost app — the caller knows.
  */
-export function parseRoomTabs(raw: string): { codes: string[]; activeCodes: string[] } {
+export function parseRoomTabs(raw: string): { codes: string[]; activeCodes: string[]; frontCodes: string[] } {
   const codes = new Set<string>();
   const active = new Set<string>();
+  const front = new Set<string>();
   for (const line of raw.split(/\r?\n/)) {
     const bar = line.indexOf('|');
     if (bar < 0) continue;
     const kind = line.slice(0, bar).trim();
     const code = meetingPageCode(line.slice(bar + 1));
     if (!code) continue;
-    if (kind === 'active') { active.add(code); codes.add(code); }
+    if (kind === 'front') { front.add(code); active.add(code); codes.add(code); }
+    else if (kind === 'active') { active.add(code); codes.add(code); }
     else if (kind === 'tab') codes.add(code);
   }
-  return { codes: [...codes], activeCodes: [...active] };
+  return { codes: [...codes], activeCodes: [...active], frontCodes: [...front] };
+}
+
+/**
+ * An osascript failure that means "this browser isn't here" (not installed:
+ * the script doesn't compile; not running) rather than "couldn't look". Only
+ * the first kind may count as "no Meet tab in that browser".
+ */
+export function probeErrorMeansNoBrowser(message: string): boolean {
+  return /can.?t get|found property|expected end of line|is.?n.?t running|-2741|-1728|-600/i.test(message);
+}
+
+/** What one detector signal says about Meet tabs on this Mac. */
+export type TabObservation = 'present' | 'absent' | 'unknown';
+
+export function observeTabs(signal: {
+  inMeet: boolean; roomTab?: unknown | null; tabProbe?: 'ok' | 'unknown';
+}): TabObservation {
+  if (signal.inMeet || signal.roomTab) return 'present';
+  return signal.tabProbe === 'ok' ? 'absent' : 'unknown';
+}
+
+/**
+ * "Every Meet tab is closed" ends a Meet session: the ended-rooms table is
+ * dropped and a room may be recorded afresh. One signal is not enough — a
+ * timed-out probe looks exactly like no tab — so the tabs must be CONFIRMED
+ * absent for ROOM_TAB_GONE_DEBOUNCE_MS without a break. A tab seen, or a
+ * probe that couldn't look, starts the count again.
+ */
+export function trackTabAbsence(
+  absentSince: number | null,
+  observation: TabObservation,
+  now: number,
+): { absentSince: number | null; gone: boolean } {
+  if (observation !== 'absent') return { absentSince: null, gone: false };
+  const since = absentSince ?? now;
+  return { absentSince: since, gone: now - since >= ROOM_TAB_GONE_DEBOUNCE_MS };
 }
 
 export type RoomStartSkip =
@@ -127,19 +189,21 @@ export type RoomStartSkip =
   | 'locked'
   | 'idle'
   | 'presence-unknown'
-  | 'tab-not-selected';
+  | 'tab-not-selected'
+  | 'frontmost-unknown'
+  | 'tab-never-frontmost';
 
 export type RoomStartVerdict =
-  | { start: true; codes: string[]; resuming: string[] }
+  | { start: true; codes: string[] }
   | { start: false; reason: RoomStartSkip };
 
 export interface RoomStartInput {
-  tab: Pick<RecorderRoomTab, 'codes' | 'activeCodes'>;
+  tab: Pick<RecorderRoomTab, 'codes' | 'activeCodes' | 'frontCodes'>;
   presence: PresenceSample;
-  /** resumeKeys() → ms, the recorder's memory of meetings this Mac recorded. */
-  recentMeets: ReadonlyMap<string, number>;
-  /** room code → ms a recording of it ended here (see ROOM_RESTARTABLE_STOP_REASONS). */
-  endedCodes: ReadonlyMap<string, number>;
+  /** room code → how its last recording here ended. */
+  ended: ReadonlyMap<string, RoomEnded>;
+  /** room code → ms its tab was last seen in the frontmost window of the frontmost app. */
+  frontSeen: ReadonlyMap<string, number>;
   /** Inside the cooldown that follows every stop. */
   cooldown: boolean;
   now: number;
@@ -148,8 +212,13 @@ export interface RoomStartInput {
 /**
  * The cheap half of the room-mode start: everything that can be decided
  * without the calendar, so the Mac that should stay quiet never calls
- * Google. A `start` lists the room codes worth looking up, most likely
- * first; findRoomModeEvent() then needs one of them to be in progress.
+ * Google. A `start` lists the room codes worth looking up;
+ * findRoomModeEvent() then needs one of them to be in progress AND to have
+ * been in front since that event began.
+ *
+ * There is no way around these checks. A room this Mac recorded before gets
+ * no shortcut: the only thing a restart after a dead ffmpeg is spared is the
+ * block that every other ending leaves (roomEndBlocks).
  *
  * Presence here is stricter than the mic-held gate: 'unknown' does not
  * start. With the mic held, a failed presence probe must not cost a real
@@ -157,36 +226,39 @@ export interface RoomStartInput {
  * has too.
  */
 export function judgeRoomModeStart(input: RoomStartInput): RoomStartVerdict {
-  const { tab, presence, recentMeets, endedCodes, cooldown, now } = input;
+  const { tab, presence, ended, frontSeen, cooldown, now } = input;
   if (cooldown) return { start: false, reason: 'cooldown' };
   if (tab.codes.length === 0) return { start: false, reason: 'no-room-code' };
-  const open = tab.codes.filter((c) => {
-    const at = endedCodes.get(c);
-    return at === undefined || now - at >= ROOM_BLOCK_TTL_MS;
-  });
+  const open = tab.codes.filter((c) => !roomEndBlocks(ended.get(c), now));
   if (open.length === 0) return { start: false, reason: 'room-already-ended-here' };
-  const resuming = open.filter((c) => isResumingMeet({ roomCode: c }, recentMeets, now));
   const verdict = judgeActiveMeetPresence(presence);
-  const present = verdict.start && verdict.reason === 'active';
-  const selected = present ? open.filter((c) => tab.activeCodes.includes(c) && !resuming.includes(c)) : [];
-  const codes = [...resuming, ...selected];
-  if (codes.length > 0) return { start: true, codes, resuming };
   if (!verdict.start) return { start: false, reason: verdict.reason };
-  if (!present) return { start: false, reason: 'presence-unknown' };
-  return { start: false, reason: 'tab-not-selected' };
+  if (verdict.reason !== 'active') return { start: false, reason: 'presence-unknown' };
+  const selected = open.filter((c) => tab.activeCodes.includes(c));
+  if (selected.length === 0) return { start: false, reason: 'tab-not-selected' };
+  const seen = selected.filter((c) => frontSeen.has(c));
+  if (seen.length === 0) {
+    // Never seen in front AND this probe could not tell what is in front:
+    // say so, it is a different thing to fix than a tab in the background.
+    return { start: false, reason: tab.frontCodes === null ? 'frontmost-unknown' : 'tab-never-frontmost' };
+  }
+  return { start: true, codes: seen };
 }
 
 /**
  * The calendar half: the event that is in progress right now for one of the
  * room codes (in the order given). Not declined, not all-day, not a
- * multi-hour block. No event → no room-mode start: the event's end is what
- * keeps a forgotten tab from recording for ever.
+ * multi-hour block — and the room's tab must have been in front at some
+ * point since that event began. No event → no room-mode start: the event's
+ * end is what keeps a forgotten tab from recording for ever.
  */
 export function findRoomModeEvent(
   events: readonly CalendarEvent[],
   codes: readonly string[],
+  frontSeen: ReadonlyMap<string, number>,
   now: number,
-): { event: CalendarEvent; code: string } | null {
+): { event: CalendarEvent; code: string } | { skip: 'no-event-in-progress' | 'tab-not-frontmost-during-event' } {
+  let sawEvent = false;
   for (const code of codes) {
     let best: CalendarEvent | null = null;
     let bestStart = -Infinity;
@@ -201,34 +273,109 @@ export function findRoomModeEvent(
       // Two events sharing a room and overlapping: the one that began last.
       if (start > bestStart) { best = ev; bestStart = start; }
     }
-    if (best) return { event: best, code };
+    if (!best) continue;
+    sawEvent = true;
+    const seenAt = frontSeen.get(code);
+    if (seenAt === undefined || seenAt < bestStart) continue;
+    return { event: best, code };
   }
-  return null;
+  return { skip: sawEvent ? 'tab-not-frontmost-during-event' : 'no-event-in-progress' };
+}
+
+/**
+ * When a recording starts: `endsAt` is where tick() next looks at it,
+ * `originalEndsAt` what overrun caps are counted from. An activeMeet start
+ * near (or past) the event's end gets a first window from now, so tick()
+ * doesn't stop it on the next pass. For a mic-held call that window is also
+ * its baseline, as it always was; a ROOM session keeps the event's real end
+ * as the baseline, or "at most ROOM_OVERRUN_MAX_MS past the meeting" would
+ * quietly become that plus the window.
+ */
+export function initialEnds(input: {
+  eventEnd: number; now: number; activeMeet: boolean; room: boolean; extendMs: number;
+}): { endsAt: number; originalEndsAt: number | undefined } {
+  const { eventEnd, now, activeMeet, room, extendMs } = input;
+  let endsAt = eventEnd;
+  if (activeMeet && (!Number.isFinite(endsAt) || endsAt < now + extendMs)) endsAt = now + extendMs;
+  const baseline = room && Number.isFinite(eventEnd) ? eventEnd : endsAt;
+  return { endsAt, originalEndsAt: Number.isFinite(baseline) ? baseline : undefined };
 }
 
 export interface MicReleasedInput {
+  /**
+   * What the session was when it started, if it started in room mode and
+   * has been following the mic since (judgeRoomPromotion).
+   */
+  origin?: 'tab' | 'prompt';
   /** Room code of the recording (from its calendar event). */
   meetCode?: string | null;
-  /** Room codes still open in a browser tab, from the same probe. */
-  tabCodes: readonly string[];
+  /** The room tabs seen by the probe that reported the release; null = none seen. */
+  tab: Pick<RecorderRoomTab, 'codes' | 'activeCodes'> | null;
+  presence: PresenceSample;
   /** The recording belongs to a real calendar event (not an ad-hoc Meet). */
   hasCalendarEvent: boolean;
   startedAt: number;
-  endsAt?: number | null;
+  /** The calendar event's real end (not a rolled-forward endsAt). */
+  eventEndsAt?: number | null;
   now: number;
 }
 
 /**
- * The browser released the mic under a recording that started with it.
- * 'handover' = it switched to Companion mode, keep recording as a room
- * session; 'stop' = the call was left, as before.
+ * The browser released the mic under a recording that was following it.
+ *   'revert'   — it began as a room session: back to those rules.
+ *   'handover' — it began with the mic and switched to Companion mode:
+ *                carry on as a room session. Needs all a fresh room start
+ *                needs — the room's tab SELECTED in a window, this Mac in
+ *                use, its event in progress — and to be early in the
+ *                recording. A "You left the meeting" tab that someone has
+ *                clicked away from, or walked away from, fails here.
+ *   'stop'     — the call was left, as before.
  */
-export function judgeMicReleased(input: MicReleasedInput): 'handover' | 'stop' {
-  const { meetCode, tabCodes, hasCalendarEvent, startedAt, endsAt, now } = input;
-  if (!meetCode || !tabCodes.includes(meetCode)) return 'stop';
-  if (!hasCalendarEvent || endsAt == null || !(now < endsAt)) return 'stop';
+export function judgeMicReleased(input: MicReleasedInput): 'revert' | 'handover' | 'stop' {
+  const { origin, meetCode, tab, presence, hasCalendarEvent, startedAt, eventEndsAt, now } = input;
+  if (origin) return 'revert';
+  if (!meetCode || !tab || !tab.activeCodes.includes(meetCode)) return 'stop';
+  if (!inUse(presence)) return 'stop';
+  if (!hasCalendarEvent || eventEndsAt == null || !(now < eventEndsAt)) return 'stop';
   if (now - startedAt > ROOM_HANDOVER_MAX_MS) return 'stop';
   return 'handover';
+}
+
+/**
+ * The second look at a session that moved into room mode on a mic release.
+ * The release itself is ambiguous (Companion mode, or a call left with the
+ * tab still up), so ROOM_HANDOVER_CHECK_MS later the tab must still be the
+ * selected one on a Mac in use — or the recording stops. `selected` is null
+ * when this signal carried no tab reading; the check then waits for one.
+ */
+export function judgeHandoverCheckpoint(input: {
+  since: number; now: number; selected: boolean | null; presence: PresenceSample;
+}): 'pending' | 'confirmed' | 'stop' {
+  if (input.now - input.since < ROOM_HANDOVER_CHECK_MS) return 'pending';
+  if (input.selected === null) return 'pending';
+  return input.selected && inUse(input.presence) ? 'confirmed' : 'stop';
+}
+
+/**
+ * A room session (or a prompt-started one) and a signal that says the
+ * browser holds the mic. It becomes an ordinary call — extended while the
+ * mic is held, see judgeMicReleased for the way back — only when the signal
+ * names the session's OWN room and has done so for ROOM_PROMOTE_DEBOUNCE_MS.
+ * A refresh passing through the green room, or some other page using the
+ * mic under a title-only signal, changes nothing. `since` is when the
+ * current unbroken run of matching signals began.
+ */
+export function judgeRoomPromotion(input: {
+  sessionCode: string | null | undefined;
+  signalCode: string | null | undefined;
+  micInCall: boolean | null | undefined;
+  since: number | null;
+  now: number;
+}): { since: number | null; promote: boolean } {
+  const { sessionCode, signalCode, micInCall, since, now } = input;
+  if (micInCall !== true || !sessionCode || signalCode !== sessionCode) return { since: null, promote: false };
+  const started = since ?? now;
+  return { since: started, promote: now - started >= ROOM_PROMOTE_DEBOUNCE_MS };
 }
 
 /**
@@ -320,4 +467,93 @@ export function judgeRoomPrompt(
   if (ctx.now < start + ROOM_PROMPT_GRACE_MS) return no('not-started');
   if (ctx.now >= end - ROOM_PROMPT_TAIL_MS) return no('too-late');
   return { prompt: true };
+}
+
+/**
+ * What a stop leaves behind for room mode: how the room's recording ended
+ * (every stop — roomEndBlocks decides which endings block), and whether the
+ * owner ended it by hand.
+ */
+export function stopLeaves(stop: { meetCode?: string | null; reason: string; now: number }): {
+  endedRoom: { code: string; ended: RoomEnded } | null;
+  manuallyStopped: boolean;
+} {
+  return {
+    endedRoom: stop.meetCode ? { code: stop.meetCode, ended: { at: stop.now, reason: stop.reason } } : null,
+    manuallyStopped: stop.reason === 'manual-ipc',
+  };
+}
+
+/**
+ * A call just ended (the detector's mic-released transition) with Meet tabs
+ * still open. Which rooms does that close to room mode? All of them, except
+ * a room a live room session is recording (a handover just took it) and
+ * rooms already closed. This covers the call whose recording died earlier
+ * (ffmpeg): nothing was running for a stop to mark, and the room's
+ * 'ffmpeg-exited' entry would otherwise let room mode start on the
+ * "You left the meeting" tab.
+ */
+export function roomsClosedByLeaving(input: {
+  tabCodes: readonly string[];
+  liveRoomCodes: readonly string[];
+  ended: ReadonlyMap<string, RoomEnded>;
+  now: number;
+}): string[] {
+  return input.tabCodes.filter((c) => !input.liveRoomCodes.includes(c) && !roomEndBlocks(input.ended.get(c), input.now));
+}
+
+// ── What must survive an app restart ────────────────────────────────────
+
+/**
+ * The recorder's memory of what it must not do again, kept in a per-device
+ * file: without it a relaunch (an update, a crash) restarts a room recording
+ * the owner stopped by hand, and asks about a meeting it already asked
+ * about.
+ */
+export interface RecorderMemory {
+  /** room code → how its last recording here ended. */
+  endedRooms: Record<string, RoomEnded>;
+  /** event id → that event's end (ms): the "record?" prompt was shown. */
+  prompted: Record<string, number>;
+  /** event id → when the owner stopped its recording by hand. */
+  manuallyStopped: Record<string, number>;
+}
+
+export function emptyRecorderMemory(): RecorderMemory {
+  return { endedRooms: {}, prompted: {}, manuallyStopped: {} };
+}
+
+/** Drop what has lapsed: ended rooms and manual stops after ROOM_BLOCK_TTL_MS, prompts once their event is over. */
+export function pruneRecorderMemory(memory: RecorderMemory, now: number): RecorderMemory {
+  const out = emptyRecorderMemory();
+  for (const [code, e] of Object.entries(memory.endedRooms)) {
+    if (now - e.at < ROOM_BLOCK_TTL_MS) out.endedRooms[code] = e;
+  }
+  for (const [id, end] of Object.entries(memory.prompted)) {
+    if (now < end) out.prompted[id] = end;
+  }
+  for (const [id, at] of Object.entries(memory.manuallyStopped)) {
+    if (now - at < ROOM_BLOCK_TTL_MS) out.manuallyStopped[id] = at;
+  }
+  return out;
+}
+
+/** Read the file's text back. Anything unreadable is an empty memory, never a throw. */
+export function parseRecorderMemory(raw: string | null | undefined, now: number): RecorderMemory {
+  const out = emptyRecorderMemory();
+  if (!raw) return out;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return out; }
+  if (!parsed || typeof parsed !== 'object') return out;
+  const p = parsed as Record<string, unknown>;
+  const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const entries = (v: unknown): Array<[string, unknown]> =>
+    (v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v as Record<string, unknown>) : []);
+  for (const [code, e] of entries(p.endedRooms)) {
+    const r = e as { at?: unknown; reason?: unknown } | null;
+    if (r && num(r.at) && typeof r.reason === 'string') out.endedRooms[code] = { at: r.at, reason: r.reason };
+  }
+  for (const [id, end] of entries(p.prompted)) if (num(end)) out.prompted[id] = end;
+  for (const [id, at] of entries(p.manuallyStopped)) if (num(at)) out.manuallyStopped[id] = at;
+  return pruneRecorderMemory(out, now);
 }
