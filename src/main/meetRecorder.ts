@@ -62,8 +62,9 @@ import {
   ROOM_OVERRUN_MAX_MS, type RoomEnded,
   findRoomModeEvent, initialEnds, judgeHandoverCheckpoint, judgeMicReleased,
   findRoomHandOverEvent, judgeRoomHandOver, judgeRoomModeStart, judgeRoomOverrun,
-  judgeRoomPrompt, judgeRoomPromotion, judgeRoomTabGone, observeTabs, promptOpenFor,
-  recoveredOriginalEndsAt, roomPromptBlockedNow, roomsClosedByLeaving, stopLeaves, trackTabAbsence,
+  judgeRoomPrompt, judgeRoomPromotion, judgeRoomTabGone, mayStartFromPrompt, observeTabs, promptOpenFor,
+  recoveredOriginalEndsAt, roomAutoStartAllowed, roomPromptBlockedNow, roomsClosedByLeaving, settleWithin,
+  stopLeaves, trackTabAbsence, unknownProbeLeftToTick, ROOM_AUTO_START_MAX,
 } from '@shared/roomMode';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 
@@ -323,6 +324,11 @@ function roomInfoFor(eventId: string): RoomSessionInfo {
   if (!info) { info = {}; roomSessions.set(eventId, info); }
   return info;
 }
+// Event id → automatic room-mode starts so far (fresh starts and hand-overs
+// into it). Capped at ROOM_AUTO_START_MAX: incidental stops leave a room
+// open, and without a cap a recording that keeps falling over would keep
+// coming back on its own.
+const roomAutoStarts = new Map<string, number>();
 // Event id → why its last recording stopped. Decides whether the "record?"
 // prompt is still open for it (promptOpenFor): a recording that fell over
 // does not use up the question, one ended on purpose does.
@@ -1273,6 +1279,8 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
     // so they stop on the tab-closed signal — same as before.
     const now = Date.now();
     let stoppedAny = false;
+    // Rooms of mic-held recordings this signal ends because the call was left.
+    const endedCallCodes: string[] = [];
     for (const [id, s] of recordings) {
       if (s.state !== 'recording') continue;
       // A manual recording (in-room talk, Zoom call) has no Google Meet
@@ -1310,7 +1318,7 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
           eventEndsAt: info.eventEndsAt,
           now,
         });
-        if (verdict !== 'stop') {
+        if (verdict === 'revert' || verdict === 'handover') {
           const back = verdict === 'revert' ? info.origin! : 'tab';
           info.origin = undefined;
           s.room = back;
@@ -1329,7 +1337,17 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
           if (back === 'tab') notifyRoomMode(s);
           continue;
         }
+        if (verdict === 'stop-early') {
+          // Minutes in, tab still open, event running — only "selected" or
+          // "in use" was missing. Stop, but as a recording that fell over:
+          // the room and the prompt stay open.
+          rlog(`mic released ${Math.round((now - s.startedAt) / 1000)}s into ${id} with its tab open but not confirmed in use (selected=${roomTab?.activeCodes.join(',') || 'none'} idleState=${presence.idleState}); stopping without closing the room`);
+          void stopRecording(id, 'mic-released-early');
+          stoppedAny = true;
+          continue;
+        }
         rlog(`mic released under ${id} — not a Companion-mode switch (selected=${roomTab?.activeCodes.join(',') || 'none'} idleState=${presence.idleState} ageSec=${Math.round((now - s.startedAt) / 1000)}); stopping`);
+        if (s.meetCode) endedCallCodes.push(s.meetCode);
         void stopRecording(id, 'inMeet-false-mic-released');
         stoppedAny = true;
         continue;
@@ -1396,6 +1414,10 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
         // Fall through to the calendar-window fallback.
       }
 
+      // A room session at its event's end with an unanswered probe: tick()
+      // is retrying that probe and owns the decision.
+      if (unknownProbeLeftToTick({ room: s.room, endsAt: s.endsAt, now })) continue;
+
       const calendarStillInWindow =
         s.accountId && s.endsAt != null && now < s.endsAt;
       if (calendarStillInWindow) {
@@ -1420,7 +1442,7 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
         if (s.state === 'recording' && s.room === 'tab' && s.meetCode) liveRoomCodes.push(s.meetCode);
       }
       const closed = roomsClosedByLeaving({
-        leftCode: signal.leftCode, tabCodes: roomTab.codes, liveRoomCodes, ended: roomModeEndedCodes, now,
+        callCodes: endedCallCodes, tabCodes: roomTab.codes, liveRoomCodes, ended: roomModeEndedCodes, now,
       });
       for (const code of closed) roomModeEndedCodes.set(code, { at: now, reason: 'call-left' });
       if (closed.length > 0) {
@@ -1431,6 +1453,21 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
     if (roomTab && await considerRoomHandOver(ui, roomTab)) return;
     if (roomTab) await considerRoomModeStart(ui, roomTab);
   }
+}
+
+const ROOM_HAND_OVER_STOP_TIMEOUT_MS = 30_000;
+
+// Count one more automatic room-mode start for an event, or refuse it (and
+// say so, once) when the event has used its ROOM_AUTO_START_MAX.
+function takeRoomAutoStart(eventId: string, meetKey: string): boolean {
+  const soFar = roomAutoStarts.get(eventId) ?? 0;
+  if (!roomAutoStartAllowed(soFar)) {
+    logMeetSkip(meetKey, 'browser mic closed, automatic room-mode starts used up for this event',
+      `event=${eventId} starts=${soFar} max=${ROOM_AUTO_START_MAX} — the prompt or a manual start still works`);
+    return false;
+  }
+  roomAutoStarts.set(eventId, soFar + 1);
+  return true;
 }
 
 // Companion mode straight into the next meeting: a room session whose own
@@ -1449,6 +1486,7 @@ async function considerRoomHandOver(ui: UiSettings, tab: RecorderRoomTab): Promi
       tab,
       presence: sampleUserPresence(),
       ended: roomModeEndedCodes,
+      frontSeen: roomFrontSeen,
       pending,
       now,
     });
@@ -1464,7 +1502,7 @@ async function considerRoomHandOver(ui: UiSettings, tab: RecorderRoomTab): Promi
     roomStartInFlight = true;
     try {
       let next: CalendarEvent | null;
-      try { next = findRoomHandOverEvent(await roomCandidates(ui), verdict.code, Date.now()); }
+      try { next = findRoomHandOverEvent(await roomCandidates(ui), verdict.code, roomFrontSeen, Date.now()); }
       catch (e) { console.error('[yCal recorder] candidates fetch for the room hand-over failed', e); continue; }
       if (!next) {
         logMeetSkip(verdict.code, 'browser mic closed, no calendar event running or about to start for the selected room',
@@ -1476,7 +1514,11 @@ async function considerRoomHandOver(ui: UiSettings, tab: RecorderRoomTab): Promi
       roomHandOverPending = null;
       // Its tap must be gone before the next one opens. Deliberate for the
       // room that is over; the next room is untouched by it.
-      await stopRecording(s.eventId, 'room-handed-over');
+      if (!takeRoomAutoStart(next.id, verdict.code)) continue;
+      // Bounded: a stop script that never exits must not leave the
+      // in-flight flag set (the finally below needs to be reached).
+      const stopped = await settleWithin(stopRecording(s.eventId, 'room-handed-over'), ROOM_HAND_OVER_STOP_TIMEOUT_MS);
+      if (stopped.timedOut) rlog(`room hand-over — stopping ${s.eventId} took over ${ROOM_HAND_OVER_STOP_TIMEOUT_MS / 1000}s; going ahead`);
       // A hand-over, not an ending: no cooldown.
       lastActiveMeetStopAt = 0;
       meetSkipLogged.clear();
@@ -1547,6 +1589,7 @@ async function considerRoomModeStart(ui: UiSettings, tab: RecorderRoomTab): Prom
       return;
     }
     if (busy()) return;   // something started while the calendar answered
+    if (!takeRoomAutoStart(found.event.id, meetKey)) return;
     rlog(`room mode start — ${found.event.id} "${found.event.title}" room=${found.code} tab selected and seen in front during the event, Mac in use${roomModeEndedCodes.has(found.code) ? ' (again, after its last recording fell over)' : ''}: ${tabDetail} ${presenceDetail}`);
     meetSkipLogged.clear();
     await startRecording(found.event, { activeMeet: true, room: 'tab' });
@@ -1608,8 +1651,13 @@ async function promptForRoomMeetings(ui: UiSettings): Promise<void> {
         roomPromptNotifications.delete(ev.id);
         // The notification can sit in Notification Center for hours.
         if (Date.now() >= end) { rlog(`room prompt(${ev.id}) Start ignored — the event is over`); return; }
-        for (const s of recordings.values()) {
-          if (s.state === 'recording') { rlog(`room prompt(${ev.id}) Start ignored — ${s.eventId} is already recording`); return; }
+        // Not while something is capturing, and not onto the status row of
+        // an earlier take of this event that is still in the pipeline.
+        const may = mayStartFromPrompt([...recordings.values()], ev.id);
+        if (may !== 'ok') {
+          rlog(`room prompt(${ev.id}) Start ignored — ${may === 'recording' ? 'something is already recording' : 'an earlier take of this event is still processing'}`);
+          if (may === 'same-event-busy') notify('yCal · not started', `${ev.title || 'Meeting'} — its earlier recording is still being processed`);
+          return;
         }
         void startRecording(ev, { room: 'prompt' });
       },
@@ -2078,7 +2126,10 @@ async function stopRecording(eventId: string, reason = 'unspecified'): Promise<v
   // meeting: how the recording ended is written down, and roomEndBlocks()
   // lets only a dead ffmpeg through. A stop by hand is remembered per event
   // too. Both go to disk — a relaunch must not undo either.
-  const left = stopLeaves({ meetCode: status.meetCode, reason, now: Date.now() });
+  const left = stopLeaves({
+    meetCode: status.meetCode, reason, now: Date.now(),
+    micHeld: status.room === undefined && !status.manual,
+  });
   if (left.endedRoom) roomModeEndedCodes.set(left.endedRoom.code, left.endedRoom.ended);
   if (left.manuallyStopped) manuallyStopped.set(eventId, Date.now());
   eventLastStop.set(eventId, reason);
