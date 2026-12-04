@@ -208,8 +208,10 @@ check('resolve: no input device at all → fails',
   const t0 = Date.now();
   const got = resolve({ profiler: spHang });
   check('resolve: a hung system_profiler is abandoned → first device',
-    got, 'rc=0|0|MacBook Pro Microphone|first-device|could not read the macOS default input device');
-  truthy('resolve: …within its 5 s bound, not the 30 s the stub sleeps', Date.now() - t0 < 12_000,
+    got, 'rc=0|0|MacBook Pro Microphone|first-device|the macOS default-input lookup did not answer within 2s');
+  // Wall clock, for the whole resolve (device listing included): nothing
+  // is recording while this runs.
+  truthy('resolve: …within 2 s of wall clock, not the 30 s the stub sleeps', Date.now() - t0 < 3_500,
     `took ${Date.now() - t0} ms`);
 }
 
@@ -286,6 +288,7 @@ tick();
   const LISTING_FILE = path.join(T, 'listing.txt');
   const BROKEN = path.join(T, 'mic-broken');
   const MUXLOG = path.join(T, 'mux.log');
+  const FAILIDX = path.join(T, 'fail-idx');
   const FEEDLOG = path.join(T, 'feed.log');
   const listingText = `${P}AVFoundation video devices:\n${P}[0] FaceTime HD Camera\n${P}AVFoundation audio devices:\n${P}[0] MacBook Pro Microphone\n${P}[1] External Microphone\n`;
   const devicePresent = (yes) => fs.writeFileSync(LISTING_FILE, yes ? listingText : `${P}AVFoundation audio devices:\n`);
@@ -306,6 +309,13 @@ if [[ " $* " == *" -filter_complex "* ]]; then
   echo "$*" >> "${MUXLOG}"
   # Stays alive and, like ffmpeg, exits on SIGINT (a background \`sleep\`
   # would inherit SIGINT ignored and make stop look 5 s slower than it is).
+  if [[ " $* " == *" -f avfoundation "* ]]; then
+    # A device ffmpeg cannot open: it prints the error and exits, as the
+    # real one does. FAILIDX lists the avfoundation indexes that fail.
+    for bad in $(cat "${FAILIDX}" 2>/dev/null); do
+      if [[ " $* " == *" -i :$bad "* ]]; then echo "stand-in: [avfoundation] cannot open audio device $bad" >&2; exit 1; fi
+    done
+  fi
   [[ " $* " == *" -f avfoundation "* ]] && exec "${NODE}" -e "process.on('SIGINT',()=>process.exit(0));setInterval(()=>{},1000)"
   exec "${REAL_FFMPEG}" "$@"
 fi
@@ -443,10 +453,58 @@ exec "${REAL_FFMPEG}" "$@"
       run(['stop', ID]);
       check('default layout, VPIO: nothing but logs left behind', stateFiles(ID), []);
     }
+    // The safety net: choosing the macOS default input must never fail a
+    // start that the first device — what main has always opened — would
+    // have carried.
+    const muxTries = () => { try { return fs.readFileSync(MUXLOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => / -i (:\d+) /.exec(l)?.[1]); } catch { return []; } };
     {
-      // A mic that cannot be opened must fail the start — in the default
-      // layout that is ffmpeg dying, which the stand-in mux cannot act
-      // out; what CAN be checked is the no-device case.
+      const ID = 'ev-fallback';
+      reset(MUXLOG); fs.writeFileSync(FAILIDX, '1\n');      // the default input (index 1) will not open
+      const s = run(['start', ID, 'Fallback', '300']);
+      started.push(ID);
+      check('default input cannot be opened: start still exits 0', s.status, 0);
+      check('…after one try on the default input and one on the first device', muxTries(), [':1', ':0']);
+      truthy('…and prints the audio path of the recording that is running',
+        s.stdout.trim().endsWith(`__Fallback__${ID}.m4a`) && alive(pidOf(ID, 'pid')), s.stdout);
+      truthy('…and the log says which device ended up in use, and why',
+        logFor(ID).some((l) => /could not start on "External Microphone" \[avfoundation :1\].*trying once more on the first device \[avfoundation :0\]/.test(l))
+        && logFor(ID).some((l) => /mic: "MacBook Pro Microphone" \[avfoundation :0\] via first-device — the macOS default input could not be opened$/.test(l)),
+        logFor(ID).join('\n'));
+      run(['stop', ID]);
+      check('…and stop leaves nothing but logs', stateFiles(ID), []);
+    }
+    {
+      const ID = 'ev-bothfail';
+      reset(MUXLOG); fs.writeFileSync(FAILIDX, '0 1\n');
+      const s = run(['start', ID, 'x', '300']);
+      started.push(ID);
+      check('first device cannot be opened either: start exits 3, as before', s.status, 3);
+      check('…after exactly those two tries, no more', muxTries(), [':1', ':0']);
+      truthy('…with the same message as before', /ffmpeg died on startup/.test(s.stderr), s.stderr);
+      check('…printing no audio path', s.stdout.trim(), '');
+      check('…and leaving nothing behind', stateFiles(ID), []);
+    }
+    {
+      const ID = 'ev-pinnedfail';
+      reset(MUXLOG); fs.writeFileSync(FAILIDX, '1\n');
+      const s = run(['start', ID, 'x', '300'], { YCAL_MIC_NAME: 'external' });
+      started.push(ID);
+      check('a PINNED mic that cannot be opened: exits 3 — the user chose it, no silent swap', s.status, 3);
+      check('…after a single try', muxTries(), [':1']);
+      check('…and leaving nothing behind', stateFiles(ID), []);
+    }
+    {
+      const ID = 'ev-firstfail';
+      reset(MUXLOG); fs.writeFileSync(FAILIDX, '0\n');
+      const spFirst = jsonProfiler('sp-first', [dev('MacBook Pro Microphone', IN), dev('External Microphone')]);
+      const s = run(['start', ID, 'x', '300'], { YCAL_SYSTEM_PROFILER: spFirst });
+      started.push(ID);
+      check('the default input IS the first device and cannot be opened: exits 3', s.status, 3);
+      check('…after a single try — there is nothing else to fall back to', muxTries(), [':0']);
+      reset(FAILIDX);
+    }
+    {
+      // No input device at all.
       devicePresent(false);
       const s = run(['start', 'ev-nodev', 'x', '300']);
       started.push('ev-nodev');

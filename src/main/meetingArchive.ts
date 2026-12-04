@@ -44,6 +44,7 @@
 
 import { app } from 'electron';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { authClientForAccount } from './auth';
@@ -84,6 +85,11 @@ export interface ArchiveMeta {
   // Size of the captured m4a on the recording Mac, recorded even when the
   // audio itself isn't uploaded — the overwrite guard compares takes by it.
   audioBytes?: number;
+  // Hostname of the Mac that wrote this meta — the one holding the audio
+  // file, so in practice the Mac that recorded the meeting. Answers "which
+  // Mac made this take?" when two of them could have. Absent on archives
+  // written before it existed.
+  hostname?: string;
 }
 
 export interface ArchivedRecording {
@@ -477,6 +483,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
       uploadedAt: new Date().toISOString(),
       sizes: {},
       audioBytes: localAudioBytes,
+      hostname: os.hostname(),
     },
     errors: {},
   };

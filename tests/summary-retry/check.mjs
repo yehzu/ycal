@@ -370,6 +370,22 @@ truthy('retryPendingSummaries: summary-only, not an explicit overwrite, backgrou
 truthy('retryPendingSummaries: one sweep at a time', /if \(summaryRetryRunning\) return /.test(sweep));
 truthy('the user-initiated paths still clear the skip list — that one is a deliberate do-over',
   /skipped\.delete\(eventId\)/.test(fn('resummarizeRecording')) && /skipped\.delete\(eventId\)/.test(fn('reprocessRecording')));
+// The retry and the other things that run post-meet.sh must never hold the
+// same recording at once.
+truthy('retryPendingSummaries: a recording with a post-pending marker is left to resumePendingPostProcess',
+  /isBusy: \(eventId, audioFile\) => fs\.existsSync\(postPendingPath\(audioFile\)\)\s*\|\| \[\.\.\.recordings\.values\(\)\]\.some/.test(sweep));
+truthy('postProcess: a background retry writes no post-pending marker of its own (the resume would rerun it loudly)',
+  /if \(!background\) \{\s*try \{\s*fs\.writeFileSync\(postPendingPath\(audioFile\)/.test(post));
+truthy('resumePendingPostProcess: skips a recording that already has a status row (a retry in flight included)',
+  /if \(!m\.eventId \|\| recordings\.has\(m\.eventId\)\) continue;/.test(fn('resumePendingPostProcess')));
+for (const name of ['reprocessRecording', 'resummarizeRecording']) {
+  const body = fn(name);
+  const guard = body.indexOf("throw new Error('this recording is still being processed");
+  truthy(`${name}: refuses while that recording is processing or uploading`,
+    guard > 0 && /r\.state === 'processing' \|\| r\.state === 'uploading'/.test(body.slice(0, guard)));
+  truthy(`${name}: …before it touches the skip list or the status row`,
+    guard > 0 && guard < body.indexOf('skipped.delete(eventId)') && guard < body.indexOf('recordings.set(eventId'));
+}
 const boot = fn('startMeetRecorder');
 truthy('the sweep runs after launch and on a timer',
   /setTimeout\(\(\) => \{ void retryPendingSummaries\(\); \}/.test(boot)

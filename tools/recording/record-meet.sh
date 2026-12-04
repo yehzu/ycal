@@ -203,21 +203,27 @@ parse_default_input_name() {
     }'
 }
 
-# Ask macOS which input device is the default. Bounded at 5 s: `start` is
-# awaited by yCal with no timeout, and a recording that starts on the wrong
-# mic beats one that never starts. Prints nothing on any failure.
+# Ask macOS which input device is the default. Bounded at
+# DEFAULT_INPUT_TIMEOUT_SECS of WALL CLOCK: nothing is recording while this
+# runs, `start` is awaited by yCal with no timeout, and a recording that
+# starts on the wrong mic beats one that starts late or never. (The bound
+# used to be "50 naps of 0.1 s", which measured ~10 s, not 5.) Prints
+# nothing on any failure; returns 124 when the lookup had to be abandoned.
+DEFAULT_INPUT_TIMEOUT_SECS=2
 default_input_name() {
-  local bin="${YCAL_SYSTEM_PROFILER:-/usr/sbin/system_profiler}" report pid
+  local bin="${YCAL_SYSTEM_PROFILER:-/usr/sbin/system_profiler}" report pid began=$SECONDS timed_out=0
   command -v "$bin" >/dev/null 2>&1 || return 0
   report="$(mktemp "${TMPDIR:-/tmp}/ycal-audio.XXXXXX" 2>/dev/null)" || return 0
   "$bin" SPAudioDataType -json > "$report" 2>/dev/null &
   pid=$!
-  for _ in $(seq 1 50); do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.1
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( SECONDS - began >= DEFAULT_INPUT_TIMEOUT_SECS )); then timed_out=1; break; fi
+    sleep 0.05
   done
-  if kill -0 "$pid" 2>/dev/null; then
+  if [[ $timed_out -eq 1 ]]; then
     kill -KILL "$pid" 2>/dev/null || true
+    rm -f "$report"
+    return 124
   else
     wait "$pid" 2>/dev/null || true
     parse_default_input_name < "$report" || true
@@ -240,7 +246,7 @@ default_input_name() {
 # recording on the default mic beats no recording.
 MIC_IDX=""; MIC_LABEL=""; MIC_HOW=""; MIC_NOTE=""
 resolve_mic() {
-  local devices def
+  local devices def def_rc=0
   devices="$(list_devices)"
   MIC_IDX=""; MIC_LABEL=""; MIC_HOW=""; MIC_NOTE=""
   if [[ -n "${YCAL_MIC_NAME:-}" ]]; then
@@ -252,8 +258,10 @@ resolve_mic() {
     fi
   fi
   if [[ -z "$MIC_IDX" ]]; then
-    def="$(default_input_name)"
-    if [[ -z "$def" ]]; then
+    def="$(default_input_name)" || def_rc=$?
+    if [[ $def_rc -eq 124 ]]; then
+      MIC_NOTE="${MIC_NOTE:+$MIC_NOTE; }the macOS default-input lookup did not answer within ${DEFAULT_INPUT_TIMEOUT_SECS}s"
+    elif [[ -z "$def" ]]; then
       MIC_NOTE="${MIC_NOTE:+$MIC_NOTE; }could not read the macOS default input device"
     else
       MIC_IDX="$(printf '%s\n' "$devices" | pick_device_index_exact "$def")"
@@ -680,10 +688,36 @@ watch_recording() {
   fi
 }
 
+# `start` proper is start_once; this wrapper is the safety net for the
+# default-device lookup. Choosing the macOS default input instead of
+# avfoundation's first device must never make a start FAIL that would have
+# succeeded before: if the mux ffmpeg dies on startup, the device came from
+# that lookup (not a pinned mic), and it is not the first device anyway,
+# try once more on the first device — what `main` has always opened —
+# before giving up. Default layout only: the opt-in feeder layout has its
+# own start check, and VPIO does not go through the lookup.
+START_FAILED_AT=""
+FORCE_FIRST_MIC=0
 start() {
+  local rc=0 first
+  START_FAILED_AT=""; FORCE_FIRST_MIC=0
+  start_once "$@" || rc=$?
+  if [[ $rc -eq 3 && "$START_FAILED_AT" == "mux" && "$MIC_HOW" == "system-default" ]]; then
+    first="$(first_mic_index)"
+    if [[ -n "$first" && "$first" != "$MIC_IDX" ]]; then
+      rec_log "${1:-?}" "mic: ffmpeg could not start on \"${MIC_LABEL}\" [avfoundation :${MIC_IDX}] (the macOS default input) — trying once more on the first device [avfoundation :${first}]"
+      FORCE_FIRST_MIC=1; rc=0
+      start_once "$@" || rc=$?
+    fi
+  fi
+  return $rc
+}
+
+start_once() {
   local event_id="${1:?event_id required}"
   local title="${2:-meeting}"
   local max_seconds="${3:-}"
+  START_FAILED_AT=""
   local pid_file="${STATE_DIR}/${event_id}.pid"
   local tap_pid_file="${STATE_DIR}/${event_id}.tap.pid"
   local audio_marker="${STATE_DIR}/${event_id}.file"
@@ -720,7 +754,19 @@ start() {
     fi
   fi
   local mic=""
-  if [[ $use_vpio -eq 0 && $use_feeder -eq 0 ]]; then
+  if [[ $use_vpio -eq 0 && $use_feeder -eq 0 && $FORCE_FIRST_MIC -eq 1 ]]; then
+    # The second attempt of start(): the first device, as on `main`.
+    local devices_now; devices_now="$(list_devices)"
+    MIC_IDX="$(printf '%s\n' "$devices_now" | pick_first_device_index)"
+    if [[ -z "$MIC_IDX" ]]; then
+      echo "[record-meet] no microphone device found" >&2
+      return 2
+    fi
+    MIC_LABEL="$(printf '%s\n' "$devices_now" | device_name_at "$MIC_IDX")"
+    MIC_HOW="first-device"; MIC_NOTE="the macOS default input could not be opened"
+    mic="$MIC_IDX"
+    rec_log "$event_id" "mic: \"${MIC_LABEL}\" [avfoundation :${MIC_IDX}] via ${MIC_HOW} — ${MIC_NOTE}"
+  elif [[ $use_vpio -eq 0 && $use_feeder -eq 0 ]]; then
     if ! resolve_mic; then
       rec_log "$event_id" "mic: no input device found${MIC_NOTE:+ ($MIC_NOTE)}"
       echo "[record-meet] no microphone device found" >&2
@@ -890,6 +936,8 @@ start() {
     [[ -n "$pump_pid" ]] && kill -TERM "$pump_pid" 2>/dev/null || true
     rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.micsrc.fifo" "${STATE_DIR}/${event_id}.mic.pid"
     echo "[record-meet] ffmpeg died on startup — see ${STATE_DIR}/${event_id}.ffmpeg.log" >&2
+    # Only the default layout's raw mic leg can be retried on another device.
+    [[ $use_vpio -eq 0 && $use_feeder -eq 0 ]] && START_FAILED_AT="mux"
     return 3
   fi
   if ! kill -0 "$tap_pid" 2>/dev/null; then

@@ -361,6 +361,43 @@ export interface RecorderMeetSignal {
   // inMeet=false carrying micInCall=false means "the tab may still be open,
   // but the call is over": the recorder stops on it without re-probing tabs.
   micInCall?: boolean | null;
+  // The room code of the Meet tab this signal is about, when the probe that
+  // matched carried no URL: a window title ("Meet - …") says a Meet is on
+  // screen but not which room. null/absent when it could not be resolved.
+  roomCode?: string | null;
+  // Epoch ms since which every probe has found the browser holding the mic
+  // (null when it doesn't, or the mic probe can't answer). A value later
+  // than a recording's start means the mic was let go and taken again.
+  micHeldSince?: number | null;
+  // Set only on an inMeet=false signal: a Meet tab IS open, but no browser
+  // here holds the mic. That is Companion mode in a meeting room, a
+  // forgotten tab, a "You left the meeting" page, or a tab synced from
+  // another Mac — the recorder's room mode (@shared/roomMode) tells them
+  // apart. null/absent when no Meet tab was seen.
+  roomTab?: RecorderRoomTab | null;
+  // Could the tab probe actually look? 'unknown' when a probe failed or
+  // timed out — such a signal says nothing about whether a Meet tab is
+  // open, and must never be read as "the tab was closed".
+  tabProbe?: 'ok' | 'unknown';
+  // Set on the one signal that reports the end of a call (the detector's
+  // debounced inMeet → not-inMeet transition), as opposed to the idle
+  // signals that follow it.
+  leftCall?: boolean;
+}
+
+// The Meet tab(s) behind a mic-closed signal. `codes` are the room codes of
+// every meeting page open in a Chrome or Arc tab; `activeCodes` the subset
+// that is the selected tab of its window. Both are empty when only another
+// browser or the Meet PWA showed the tab (no URL to read).
+export interface RecorderRoomTab {
+  title: string | null;
+  source: string | null;
+  codes: string[];
+  activeCodes: string[];
+  // The subset that is the selected tab of the FRONT window of the FRONTMOST
+  // app — what the person at this Mac is looking at. null when that could
+  // not be determined (which is not the same as "nothing in front").
+  frontCodes: string[] | null;
 }
 
 // A finished recording sitting on disk under ~/Recordings/yCal/. The
@@ -440,6 +477,13 @@ export interface RecordingStatus {
   // end-time stop is skipped — only a manual stop or the long safety cap
   // ends them.
   manual?: boolean;
+  // A room-mode session (@shared/roomMode): the browser does not hold the
+  // mic for this meeting, so its release must not end the recording.
+  //   'tab'    — started from (or handed over to) a Meet tab in Companion
+  //              mode; ends when that tab is gone or the event is over.
+  //   'prompt' — started from the "record?" prompt for a meeting with no
+  //              Meet tab; ends at the event's end or by hand.
+  room?: 'tab' | 'prompt';
   // Non-fatal warning attached after processing. Today this flags the case
   // where speaker separation was enabled but produced no [SPKn] labels
   // (diarization silently failed) — the recording itself is fine, the
