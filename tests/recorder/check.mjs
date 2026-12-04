@@ -10,11 +10,15 @@
 //
 // Part 1 sources the script (YCAL_RECORD_MEET_LIB=1) and drives its pure
 // helpers with canned `ffmpeg -list_devices` / `system_profiler` output.
-// Part 2 runs real `start` / `stop` against a throwaway HOME with the tap
-// and the mic replaced by tone generators, kills and freezes the mic
-// feeder, and checks the SAME output file keeps growing. Nothing here
-// opens a microphone, asks for a permission, or touches the real ~/.ycal
-// or ~/Recordings. Part 2 needs ffmpeg on PATH and is skipped without it.
+// Part 2 runs real `start` / `stop` against a throwaway HOME with every
+// device replaced by a stand-in: it checks that the DEFAULT layout is the
+// one that has recorded real meetings (the mux opens the mic itself), then
+// switches the opt-in feeder layout on (YCAL_MIC_FEEDER=1), kills and
+// freezes the mic feeder, takes the device away for a minute, and MEASURES
+// how far the two channels have slid apart each time. Nothing here opens a
+// microphone, asks for a permission, or touches the real ~/.ycal or
+// ~/Recordings. Part 2 needs ffmpeg on PATH and is skipped without it; it
+// takes about three minutes, most of it waiting on wall-clock audio.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -209,47 +213,134 @@ check('resolve: no input device at all → fails',
     `took ${Date.now() - t0} ms`);
 }
 
-// ── Part 1d: when the watcher replaces the mic feeder ───────────────────
-const reason = (alive, frozen, since, threshold = 20) =>
-  lib('mic_restart_reason "$@"', { args: [alive, frozen, since, threshold].map(String) }).out;
-check('feeder: exited → restart, however healthy the output looked', reason(0, 0, 3), 'mic feeder exited');
-check('feeder: alive and output growing → leave it', reason(1, 0, 600), '');
-check('feeder: alive, output frozen past the threshold → restart', reason(1, 25, 300), 'output frozen 25s');
-check('feeder: frozen exactly at the threshold → restart', reason(1, 20, 20), 'output frozen 20s');
-check('feeder: frozen just under the threshold → wait', reason(1, 19, 300), '');
-check('feeder: frozen, but it was only just restarted → give it time', reason(1, 25, 5), '');
+// ── Part 1d: what the watcher makes of a feeder (opt-in layout) ─────────
+const verdict = (alive, delivered, quietFor, threshold = 20) =>
+  lib('feeder_verdict "$@"', { args: [alive, delivered, quietFor, threshold].map(String) }).out;
+check('feeder: alive and delivering → leave it', verdict(1, 1, 0), '');
+check('feeder: delivered, then the process ended → exited (uses budget)', verdict(0, 1, 3), 'exited');
+check('feeder: delivered, then quiet past the threshold → stalled (uses budget)', verdict(1, 1, 25), 'stalled');
+check('feeder: quiet exactly at the threshold → stalled', verdict(1, 1, 20), 'stalled');
+check('feeder: quiet just under the threshold → wait', verdict(1, 1, 19), '');
+check('feeder: died without ever delivering → failed-to-open (free)', verdict(0, 0, 1), 'failed-to-open');
+check('feeder: alive but never delivered, past the threshold → failed-to-open (free)', verdict(1, 0, 25), 'failed-to-open');
+check('feeder: alive, nothing yet, still inside the threshold → wait', verdict(1, 0, 5), '');
+const backoff = (n) => lib('feeder_backoff_secs "$1"', { args: [String(n)] }).out;
+check('backoff: the first death is replaced at once', backoff(1), '0');
+check('backoff: then 5, 10, 20, 40 s', [2, 3, 4, 5].map(backoff), ['5', '10', '20', '40']);
+check('backoff: and no slower than a minute', [6, 7, 50].map(backoff), ['60', '60', '60']);
 
-// ── Part 2: a real start / stop with the mic feeder killed and frozen ───
+// ── Part 2: real start / stop, every device replaced by a stand-in ──────
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8' }).status === 0;
+const which = spawnSync('/bin/bash', ['-c', 'command -v ffmpeg'], { encoding: 'utf8' });
+const REAL_FFMPEG = which.status === 0 ? which.stdout.trim() : '';
 
-if (!hasFfmpeg) {
-  console.log('skip Part 2 (start/stop with a replaced mic feeder): ffmpeg is not on PATH');
+if (!REAL_FFMPEG) {
+  console.log('skip Part 2 (start/stop against stand-in devices): ffmpeg is not on PATH');
 } else {
   const STATE = path.join(HOME, '.ycal', 'recordings');
-  // Tone generators in place of the tap (16 kHz mono) and the mic (48 kHz
-  // mono). -re paces them like a live device.
-  const tone = (rate, hz) =>
-    `exec ffmpeg -hide_banner -loglevel error -nostdin -re -f lavfi -i sine=frequency=${hz}:sample_rate=${rate} -ac 1 -f f32le -flush_packets 1 pipe:1`;
-  const fakeTap = writeExec(path.join(BIN, 'fake-tap'), `#!/bin/bash\n${tone(16000, 220)}\n`);
+  const T = path.join(SCRATCH, 't');
+  fs.mkdirSync(T, { recursive: true });
+
+  // One generator for both sources. Its audio is a pure function of WALL
+  // time: a tone gated on and off in pseudo-random 50 ms slots, the slot
+  // pattern keyed to the epoch. Two independent processes therefore emit
+  // the same on/off pattern at the same instants, and the lag between the
+  // two channels of a recording can be measured by correlating envelopes.
+  //   tap mode  like coreaudio-tap's writerLoop: emits to a wall-clock
+  //             target and, after being blocked, BACK-FILLS (≤ 1 s a tick).
+  //   mic mode  like a device: what was not taken in time is gone.
+  const GEN = path.join(T, 'gen.cjs');
+  fs.writeFileSync(GEN, `
+const fs = require('node:fs');
+const [rate, freq, mode] = [Number(process.argv[2]), Number(process.argv[3]), process.argv[4]];
+const life = Number(process.env.YT_MIC_LIFETIME || 0);
+const now = () => (performance.timeOrigin + performance.now()) / 1000;
+// A proper integer mix: a single multiply-and-pick-a-bit repeats every few
+// seconds, and the correlation then peaks at several lags at once.
+const gate = (k) => { let h = k | 0; h = Math.imul(h ^ (h >>> 16), 0x85ebca6b); h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35); return (h ^ (h >>> 16)) & 1; };
+const t0 = now(); let emitted = 0;
+function tick() {
+  const t = now();
+  if (life && mode === 'mic' && t - t0 > life) process.exit(0);
+  let need = Math.floor((t - t0) * rate) - emitted;
+  if (need > 0) {
+    if (mode === 'mic' && need > rate * 0.2) { emitted += need - Math.floor(rate * 0.02); need = Math.floor(rate * 0.02); }
+    if (need > rate) need = rate;
+    const buf = Buffer.alloc(need * 4);
+    for (let i = 0; i < need; i++) {
+      const ts = t0 + (emitted + i) / rate;
+      buf.writeFloatLE(gate(Math.floor(ts / 0.05)) ? 0.25 * Math.sin(2 * Math.PI * freq * ts) : 0, i * 4);
+    }
+    try { let off = 0; while (off < buf.length) off += fs.writeSync(1, buf, off); }
+    catch (e) { if (e.code === 'EAGAIN') { /* reader slow: try again */ } else process.exit(0); }
+    emitted += need;
+  }
+  setTimeout(tick, mode === 'tap' ? 50 : 10);
+}
+tick();
+`);
+  const NODE = process.execPath;
+  const fakeTap = writeExec(path.join(T, 'fake-tap'), `#!/bin/bash\nexec "${NODE}" "${GEN}" 16000 220 tap\n`);
+  const fakeVpio = writeExec(path.join(T, 'fake-vpio'), `#!/bin/bash\nexec "${NODE}" "${GEN}" 48000 440 mic\n`);
+  const LISTING_FILE = path.join(T, 'listing.txt');
+  const BROKEN = path.join(T, 'mic-broken');
+  const MUXLOG = path.join(T, 'mux.log');
+  const FEEDLOG = path.join(T, 'feed.log');
+  const listingText = `${P}AVFoundation video devices:\n${P}[0] FaceTime HD Camera\n${P}AVFoundation audio devices:\n${P}[0] MacBook Pro Microphone\n${P}[1] External Microphone\n`;
+  const devicePresent = (yes) => fs.writeFileSync(LISTING_FILE, yes ? listingText : `${P}AVFoundation audio devices:\n`);
+  devicePresent(true);
+  // \`ffmpeg\` on PATH for the script. It never opens a device:
+  //   -list_devices          → the canned listing
+  //   a mux that would open avfoundation itself (the DEFAULT layout)
+  //                          → argv recorded, then it just stays alive
+  //   an avfoundation feeder → the generator in mic mode (or a failure)
+  //   anything else          → the real ffmpeg (the feeder-layout mux)
+  const WRAP = path.join(T, 'wrap');
+  fs.mkdirSync(WRAP, { recursive: true });
+  writeExec(path.join(WRAP, 'ffmpeg'), `#!/bin/bash
+case " $* " in
+  *" -list_devices "*) cat "${LISTING_FILE}" >&2; exit 1 ;;
+esac
+if [[ " $* " == *" -filter_complex "* ]]; then
+  echo "$*" >> "${MUXLOG}"
+  # Stays alive and, like ffmpeg, exits on SIGINT (a background \`sleep\`
+  # would inherit SIGINT ignored and make stop look 5 s slower than it is).
+  [[ " $* " == *" -f avfoundation "* ]] && exec "${NODE}" -e "process.on('SIGINT',()=>process.exit(0));setInterval(()=>{},1000)"
+  exec "${REAL_FFMPEG}" "$@"
+fi
+if [[ " $* " == *" -f avfoundation "* ]]; then
+  echo "$*" >> "${FEEDLOG}"
+  if [[ -e "${BROKEN}" ]]; then echo "stand-in: cannot open the device" >&2; exit 1; fi
+  exec "${NODE}" "${GEN}" 48000 440 mic
+fi
+exec "${REAL_FFMPEG}" "$@"
+`);
+  const spDefault = jsonProfiler('sp-live', [dev('MacBook Pro Microphone'), dev('External Microphone', IN)]);
   const run = (argv, env = {}) => spawnSync('/bin/bash', [SCRIPT, ...argv], {
     encoding: 'utf8',
     env: {
       ...BASE_ENV,
+      PATH: `${WRAP}:${path.dirname(REAL_FFMPEG)}:/usr/bin:/bin`,
       YCAL_COREAUDIO_TAP: fakeTap,
-      YCAL_MIC_FEED_CMD: tone(48000, 440),
-      YCAL_WATCH_POLL_SECS: '1',
-      YCAL_MIC_FREEZE_SECS: '8',     // > the 4 s fragment cadence, or a healthy mux reads as frozen
-      YCAL_OUTPUT_FREEZE_SECS: '90',
+      YCAL_VPIO_BIN: fakeVpio,
+      YCAL_SYSTEM_PROFILER: spDefault,
       ...env,
     },
     timeout: 60_000,
   });
+  const FEEDER = {
+    YCAL_MIC_FEEDER: '1',
+    YCAL_WATCH_POLL_SECS: '1',
+    YCAL_MIC_FREEZE_SECS: '6',
+    YCAL_MIC_RETRY_SECS: '3',
+    YCAL_OUTPUT_FREEZE_SECS: '120',
+  };
   const pidOf = (id, suffix) => {
     try { return Number.parseInt(fs.readFileSync(path.join(STATE, `${id}.${suffix}`), 'utf8').trim(), 10); }
     catch { return NaN; }
   };
+  const stateFiles = (id) => fs.readdirSync(STATE).filter((n) => n.startsWith(`${id}.`) && !n.endsWith('.log')).sort();
   const size = (f) => { try { return fs.statSync(f).size; } catch { return -1; } };
   const until = async (cond, ms) => {
     const end = Date.now() + ms;
@@ -257,107 +348,252 @@ if (!hasFfmpeg) {
     return cond();
   };
   const log = () => { try { return fs.readFileSync(BASE_ENV.YCAL_RECORDER_LOG, 'utf8'); } catch { return ''; } };
+  const logFor = (id) => log().split('\n').filter((l) => l.includes(`record-meet(${id})`));
+  const lastLine = (f) => { try { return fs.readFileSync(f, 'utf8').trim().split('\n').pop() ?? ''; } catch { return ''; } };
+  const reset = (f) => { try { fs.unlinkSync(f); } catch { /* none */ } };
+
+  // Per-channel loudness envelopes of a (possibly still growing) recording,
+  // in 10 ms bins. L = mic, R = system audio.
+  const BIN = 80;                                      // samples at 8 kHz = 10 ms
+  function envelopes(file) {
+    const r = spawnSync(REAL_FFMPEG, ['-v', 'error', '-nostdin', '-i', file, '-ac', '2', '-ar', '8000', '-f', 's16le', 'pipe:1'],
+      { maxBuffer: 1 << 30 });
+    const pcm = r.stdout ?? Buffer.alloc(0);
+    const bins = Math.floor(pcm.length / 4 / BIN);
+    const L = new Float64Array(bins); const R = new Float64Array(bins);
+    for (let b = 0; b < bins; b++) {
+      let l = 0; let rr = 0;
+      for (let i = 0; i < BIN; i++) {
+        const o = (b * BIN + i) * 4;
+        l += Math.abs(pcm.readInt16LE(o)); rr += Math.abs(pcm.readInt16LE(o + 2));
+      }
+      L[b] = l / BIN; R[b] = rr / BIN;
+    }
+    return { L, R, seconds: bins / 100 };
+  }
+  // sys − mic, in ms, over the last \`windowSecs\` of the recording: how much
+  // later the same wall-clock instant sits on R than on L. Searches ±6 s.
+  function sysMinusMic(file, windowSecs = 6) {
+    const { L, R, seconds } = envelopes(file);
+    const n = Math.floor(windowSecs * 100);
+    const start = L.length - n - 50;                   // stay clear of the ragged end
+    const MAXLAG = 600;
+    if (start - MAXLAG < 0) return { ms: NaN, peak: 0, seconds };
+    const mean = (a, from) => { let s = 0; for (let i = 0; i < n; i++) s += a[from + i]; return s / n; };
+    const mL = mean(L, start);
+    let best = { ms: NaN, peak: -Infinity, seconds };
+    for (let lag = -MAXLAG; lag <= MAXLAG; lag++) {
+      if (start + lag + n > R.length) continue;
+      const mR = mean(R, start + lag);
+      let num = 0; let dl = 0; let dr = 0;
+      for (let i = 0; i < n; i++) {
+        const a = L[start + i] - mL; const b = R[start + lag + i] - mR;
+        num += a * b; dl += a * a; dr += b * b;
+      }
+      const c = dl > 0 && dr > 0 ? num / Math.sqrt(dl * dr) : 0;
+      if (c > best.peak) best = { ms: lag * 10, peak: c, seconds };
+    }
+    return best;
+  }
+  const level = (arr, fromSec, toSec) => {
+    let s = 0; let n = 0;
+    for (let i = Math.floor(fromSec * 100); i < Math.min(arr.length, Math.floor(toSec * 100)); i++) { s += arr[i]; n++; }
+    return n ? s / n : 0;
+  };
+  const feederAlive = (id, not) => { const p = pidOf(id, 'mic.pid'); return p !== not && alive(p); };
+  const fmt = (o) => `${o.ms >= 0 ? '+' : ''}${o.ms} ms (corr ${o.peak.toFixed(2)})`;
+
   const started = [];
   try {
-    // ── 2a: feeder dies, then freezes; the recording carries on ─────────
-    const ID = 'ev-feeder';
-    const s = run(['start', ID, 'Mic swap test', '300']);
-    started.push(ID);
-    const file = s.stdout.trim();
-    check('start: exits 0', s.status, 0);
-    truthy('start: prints the audio path', file.endsWith(`__Mic-swap-test__${ID}.m4a`), file);
-    const mux = pidOf(ID, 'pid');
-    const feeder1 = pidOf(ID, 'mic.pid');
-    truthy('start: mux, feeder and feeder keep-alive are running',
-      alive(mux) && alive(feeder1) && alive(pidOf(ID, 'mic.keep.pid')));
-    truthy('start: logs which mic it opened', /record-meet\(ev-feeder\) mic: /.test(log()), log());
-    truthy('output grows', await until(() => size(file) > 20_000, 20_000), `size=${size(file)}`);
-
-    // The device went away and the feeder exited.
-    process.kill(feeder1, 'SIGKILL');
-    truthy('feeder exited → a new feeder takes over',
-      await until(() => { const p = pidOf(ID, 'mic.pid'); return p !== feeder1 && alive(p); }, 10_000));
-    truthy('…and the reason is logged', /mic feeder exited — restarting the feeder/.test(log()), log());
-    let mark = size(file);
-    truthy('…and the SAME file keeps growing', await until(() => size(file) > mark + 20_000, 20_000),
-      `size stuck at ${size(file)} (was ${mark})`);
-    truthy('…with the same mux process', alive(mux) && pidOf(ID, 'pid') === mux);
-
-    // The device is still "there" but delivers nothing: a live feeder, a
-    // stalled mux. This is the case that used to end the recording.
-    const feeder2 = pidOf(ID, 'mic.pid');
-    process.kill(feeder2, 'SIGSTOP');
-    truthy('feeder frozen → replaced once the output stops growing',
-      await until(() => { const p = pidOf(ID, 'mic.pid'); return p !== feeder2 && alive(p); }, 30_000));
-    truthy('…the frozen one is gone', !alive(feeder2));
-    truthy('…and the reason is logged', /output frozen \d+s — restarting the feeder/.test(log()), log());
-    mark = size(file);
-    truthy('…and the SAME file keeps growing', await until(() => size(file) > mark + 20_000, 20_000),
-      `size stuck at ${size(file)} (was ${mark})`);
-    truthy('…with the same mux process', alive(mux) && pidOf(ID, 'pid') === mux);
-
-    const everyone = ['pid', 'tap.pid', 'keep.pid', 'mic.pid', 'mic.keep.pid', 'watch.pid'].map((x) => pidOf(ID, x));
-    const st = run(['stop', ID]);
-    check('stop: exits 0', st.status, 0);
-    check('stop: prints the same audio path', st.stdout.trim(), file);
-    truthy('stop: mux, tap, feeder, both keep-alives and the watcher are gone',
-      await until(() => everyone.every((p) => !alive(p)), 5_000),
-      `still alive: ${everyone.filter(alive).join(', ')}`);
-    const left = fs.readdirSync(STATE).filter((n) => n.startsWith(`${ID}.`) && !n.endsWith('.log'));
-    check('stop: only logs are left in the state dir', left, []);
-    const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=channels:format=duration',
-      '-of', 'default=nw=1', file], { encoding: 'utf8' });
-    if (probe.status === 0) {
-      const dur = Number(/duration=([\d.]+)/.exec(probe.stdout)?.[1] ?? 0);
-      truthy('the file is a playable stereo recording spanning both swaps',
-        /channels=2/.test(probe.stdout) && dur > 8, probe.stdout.trim());
-    } else {
-      console.log('skip the ffprobe check: ffprobe is not on PATH');
+    // ── 2a: flag OFF — the layout that has recorded real meetings ───────
+    // The mux must be the pre-feeder command plus -flush_packets 1 and
+    // nothing else: no pump, no feeder, no mic supervision.
+    const filter = '[0:a]aresample=48000,aformat=channel_layouts=mono[sys];[1:a]aresample=48000,aformat=channel_layouts=mono[mic];[mic][sys]join=inputs=2:channel_layout=stereo[a]';
+    const muxArgs = (id, micInput, out) => `-hide_banner -y -f f32le -ar 16000 -ac 1 -i ${STATE}/${id}.fifo ${micInput} -filter_complex ${filter} -map [a] -ar 48000 -ac 2 -c:a aac -b:a 192k -movflags +frag_keyframe+empty_moov+default_base_moof -frag_duration 4000000 -flush_packets 1 -t 300 ${out}`;
+    {
+      const ID = 'ev-direct';
+      reset(MUXLOG); reset(FEEDLOG);
+      const s = run(['start', ID, 'Direct', '300']);
+      started.push(ID);
+      check('default layout: start exits 0', s.status, 0);
+      check('default layout: the mux opens the mic itself — the macOS default input, by index',
+        lastLine(MUXLOG), muxArgs(ID, '-f avfoundation -i :1', s.stdout.trim()));
+      check('default layout: no feeder was started', lastLine(FEEDLOG), '');
+      check('default layout: no pump, no feeder pid, no source FIFO',
+        stateFiles(ID), ['fifo', 'file', 'keep.pid', 'pid', 'stdin', 'tap.pid', 'watch.pid'].map((x) => `${ID}.${x}`).sort());
+      truthy('default layout: logs which mic it opened',
+        logFor(ID).some((l) => /mic: "External Microphone" \[avfoundation :1\] via system-default$/.test(l)), logFor(ID).join('\n'));
+      const t0 = Date.now();
+      const st = run(['stop', ID]);
+      check('default layout: stop exits 0', st.status, 0);
+      truthy('default layout: stop fits yCal\'s 8 s quit budget', Date.now() - t0 < 8_000, `took ${Date.now() - t0} ms`);
+      check('default layout: nothing but logs left behind', stateFiles(ID), []);
     }
-    // Raw PCM has no framing: a feeder swap that left a partial 4-byte
-    // sample in the FIFO would shift every later sample and turn the mic
-    // channel into full-scale noise. The tone generator peaks near -18 dB.
-    const vol = spawnSync('ffmpeg', ['-hide_banner', '-nostdin', '-i', file,
-      '-af', 'pan=mono|c0=c0,volumedetect', '-f', 'null', '-'], { encoding: 'utf8' });
-    const peak = Number(/max_volume: (-?[\d.]+) dB/.exec(vol.stderr ?? '')?.[1] ?? NaN);
-    truthy('the mic channel is still the tone after both swaps, not misaligned noise',
-      Number.isFinite(peak) && peak < -10 && peak > -30, `max_volume=${peak} dB`);
+    {
+      const ID = 'ev-vpio';
+      reset(MUXLOG); reset(FEEDLOG);
+      const s = run(['start', ID, 'Vpio', '300'], { YCAL_MIC_VPIO: '1' });
+      started.push(ID);
+      check('default layout, VPIO: start exits 0', s.status, 0);
+      check('default layout, VPIO: voiceproc-mic feeds the mux FIFO directly, as before',
+        lastLine(MUXLOG), muxArgs(ID, `-f f32le -ar 48000 -ac 1 -i ${STATE}/${ID}.mic.fifo`, s.stdout.trim()));
+      check('default layout, VPIO: no pump, no feeder pid, no source FIFO',
+        stateFiles(ID), ['fifo', 'file', 'keep.pid', 'mic.fifo', 'pid', 'stdin', 'tap.pid', 'vpio.pid', 'watch.pid'].map((x) => `${ID}.${x}`).sort());
+      truthy('default layout, VPIO: it records', await until(() => size(s.stdout.trim()) > 20_000, 20_000));
+      run(['stop', ID]);
+      check('default layout, VPIO: nothing but logs left behind', stateFiles(ID), []);
+    }
+    {
+      // A mic that cannot be opened must fail the start — in the default
+      // layout that is ffmpeg dying, which the stand-in mux cannot act
+      // out; what CAN be checked is the no-device case.
+      devicePresent(false);
+      const s = run(['start', 'ev-nodev', 'x', '300']);
+      started.push('ev-nodev');
+      check('default layout: no input device → start exits 2', s.status, 2);
+      check('…and leaves nothing behind', stateFiles('ev-nodev'), []);
+      devicePresent(true);
+    }
 
-    // ── 2b: the mux ends WITHOUT stop → nothing keeps holding the mic ───
-    const ID2 = 'ev-orphan';
-    const s2 = run(['start', ID2, 'orphan', '300']);
-    started.push(ID2);
-    check('start (2): exits 0', s2.status, 0);
-    const feeder = pidOf(ID2, 'mic.pid');
-    const keep = pidOf(ID2, 'mic.keep.pid');
-    process.kill(pidOf(ID2, 'pid'), 'SIGKILL');
-    truthy('mux died with no stop → the watcher reaps the feeder and its keep-alive',
-      await until(() => !alive(feeder) && !alive(keep), 10_000));
-    run(['stop', ID2]);
+    // ── 2b: flag ON — start must still fail fast ────────────────────────
+    {
+      fs.writeFileSync(BROKEN, '');
+      const t0 = Date.now();
+      const s = run(['start', 'ev-broken', 'x', '300'], FEEDER);
+      started.push('ev-broken');
+      check('feeder layout: a mic that cannot be opened → start exits 3', s.status, 3);
+      truthy('…saying the microphone delivered nothing', /microphone delivered no audio on startup/.test(s.stderr), s.stderr);
+      check('…printing no audio path', s.stdout.trim(), '');
+      truthy('…quickly, not after a timeout', Date.now() - t0 < 6_000, `took ${Date.now() - t0} ms`);
+      check('…and leaving no pid files or FIFOs behind', stateFiles('ev-broken'), []);
+      reset(BROKEN);
+      devicePresent(false);
+      const s2 = run(['start', 'ev-nodev2', 'x', '300'], FEEDER);
+      started.push('ev-nodev2');
+      check('feeder layout: no input device at start → exits 2', s2.status, 2);
+      check('…and leaves nothing behind', stateFiles('ev-nodev2'), []);
+      devicePresent(true);
+    }
 
-    // ── 2c: the feeder cannot start → start fails loudly, leaves nothing ─
-    const ID3 = 'ev-nomic';
-    const s3 = run(['start', ID3, 'nomic', '300'], { YCAL_MIC_FEED_CMD: 'echo "no such device" >&2; exit 1' });
-    started.push(ID3);
-    check('start with a dead feeder: exits 3', s3.status, 3);
-    truthy('…naming the mic feeder', /mic feeder died on startup/.test(s3.stderr), s3.stderr);
-    check('…and prints no audio path', s3.stdout.trim(), '');
-    check('…leaving no pid files or FIFOs behind',
-      fs.readdirSync(STATE).filter((n) => n.startsWith(`${ID3}.`) && !n.endsWith('.log')), []);
+    // ── 2c: flag ON — interruptions, with the L/R offset MEASURED ───────
+    {
+      const ID = 'ev-feeder';
+      reset(MUXLOG); reset(FEEDLOG);
+      const wallStart = Date.now();
+      const s = run(['start', ID, 'Mic swap test', '600'], { ...FEEDER, YCAL_MIC_MAX_RESTARTS: '6' });
+      started.push(ID);
+      const file = s.stdout.trim();
+      check('feeder layout: start exits 0', s.status, 0);
+      const mux = pidOf(ID, 'pid');
+      const pump = pidOf(ID, 'mic.pump.pid');
+      truthy('feeder layout: mux, pump and feeder are running', alive(mux) && alive(pump) && feederAlive(ID));
+      truthy('feeder layout: the feeder opened the macOS default input',
+        /-f avfoundation -i :1 /.test(lastLine(FEEDLOG)), lastLine(FEEDLOG));
+      truthy('feeder layout: the mux reads the pump\'s FIFO, not a device',
+        lastLine(MUXLOG).includes(`-f f32le -ar 48000 -ac 1 -i ${STATE}/${ID}.mic.fifo`), lastLine(MUXLOG));
 
-    // ── 2d: a feeder that keeps dying is not restarted forever ──────────
-    const ID4 = 'ev-cap';
-    const dying = tone(48000, 440).replace('-re ', '-re -t 2 ');
-    const s4 = run(['start', ID4, 'cap', '300'], { YCAL_MIC_FEED_CMD: dying, YCAL_MIC_MAX_RESTARTS: '2' });
-    started.push(ID4);
-    check('start (4): exits 0', s4.status, 0);
-    truthy('restart ceiling: the watcher gives up and says so',
-      await until(() => /record-meet\(ev-cap\) mic: .* not trying again/.test(log()), 30_000), log());
-    check('restart ceiling: exactly 2 restarts were made',
-      (log().match(/record-meet\(ev-cap\) mic: .* restarting the feeder/g) ?? []).length, 2);
-    run(['stop', ID4]);
+      const settle = async (ms = 14_000) => { await sleep(ms); return sysMinusMic(file); };
+      const base = await settle(18_000);
+      console.log(`     sys−mic before any interruption: ${fmt(base)}`);
+      truthy('offset: measurable before any interruption', Number.isFinite(base.ms) && base.peak > 0.5, fmt(base));
+      truthy('offset: the two channels start out together (≤ 150 ms)', Math.abs(base.ms) <= 150, fmt(base));
+
+      const measured = [];
+      const interrupt = async (label, how, waitMs) => {
+        const old = pidOf(ID, 'mic.pid');
+        how(old);
+        truthy(`${label}: a new feeder takes over`, await until(() => feederAlive(ID, old), waitMs));
+        const o = await settle();
+        measured.push([label, o]);
+        console.log(`     sys−mic after ${label}: ${fmt(o)}  (drift ${o.ms - base.ms >= 0 ? '+' : ''}${o.ms - base.ms} ms)`);
+        truthy(`${label}: offset drift ≤ 100 ms`, Number.isFinite(o.ms) && o.peak > 0.5 && Math.abs(o.ms - base.ms) <= 100, fmt(o));
+        truthy(`${label}: same mux process, same file`, alive(mux) && pidOf(ID, 'pid') === mux);
+      };
+      await interrupt('feeder kill #1', (p) => process.kill(p, 'SIGKILL'), 15_000);
+      await interrupt('feeder kill #2', (p) => process.kill(p, 'SIGKILL'), 20_000);
+      // Alive but delivering nothing: the case that used to end the recording.
+      await interrupt('feeder freeze', (p) => process.kill(p, 'SIGSTOP'), 40_000);
+      truthy('the three deaths are logged as exited, exited, stalled',
+        logFor(ID).filter((l) => /feeder (exited|stalled)/.test(l)).map((l) => /feeder (\w+)/.exec(l)[1]).join(',') === 'exited,exited,stalled',
+        logFor(ID).join('\n'));
+
+      // The device disappears for a minute: it is not listed and cannot be
+      // opened. Nothing to restart INTO — which must cost nothing.
+      const budgetBefore = logFor(ID).filter((l) => /of the restart budget/.test(l)).length;
+      devicePresent(false); fs.writeFileSync(BROKEN, '');
+      const gapStartSec = envelopes(file).seconds;
+      const gone = pidOf(ID, 'mic.pid');
+      process.kill(gone, 'SIGKILL');
+      const sizeAtLoss = size(file);
+      await sleep(60_000);
+      truthy('device gone 60 s: the recording is still running', alive(mux) && alive(pump));
+      truthy('device gone 60 s: the file kept growing', size(file) > sizeAtLoss + 200_000, `${sizeAtLoss} → ${size(file)}`);
+      truthy('device gone 60 s: no feeder is pretending to run', !Number.isFinite(pidOf(ID, 'mic.pid')));
+      truthy('device gone 60 s: logged as no input device, free of charge',
+        logFor(ID).some((l) => /no input device to open .*not counted against the restart budget/.test(l)), logFor(ID).join('\n'));
+      const budgetAfter = logFor(ID).filter((l) => /of the restart budget/.test(l)).length;
+      check('device gone 60 s: it cost one restart (the feeder that died), not one per poll', budgetAfter - budgetBefore, 1);
+      truthy('device gone 60 s: the budget is not used up', !logFor(ID).some((l) => /restart budget used up/.test(l)));
+      {
+        const e = envelopes(file);
+        const from = gapStartSec + 8; const to = Math.min(e.seconds - 6, gapStartSec + 50);
+        const sys = level(e.R, from, to); const mic = level(e.L, from, to);
+        const sysBefore = level(e.R, Math.max(0, gapStartSec - 10), gapStartSec - 1);
+        console.log(`     during the gap: system-audio level ${sys.toFixed(0)} (before: ${sysBefore.toFixed(0)}), mic level ${mic.toFixed(0)}`);
+        truthy('device gone 60 s: system audio is intact throughout', sys > 0.7 * sysBefore && sysBefore > 100, `sys=${sys} before=${sysBefore}`);
+        truthy('device gone 60 s: the mic channel is silence, not noise', mic < 0.05 * sys, `mic=${mic} sys=${sys}`);
+      }
+      devicePresent(true); reset(BROKEN);
+      truthy('device back: a feeder starts again on its own', await until(() => feederAlive(ID, gone), 15_000));
+      const back = await settle();
+      measured.push(['60 s without a device', back]);
+      console.log(`     sys−mic after 60 s without a device: ${fmt(back)}  (drift ${back.ms - base.ms >= 0 ? '+' : ''}${back.ms - base.ms} ms)`);
+      truthy('device back: offset drift ≤ 100 ms', Number.isFinite(back.ms) && back.peak > 0.5 && Math.abs(back.ms - base.ms) <= 100, fmt(back));
+
+      const wallSecs = (Date.now() - wallStart) / 1000;
+      const everyone = ['pid', 'tap.pid', 'keep.pid', 'mic.pid', 'mic.pump.pid', 'watch.pid'].map((x) => pidOf(ID, x));
+      const st = run(['stop', ID]);
+      check('feeder layout: stop exits 0', st.status, 0);
+      check('feeder layout: stop prints the same audio path', st.stdout.trim(), file);
+      truthy('feeder layout: mux, tap, feeder, pump, keep-alive and watcher are gone',
+        await until(() => everyone.every((p) => !alive(p)), 5_000), `still alive: ${everyone.filter(alive).join(', ')}`);
+      check('feeder layout: only logs are left in the state dir', stateFiles(ID), []);
+      const dur = envelopes(file).seconds;
+      console.log(`     recording ${dur.toFixed(1)} s for ${wallSecs.toFixed(1)} s of wall clock`);
+      truthy('the timeline is whole: no interruption shortened the recording', Math.abs(dur - wallSecs) < 4, `dur=${dur} wall=${wallSecs}`);
+    }
+
+    // ── 2d: the mux ends WITHOUT stop → nothing keeps holding the mic ───
+    {
+      const ID = 'ev-orphan';
+      const s = run(['start', ID, 'orphan', '300'], FEEDER);
+      started.push(ID);
+      check('start (orphan case): exits 0', s.status, 0);
+      const feeder = pidOf(ID, 'mic.pid'); const pump = pidOf(ID, 'mic.pump.pid');
+      process.kill(pidOf(ID, 'pid'), 'SIGKILL');
+      truthy('mux died with no stop → feeder and pump are reaped', await until(() => !alive(feeder) && !alive(pump), 10_000));
+      run(['stop', ID]);
+    }
+
+    // ── 2e: a device that keeps dropping uses the budget up, slowly, and
+    //        the recording outlives it ─────────────────────────────────────
+    {
+      const ID = 'ev-cap';
+      const s = run(['start', ID, 'cap', '300'], { ...FEEDER, YCAL_MIC_MAX_RESTARTS: '2', YT_MIC_LIFETIME: '3' });
+      started.push(ID);
+      const file = s.stdout.trim();
+      check('start (budget case): exits 0', s.status, 0);
+      truthy('budget: used up after two feeders that worked and died',
+        await until(() => logFor(ID).some((l) => /restart budget used up \(2\)/.test(l)), 40_000), logFor(ID).join('\n'));
+      const waits = logFor(ID).filter((l) => /of the restart budget/.test(l)).map((l) => /new feeder in (\d+)s/.exec(l)?.[1]);
+      check('budget: the second death waited longer than the first', waits, ['0', '5']);
+      const mark = size(file);
+      truthy('budget used up: the recording carries on without the mic',
+        await until(() => size(file) > mark + 5_000, 15_000) && alive(pidOf(ID, 'pid')));
+      run(['stop', ID]);
+    }
   } finally {
-    // Whatever failed above, leave no tone generator running.
+    // Whatever failed above, leave no generator running.
     for (const id of started) run(['stop', id]);
   }
 }

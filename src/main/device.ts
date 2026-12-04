@@ -41,8 +41,9 @@ interface DeviceState {
   captureVoiceProcessing?: boolean;
   /// Open yCal when this Mac's user logs in. Per-device because the macOS
   /// login item it controls is: switching it off on one Mac must not
-  /// unregister another. Tri-state — undefined = never chosen, which
-  /// resolves to ON for an installed build (see @shared/loginItem).
+  /// unregister another. Tri-state — undefined = yCal has not yet made its
+  /// one automatic registration; any value = it has (or the user used the
+  /// switch), and launch leaves the login item alone (see @shared/loginItem).
   openAtLogin?: boolean;
 }
 
@@ -168,8 +169,8 @@ export function setCaptureVoiceProcessing(on: boolean): void {
 
 // ── Open at login ──────────────────────────────────────────────────────
 
-// Tri-state, like captureVoiceProcessing: undefined means the user never
-// chose. main/loginItem.ts turns that into the default.
+// Tri-state, like captureVoiceProcessing: undefined means "nothing decided
+// yet" — main/loginItem.ts then registers once and stores true.
 export function getOpenAtLoginPref(): boolean | undefined {
   return read().openAtLogin;
 }

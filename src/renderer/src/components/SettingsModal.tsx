@@ -408,26 +408,32 @@ function PrefsGeneral({
   );
 }
 
-// "Open yCal at login". Self-contained: the preference is per-Mac
-// (device.json), so it does not ride the synced settings props the rest of
-// this tab uses — it asks main directly, like the Apple Calendar card.
+// "Open yCal at login". Self-contained: the login item is per-Mac, so it
+// does not ride the synced settings props the rest of this tab uses — it
+// asks main directly, like the Apple Calendar card. The switch shows what
+// macOS reports, re-read whenever the window regains focus (the user may
+// have just changed it in System Settings).
 function PrefOpenAtLogin() {
   const [status, setStatus] = useState<LoginItemStatus | null>(null);
   useEffect(() => {
     let cancelled = false;
-    void window.ycal.loginItemGetStatus().then((s) => { if (!cancelled) setStatus(s); });
-    return () => { cancelled = true; };
+    const refresh = (): void => {
+      void window.ycal.loginItemGetStatus().then((s) => { if (!cancelled) setStatus(s); });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { cancelled = true; window.removeEventListener('focus', refresh); };
   }, []);
   const supported = status?.supported ?? false;
   const hint = !status
     ? 'Start yCal when you log in to this Mac.'
-    : !supported
-      ? 'Only the installed app can open at login — this is a development build.'
-      : status.error
-        ? `macOS refused the change: ${status.error}`
-        : status.openAtLogin && status.registered === false
-          ? 'On, but macOS has not registered it — check System Settings → General → Login Items.'
-          : 'Start yCal when you log in, so meetings are recorded and the ycal command answers without opening it by hand. This Mac only — not synced.';
+    : status.unsupportedReason === 'not-in-applications'
+      ? 'Move yCal to the Applications folder to open it at login — this copy runs from somewhere else.'
+      : !supported
+        ? 'Only the installed app can open at login — this is a development build.'
+        : status.error
+          ? `macOS refused the change: ${status.error}`
+          : 'Start yCal when you log in, so meetings are recorded and the ycal command answers without opening it by hand. This Mac only — not synced. Shows what macOS has under System Settings → General → Login Items.';
   return (
     <PrefRow label="Open yCal at login" hint={hint}>
       <span style={supported ? undefined : { opacity: 0.45, pointerEvents: 'none' }}>

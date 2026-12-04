@@ -10,10 +10,13 @@
 // checked here:
 //
 //   1. the retry schedule (@shared/summaryRetry) — pure;
-//   2. that post-meet.sh records why claude failed, by running the real
-//      script in summary-only mode against a stub `claude`;
-//   3. source tripwires on meetRecorder.ts, whose retry sweep needs
-//      Electron and so cannot be called from here.
+//   2. that post-meet.sh records why claude failed — in summary.log, next
+//      to the recording — and lets none of claude's output leave that
+//      folder, by running the real script against a stub `claude`;
+//   3. the sweep itself (src/main/summaryRetrySweep.ts, Electron-free), run
+//      against a real directory of markers — including that an automatic
+//      retry never changes the recorder's skip list;
+//   4. source tripwires on meetRecorder.ts for what does need Electron.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -196,9 +199,137 @@ check('control — claude succeeds: post-meet exits 0', d.code, 0);
 truthy('…summary.md has the note', /said hello/.test(d.summary ?? ''), `summary=${JSON.stringify(d.summary)}`);
 truthy('…and the log records no failure', !/exited/.test(d.log ?? ''), d.log ?? '');
 
+// What leaves the recording's folder. post-meet.sh's stderr is copied by
+// yCal into ~/Library/Logs/yCal/recorder.log, the pending marker and the
+// status row — so a claude that died half-way through a summary must not
+// put meeting content there. Details stay in summary.log, beside the audio.
+{
+  const partial = '# Board sync\\n\\n## Decisions\\n' + '- SECRET-CONTENT the acquisition closes Friday\\n'.repeat(60);
+  const e = summarize('partial', stubClaude('claude-partial', `printf '${partial}'; exit 1`));
+  check('claude dies half-way through a summary: post-meet exits 4', e.code, 4);
+  truthy('…the partial output is kept in summary.log, next to the recording', /SECRET-CONTENT/.test(e.log ?? ''), (e.log ?? '').slice(0, 200));
+  truthy('…and NONE of it reaches stderr', !/SECRET-CONTENT|Board sync|Decisions/.test(e.stderr), e.stderr);
+  truthy('…stderr still says what happened', /claude failed \(exit 1\) — details in the recording's summary\.log/.test(e.stderr), e.stderr);
+
+  const noisy = 'Error: ' + 'x'.repeat(400) + ' caf\\303\\251 \\033[31mred\\033[0m';
+  const f = summarize('long', stubClaude('claude-long', `printf '${noisy}\\nsecond line with SECRET-CONTENT\\n' >&2; exit 9`));
+  const line = f.stderr.split('\n').find((l) => l.includes('claude failed')) ?? '';
+  const reason = /claude failed \(exit 9\): (.*) — details in/.exec(line)?.[1] ?? '';
+  truthy('a long, messy stderr line: the reason is cut to 200 characters', reason.length > 0 && reason.length <= 200, `len=${reason.length}`);
+  truthy('…with control characters and non-ASCII bytes removed', /^[\x20-\x7e]*$/.test(reason), JSON.stringify(reason.slice(-40)));
+  truthy('…and only the FIRST line is used', !/SECRET-CONTENT|second line/.test(f.stderr), f.stderr.slice(-300));
+  truthy('…while summary.log keeps all of it', /second line with SECRET-CONTENT/.test(f.log ?? ''));
+}
+
+// ── 3. The sweep, run for real against a directory of markers ───────────
+const sweepBuilt = await esbuild.build({
+  entryPoints: [path.join(ROOT, 'src/main/summaryRetrySweep.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  write: false,
+  alias: { '@shared': path.join(ROOT, 'src/shared') },
+});
+const { sweepPendingSummaries, beginAutomaticRetry } = await import(
+  'data:text/javascript;base64,' + Buffer.from(sweepBuilt.outputFiles[0].text).toString('base64')
+);
+{
+  const dir = path.join(SCRATCH, 'sweep');
+  fs.mkdirSync(dir, { recursive: true });
+  const NOW = Date.parse('2026-12-02T10:00:00Z');
+  const base = (id) => path.join(dir, `2026-12-01_0900__Weekly-sync__${id}`);
+  const put = (id, marker, { audio = true } = {}) => {
+    if (audio) fs.writeFileSync(`${base(id)}.m4a`, 'audio');
+    fs.writeFileSync(`${base(id)}.transcript.txt`, '[00:01] Me: hi\n');
+    if (marker) fs.writeFileSync(`${base(id)}.summary-pending.json`, JSON.stringify(marker));
+  };
+  const marker = (id, attempts, minutesAgo, extra = {}) => ({
+    eventId: id, title: `Title ${id}`, accountId: 'acct-1', attempts,
+    firstFailedAt: iso(NOW - 3 * HOUR), lastAttemptAt: iso(NOW - minutesAgo * MIN), error: 'x', ...extra,
+  });
+  put('due', marker('due', 1, 60));
+  fs.writeFileSync(`${base('due')}.extra-context.txt`, 'ACME = the customer');
+  put('waiting', marker('waiting', 1, 1));
+  put('spent', marker('spent', 6, 600));
+  put('busy', marker('busy', 2, 600));
+  put('orphan', marker('orphan', 1, 600), { audio: false });
+  put('fixed', marker('fixed', 1, 600));
+  put('fails', marker('fails', 2, 600));
+  // A marker whose JSON is unreadable: the event id comes from the filename.
+  put('garbled', null); fs.writeFileSync(`${base('garbled')}.summary-pending.json`, '{not json');
+
+  // The recorder's state, as meetRecorder holds it. 'due' and 'fails' are
+  // on the skip list: the user stopped those meetings by hand.
+  const recordings = new Map();
+  const skipped = new Set(['due', 'fails', 'somebody-else']);
+  const skippedBefore = [...skipped].sort();
+  const ran = [];
+  const logs = [];
+  const exists = (id, ext) => fs.existsSync(`${base(id)}.${ext}`);
+  const deps = {
+    dir,
+    now: () => NOW,
+    isPending: (audio) => !audio.includes('__fixed.'),
+    isBusy: (eventId) => eventId === 'busy',
+    run: async (job) => {
+      beginAutomaticRetry({ recordings, skipped }, job, NOW - 3 * HOUR);
+      ran.push(job);
+      // 'fails' fails again (the marker stays, as noteSummaryFailure would
+      // leave it); everything else succeeds and its marker goes.
+      if (job.eventId !== 'fails') fs.unlinkSync(`${base(job.eventId)}.summary-pending.json`);
+    },
+    log: (m) => logs.push(m),
+  };
+  const report = await sweepPendingSummaries(deps);
+
+  check('sweep: runs the markers that are due, and only those',
+    ran.map((j) => j.eventId).sort(), ['due', 'fails', 'garbled']);
+  const due = ran.find((j) => j.eventId === 'due');
+  check('sweep: the job carries what the marker knew',
+    [due.title, due.accountId, due.attempt, path.basename(due.audioFile)],
+    ['Title due', 'acct-1', 2, '2026-12-01_0900__Weekly-sync__due.m4a']);
+  check('sweep: the saved "Reprocess with context" text is handed back, not dropped', due.extraContext, 'ACME = the customer');
+  const garbled = ran.find((j) => j.eventId === 'garbled');
+  check('sweep: an unreadable marker falls back to the filename for id and title',
+    [garbled.title, garbled.accountId, garbled.attempt], ['Weekly sync', undefined, 2]);
+  truthy('sweep: a marker still inside its wait is left alone', exists('waiting', 'summary-pending.json') && !ran.some((j) => j.eventId === 'waiting'));
+  truthy('sweep: a busy recording is left alone', exists('busy', 'summary-pending.json') && !ran.some((j) => j.eventId === 'busy'));
+  truthy('sweep: a marker whose audio is gone is removed', !exists('orphan', 'summary-pending.json'));
+  truthy('sweep: a marker whose summary has since appeared is removed, without a run',
+    !exists('fixed', 'summary-pending.json') && !ran.some((j) => j.eventId === 'fixed'));
+  truthy('sweep: attempts used up → not run, marker kept and flagged',
+    !ran.some((j) => j.eventId === 'spent') && JSON.parse(fs.readFileSync(`${base('spent')}.summary-pending.json`, 'utf8')).gaveUp === true);
+  check('sweep: the report', report, { retried: 3, stillPending: 3, gaveUp: 1 });
+  truthy('sweep: logs a retry, a success and the giving-up',
+    logs.some((l) => /summary\(due\) retrying \(attempt 2\)/.test(l)) && logs.some((l) => /summary\(due\) retry succeeded/.test(l))
+    && logs.some((l) => /summary\(spent\) still failing after 6 attempts/.test(l)), logs.join('\n'));
+  truthy('sweep: the log carries no error text from the marker', !logs.some((l) => /Last error|error:/.test(l)), logs.join('\n'));
+
+  // P1 — the regression this guards: an automatic retry used to clear the
+  // event from `skipped` (copied from the user-initiated Re-summarize), and
+  // in calendar-trigger mode tick() then restarted a meeting the user had
+  // stopped by hand.
+  check('automatic retry: the skip list is exactly as it was — retried or not, succeeded or not',
+    [...skipped].sort(), skippedBefore);
+  check('automatic retry: what it DOES change is the status row', [...recordings.keys()].sort(), ['due', 'fails', 'garbled']);
+  check('automatic retry: …to "processing", keeping the original start time',
+    [recordings.get('due').state, recordings.get('due').startedAt], ['processing', NOW - 3 * HOUR]);
+
+  // A second pass right away: nothing is due any more, and giving up is
+  // not announced twice.
+  ran.length = 0; logs.length = 0;
+  for (const id of ['fails']) fs.writeFileSync(`${base(id)}.summary-pending.json`, JSON.stringify(marker(id, 3, 0)));
+  const again = await sweepPendingSummaries(deps);
+  check('second sweep: nothing runs', ran.map((j) => j.eventId), []);
+  check('second sweep: the report', again, { retried: 0, stillPending: 3, gaveUp: 1 });
+  check('second sweep: silent', logs, []);
+  check('second sweep: the skip list is still untouched', [...skipped].sort(), skippedBefore);
+}
+
 try { fs.rmSync(SCRATCH, { recursive: true, force: true }); } catch { /* best-effort */ }
 
-// ── 3. Tripwires on meetRecorder.ts ─────────────────────────────────────
+// ── 4. Tripwires on meetRecorder.ts ─────────────────────────────────────
+// What needs Electron and so cannot be called from here.
 const src = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
 const fn = (name) => {
   const start = src.search(new RegExp(`\\n(?:export )?(?:async )?function ${name}\\(`));
@@ -211,19 +342,34 @@ const post = fn('postProcess');
 // The pipeline's own catch is the last one at function-body indent; the
 // earlier ones guard sidecar writes.
 const catchAt = post.lastIndexOf('\n  } catch (e) {');
+const ok = post.slice(0, catchAt);
+const failed = post.slice(catchAt);
 truthy('postProcess: found, with a failure path', post.length > 0 && catchAt > 0);
-truthy('postProcess: a successful summary step clears the pending marker',
-  /clearSummaryPending\(audioFile\)/.test(post.slice(0, catchAt)));
+truthy('postProcess: a successful summary step clears the pending marker', /clearSummaryPending\(audioFile\)/.test(ok));
 truthy('postProcess: the failure path records the failed summary',
-  /noteSummaryFailure\(eventId, audioFile, title, accountId, message\)/.test(post.slice(catchAt)));
+  /noteSummaryFailure\(eventId, audioFile, title, accountId, message, background\)/.test(failed));
+truthy('postProcess: a background run announces neither its start nor its success',
+  /if \(!background\) notify\(summaryOnly \?/.test(ok) && /if \(!background\) \{\s*const n = new Notification\(/.test(ok));
+truthy('postProcess: a background failure does not say "transcription failed"',
+  /if \(!background\) notify\('yCal · transcription failed'/.test(failed));
+truthy('postProcess: a background failure returns before re-uploading unchanged artifacts',
+  failed.indexOf('if (background) return;') > 0 && failed.indexOf('if (background) return;') < failed.indexOf('uploadArtifacts('));
+const note = fn('noteSummaryFailure');
+truthy('the one notification: a background run whose last attempt failed, and it says "summary"',
+  /if \(background && verdict\.action === 'give-up'\) \{\s*notify\('yCal · summary failed'/.test(note)
+  && (note.match(/notify\(/g) ?? []).length === 1);
+truthy('the marker and recorder.log get the short reason, not the script\'s stderr',
+  /error: reason \}/.test(note) && !/error: message/.test(note) && !/rlog\([^)]*message/.test(note));
 const sweep = fn('retryPendingSummaries');
-truthy('sweep: asks the schedule before it runs anything',
-  sweep.indexOf('judgeSummaryRetry(') > 0 && sweep.indexOf('judgeSummaryRetry(') < sweep.indexOf('await postProcess('));
-truthy('sweep: re-runs the summary step only (summaryOnly), never as an explicit overwrite',
-  /await postProcess\(eventId, audioFile, title, accountId, true, extraContext, false\)/.test(sweep));
-truthy('sweep: leaves a recording alone while it is in the pipeline',
-  /state === 'recording' \|\| r\.state === 'processing' \|\| r\.state === 'uploading'/.test(sweep));
-truthy('sweep: one at a time', /if \(summaryRetryRunning\) return report;/.test(sweep));
+truthy('retryPendingSummaries: never touches the skip list itself',
+  sweep.length > 0 && !/skipped\.(delete|add|clear)/.test(sweep));
+truthy('retryPendingSummaries: state changes go through beginAutomaticRetry',
+  /beginAutomaticRetry\(\{ recordings, skipped \}, job,/.test(sweep));
+truthy('retryPendingSummaries: summary-only, not an explicit overwrite, background',
+  /await postProcess\(job\.eventId, job\.audioFile, job\.title, job\.accountId, true, job\.extraContext, false, true\)/.test(sweep));
+truthy('retryPendingSummaries: one sweep at a time', /if \(summaryRetryRunning\) return /.test(sweep));
+truthy('the user-initiated paths still clear the skip list — that one is a deliberate do-over',
+  /skipped\.delete\(eventId\)/.test(fn('resummarizeRecording')) && /skipped\.delete\(eventId\)/.test(fn('reprocessRecording')));
 const boot = fn('startMeetRecorder');
 truthy('the sweep runs after launch and on a timer',
   /setTimeout\(\(\) => \{ void retryPendingSummaries\(\); \}/.test(boot)

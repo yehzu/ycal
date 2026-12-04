@@ -42,25 +42,42 @@ const built = await esbuild.build({
   write: false,
   alias: { '@shared': path.join(ROOT, 'src/shared') },
 });
-const { resolveOpenAtLogin, loginItemAction } = await import(
+const { loginItemUnsupportedReason, launchLoginItemAction, toggleLoginItemAction } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64')
 );
 
-check('pref: never chosen, installed app → ON', resolveOpenAtLogin(undefined, true), true);
-check('pref: switched off, installed app → OFF', resolveOpenAtLogin(false, true), false);
-check('pref: switched on, installed app → ON', resolveOpenAtLogin(true, true), true);
-check('pref: never chosen, dev build → OFF', resolveOpenAtLogin(undefined, false), false);
-check('pref: "on" in device.json, dev build → still OFF', resolveOpenAtLogin(true, false), false);
+const INSTALLED = '/Applications/yCal.app/Contents/MacOS/yCal';
+const why = (execPath, isPackaged = true, platform = 'darwin') =>
+  loginItemUnsupportedReason({ platform, isPackaged, execPath });
+check('supported: the installed app under /Applications', why(INSTALLED), null);
+check('unsupported: a dev build', why('/x/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron', false), 'dev-build');
+check('unsupported: a dev build even if it sits under /Applications', why(INSTALLED, false), 'dev-build');
+check('unsupported: a packaged build run from the checkout', why('/Users/someone/src/ycal/release/mac-arm64/yCal.app/Contents/MacOS/yCal'), 'not-in-applications');
+check('unsupported: a packaged build run from a mounted dmg', why('/Volumes/yCal 0.8.51/yCal.app/Contents/MacOS/yCal'), 'not-in-applications');
+check('unsupported: ~/Applications is not /Applications', why('/Users/someone/Applications/yCal.app/Contents/MacOS/yCal'), 'not-in-applications');
+check('unsupported: a look-alike prefix', why('/Applications2/yCal.app/Contents/MacOS/yCal'), 'not-in-applications');
+check('unsupported: not macOS', why(INSTALLED, true, 'linux'), 'not-macos');
 
-const act = (want, registered, isPackaged = true, platform = 'darwin') =>
-  loginItemAction({ platform, isPackaged, want, registered });
-check('action: wanted, not registered → register', act(true, false), 'register');
-check('action: not wanted, registered → unregister', act(false, true), 'unregister');
-check('action: wanted and already registered → nothing', act(true, true), 'none');
-check('action: not wanted and not registered → nothing', act(false, false), 'none');
-check('action: a dev build never registers', act(true, false, false), 'none');
-check('action: a dev build never unregisters either', act(false, true, false), 'none');
-check('action: not macOS → nothing', act(true, false, true, 'linux'), 'none');
+const launch = (pref, unsupported = null) => launchLoginItemAction({ unsupported, pref });
+check('launch: nothing decided yet → register, once', launch(undefined), 'register-once');
+check('launch: already registered once → leave the login item alone', launch(true), 'none');
+check('launch: the user switched it off → leave it alone', launch(false), 'none');
+check('launch: not in /Applications → nothing, even on a first run', launch(undefined, 'not-in-applications'), 'none');
+check('launch: dev build → nothing', launch(undefined, 'dev-build'), 'none');
+// The complaint this rule answers: the user removes yCal in System
+// Settings, and the next launch puts it back. After the one automatic
+// registration the pref is `true`, so no later launch can act — whatever
+// macOS reports.
+check('launch: removed in System Settings after the first run → NOT re-registered',
+  [launch(undefined), launch(true), launch(true)], ['register-once', 'none', 'none']);
+
+const toggle = (want, registered, unsupported = null) => toggleLoginItemAction({ unsupported, want, registered });
+check('switch: on, not registered → register', toggle(true, false), 'register');
+check('switch: off, registered → unregister', toggle(false, true), 'unregister');
+check('switch: on and already registered → nothing', toggle(true, true), 'none');
+check('switch: off and not registered → nothing', toggle(false, false), 'none');
+check('switch: outside /Applications → nothing', toggle(true, false, 'not-in-applications'), 'none');
+check('switch: dev build → nothing', toggle(false, true, 'dev-build'), 'none');
 
 // Where it is wired: only the GUI launch path may touch login items, and
 // the preference must stay out of the cloud-synced settings.
@@ -81,8 +98,17 @@ check('setLoginItemSettings is called from loginItem.ts only', callers, ['loginI
 truthy('the preference lives in device.json (per-Mac)…', /openAtLogin\?: boolean;/.test(read('src/main/device.ts')));
 truthy('…and not in the synced settings.json',
   !/openAtLogin/.test(read('src/main/settings.ts')) && !/openAtLogin/.test(read('src/main/configKeys.ts')));
-truthy('loginItem.ts refuses to act outside an installed macOS build',
-  /return process\.platform === 'darwin' && app\.isPackaged;/.test(read('src/main/loginItem.ts')));
+const li = read('src/main/loginItem.ts');
+const syncFn = li.slice(li.indexOf('export function syncLoginItemAtLaunch'), li.indexOf('export function setOpenAtLogin'));
+truthy('launch sync: stores the pref BEFORE registering, so it can never run twice',
+  syncFn.indexOf('setOpenAtLoginPref(true)') > 0 && syncFn.indexOf('setOpenAtLoginPref(true)') < syncFn.indexOf('setSystem(true'));
+truthy('launch sync: acts only on register-once', /if \(action !== 'register-once'\) return;/.test(syncFn));
+truthy('the switch shows what macOS reports, not the stored pref',
+  /openAtLogin: registered === true,/.test(li));
+truthy('every path asks the same /Applications gate',
+  /execPath: process\.execPath/.test(li) && /if \(reason\) return getLoginItemStatus\(\);/.test(li));
+truthy('a login-item launch shows the window without taking focus',
+  /if \(wasOpenedAtLogin\(\)\) win\.showInactive\(\); else win\.show\(\);/.test(index));
 
 // ── 2. bin/ycal --no-launch ─────────────────────────────────────────────
 // /tmp, not os.tmpdir(): the socket path must fit macOS's 104-byte sun_path.
@@ -208,6 +234,24 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('…the flag is stripped before the request — placed first, it would otherwise swallow the command',
     s.requests(), [['today', '--format', 'json']]);
   check('…and nothing was launched', s.opened(), []);
+  server.kill();
+}
+{
+  // Only a bare `--no-launch` token is this client's flag. In the app's
+  // grammar a token that starts with `--` is never another option's value
+  // (`--query --no-launch` is two flags), so the one way the text can be a
+  // VALUE is `--opt=--no-launch` — and that must pass through untouched
+  // and must not switch launching off.
+  const s = scenario();
+  const r = s.run(['find', '--query=--no-launch']);
+  check('--opt=--no-launch is a value: yCal is launched as usual', [r.code, s.opened().length], [0, 1]);
+  check('…and the value reaches the app intact', s.requests(), [['find', '--query=--no-launch']]);
+  const s2 = scenario();
+  const server = spawn(process.execPath, [SERVER, s2.sock, s2.reqLog], { stdio: 'ignore' });
+  for (let i = 0; i < 50 && !fs.existsSync(s2.sock); i++) await sleep(100);
+  s2.run(['find', '--query', 'no-launch', '--no-launch']);
+  check('a positional or value merely containing the words is kept; the flag is removed',
+    s2.requests(), [['find', '--query', 'no-launch']]);
   server.kill();
 }
 

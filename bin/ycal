@@ -41,6 +41,12 @@ const SOCK = path.join(
 // argument parser would read it as an unknown option (and, placed before
 // the command, as a flag that swallows the command as its value). It only
 // matters when the socket is unreachable — see main().
+//
+// Only the exact token is removed. In the app's grammar (parseArgs in
+// main/cli.ts) a token starting with `--` is never the VALUE of another
+// option — `--query --no-launch` is two flags — so an exact match is always
+// the flag. The text can only be a value as `--opt=--no-launch`, which is a
+// different token and passes through untouched.
 const rawArgs = process.argv.slice(2);
 const args = rawArgs.filter((a) => a !== '--no-launch');
 const NO_LAUNCH_ENV = (process.env.YCAL_NO_LAUNCH || '').trim().toLowerCase();

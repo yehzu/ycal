@@ -27,7 +27,7 @@ import {
 import { refreshTraySoon, startTray, stopTray } from './tray';
 import { runCli, extractCliArgs, isCliInvocation } from './cli';
 import { startCliServer } from './cliServer';
-import { getLoginItemStatus, setOpenAtLogin, syncLoginItemAtLaunch } from './loginItem';
+import { getLoginItemStatus, setOpenAtLogin, syncLoginItemAtLaunch, wasOpenedAtLogin } from './loginItem';
 import {
   getRhythm, setOverride, clearOverride, setDefault,
 } from './rhythm';
@@ -122,7 +122,10 @@ function createWindow(): BrowserWindow {
     },
   });
 
-  win.once('ready-to-show', () => win.show());
+  // Started by macOS as a login item: show the window without taking focus
+  // from whatever the user opened first. (Electron cannot start a login
+  // item hidden on macOS 13+ — `openAsHidden` does nothing there.)
+  win.once('ready-to-show', () => { if (wasOpenedAtLogin()) win.showInactive(); else win.show(); });
 
   // Any window.open(url) from the renderer (e.g. clicked links in event
   // descriptions) opens in the user's default browser instead of a new
@@ -1049,8 +1052,8 @@ if (isCliInvocation(process.argv)) {
     startTray(win);
     startMeetRecorder(win);
     bindRecorderSetup(win);
-    // Register (or keep unregistered) the macOS login item per this Mac's
-    // preference. Installed builds only; a no-op in dev.
+    // First run of the installed app registers it as a login item, once.
+    // After that only the Settings switch does. /Applications builds only.
     syncLoginItemAtLaunch();
 
     // Global shortcut for the quick-add popup. registerAll-style: log on

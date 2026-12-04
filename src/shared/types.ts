@@ -733,15 +733,16 @@ export interface CloudStorageInfo {
   icloudAvailable: boolean;
 }
 
-/// "Open yCal at login" — a per-Mac preference (device.json, not synced)
-/// and the macOS login item it controls. See main/loginItem.ts.
+/// "Open yCal at login" — the macOS login item, per Mac. See
+/// main/loginItem.ts.
 export interface LoginItemStatus {
-  /// False in a dev build or off macOS: the toggle is shown disabled and
-  /// the system login item is never touched.
+  /// False unless this is the installed app under /Applications on macOS:
+  /// the toggle is shown disabled and the login item is never touched.
   supported: boolean;
-  /// The effective preference (default ON for an installed build).
+  unsupportedReason?: 'not-macos' | 'dev-build' | 'not-in-applications';
+  /// What the toggle shows: whether macOS has yCal as a login item NOW.
   openAtLogin: boolean;
-  /// What macOS reports right now; null when unsupported or unreadable.
+  /// The same, raw; null when unsupported or unreadable.
   registered: boolean | null;
   /// Set when applying the preference failed.
   error?: string;
