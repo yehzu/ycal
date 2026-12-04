@@ -1,0 +1,446 @@
+// Back-to-back meetings: when one recording makes way for the next —
+// framework-free, like tests/presence and tests/room-mode.
+//
+//   npm run test:back-to-back
+//
+// The rules are pure (@shared/backToBack). esbuild only supplies the
+// `@shared/*` alias that tsconfig gives the app.
+//
+// The cases that earn this file: meeting B started 10-17 minutes late
+// because meeting A was still being transcribed, and a B joined without the
+// browser letting go of the mic was recorded into A's file. The ways of
+// being wrong in the other direction are two whispers running at once, a
+// post-process writing 'done' onto a live recording of the same event, and
+// a recording cut in half because the next meeting's tab was opened early —
+// so "same room ⇒ no split" and its relatives are all here.
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+const built = await esbuild.build({
+  entryPoints: [path.join(ROOT, 'src/shared/backToBack.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  write: false,
+  alias: { '@shared': path.join(ROOT, 'src/shared') },
+});
+const {
+  blocksNewRecording, takeStillInPipeline, sessionRoomCodes, judgeMeetSwitch,
+  switchWorthProbing, judgeMicOverrun, judgeCodeAdoption, pickSelectedRoomCode,
+  mayStartAfterPick, settleWithin, pickEventForRoom, createSerialQueue,
+  MEET_SWITCH_DEBOUNCE_MS, MEET_SWITCH_BACK_TTL_MS,
+} = await import(
+  'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64')
+);
+
+const MIN = 60_000;
+const NOW = Date.parse('2026-12-08T02:31:00Z');
+const iso = (ms) => new Date(ms).toISOString();
+const A = 'aaa-aaaa-aaa';
+const B = 'bbb-bbbb-bbb';
+const C = 'ccc-cccc-ccc';
+
+// judgeMeetSwitch as meetRecorder calls it. The default is the clean
+// hand-over: recording A, the detector names B, A's tab is closed, B's is
+// the selected tab, and that has been so for the whole debounce.
+const sw = (over = {}) => judgeMeetSwitch({
+  signalCode: B,
+  micInCall: true,
+  latched: false,
+  startFailed: false,
+  sessionCodes: [A],
+  manual: false,
+  tabs: { codes: [B], activeCodes: [B] },
+  differsSince: NOW - MEET_SWITCH_DEBOUNCE_MS,
+  leftCodes: new Map(),
+  now: NOW,
+  ...over,
+});
+
+const event = (over = {}) => ({
+  id: 'evB', calendarId: 'c', accountId: 'a',
+  start: iso(NOW - MIN), end: iso(NOW + 29 * MIN), allDay: false,
+  title: 'Meeting B', location: null, description: null, color: '#000', colorId: null,
+  htmlLink: null, status: 'confirmed', eventType: 'default', rsvp: 'accepted',
+  meetUrl: `meet.google.com/${B}`,
+  ...over,
+});
+const pick = (events, code = B) => pickEventForRoom(events, code, NOW)?.id ?? null;
+
+// tick() at a mic-held recording's scheduled end, as wired: the switch
+// verdict for the current signal and tabs feeds the overrun decision.
+const overrun = (switchOver = {}, { inMeet = true, micInCall = true, underCeiling = true } = {}) =>
+  judgeMicOverrun({ inMeet, micInCall, underCeiling, switchVerdict: inMeet && micInCall ? sw(switchOver) : 'keep' });
+
+// A recording that started from a window title (its only room on record is
+// its calendar event's, X, picked by closest start) meets its first signal
+// carrying a room code, Y — evaluateMeetSwitch's order: adopt first, then
+// judge the switch against whatever the session's rooms now are.
+const X = 'xxx-xxxx-xxx';
+const Y = 'yyy-yyyy-yyy';
+const STARTED = NOW - 20 * MIN;
+const firstUrlSignal = ({ unconfirmed = true, micHeldSince = STARTED - 5000, keys = ['title:Meet - Sync'] } = {}) => {
+  const sessionKeys = [...keys];
+  const adopted = judgeCodeAdoption({ unconfirmed, signalCode: Y, micHeldSince, startedAt: STARTED }) === 'adopt';
+  if (adopted) sessionKeys.push(`room:${Y}`);
+  const sessionCodes = sessionRoomCodes(X, sessionKeys);
+  const verdict = sessionCodes.includes(Y) ? 'same' : sw({
+    signalCode: Y, sessionCodes, tabs: { codes: [Y], activeCodes: [Y] },
+  });
+  return [adopted ? 'adopt' : 'no', verdict];
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The wiring, read from source (see tests/presence for why).
+const REC = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
+const bodyOf = (signature) => {
+  const at = REC.indexOf(signature);
+  return at < 0 ? '' : REC.slice(at, REC.indexOf('\n}\n', at));
+};
+const HANDLE = bodyOf('async function handleMeetSignal(');
+const IN_MEET = HANDLE.slice(0, HANDLE.indexOf('} else {'));
+const CONSIDER = bodyOf('async function considerRoomModeStart(');
+const TICK = bodyOf('async function tick(');
+const POST = bodyOf('async function postProcess(');
+const DET = fs.readFileSync(path.join(ROOT, 'src/main/meetDetector.ts'), 'utf8');
+const before = (body, first, second) => {
+  const a = body.indexOf(first);
+  const b = body.indexOf(second);
+  return a >= 0 && b > a;
+};
+
+const CASES = [
+  // ── C: what blocks a new recording ────────────────────────────────────
+  ['a live capture blocks a new recording',
+    () => blocksNewRecording('recording'), true],
+  ["the previous meeting's whisper / summary / upload does not",
+    () => ['processing', 'uploading', 'done', 'failed'].map(blocksNewRecording),
+    [false, false, false, false]],
+  // The one case post-processing still holds a start back: the status row
+  // is keyed by event id, and the pipeline in flight would mark the new
+  // take 'done' while it is still capturing.
+  ['an earlier take of the SAME event still in the pipeline holds its next take back',
+    () => ['processing', 'uploading'].map(takeStillInPipeline), [true, true]],
+  ['a finished, failed or absent earlier take does not',
+    () => ['done', 'failed', 'recording', undefined].map(takeStillInPipeline),
+    [false, false, false, false]],
+
+  // ── D: which rooms a recording stands for ─────────────────────────────
+  ["a recording's rooms: its event's, and the one the detector saw at the start",
+    () => [
+      sessionRoomCodes(A, [`room:${A}`, 'title:Meet - Weekly']),
+      sessionRoomCodes(A, [`room:${C}`]),
+      sessionRoomCodes(undefined, ['title:Meet - Weekly']),
+      sessionRoomCodes(undefined),
+    ], [[A], [A, C], [], []]],
+
+  // ── D: splitting when the room changes under a recording ──────────────
+  ["A's tab closed, B on screen with the mic held, for the whole debounce → split",
+    () => sw(), 'split'],
+  ['same room ⇒ no split',
+    () => sw({ signalCode: A, tabs: { codes: [A], activeCodes: [A] } }), 'keep'],
+  ['title-only signal (no room code) ⇒ no split, whatever the tabs say',
+    () => [sw({ signalCode: null }), sw({ signalCode: undefined })], ['keep', 'keep']],
+  ['a different room seen just now → wait, do not split yet',
+    () => sw({ differsSince: null }), 'wait'],
+  ['one millisecond short of the debounce → still waiting',
+    () => sw({ differsSince: NOW - MEET_SWITCH_DEBOUNCE_MS + 1 }), 'wait'],
+  // The next meeting's link, clicked while this one is still running.
+  ["A is still the selected tab of a window (B merely open) ⇒ no split",
+    () => sw({ tabs: { codes: [A, B], activeCodes: [A] } }), 'keep'],
+  ['A and B each selected in their own window ⇒ no split',
+    () => sw({ tabs: { codes: [A, B], activeCodes: [A, B] } }), 'keep'],
+  ["A's tab left open in the background, B on screen → split (the usual walk-over)",
+    () => sw({ tabs: { codes: [A, B], activeCodes: [B] } }), 'split'],
+  ['both tabs in the background, no room on screen ⇒ no split (the detector just found B first)',
+    () => sw({ tabs: { codes: [A, B], activeCodes: [] } }), 'keep'],
+  ["A's tab gone and B open but not selected → split (A cannot be the call any more)",
+    () => sw({ tabs: { codes: [B], activeCodes: [] } }), 'split'],
+  ['the browsers could not be probed ⇒ no split',
+    () => sw({ tabs: null }), 'keep'],
+  ['the detected room is not actually open in a tab ⇒ no split',
+    () => sw({ tabs: { codes: [C], activeCodes: [C] } }), 'keep'],
+  ['a manual recording is never split',
+    () => sw({ manual: true }), 'keep'],
+  ['a recording with no room code has nothing to differ from ⇒ no split',
+    () => sw({ sessionCodes: [] }), 'keep'],
+  // Attribution goes to the nearest calendar event, whose link may not be
+  // the room joined; the room seen at the start is the recording's too.
+  ['the detected room is the one this recording started in ⇒ no split',
+    () => sw({ sessionCodes: sessionRoomCodes(A, [`room:${B}`]), tabs: { codes: [B], activeCodes: [B] } }), 'keep'],
+  // No flapping: one wrong cut must stay one cut.
+  ['never split back to a room that was already left',
+    () => sw({ leftCodes: new Map([[B, NOW - 10 * MIN]]) }), 'keep'],
+  ['…until that memory lapses',
+    () => [
+      sw({ leftCodes: new Map([[B, NOW - MEET_SWITCH_BACK_TTL_MS + 1]]) }),
+      sw({ leftCodes: new Map([[B, NOW - MEET_SWITCH_BACK_TTL_MS]]) }),
+    ], ['keep', 'split']],
+  ['having left some other room does not stop this split',
+    () => sw({ leftCodes: new Map([[C, NOW - MIN]]) }), 'split'],
+
+  // ── R3: the scheduled end goes through the same guard as a split ─────
+  ['scheduled end, detector still in the same room → extend as before',
+    () => overrun({ signalCode: A, tabs: { codes: [A], activeCodes: [A] } }), 'extend'],
+  ['scheduled end, the next meeting on screen and confirmed → hand over',
+    () => overrun(), 'handover'],
+  // Opening B's link early must not cut A at its scheduled end.
+  ["scheduled end, B's code on the signal but A is still on screen ⇒ no hand-over, extend",
+    () => overrun({ tabs: { codes: [A, B], activeCodes: [A] } }), 'extend'],
+  ['scheduled end, B seen only just now ⇒ no hand-over yet, extend (the split follows if it lasts)',
+    () => overrun({ differsSince: null }), 'extend'],
+  ['scheduled end, B is a room already left ⇒ no hand-over',
+    () => overrun({ leftCodes: new Map([[B, NOW - 5 * MIN]]) }), 'extend'],
+  ['scheduled end, activeMeet latched or B\'s start failed ⇒ no hand-over (B could not start)',
+    () => [overrun({ latched: true }), overrun({ startFailed: true })], ['extend', 'extend']],
+  ['scheduled end, browsers could not be probed ⇒ no hand-over',
+    () => overrun({ tabs: null }), 'extend'],
+  ['title-only signal at the scheduled end → extend as before',
+    () => overrun({ signalCode: null }), 'extend'],
+  ['scheduled end with the mic closed, or not in a Meet → stop, whatever the room',
+    () => [overrun({}, { micInCall: false }), overrun({}, { inMeet: false })], ['stop', 'stop']],
+  ['at the ceiling a recording that would extend stops; a hand-over is still a hand-over',
+    () => [overrun({ signalCode: A, tabs: { codes: [A], activeCodes: [A] } }, { underCeiling: false }), overrun({}, { underCeiling: false })],
+    ['stop', 'handover']],
+  ['the guards that need no tab probe: only a real candidate is worth probing',
+    () => {
+      const base = { signalCode: B, micInCall: true, latched: false, startFailed: false, sessionCodes: [A], manual: false, leftCodes: new Map(), now: NOW };
+      return [
+        switchWorthProbing(base),
+        switchWorthProbing({ ...base, micInCall: null }),
+        switchWorthProbing({ ...base, micInCall: false }),
+        switchWorthProbing({ ...base, latched: true }),
+        switchWorthProbing({ ...base, startFailed: true }),
+        switchWorthProbing({ ...base, manual: true }),
+        switchWorthProbing({ ...base, signalCode: A }),
+        switchWorthProbing({ ...base, signalCode: undefined }),
+      ];
+    }, [true, false, false, false, false, false, false, false]],
+  ['a split needs the mic held (the tab-only fallback cannot say a call moved)',
+    () => [sw({ micInCall: null }), sw({ micInCall: false })], ['keep', 'keep']],
+  ['no split while latched or after a failed start of the new room',
+    () => [sw({ latched: true }), sw({ startFailed: true })], ['keep', 'keep']],
+
+  // ── R4: a recording started from a window title learns its own room ───
+  ['title-only start + first URL code, mic held throughout ⇒ adopt, no split',
+    () => firstUrlSignal(), ['adopt', 'same']],
+  ['…and from then on that room is the recording\'s: a later, different room does split',
+    () => sw({ signalCode: B, sessionCodes: sessionRoomCodes(X, ['title:Meet - Sync', `room:${Y}`]), tabs: { codes: [B], activeCodes: [B] } }),
+    'split'],
+  // A real switch must still split.
+  ['mic released and re-acquired since the start ⇒ not adopted: it is judged as a switch, and splits',
+    () => firstUrlSignal({ micHeldSince: STARTED + 10 * MIN }), ['no', 'split']],
+  ['mic history unknown ⇒ not adopted',
+    () => firstUrlSignal({ micHeldSince: null }), ['no', 'split']],
+  ["the recording's room was already confirmed by URL ⇒ never adopts; a different room splits",
+    () => firstUrlSignal({ unconfirmed: false, keys: [`room:${X}`] }), ['no', 'split']],
+  ['a title-only signal adopts nothing',
+    () => judgeCodeAdoption({ unconfirmed: true, signalCode: undefined, micHeldSince: STARTED - 1, startedAt: STARTED }), 'no'],
+
+  // ── R5: which room a window-title signal is about ─────────────────────
+  ['the Meet tab in front names the room',
+    () => pickSelectedRoomCode({ activeCodes: [A, B], frontCodes: [B] }), B],
+  ['nothing known in front, exactly one selected Meet tab → that room',
+    () => [pickSelectedRoomCode({ activeCodes: [A], frontCodes: [] }), pickSelectedRoomCode({ activeCodes: [A], frontCodes: null })],
+    [A, A]],
+  ['two selected Meet tabs and no front one → no answer (stays title-only)',
+    () => pickSelectedRoomCode({ activeCodes: [A, B], frontCodes: null }), null],
+  ['no selected Meet tab, or no probe → no answer',
+    () => [pickSelectedRoomCode({ activeCodes: [], frontCodes: [] }), pickSelectedRoomCode(null)], [null, null]],
+  // The main case of requirement D: B's tab frontmost, signal from the title.
+  ['B frontmost under a title signal: the resolved room lets the split happen',
+    () => {
+      const tabs = { codes: [A, B], activeCodes: [B], frontCodes: [B] };
+      return sw({ signalCode: pickSelectedRoomCode(tabs), tabs });
+    }, 'split'],
+
+  // ── R12: after the awaited calendar lookup ────────────────────────────
+  ['nothing capturing and no take of this event → go ahead',
+    () => mayStartAfterPick([{ eventId: 'old', state: 'processing' }, { eventId: 'older', state: 'done' }], 'ev'), 'ok'],
+  ['something began capturing while the lookup ran → no second start',
+    () => mayStartAfterPick([{ eventId: 'other', state: 'recording' }], 'ev'), 'another-recording'],
+  ['this event already has a take capturing or in the pipeline → no start',
+    () => ['recording', 'processing', 'uploading'].map((state) => mayStartAfterPick([{ eventId: 'ev', state }], 'ev')),
+    ['same-event-busy', 'same-event-busy', 'same-event-busy']],
+  ['a finished or failed earlier take of this event does not hold it back',
+    () => ['done', 'failed'].map((state) => mayStartAfterPick([{ eventId: 'ev', state }], 'ev')), ['ok', 'ok']],
+
+  // ── R10: a hand-over does not wait for ever ───────────────────────────
+  ['a stop script that finishes in time gives its output',
+    async () => settleWithin(sleep(5).then(() => 'file.m4a'), 200), { timedOut: false, value: 'file.m4a' }],
+  ['a stop script that never exits releases the caller after the timeout',
+    async () => {
+      const t0 = Date.now();
+      const r = await settleWithin(new Promise(() => {}), 40);
+      return [r, Date.now() - t0 < 1000];
+    }, [{ timedOut: true }, true]],
+  ['a stop script that fails in time still surfaces its error',
+    async () => settleWithin(Promise.reject(new Error('exit 1')), 200).then(() => 'resolved', (e) => e.message), 'exit 1'],
+
+  // ── D: which event the next recording belongs to ──────────────────────
+  ['the event carrying the new room is picked',
+    () => pick([event({ id: 'evA', meetUrl: `meet.google.com/${A}` }), event()]), 'evB'],
+  ['no event carries that room → none (an ad-hoc Meet, not the nearest event)',
+    () => pick([event({ id: 'evA', meetUrl: `meet.google.com/${A}` })]), null],
+  ['declined or all-day events are not picked',
+    () => [pick([event({ rsvp: 'declined' })]), pick([event({ allDay: true })])], [null, null]],
+  ['up to 15 min before the start and 60 min after the end, no further',
+    () => [
+      pick([event({ start: iso(NOW + 15 * MIN), end: iso(NOW + 45 * MIN) })]),
+      pick([event({ start: iso(NOW + 15 * MIN + 1), end: iso(NOW + 45 * MIN) })]),
+      pick([event({ start: iso(NOW - 90 * MIN), end: iso(NOW - 60 * MIN) })]),
+      pick([event({ start: iso(NOW - 90 * MIN), end: iso(NOW - 60 * MIN - 1) })]),
+    ], ['evB', null, 'evB', null]],
+  ['two events in one room: the one starting closest to now',
+    () => pick([
+      event({ id: 'earlier', start: iso(NOW - 31 * MIN), end: iso(NOW - MIN) }),
+      event({ id: 'now', start: iso(NOW - MIN), end: iso(NOW + 29 * MIN) }),
+    ]), 'now'],
+
+  // ── C: one post-process at a time ─────────────────────────────────────
+  ['two jobs queued together never overlap, and run in order',
+    async () => {
+      const q = createSerialQueue();
+      let running = 0, peak = 0;
+      const order = [];
+      const job = (name, ms) => async () => {
+        running += 1; peak = Math.max(peak, running);
+        order.push(`${name}:start`);
+        await sleep(ms);
+        order.push(`${name}:end`);
+        running -= 1;
+        return name;
+      };
+      const results = await Promise.all([q.run(job('a', 30)), q.run(job('b', 5)), q.run(job('c', 1))]);
+      return { peak, order, results };
+    },
+    { peak: 1, order: ['a:start', 'a:end', 'b:start', 'b:end', 'c:start', 'c:end'], results: ['a', 'b', 'c'] }],
+  ['a job that fails rejects its own promise and the queue moves on',
+    async () => {
+      const q = createSerialQueue();
+      const failed = q.run(async () => { throw new Error('whisper died'); }).then(() => 'resolved', (e) => e.message);
+      const next = q.run(async () => 'next ran');
+      return [await failed, await next, q.pending];
+    },
+    ['whisper died', 'next ran', 0]],
+  ['a job that throws synchronously does not strand the queue either',
+    async () => {
+      const q = createSerialQueue();
+      const failed = q.run(() => { throw new Error('bad args'); }).then(() => 'resolved', (e) => e.message);
+      return [await failed, await q.run(async () => 'next ran')];
+    },
+    ['bad args', 'next ran']],
+  ['pending counts the running job and the ones waiting',
+    async () => {
+      const q = createSerialQueue();
+      const seen = [q.pending];
+      const first = q.run(() => sleep(10));
+      const second = q.run(() => sleep(1));
+      seen.push(q.pending);
+      await first; await sleep(0);
+      seen.push(q.pending);
+      await second; await sleep(0);
+      seen.push(q.pending);
+      return seen;
+    },
+    [0, 2, 1, 0]],
+
+  // ── Wiring (source-level): the recorder still routes through the rules ─
+  ['the activeMeet start is blocked through blocksNewRecording, not by post-processing',
+    () => IN_MEET.includes('if (!blocksNewRecording(s.state)) continue;')
+      && !/state === 'processing'/.test(IN_MEET),
+    true],
+  ['room mode likewise',
+    () => CONSIDER.includes('if (blocksNewRecording(s.state)) return s;')
+      && !/state === 'processing'/.test(CONSIDER),
+    true],
+  ['both starts re-check through mayStartAfterPick after their awaited lookup',
+    () => before(IN_MEET, 'await pickEventForActiveMeet(', 'mayStartAfterPick([...recordings.values()], event.id)')
+      && before(IN_MEET, 'mayStartAfterPick([...recordings.values()], event.id)', 'activeMeetKeysByEventId.set(event.id')
+      && before(CONSIDER, 'mayStartAfterPick([...recordings.values()], found.event.id)', 'startRecording(found.event'),
+    true],
+  ['one in-flight flag for every kind of start',
+    () => [/activeMeetStartInFlight|roomStartInFlight/.test(REC),
+      IN_MEET.includes('if (recordingStartInFlight) return;'), CONSIDER.includes('if (recordingStartInFlight) return;')],
+    [false, true, true]],
+  ['a start held back by an earlier take makes no calendar call while it waits',
+    () => before(IN_MEET, 'if (pipelineHold && pipelineHold.meetKey === meetKey', 'await pickEventForActiveMeet('), true],
+  ['only the script is queued; the upload runs outside the queue',
+    () => {
+      const queued = POST.indexOf('await postProcessQueue.run(async () => {');
+      const script = POST.indexOf('execScript([POST_SH, audioFile, title]');
+      const closed = POST.indexOf('const { stdout, envExtras } = scripted;');
+      const upload = POST.indexOf('await uploadArtifacts({');
+      return [REC.split('postProcessQueue.run(').length - 1, queued >= 0 && script > queued && closed > script && upload > closed];
+    }, [1, true]],
+  ['a recording waiting for its turn leaves a marker, and launch picks up what is left',
+    () => before(POST, 'fs.writeFileSync(postPendingPath(audioFile)', 'await postProcessQueue.run(')
+      && before(bodyOf('export function startMeetRecorder('), 'recoverInFlightRecordings();', 'resumePendingPostProcess();'),
+    true],
+  ['both callers of the switch rules go through evaluateMeetSwitch — the signal and the scheduled end',
+    () => [
+      REC.split('judgeMeetSwitch(').length - 1,                       // one call site
+      IN_MEET.includes('await evaluateMeetSwitch(s, signal, signalCode, startKeys)'),
+      before(TICK, 'await evaluateMeetSwitch(s, sig, sigCode', 'judgeMicOverrun({'),
+      before(TICK, "if (overrun === 'handover' && sigCode) {", 'await handOverRecording(s, sigCode);'),
+    ], [1, true, true, true]],
+  ['a hand-over waits only for the stop script, bounded, and always clears the flag',
+    () => {
+      const HAND = bodyOf('async function handOverRecording(');
+      const STOP = bodyOf('async function stopRecording(');
+      return [
+        before(HAND, "await stopRecording(s.eventId, 'meet-room-changed', { handOver: true });", 'lastActiveMeetStopAt = 0;'),
+        /\} finally \{[^}]*recordingStartInFlight = false;/.test(HAND),
+        STOP.includes('await settleWithin(stopScript, HAND_OVER_STOP_TIMEOUT_MS)'),
+        STOP.includes('opts.handOver ? await meanVolumeDbAsync(audioFile) : meanVolumeDb(audioFile)'),
+        before(STOP, 'if (!opts.handOver) {', 'void (lateStop ?? Promise.resolve()).then(finish)'),
+      ];
+    }, [true, true, true, true, true]],
+  ['the room-mode hand-over uses the same flag, the bounded stop and the same re-check',
+    () => {
+      const HO = bodyOf('async function considerRoomHandOver(');
+      return [
+        HO.includes('if (recordingStartInFlight) return false;'),
+        /\} finally \{\s*recordingStartInFlight = false;/.test(HO),
+        before(HO, 'mayStartAfterPick(', "await stopRecording(s.eventId, 'room-handed-over', { handOver: true });"),
+      ];
+    }, [true, true, true]],
+  // F3: the room a call "left" is the recording's own, never the tab the
+  // detector happened to find (which may be the next meeting's, pre-opened).
+  ['the detector names no "left" room; the recorder uses the ended recording\'s own rooms',
+    () => [/\bleftCode\b/.test(DET + REC),
+      REC.includes('endedCallCodes.push(...sessionRoomCodes(s.meetCode, activeMeetKeysByEventId.get(id)));')],
+    [false, true]],
+  ['a recording\'s own rooms include one adopted for it, and not the next meeting\'s selected tab',
+    () => {
+      const own = sessionRoomCodes(A, ['title:Meet - Sync', `room:${C}`]);
+      return [own, own.includes(B)];
+    }, [[A, C], false]],
+  ['a hand-over stop does not latch (the next meeting must be able to start)',
+    () => (/LATCHING_STOP_REASONS = new Set\(\[([^\]]*)\]\)/.exec(REC)?.[1] ?? "'meet-room-changed'").includes("'meet-room-changed'"),
+    false],
+  ['a window-title signal is given its room by the detector, and the recorder reads it',
+    () => [
+      /const roomCode = tab\.source === 'title' \? await selectedRoomCode\(tab\.title\) : null;/.test(DET),
+      REC.includes('return extractMeetCode(signal.title) ?? signal.roomCode ?? undefined;'),
+      IN_MEET.includes('const signalCode = signalRoomCode(signal);'),
+    ], [true, true, true]],
+];
+
+let pass = 0, fail = 0;
+for (const [name, run, want] of CASES) {
+  const got = await run();
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (ok) { pass++; console.log(`ok       ${name}`); }
+  else {
+    fail++;
+    console.error(`FAIL     ${name}\n  want ${JSON.stringify(want)}\n  got  ${JSON.stringify(got)}`);
+  }
+}
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail === 0 ? 0 : 1);

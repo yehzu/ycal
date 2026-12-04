@@ -835,7 +835,7 @@ const CASES = [
       && !/\bleftCode\b/.test(DET + REC), true],
   ['an early mic release stops under its own reason, and does not name its room as a left call',
     () => before(LEFT_MEET, "if (verdict === 'stop-early') {", "void stopRecording(id, 'mic-released-early');")
-      && before(LEFT_MEET, "void stopRecording(id, 'mic-released-early');", 'if (s.meetCode) endedCallCodes.push(s.meetCode);'), true],
+      && before(LEFT_MEET, "void stopRecording(id, 'mic-released-early');", 'endedCallCodes.push('), true],
   ['the signal path leaves a retrying end-probe to tick()',
     () => before(LEFT_MEET, 'if (unknownProbeLeftToTick({ room: s.room, endsAt: s.endsAt, now })) continue;', 'const calendarStillInWindow'), true],
   ['every automatic room start takes one of the event\'s three, and the prompt\'s Start asks mayStartFromPrompt',

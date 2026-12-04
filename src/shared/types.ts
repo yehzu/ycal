@@ -361,6 +361,14 @@ export interface RecorderMeetSignal {
   // inMeet=false carrying micInCall=false means "the tab may still be open,
   // but the call is over": the recorder stops on it without re-probing tabs.
   micInCall?: boolean | null;
+  // The room code of the Meet tab this signal is about, when the probe that
+  // matched carried no URL: a window title ("Meet - …") says a Meet is on
+  // screen but not which room. null/absent when it could not be resolved.
+  roomCode?: string | null;
+  // Epoch ms since which every probe has found the browser holding the mic
+  // (null when it doesn't, or the mic probe can't answer). A value later
+  // than a recording's start means the mic was let go and taken again.
+  micHeldSince?: number | null;
   // Set only on an inMeet=false signal: a Meet tab IS open, but no browser
   // here holds the mic. That is Companion mode in a meeting room, a
   // forgotten tab, a "You left the meeting" page, or a tab synced from
