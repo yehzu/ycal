@@ -37,6 +37,7 @@
 import { execFile } from 'node:child_process';
 import type { RecorderMeetSignal, RecorderRoomTab } from '@shared/types';
 import { meetCodeOf, parseRoomTabs, probeErrorMeansNoBrowser } from '@shared/roomMode';
+import { pickSelectedRoomCode } from '@shared/backToBack';
 import { probeBrowserMic } from './micUsage';
 
 const POLL_MS_IDLE = 20_000;
@@ -340,13 +341,40 @@ function parseYes(raw: string, lastProbedAt: number): MeetSignal | null {
 // recorder can tell "no Meet" from "a Meet tab without the mic".
 async function probe(): Promise<MeetSignal> {
   const tab = await probeTabs();
-  if (!tab.inMeet) return tab;
+  if (!tab.inMeet) { micHeldSince = null; return tab; }
   const micInCall = await probeBrowserMic();
+  if (micInCall !== true) micHeldSince = null;
+  else if (micHeldSince === null) micHeldSince = tab.lastProbedAt;
   if (micInCall === false) {
     const roomTab = await probeRoomTab(tab);
     return { inMeet: false, title: null, source: null, lastProbedAt: tab.lastProbedAt, micInCall, roomTab, tabProbe: 'ok' };
   }
-  return { ...tab, micInCall };
+  // The System Events pass runs first and wins whenever the Meet tab is in
+  // front — and a window title names no room. Without the room, a walk from
+  // one meeting straight into the next is invisible exactly when the new
+  // meeting is on screen. So ask the browsers which room is selected.
+  const roomCode = tab.source === 'title' ? await selectedRoomCode(tab.title) : null;
+  return { ...tab, micInCall, roomCode, micHeldSince };
+}
+
+// Since when every probe has found the browser holding the mic.
+let micHeldSince: number | null = null;
+
+// The room behind a "Meet - …" window title: two more osascript calls, so
+// the answer is kept per title for a short while (the detector probes every
+// 10 s during a call). A failure, or two candidate tabs, leaves the signal
+// title-only, as it always was.
+const ROOM_CODE_TTL_MS = 30_000;
+let roomCodeCache: { title: string | null; code: string | null; at: number } | null = null;
+async function selectedRoomCode(title: string | null): Promise<string | null> {
+  const now = Date.now();
+  if (roomCodeCache && roomCodeCache.title === title && now - roomCodeCache.at < ROOM_CODE_TTL_MS) {
+    return roomCodeCache.code;
+  }
+  let code: string | null = null;
+  try { code = pickSelectedRoomCode(await probeRoomTabs()); } catch { /* stays title-only */ }
+  roomCodeCache = { title, code, at: now };
+  return code;
 }
 
 // Which rooms are open, and which are on screen. A browser that isn't
@@ -524,6 +552,8 @@ export function stopMeetDetector(): void {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   state = { inMeet: false, title: null, source: null, lastProbedAt: 0 };
   outSince = 0;
+  micHeldSince = null;
+  roomCodeCache = null;
 }
 
 export function getMeetSignal(): MeetSignal { return state; }

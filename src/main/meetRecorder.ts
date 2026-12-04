@@ -65,8 +65,9 @@ import {
   judgeRoomTabGone, observeTabs, roomPromptBlockedNow, roomsClosedByLeaving, stopLeaves, trackTabAbsence,
 } from '@shared/roomMode';
 import {
-  blocksNewRecording, createSerialQueue, judgeMeetSwitch, judgeOverrunRoom,
-  pickEventForRoom, sessionRoomCodes, takeStillInPipeline,
+  blocksNewRecording, createSerialQueue, judgeCodeAdoption, judgeMeetSwitch,
+  judgeMicOverrun, mayStartAfterPick, pickEventForRoom, sessionRoomCodes,
+  settleWithin, switchWorthProbing, takeStillInPipeline,
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 
@@ -300,9 +301,22 @@ function logMeetSkip(meetKey: string, reason: string, detail: string): void {
 let meetSwitchPending: { eventId: string; code: string; since: number } | null = null;
 // room code → when a recording was split away from it; never split back.
 const meetSwitchLeftCodes = new Map<string, number>();
-// An activeMeet start (or a split leading to one) is under way: it awaits
-// the calendar and the stop script, and the detector signals every 10 s.
-let activeMeetStartInFlight = false;
+// A start is under way — mic-held or room mode, or a hand-over leading to
+// one. ONE flag for all of them: each awaits the calendar or the stop
+// script while the detector keeps signalling, and two starts must never
+// interleave.
+let recordingStartInFlight = false;
+// Recordings started from a title-only signal whose own room is not yet
+// known: the first room code seen with the mic held throughout is adopted
+// as theirs instead of being read as a move (judgeCodeAdoption).
+const roomUnconfirmed = new Set<string>();
+// The Meet whose start is waiting for an earlier take of the same event to
+// leave the pipeline — remembered so the wait costs no calendar call per
+// signal.
+let pipelineHold: { meetKey: string; eventId: string } | null = null;
+// How long a hand-over waits for the old recording's stop script before it
+// goes ahead without it.
+const HAND_OVER_STOP_TIMEOUT_MS = 30_000;
 // whisper + diarization + the summary, one recording at a time. Now that a
 // recording no longer waits for the previous one's post-processing, two
 // back-to-back meetings would otherwise transcribe side by side.
@@ -345,9 +359,6 @@ function roomInfoFor(eventId: string): RoomSessionInfo {
 const manuallyStopped = new Map<string, number>();
 // eventId → when a room session's tab was first missed (the stop debounce).
 const roomTabGoneSince = new Map<string, number>();
-// One room-mode start at a time: the calendar lookup is awaited, and the
-// detector signals again before it returns.
-let roomStartInFlight = false;
 // Physical-meeting prompts already shown: eventId → the event's end (ms),
 // so each event asks once and the map can be pruned. The notification is
 // kept so a recording that starts anyway can take the question back.
@@ -471,6 +482,8 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
   void refreshAudioInputDevices(true);   // warm the menubar Capture list
   recallFromDisk();
   recoverInFlightRecordings();
+  // A minute in, so launch isn't spent transcribing.
+  setTimeout(() => { resumePendingPostProcess(); }, 60_000);
   pruneRecorderState();                  // clear stale per-recording logs (>14d)
   pollTimer = setInterval(() => { void tick(); }, POLL_MS);
   // Re-try uploads that failed earlier (marker files next to the audio).
@@ -1016,25 +1029,28 @@ async function tick(): Promise<void> {
         // here holds the mic, so extend on that alone, up to the ceiling.
         const ceiling = s.startedAt + ACTIVE_MEET_MAX_SECS * 1000;
         // "The mic is still open" only means THIS meeting is running over
-        // while the detector is still in its room. In another room it is
-        // the next meeting: end this recording at its scheduled end and
-        // hand over, instead of extending it across both.
-        const sigCode = extractMeetCode(sig.title) ?? undefined;
-        const sessionCodes = sessionRoomCodes(s.meetCode, activeMeetKeysByEventId.get(id));
-        if (sig.inMeet && sig.micInCall && sigCode && judgeOverrunRoom(sigCode, sessionCodes) === 'changed') {
-          rlog(`overrun(${id}) mic still open, but in room ${sigCode} (this recording: ${sessionCodes.join(',')}) — the next meeting; ending this one without extending`);
-          for (const c of sessionCodes) meetSwitchLeftCodes.set(c, Date.now());
-          activeMeetStartInFlight = true;
-          try {
-            await stopRecording(id, 'meet-room-changed');
-            lastActiveMeetStopAt = 0;   // a hand-over, not an ending: no cooldown
-          } finally {
-            activeMeetStartInFlight = false;
-          }
+        // while nothing says the call moved. Whether it moved is the same
+        // question, with the same guards, as a split mid-meeting
+        // (evaluateMeetSwitch) — reaching the scheduled end is no licence
+        // to cut on a room code alone, or opening the next meeting's link
+        // early would end this one.
+        const sigCode = signalRoomCode(sig);
+        const switchVerdict = sig.inMeet && sig.micInCall
+          ? await evaluateMeetSwitch(s, sig, sigCode, resumeKeys(sigCode, sig.title, sig.source))
+          : 'keep';
+        if (s.state !== 'recording') continue;   // stopped while the probe ran
+        const overrun = judgeMicOverrun({
+          inMeet: sig.inMeet,
+          micInCall: sig.micInCall === true,
+          underCeiling: s.endsAt + OVERRUN_EXTEND_MS <= ceiling,
+          switchVerdict: switchVerdict === 'same' ? 'keep' : switchVerdict,
+        });
+        if (overrun === 'handover' && sigCode) {
+          await handOverRecording(s, sigCode);
           void handleMeetSignal(getMeetSignal(), { handOffCode: sigCode });
           continue;
         }
-        if (sig.inMeet && sig.micInCall && s.endsAt + OVERRUN_EXTEND_MS <= ceiling) {
+        if (overrun === 'extend') {
           if (s.originalEndsAt == null) s.originalEndsAt = original;
           s.endsAt = s.endsAt + OVERRUN_EXTEND_MS;
           rlog(`overrun(${id}) mic still open — extending to ${new Date(s.endsAt).toISOString()}`);
@@ -1160,7 +1176,7 @@ async function handleMeetSignal(
   if (!scriptsInstalled()) return;
 
   if (signal.inMeet) {
-    const signalCode = extractMeetCode(signal.title) ?? undefined;
+    const signalCode = signalRoomCode(signal);
     const meetKey = signalCode ?? signal.title ?? 'meet';
     // The keys this Meet is remembered by: the room code every start
     // stores, and the tab title too — a title-only signal ("Meet - …", no
@@ -1193,7 +1209,7 @@ async function handleMeetSignal(
       pushStatus();
     }
     // An earlier signal is already picking its event or handing over.
-    if (activeMeetStartInFlight) return;
+    if (recordingStartInFlight) return;
     // Don't start if anything is already actively recording — the
     // detector might fire spuriously when the user toggles tabs. ONLY a
     // live capture blocks: the previous meeting's whisper + summary run
@@ -1202,59 +1218,21 @@ async function handleMeetSignal(
     // Unless the Meet now on screen is a different room: the user walked
     // from one meeting straight into the next and the browser never let go
     // of the mic. Then that recording ends here, so each meeting gets its
-    // own file and notes, and this one starts (judgeMeetSwitch has the
-    // rule; a title-only signal never splits).
+    // own file and notes, and this one starts (evaluateMeetSwitch).
     // (A hand-over from tick() counts only if the signal is still that room.)
     let handOffCode = opts.handOffCode !== undefined && opts.handOffCode === signalCode ? signalCode : undefined;
     for (const s of recordings.values()) {
       if (!blocksNewRecording(s.state)) continue;
-      const sessionKeys = activeMeetKeysByEventId.get(s.eventId) ?? [];
-      const sessionCodes = sessionRoomCodes(s.meetCode, sessionKeys);
-      const sameMeet = (signalCode !== undefined && sessionCodes.includes(signalCode))
-        || sessionKeys.some((k) => startKeys.includes(k));
-      if (sameMeet) {
-        if (meetSwitchPending?.eventId === s.eventId) meetSwitchPending = null;
-        return;
-      }
-      let verdict: ReturnType<typeof judgeMeetSwitch> = 'keep';
-      // Only with the mic held (the tab-only fallback can't say the call
-      // moved), and only when the new room could actually be started.
-      if (signalCode && signal.micInCall === true && !activeMeetLatched && !failedMeetCodes.has(signalCode)) {
-        const pending = meetSwitchPending?.eventId === s.eventId && meetSwitchPending.code === signalCode
-          ? meetSwitchPending : null;
-        const tabs = await probeRoomTabs();
-        if (s.state !== 'recording' || activeMeetStartInFlight) return;   // moved on while the probe ran
-        const now = Date.now();
-        verdict = judgeMeetSwitch({
-          signalCode, sessionCodes, manual: s.manual === true, tabs,
-          differsSince: pending?.since ?? null, leftCodes: meetSwitchLeftCodes, now,
-        });
-        if (verdict === 'wait' && !pending) {
-          meetSwitchPending = { eventId: s.eventId, code: signalCode, since: now };
-          rlog(`Meet room ${signalCode} on screen while ${s.eventId} records ${sessionCodes.join(',')} — confirming before splitting`);
-        } else if (verdict === 'keep' && meetSwitchPending?.eventId === s.eventId) {
-          meetSwitchPending = null;
-        }
-      }
-      if (verdict !== 'split') {
+      const verdict = await evaluateMeetSwitch(s, signal, signalCode, startKeys);
+      if (recordingStartInFlight) return;   // another start got going while the probe ran
+      if (verdict === 'same') return;
+      if (verdict !== 'split' || !signalCode) {
         // A line when this Meet is going unrecorded behind another recording.
         logMeetSkip(meetKey, 'another recording is running',
-          `blockedBy=${s.eventId} "${s.title}" rooms=${sessionCodes.join(',') || 'n/a'} room=${signalCode ?? 'n/a'} source=${signal.source ?? 'n/a'}`);
+          `blockedBy=${s.eventId} "${s.title}" room=${signalCode ?? 'n/a'} source=${signal.source ?? 'n/a'}`);
         return;
       }
-      // Hand over: end that recording first — its audio tap must be gone
-      // before the next one opens — and skip the cooldown, which is for a
-      // Meet that ended, not one that was followed.
-      activeMeetStartInFlight = true;
-      try {
-        rlog(`Meet room changed under ${s.eventId} "${s.title}": ${sessionCodes.join(',')} → ${signalCode} — ending it and starting the next meeting`);
-        for (const c of sessionCodes) meetSwitchLeftCodes.set(c, Date.now());
-        meetSwitchPending = null;
-        await stopRecording(s.eventId, 'meet-room-changed');
-        lastActiveMeetStopAt = 0;
-      } finally {
-        activeMeetStartInFlight = false;
-      }
+      await handOverRecording(s, signalCode);
       handOffCode = signalCode;
       break;
     }
@@ -1313,22 +1291,33 @@ async function handleMeetSignal(
     } else if (verdict.reason === 'resume') {
       rlog(`activeMeet restart for a meeting this Mac recorded — presence gate bypassed: ${presenceDetail}`);
     }
+    // Still waiting for an earlier take of this event to leave the
+    // pipeline: known from the last signal, so no calendar call for it.
+    if (pipelineHold && pipelineHold.meetKey === meetKey
+      && takeStillInPipeline(recordings.get(pipelineHold.eventId)?.state)) return;
+    pipelineHold = null;
     let event: CalendarEvent;
-    activeMeetStartInFlight = true;
+    recordingStartInFlight = true;
     try {
       event = await pickEventForActiveMeet(ui, signal, handOffCode);
     } finally {
-      activeMeetStartInFlight = false;
+      recordingStartInFlight = false;
     }
-    // An earlier take of this very event is still being transcribed or
-    // uploaded: its status row is keyed by this event id, and a new take
-    // would be overwritten by that pipeline's 'done'. Wait for it — the
-    // one case where post-processing still holds a start back.
-    if (takeStillInPipeline(recordings.get(event.id)?.state)) {
-      logMeetSkip(meetKey, 'an earlier take of this event is still processing',
-        `event=${event.id} "${event.title}" state=${recordings.get(event.id)?.state} room=${signalCode ?? 'n/a'}`);
+    // The lookup was awaited and signals kept coming: look again before
+    // taking the event's status row. Nothing may be capturing, and this
+    // event may not have a take that is capturing or still in the pipeline
+    // (that pipeline's 'done' would land on the new take's row).
+    const may = mayStartAfterPick([...recordings.values()], event.id);
+    if (may !== 'ok') {
+      if (takeStillInPipeline(recordings.get(event.id)?.state)) {
+        pipelineHold = { meetKey, eventId: event.id };
+        logMeetSkip(meetKey, 'an earlier take of this event is still processing',
+          `event=${event.id} "${event.title}" state=${recordings.get(event.id)?.state} room=${signalCode ?? 'n/a'}`);
+      }
       return;
     }
+    if (!signalCode) roomUnconfirmed.add(event.id);
+    else roomUnconfirmed.delete(event.id);
     activeMeetKeysByEventId.set(event.id, startKeys);
     rememberMeet(startKeys);
     meetSkipLogged.clear();
@@ -1514,13 +1503,103 @@ async function handleMeetSignal(
   }
 }
 
+// The room a signal is about: from its URL, or — for a window-title signal —
+// the room the detector resolved for it.
+function signalRoomCode(signal: MeetSignal): string | undefined {
+  return extractMeetCode(signal.title) ?? signal.roomCode ?? undefined;
+}
+
+// A recording is running and the detector names a Meet. Is it the same
+// meeting, or has the call moved to the next one? Used by BOTH places that
+// ask — a signal arriving mid-recording, and tick() at the scheduled end —
+// so neither can cut a recording the other would have kept.
+//   'same'  — this recording's meeting.
+//   'keep'  — not known to be another (or not safe to act on).
+//   'wait'  — looks like the next meeting, not for long enough yet.
+//   'split' — hand over.
+async function evaluateMeetSwitch(
+  s: RecordingStatus,
+  signal: MeetSignal,
+  signalCode: string | undefined,
+  signalKeys: string[],
+): Promise<'same' | 'keep' | 'wait' | 'split'> {
+  const sessionKeys = activeMeetKeysByEventId.get(s.eventId) ?? [];
+  // Started from a title-only signal: the first room code seen with the mic
+  // held throughout is this recording's own room, not a move.
+  if (signalCode && judgeCodeAdoption({
+    unconfirmed: roomUnconfirmed.has(s.eventId), signalCode,
+    micHeldSince: signal.micHeldSince, startedAt: s.startedAt,
+  }) === 'adopt') {
+    const key = `room:${signalCode}`;
+    sessionKeys.push(key);
+    activeMeetKeysByEventId.set(s.eventId, sessionKeys);
+    rememberMeet([key]);
+    roomUnconfirmed.delete(s.eventId);
+    rlog(`${s.eventId} started from a window title; room ${signalCode} is now known to be its room`);
+  }
+  const sessionCodes = sessionRoomCodes(s.meetCode, sessionKeys);
+  const clearPending = (): void => {
+    if (meetSwitchPending?.eventId === s.eventId) meetSwitchPending = null;
+  };
+  if ((signalCode !== undefined && sessionCodes.includes(signalCode))
+    || sessionKeys.some((k) => signalKeys.includes(k))) {
+    clearPending();
+    return 'same';
+  }
+  const base = {
+    signalCode,
+    micInCall: signal.micInCall,
+    latched: activeMeetLatched,
+    startFailed: signalCode !== undefined && failedMeetCodes.has(signalCode),
+    sessionCodes,
+    manual: s.manual === true,
+    leftCodes: meetSwitchLeftCodes,
+  };
+  if (!signalCode || !switchWorthProbing({ ...base, now: Date.now() })) {
+    clearPending();
+    return 'keep';
+  }
+  const pending = meetSwitchPending?.eventId === s.eventId && meetSwitchPending.code === signalCode
+    ? meetSwitchPending : null;
+  const tabs = await probeRoomTabs();
+  if (s.state !== 'recording') return 'keep';   // stopped while the probe ran
+  const now = Date.now();
+  const verdict = judgeMeetSwitch({ ...base, now, tabs, differsSince: pending?.since ?? null });
+  if (verdict === 'wait' && !pending) {
+    meetSwitchPending = { eventId: s.eventId, code: signalCode, since: now };
+    rlog(`Meet room ${signalCode} on screen while ${s.eventId} records ${sessionCodes.join(',')} — confirming before splitting`);
+  } else if (verdict === 'keep') {
+    clearPending();
+  }
+  return verdict;
+}
+
+// End a recording because the call moved to another room. Its audio tap
+// must be gone before the next one opens, so the stop script is awaited —
+// but only that, and not for ever (stopRecording's handOver mode); and the
+// cooldown, which is for a Meet that ended, is skipped.
+async function handOverRecording(s: RecordingStatus, toCode: string): Promise<void> {
+  const fromCodes = sessionRoomCodes(s.meetCode, activeMeetKeysByEventId.get(s.eventId));
+  recordingStartInFlight = true;
+  try {
+    rlog(`Meet room changed under ${s.eventId} "${s.title}": ${fromCodes.join(',') || 'n/a'} → ${toCode} — ending it and starting the next meeting`);
+    for (const c of fromCodes) meetSwitchLeftCodes.set(c, Date.now());
+    meetSwitchPending = null;
+    await stopRecording(s.eventId, 'meet-room-changed', { handOver: true });
+    lastActiveMeetStopAt = 0;
+  } finally {
+    // Whatever happened in there, the flag must not outlive it.
+    recordingStartInFlight = false;
+  }
+}
+
 // A Meet tab is open and no browser holds the mic. Companion mode in a
 // meeting room — or a forgotten tab, a "You left" page, a tab synced from
 // another Mac. @shared/roomMode decides; this samples what it needs, cheap
 // gates first so the Mac that should stay quiet never reaches the calendar,
 // and writes down why whenever the answer is no.
 async function considerRoomModeStart(ui: UiSettings, tab: RecorderRoomTab): Promise<void> {
-  if (roomStartInFlight) return;
+  if (recordingStartInFlight) return;
   const meetKey = tab.codes[0] ?? tab.title ?? 'meet';
   const tabDetail = `rooms=${tab.codes.join(',') || 'n/a'} selected=${tab.activeCodes.join(',') || 'n/a'} front=${tab.frontCodes === null ? 'unknown' : tab.frontCodes.join(',') || 'none'} source=${tab.source ?? 'n/a'}`;
   const busy = (): RecordingStatus | null => {
@@ -1554,7 +1633,7 @@ async function considerRoomModeStart(ui: UiSettings, tab: RecorderRoomTab): Prom
     logMeetSkip(meetKey, `browser mic closed, ${gate.reason}`, `${tabDetail} ${presenceDetail}`);
     return;
   }
-  roomStartInFlight = true;
+  recordingStartInFlight = true;
   try {
     let found: ReturnType<typeof findRoomModeEvent>;
     try {
@@ -1567,12 +1646,13 @@ async function considerRoomModeStart(ui: UiSettings, tab: RecorderRoomTab): Prom
       logMeetSkip(meetKey, `browser mic closed, ${found.skip}`, `${tabDetail} ${presenceDetail}`);
       return;
     }
-    if (busy()) return;   // something started while the calendar answered
-    // Same rule as the mic-held start: an earlier take of this event still
-    // in the pipeline owns the event's status row.
-    if (takeStillInPipeline(recordings.get(found.event.id)?.state)) {
-      logMeetSkip(meetKey, 'browser mic closed, an earlier take of this event is still processing',
-        `event=${found.event.id} "${found.event.title}" ${tabDetail}`);
+    // Same re-check as the mic-held start, after the same kind of await.
+    const may = mayStartAfterPick([...recordings.values()], found.event.id);
+    if (may !== 'ok') {
+      if (takeStillInPipeline(recordings.get(found.event.id)?.state)) {
+        logMeetSkip(meetKey, 'browser mic closed, an earlier take of this event is still processing',
+          `event=${found.event.id} "${found.event.title}" ${tabDetail}`);
+      }
       return;
     }
     rlog(`room mode start — ${found.event.id} "${found.event.title}" room=${found.code} tab selected and seen in front during the event, Mac in use${roomModeEndedCodes.has(found.code) ? ' (restart after ffmpeg died)' : ''}: ${tabDetail} ${presenceDetail}`);
@@ -1584,7 +1664,7 @@ async function considerRoomModeStart(ui: UiSettings, tab: RecorderRoomTab): Prom
       rememberOnDisk();
     }
   } finally {
-    roomStartInFlight = false;
+    recordingStartInFlight = false;
   }
 }
 
@@ -2093,7 +2173,14 @@ function stopActiveRecordingsSync(): void {
   }
 }
 
-async function stopRecording(eventId: string, reason = 'unspecified'): Promise<void> {
+async function stopRecording(
+  eventId: string,
+  reason = 'unspecified',
+  // handOver: the next meeting is waiting to start. Wait for the stop script
+  // only (bounded — its tap must be gone before the next one opens), and
+  // leave the silence gates and post-processing to run on their own.
+  opts: { handOver?: boolean } = {},
+): Promise<void> {
   const status = recordings.get(eventId);
   if (!status) {
     rlog(`stopRecording(${eventId}, ${reason}) — no status, ignoring`);
@@ -2109,6 +2196,7 @@ async function stopRecording(eventId: string, reason = 'unspecified'): Promise<v
   rememberMeet([...resumeKeys(status.meetCode, null, null), ...(activeMeetKeysByEventId.get(eventId) ?? [])]);
   activeMeetKeysByEventId.delete(eventId);
   roomTabGoneSince.delete(eventId);
+  roomUnconfirmed.delete(eventId);
   if (meetSwitchPending?.eventId === eventId) meetSwitchPending = null;
   // Room mode must not pick this room up again off a tab that outlives the
   // meeting: how the recording ended is written down, and roomEndBlocks()
@@ -2138,8 +2226,23 @@ async function stopRecording(eventId: string, reason = 'unspecified'): Promise<v
   releasePowerSaveBlocker();
 
   let audioFile = status.audioFile;
+  const stopScript = execScript([RECORD_SH, 'stop', eventId]);
+  // Set when a hand-over stopped waiting for the script: what follows the
+  // stop must still wait for it, just not the next recording.
+  let lateStop: Promise<unknown> | null = null;
   try {
-    const stdout = await execScript([RECORD_SH, 'stop', eventId]);
+    let stdout = '';
+    if (opts.handOver) {
+      const settled = await settleWithin(stopScript, HAND_OVER_STOP_TIMEOUT_MS);
+      if (settled.timedOut) {
+        rlog(`stopRecording(${eventId}) stop script still running after ${HAND_OVER_STOP_TIMEOUT_MS / 1000}s — handing over without it`);
+        lateStop = stopScript.catch(() => undefined);
+      } else {
+        stdout = settled.value;
+      }
+    } else {
+      stdout = await stopScript;
+    }
     if (!audioFile && stdout.trim()) audioFile = stdout.trim();
     status.audioFile = audioFile;
   } catch (e) {
@@ -2150,96 +2253,107 @@ async function stopRecording(eventId: string, reason = 'unspecified'): Promise<v
     // continue with post-processing if we have a file path.
   }
 
-  // Clear meta sidecar — recovery doesn't need it once the script's
-  // stop has unwound the pid files.
-  try { fs.unlinkSync(path.join(STATE_DIR, `${eventId}.meta.json`)); } catch { /* */ }
+  const finish = async (): Promise<void> => {
+    // Clear meta sidecar — recovery doesn't need it once the script's
+    // stop has unwound the pid files.
+    try { fs.unlinkSync(path.join(STATE_DIR, `${eventId}.meta.json`)); } catch { /* */ }
 
-  if (!audioFile || !fs.existsSync(audioFile)) {
-    status.state = 'failed';
-    status.error = 'recording file missing';
-    pushStatus();
-    notify('yCal · recording missing', status.title);
-    return;
-  }
-
-  // Reject obviously-empty recordings before running them through
-  // whisper. This protects against the "stale Meet tab kicked the
-  // detector while I was at lunch" pattern: the file is ~10KB of
-  // silence, transcription would produce empty text and a hallucinated
-  // summary. Delete instead of keeping noise around.
-  try {
-    const st = fs.statSync(audioFile);
-    if (st.size < MIN_AUDIO_BYTES) {
-      console.log(`[yCal recorder] discarding empty recording (${st.size}B) ${audioFile}`);
-      try { fs.unlinkSync(audioFile); } catch { /* */ }
-      // Surface this as a visible failure instead of silently dropping
-      // the row. Empty recordings used to vanish from the popover with
-      // no explanation — the user just saw "yCal was recording" with no
-      // file to show for it. Keep the entry around so the auto-prune
-      // (30 min) sweeps it eventually but the user can see what happened.
+    if (!audioFile || !fs.existsSync(audioFile)) {
       status.state = 'failed';
-      status.error = `Recording produced no audio (${st.size}B). Check Screen Recording / Microphone permissions, or the event may already be over.`;
-      status.audioFile = undefined;
+      status.error = 'recording file missing';
       pushStatus();
+      notify('yCal · recording missing', status.title);
       return;
     }
-    // Silence gate: catch the case where MIN_AUDIO_BYTES passed (file is
-    // multi-MB) but the recording is mostly silent — both inputs delivered
-    // zeros across the meeting. AAC at 192 kbps with real speech averages
-    // ~24 kB/s; pure silence drops to ~700 B/s (verified against the
-    // 2026-05-26 Builder Leveling case: 1.8 MB / 44 min ≈ 720 B/s). Don't
-    // burn 5 min of whisper + a Claude call on what we already know is
-    // hallucination-bait. We KEEP the file on disk so the user can
-    // manually salvage if needed — just don't auto-process or upload.
-    const elapsedMs = Math.max(0, Date.now() - status.startedAt);
-    if (elapsedMs > 60_000) {
-      const avgBps = st.size / (elapsedMs / 1000);
-      if (avgBps < SILENT_BPS_THRESHOLD) {
-        // Distinguish "tap helper exhausted retries" from a generic
-        // silent recording. record-meet.sh's watcher writes the marker
-        // file when it SIGINTs ffmpeg after `restart 10/10` + sustained
-        // dead-audio events — gives the user a concrete cause instead
-        // of just "your file is silent".
-        const tapMarker = path.join(STATE_DIR, `${eventId}.tap-exhausted`);
-        const tapExhausted = fs.existsSync(tapMarker);
-        try { fs.unlinkSync(tapMarker); } catch { /* */ }
-        rlog(`silenceGate(${eventId}) avgBytesPerSec=${Math.round(avgBps)} sizeBytes=${st.size} elapsedSec=${Math.round(elapsedMs / 1000)} tapExhausted=${tapExhausted} → marking failed`);
-        status.state = 'failed';
-        status.error = tapExhausted
-          ? `Recording stopped early — coreaudio-tap helper exhausted its 10 retries and the system audio stream never recovered. File kept at ${audioFile}; check Screen Recording permission and Mac power state.`
-          : `Recording produced only silence (${Math.round(avgBps)} B/s over ${Math.round(elapsedMs / 60_000)} min). Mac was likely in Low Power Mode or App Nap. Audio file kept at ${audioFile}.`;
-        pushStatus();
-        notify(
-          tapExhausted ? 'yCal · system audio tap died' : 'yCal · recording was silent',
-          `${status.title || 'meeting'} — file kept locally, not uploaded.${tapExhausted ? '' : ' Disable Low Power Mode for in-room recordings.'}`,
-        );
-        return;
-      }
-    }
-    // dB-level silence gate. Byte-rate passed (file is large) but the
-    // audio may still be only low-level hiss — whisper would hallucinate
-    // a repeated phrase across the whole transcript. Measure mean
-    // loudness and bail before burning whisper + Claude on noise. Skip
-    // for very short clips where volumedetect is unreliable; fail-open
-    // when ffmpeg can't give us a reading.
-    if (elapsedMs > 60_000) {
-      const meanDb = meanVolumeDb(audioFile);
-      if (meanDb !== null && meanDb < SILENT_MEAN_DB_THRESHOLD) {
-        rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb} threshold=${SILENT_MEAN_DB_THRESHOLD} → marking failed`);
-        status.state = 'failed';
-        status.error = `Recording captured only low-level noise (mean ${meanDb} dB, floor ${SILENT_MEAN_DB_THRESHOLD} dB) — yCal received almost no audio even though the room sounded fine. Likely the system-audio tap or the selected mic input didn't engage. Audio file kept at ${audioFile}.`;
-        pushStatus();
-        notify(
-          'yCal · recording was silent',
-          `${status.title || 'meeting'} — yCal captured no usable audio (mean ${meanDb} dB). File kept locally, not transcribed.`,
-        );
-        return;
-      }
-      rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb === null ? 'unknown' : meanDb} → passing through`);
-    }
-  } catch { /* stat failed — fall through and let postProcess decide */ }
 
-  void postProcess(eventId, audioFile, status.title, status.accountId);
+    // Reject obviously-empty recordings before running them through
+    // whisper. This protects against the "stale Meet tab kicked the
+    // detector while I was at lunch" pattern: the file is ~10KB of
+    // silence, transcription would produce empty text and a hallucinated
+    // summary. Delete instead of keeping noise around.
+    try {
+      const st = fs.statSync(audioFile);
+      if (st.size < MIN_AUDIO_BYTES) {
+        console.log(`[yCal recorder] discarding empty recording (${st.size}B) ${audioFile}`);
+        try { fs.unlinkSync(audioFile); } catch { /* */ }
+        // Surface this as a visible failure instead of silently dropping
+        // the row. Empty recordings used to vanish from the popover with
+        // no explanation — the user just saw "yCal was recording" with no
+        // file to show for it. Keep the entry around so the auto-prune
+        // (30 min) sweeps it eventually but the user can see what happened.
+        status.state = 'failed';
+        status.error = `Recording produced no audio (${st.size}B). Check Screen Recording / Microphone permissions, or the event may already be over.`;
+        status.audioFile = undefined;
+        pushStatus();
+        return;
+      }
+      // Silence gate: catch the case where MIN_AUDIO_BYTES passed (file is
+      // multi-MB) but the recording is mostly silent — both inputs delivered
+      // zeros across the meeting. AAC at 192 kbps with real speech averages
+      // ~24 kB/s; pure silence drops to ~700 B/s (verified against the
+      // 2026-05-26 Builder Leveling case: 1.8 MB / 44 min ≈ 720 B/s). Don't
+      // burn 5 min of whisper + a Claude call on what we already know is
+      // hallucination-bait. We KEEP the file on disk so the user can
+      // manually salvage if needed — just don't auto-process or upload.
+      const elapsedMs = Math.max(0, Date.now() - status.startedAt);
+      if (elapsedMs > 60_000) {
+        const avgBps = st.size / (elapsedMs / 1000);
+        if (avgBps < SILENT_BPS_THRESHOLD) {
+          // Distinguish "tap helper exhausted retries" from a generic
+          // silent recording. record-meet.sh's watcher writes the marker
+          // file when it SIGINTs ffmpeg after `restart 10/10` + sustained
+          // dead-audio events — gives the user a concrete cause instead
+          // of just "your file is silent".
+          const tapMarker = path.join(STATE_DIR, `${eventId}.tap-exhausted`);
+          const tapExhausted = fs.existsSync(tapMarker);
+          try { fs.unlinkSync(tapMarker); } catch { /* */ }
+          rlog(`silenceGate(${eventId}) avgBytesPerSec=${Math.round(avgBps)} sizeBytes=${st.size} elapsedSec=${Math.round(elapsedMs / 1000)} tapExhausted=${tapExhausted} → marking failed`);
+          status.state = 'failed';
+          status.error = tapExhausted
+            ? `Recording stopped early — coreaudio-tap helper exhausted its 10 retries and the system audio stream never recovered. File kept at ${audioFile}; check Screen Recording permission and Mac power state.`
+            : `Recording produced only silence (${Math.round(avgBps)} B/s over ${Math.round(elapsedMs / 60_000)} min). Mac was likely in Low Power Mode or App Nap. Audio file kept at ${audioFile}.`;
+          pushStatus();
+          notify(
+            tapExhausted ? 'yCal · system audio tap died' : 'yCal · recording was silent',
+            `${status.title || 'meeting'} — file kept locally, not uploaded.${tapExhausted ? '' : ' Disable Low Power Mode for in-room recordings.'}`,
+          );
+          return;
+        }
+      }
+      // dB-level silence gate. Byte-rate passed (file is large) but the
+      // audio may still be only low-level hiss — whisper would hallucinate
+      // a repeated phrase across the whole transcript. Measure mean
+      // loudness and bail before burning whisper + Claude on noise. Skip
+      // for very short clips where volumedetect is unreliable; fail-open
+      // when ffmpeg can't give us a reading.
+      if (elapsedMs > 60_000) {
+        // Two full-file ffmpeg passes: off the main thread when the next
+        // recording is starting beside this.
+        const meanDb = opts.handOver ? await meanVolumeDbAsync(audioFile) : meanVolumeDb(audioFile);
+        if (meanDb !== null && meanDb < SILENT_MEAN_DB_THRESHOLD) {
+          rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb} threshold=${SILENT_MEAN_DB_THRESHOLD} → marking failed`);
+          status.state = 'failed';
+          status.error = `Recording captured only low-level noise (mean ${meanDb} dB, floor ${SILENT_MEAN_DB_THRESHOLD} dB) — yCal received almost no audio even though the room sounded fine. Likely the system-audio tap or the selected mic input didn't engage. Audio file kept at ${audioFile}.`;
+          pushStatus();
+          notify(
+            'yCal · recording was silent',
+            `${status.title || 'meeting'} — yCal captured no usable audio (mean ${meanDb} dB). File kept locally, not transcribed.`,
+          );
+          return;
+        }
+        rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb === null ? 'unknown' : meanDb} → passing through`);
+      }
+    } catch { /* stat failed — fall through and let postProcess decide */ }
+
+    void postProcess(eventId, audioFile, status.title, status.accountId);
+  };
+  if (!opts.handOver) {
+    await finish();
+    return;
+  }
+  void (lateStop ?? Promise.resolve()).then(finish).catch((e) => {
+    console.error('[yCal recorder] finishing a handed-over recording failed', e);
+  });
 }
 
 // post-meet.sh runs whisper TWICE (stereo: a mic pass + a system pass),
@@ -2264,18 +2378,52 @@ function postProcessTimeoutMs(audioFile: string): number {
   return Math.min(POST_TIMEOUT_CAP_MS, Math.max(POST_TIMEOUT_FLOOR_MS, scaled));
 }
 
-// One post-process at a time. Every caller — a recording that just stopped,
-// Reprocess, Re-summarize, the backfill — goes through this queue, so two
-// whispers never run side by side however the recordings overlap. The
-// status row stays 'processing' while it waits its turn.
-function postProcess(...args: Parameters<typeof runPostProcess>): Promise<void> {
-  if (postProcessQueue.pending > 0) {
-    rlog(`postProcess(${args[0]}) queued behind ${postProcessQueue.pending} running/waiting`);
-  }
-  return postProcessQueue.run(() => runPostProcess(...args));
+// post-process = the script (whisper twice, diarization, the summary) and
+// then the Drive upload. Only the SCRIPT is serialised: every caller — a
+// recording that just stopped, Reprocess, Re-summarize, the backfill —
+// queues that part on postProcessQueue, so two whispers never run side by
+// side however the recordings overlap. The upload happens outside the
+// queue: a hung upload must not hold up every later recording's
+// transcription (it has retryPendingUploads to fall back on). The status
+// row stays 'processing' while a recording waits its turn.
+//
+// A recording that is queued, or mid-script, when yCal quits would never be
+// transcribed: nothing on disk says it was waiting. So entering here leaves
+// a `<base>.post-pending.json` marker, removed when the script section
+// settles, and resumePendingPostProcess() picks up what is left at launch.
+function postPendingPath(audioFile: string): string {
+  return `${audioFile.replace(/\.m4a$/, '')}.post-pending.json`;
 }
 
-async function runPostProcess(
+function resumePendingPostProcess(): void {
+  let names: string[];
+  try { names = fs.readdirSync(recordingsDir()); } catch { return; }
+  for (const name of names) {
+    if (!name.endsWith('.post-pending.json')) continue;
+    const marker = path.join(recordingsDir(), name);
+    const audioFile = marker.replace(/\.post-pending\.json$/, '.m4a');
+    try {
+      if (!fs.existsSync(audioFile)) { fs.unlinkSync(marker); continue; }
+      const m = JSON.parse(fs.readFileSync(marker, 'utf8')) as { eventId?: string; title?: string; accountId?: string | null; summaryOnly?: boolean; explicit?: boolean };
+      if (!m.eventId || recordings.has(m.eventId)) continue;
+      rlog(`postProcess(${m.eventId}) was queued or running when yCal last quit — resuming`);
+      recordings.set(m.eventId, {
+        eventId: m.eventId, title: m.title ?? titleFromAudioFile(audioFile), state: 'processing',
+        startedAt: resolveOriginalStartedAt(m.eventId, audioFile), audioFile, accountId: m.accountId ?? undefined,
+      });
+      // postProcess clears the saved extra context when handed none.
+      let extraContext: string | undefined;
+      try { extraContext = fs.readFileSync(`${audioFile.replace(/\.m4a$/, '')}.extra-context.txt`, 'utf8'); } catch { /* none */ }
+      void postProcess(m.eventId, audioFile, m.title ?? titleFromAudioFile(audioFile), m.accountId ?? undefined,
+        m.summaryOnly === true, extraContext, m.explicit === true);
+    } catch (e) {
+      console.error('[yCal recorder] could not resume post-processing for', name, e);
+    }
+  }
+  pushStatus();
+}
+
+async function postProcess(
   eventId: string,
   audioFile: string,
   title: string,
@@ -2286,7 +2434,14 @@ async function runPostProcess(
   // replace a bigger archived take.
   explicit = false,
 ): Promise<void> {
-  notify(summaryOnly ? 'yCal · re-summarizing' : 'yCal · transcribing', title);
+  try {
+    fs.writeFileSync(postPendingPath(audioFile), JSON.stringify({ eventId, title, accountId: accountId ?? null, summaryOnly, explicit }));
+  } catch (e) {
+    console.error('[yCal recorder] failed to write post-pending marker', e);
+  }
+  if (postProcessQueue.pending > 0) {
+    rlog(`postProcess(${eventId}) queued behind ${postProcessQueue.pending} running/waiting`);
+  }
   // Glossary runtime files (whisper prompt + transcript substitutions)
   // and the dynamic claude-prompt file all need cleanup AFTER the
   // script returns, regardless of success or failure. Stash here so
@@ -2307,78 +2462,88 @@ async function runPostProcess(
     console.error('[yCal recorder] failed to write extra-context file', e);
   }
   try {
-    // Resolve the effective glossary (global ∪ per-event) for this
-    // recording and materialise the three sidecar files post-meet.sh
-    // can consume. Empty glossary → buildRuntimeFiles returns nulls
-    // and the script's env-gated paths short-circuit.
-    const glossaryEntries = getEffectiveEntries(eventId);
-    glossaryRuntime = buildRuntimeFiles(glossaryEntries);
-
-    // Build the Claude summary prompt: user's custom template (or the
-    // default), with a glossary block appended when entries exist.
-    // Always write a prompt file when glossary entries exist, so the
-    // post-meet.sh script picks up the augmented version — otherwise
-    // its built-in heredoc would not include the glossary block.
-    const customRaw = (getUiSettings().recordingSummaryPrompt ?? '').trim();
-    const baseTemplate = customRaw || DEFAULT_SUMMARY_PROMPT;
-    const finalPrompt = applyGlossaryToSummaryPrompt(baseTemplate, glossaryEntries);
-    if (customRaw || glossaryEntries.length > 0) {
-      promptFile = `${audioFile.replace(/\.m4a$/, '')}.summary.prompt.txt`;
+    const scripted = await postProcessQueue.run(async () => {
       try {
-        fs.writeFileSync(promptFile, finalPrompt);
-      } catch (e) {
-        console.error('[yCal recorder] failed to write prompt file', e);
-        promptFile = undefined;
+        notify(summaryOnly ? 'yCal · re-summarizing' : 'yCal · transcribing', title);
+        // Resolve the effective glossary (global ∪ per-event) for this
+        // recording and materialise the three sidecar files post-meet.sh
+        // can consume. Empty glossary → buildRuntimeFiles returns nulls
+        // and the script's env-gated paths short-circuit.
+        const glossaryEntries = getEffectiveEntries(eventId);
+        glossaryRuntime = buildRuntimeFiles(glossaryEntries);
+
+        // Build the Claude summary prompt: user's custom template (or the
+        // default), with a glossary block appended when entries exist.
+        // Always write a prompt file when glossary entries exist, so the
+        // post-meet.sh script picks up the augmented version — otherwise
+        // its built-in heredoc would not include the glossary block.
+        const customRaw = (getUiSettings().recordingSummaryPrompt ?? '').trim();
+        const baseTemplate = customRaw || DEFAULT_SUMMARY_PROMPT;
+        const finalPrompt = applyGlossaryToSummaryPrompt(baseTemplate, glossaryEntries);
+        if (customRaw || glossaryEntries.length > 0) {
+          promptFile = `${audioFile.replace(/\.m4a$/, '')}.summary.prompt.txt`;
+          try {
+            fs.writeFileSync(promptFile, finalPrompt);
+          } catch (e) {
+            console.error('[yCal recorder] failed to write prompt file', e);
+            promptFile = undefined;
+          }
+        }
+        // Resolve the user's currently-selected whisper model (defaults to
+        // large-v3-turbo) and hand it to post-meet.sh via env. The script's
+        // YCAL_WHISPER_MODEL fallback to the legacy hard-coded path still
+        // works for users mid-upgrade who haven't downloaded the new model
+        // yet — they just keep transcribing with whatever's at the old
+        // path.
+        const modelPath = getActiveModelPath();
+        const envExtras: NodeJS.ProcessEnv = {};
+        if (promptFile) envExtras.YCAL_SUMMARY_PROMPT = promptFile;
+        if (fs.existsSync(modelPath)) envExtras.YCAL_WHISPER_MODEL = modelPath;
+        if (glossaryRuntime.whisperPromptFile) {
+          envExtras.YCAL_WHISPER_PROMPT = glossaryRuntime.whisperPromptFile;
+        }
+        if (glossaryRuntime.filterFile) {
+          envExtras.YCAL_TRANSCRIPT_FILTER = glossaryRuntime.filterFile;
+        }
+        if (summaryOnly) envExtras.YCAL_SUMMARY_ONLY = '1';
+        // Hand the user's extra context to post-meet.sh; it's appended to the
+        // __CONTEXT__ block fed to claude. Only set when there's content on disk.
+        if (fs.existsSync(extraContextFile) && fs.statSync(extraContextFile).size > 0) {
+          envExtras.YCAL_EXTRA_CONTEXT = extraContextFile;
+        }
+        // Speaker diarization toggle. When the user has enabled it in
+        // Settings → Recording AND the venv is ready, hand post-meet.sh
+        // everything it needs to splice [SPK1]/[SPK2]/… labels into the
+        // [Other] segments of the merged transcript. No HF token: the
+        // Nemotron model is not gated (a stored pyannote-era token is simply
+        // not passed on). Enabled but venv not ready — never set up, or a
+        // stale pre-Nemotron venv — skips diarization with a warning below
+        // instead of running the old stack or keeping [Me]/[Other] silently.
+        const diarizeCfg = getUiSettings().recorderDiarize;
+        let diarizeWarning: string | undefined;
+        if (diarizeCfg?.enabled) {
+          if (isDiarizeVenvReady()) {
+            envExtras.YCAL_DIARIZE_ENABLED = '1';
+            envExtras.YCAL_DIARIZE_PY = DIARIZE_PY;
+            envExtras.YCAL_DIARIZE_VENV_PY = getDiarizeVenvPython();
+          } else if (!summaryOnly) {
+            diarizeWarning = 'Speaker separation skipped — the diarization environment is missing or outdated. Run “Setup / Upgrade diarize venv” in Settings → Recording, then Reprocess.';
+          }
+        }
+        const postTimeoutMs = postProcessTimeoutMs(audioFile);
+        rlog(`postProcess(${eventId}) timeoutMin=${Math.round(postTimeoutMs / 60_000)} summaryOnly=${summaryOnly} audioBytes=${(() => { try { return fs.statSync(audioFile).size; } catch { return 0; } })()}`);
+        const stdout = await execScript([POST_SH, audioFile, title], {
+          timeoutMs: postTimeoutMs,
+          envExtras: Object.keys(envExtras).length > 0 ? envExtras : undefined,
+          cwd: path.dirname(audioFile),
+        });
+        return { stdout, envExtras, diarizeWarning };
+      } finally {
+        try { fs.unlinkSync(postPendingPath(audioFile)); } catch { /* */ }
       }
-    }
-    // Resolve the user's currently-selected whisper model (defaults to
-    // large-v3-turbo) and hand it to post-meet.sh via env. The script's
-    // YCAL_WHISPER_MODEL fallback to the legacy hard-coded path still
-    // works for users mid-upgrade who haven't downloaded the new model
-    // yet — they just keep transcribing with whatever's at the old
-    // path.
-    const modelPath = getActiveModelPath();
-    const envExtras: NodeJS.ProcessEnv = {};
-    if (promptFile) envExtras.YCAL_SUMMARY_PROMPT = promptFile;
-    if (fs.existsSync(modelPath)) envExtras.YCAL_WHISPER_MODEL = modelPath;
-    if (glossaryRuntime.whisperPromptFile) {
-      envExtras.YCAL_WHISPER_PROMPT = glossaryRuntime.whisperPromptFile;
-    }
-    if (glossaryRuntime.filterFile) {
-      envExtras.YCAL_TRANSCRIPT_FILTER = glossaryRuntime.filterFile;
-    }
-    if (summaryOnly) envExtras.YCAL_SUMMARY_ONLY = '1';
-    // Hand the user's extra context to post-meet.sh; it's appended to the
-    // __CONTEXT__ block fed to claude. Only set when there's content on disk.
-    if (fs.existsSync(extraContextFile) && fs.statSync(extraContextFile).size > 0) {
-      envExtras.YCAL_EXTRA_CONTEXT = extraContextFile;
-    }
-    // Speaker diarization toggle. When the user has enabled it in
-    // Settings → Recording AND the venv is ready, hand post-meet.sh
-    // everything it needs to splice [SPK1]/[SPK2]/… labels into the
-    // [Other] segments of the merged transcript. No HF token: the
-    // Nemotron model is not gated (a stored pyannote-era token is simply
-    // not passed on). Enabled but venv not ready — never set up, or a
-    // stale pre-Nemotron venv — skips diarization with a warning below
-    // instead of running the old stack or keeping [Me]/[Other] silently.
-    const diarizeCfg = getUiSettings().recorderDiarize;
-    let diarizeWarning: string | undefined;
-    if (diarizeCfg?.enabled) {
-      if (isDiarizeVenvReady()) {
-        envExtras.YCAL_DIARIZE_ENABLED = '1';
-        envExtras.YCAL_DIARIZE_PY = DIARIZE_PY;
-        envExtras.YCAL_DIARIZE_VENV_PY = getDiarizeVenvPython();
-      } else if (!summaryOnly) {
-        diarizeWarning = 'Speaker separation skipped — the diarization environment is missing or outdated. Run “Setup / Upgrade diarize venv” in Settings → Recording, then Reprocess.';
-      }
-    }
-    const postTimeoutMs = postProcessTimeoutMs(audioFile);
-    rlog(`postProcess(${eventId}) timeoutMin=${Math.round(postTimeoutMs / 60_000)} summaryOnly=${summaryOnly} audioBytes=${(() => { try { return fs.statSync(audioFile).size; } catch { return 0; } })()}`);
-    const stdout = await execScript([POST_SH, audioFile, title], {
-      timeoutMs: postTimeoutMs,
-      envExtras: Object.keys(envExtras).length > 0 ? envExtras : undefined,
-      cwd: path.dirname(audioFile),
     });
+    const { stdout, envExtras } = scripted;
+    let diarizeWarning = scripted.diarizeWarning;
     const summary = stdout.trim() || audioFile.replace(/\.m4a$/, '.summary.md');
     const transcript = audioFile.replace(/\.m4a$/, '.transcript.txt');
     const status = recordings.get(eventId);
@@ -2462,8 +2627,10 @@ async function runPostProcess(
     });
     if (status) { status.uploadedKinds = uploaded; pushStatus(); }
   } finally {
-    if (glossaryRuntime) {
-      try { glossaryRuntime.cleanup(); } catch { /* best-effort */ }
+    // (Assigned inside the queued section, which the compiler can't see.)
+    const runtime = glossaryRuntime as ReturnType<typeof buildRuntimeFiles> | null;
+    if (runtime) {
+      try { runtime.cleanup(); } catch { /* best-effort */ }
     }
     // Leave the summary.prompt.txt on disk so the user can inspect what
     // was sent to Claude when a summary looks wrong. Matches prior
@@ -2705,6 +2872,36 @@ function meanVolumeDb(file: string): number | null {
   const channels = [0, 1].map((c) => channelMeanDb(file, `pan=mono|c0=c${c},volumedetect`));
   const readings = channels.filter((db): db is number => db !== null);
   if (readings.length === 0) return channelMeanDb(file, 'volumedetect');
+  return Math.max(...readings);
+}
+
+// The same reading as meanVolumeDb, without blocking the main process: a
+// hand-over starts the next recording while this one is being measured.
+async function meanVolumeDbAsync(file: string): Promise<number | null> {
+  const one = (filter: string): Promise<number | null> => new Promise((resolve) => {
+    let text = '';
+    let done = false;
+    const end = (db: number | null): void => { if (!done) { done = true; resolve(db); } };
+    try {
+      const proc = spawn('ffmpeg',
+        ['-hide_banner', '-nostats', '-i', file, '-map', '0:a:0', '-af', filter, '-f', 'null', '-'],
+        { env: buildScriptEnv(), stdio: ['ignore', 'ignore', 'pipe'] });
+      const timer = setTimeout(() => { proc.kill('SIGTERM'); end(null); }, 120_000);
+      proc.stderr.on('data', (chunk: Buffer) => { text += chunk.toString(); });
+      proc.on('error', () => { clearTimeout(timer); end(null); });
+      proc.on('exit', () => {
+        clearTimeout(timer);
+        const m = text.match(/mean_volume:\s*(-?\d+(?:\.\d+)?) dB/);
+        const db = m ? parseFloat(m[1]) : NaN;
+        end(Number.isFinite(db) ? db : null);
+      });
+    } catch {
+      end(null);
+    }
+  });
+  const readings = (await Promise.all([0, 1].map((c) => one(`pan=mono|c0=c${c},volumedetect`))))
+    .filter((db): db is number => db !== null);
+  if (readings.length === 0) return one('volumedetect');
   return Math.max(...readings);
 }
 

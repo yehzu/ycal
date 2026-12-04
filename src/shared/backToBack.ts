@@ -69,9 +69,52 @@ export function sessionRoomCodes(
   return [...codes];
 }
 
+/**
+ * A recording that started from a title-only signal has no room of its own
+ * on record — only its calendar event's, picked by closest start, which may
+ * be some other meeting's. The first room code the detector then reports is
+ * therefore this recording's own room, NOT a move to another: adopt it.
+ *
+ * Unless the mic was released and taken again since the recording began
+ * (`micHeldSince` is later than its start): then that code may well be the
+ * next call, and the ordinary switch rules decide. A recording whose room
+ * was already confirmed by URL never adopts.
+ */
+export function judgeCodeAdoption(input: {
+  /** Started title-only and nothing adopted yet. */
+  unconfirmed: boolean;
+  signalCode: string | null | undefined;
+  /** Since when the browser has held the mic without a break; null = unknown. */
+  micHeldSince: number | null | undefined;
+  startedAt: number;
+}): 'adopt' | 'no' {
+  if (!input.unconfirmed || !input.signalCode) return 'no';
+  if (input.micHeldSince == null || input.micHeldSince > input.startedAt) return 'no';
+  return 'adopt';
+}
+
+/**
+ * The room code of the Meet tab a title-only signal is about: the tab in
+ * front of the user if there is exactly one, else the only selected one.
+ * Two candidates is no answer — the signal stays title-only.
+ */
+export function pickSelectedRoomCode(
+  tabs: { activeCodes: readonly string[]; frontCodes: readonly string[] | null } | null,
+): string | null {
+  if (!tabs) return null;
+  if (tabs.frontCodes && tabs.frontCodes.length === 1) return tabs.frontCodes[0];
+  return tabs.activeCodes.length === 1 ? tabs.activeCodes[0] : null;
+}
+
 export interface MeetSwitchInput {
   /** Room code on the detector's signal; null/undefined for a title-only signal. */
   signalCode: string | null | undefined;
+  /** The browser holds the mic (the tab-only fallback can't say a call moved). */
+  micInCall: boolean | null | undefined;
+  /** A cap / manual stop latched activeMeet: nothing may start until the signal drops. */
+  latched: boolean;
+  /** The detected room's last start failed. */
+  startFailed: boolean;
   /** sessionRoomCodes() of the recording in progress. */
   sessionCodes: readonly string[];
   /** The user started this recording by hand. */
@@ -95,17 +138,9 @@ export interface MeetSwitchInput {
  * one for the room now on screen.
  */
 export function judgeMeetSwitch(input: MeetSwitchInput): 'keep' | 'wait' | 'split' {
-  const { signalCode, sessionCodes, manual, tabs, differsSince, leftCodes, now } = input;
-  // A manual recording is the user's; the detector never ends one.
-  if (manual) return 'keep';
-  // Title-only signal, or a recording with no room to compare: unknown is
-  // not "different".
-  if (!signalCode || sessionCodes.length === 0) return 'keep';
-  if (sessionCodes.includes(signalCode)) return 'keep';
-  // Never back to a room already left: a wrong cut stays one cut.
-  const leftAt = leftCodes.get(signalCode);
-  if (leftAt !== undefined && now - leftAt < MEET_SWITCH_BACK_TTL_MS) return 'keep';
-  if (!tabs || !tabs.codes.includes(signalCode)) return 'keep';
+  const { signalCode, sessionCodes, tabs, differsSince, now } = input;
+  if (!switchWorthProbing(input)) return 'keep';
+  if (!tabs || !signalCode || !tabs.codes.includes(signalCode)) return 'keep';
   // The recording's own room is still what a window shows: the other tab is
   // just open (the next meeting's link, clicked early).
   if (sessionCodes.some((c) => tabs.activeCodes.includes(c))) return 'keep';
@@ -119,17 +154,78 @@ export function judgeMeetSwitch(input: MeetSwitchInput): 'keep' | 'wait' | 'spli
 }
 
 /**
- * A mic-held recording reached its scheduled end with the mic still open.
- * 'same' = the meeting is running over, extend as before; 'changed' = the
- * detector names a different room, so this is the next meeting — end this
- * recording and let that one start. A title-only signal is 'same'.
+ * The part of judgeMeetSwitch that needs no look at the browser's tabs —
+ * checked first, so the tab probe runs only when a switch is possible at
+ * all. false = keep, whatever the tabs would say.
  */
-export function judgeOverrunRoom(
-  signalCode: string | null | undefined,
-  sessionCodes: readonly string[],
-): 'same' | 'changed' {
-  if (!signalCode || sessionCodes.length === 0) return 'same';
-  return sessionCodes.includes(signalCode) ? 'same' : 'changed';
+export function switchWorthProbing(
+  input: Omit<MeetSwitchInput, 'tabs' | 'differsSince'>,
+): boolean {
+  const { signalCode, micInCall, latched, startFailed, sessionCodes, manual, leftCodes, now } = input;
+  // A manual recording is the user's; the detector never ends one.
+  if (manual) return false;
+  // Ending this recording is only right if the next one can start.
+  if (micInCall !== true || latched || startFailed) return false;
+  // Title-only signal, or a recording with no room to compare: unknown is
+  // not "different".
+  if (!signalCode || sessionCodes.length === 0) return false;
+  if (sessionCodes.includes(signalCode)) return false;
+  // Never back to a room already left: a wrong cut stays one cut.
+  const leftAt = leftCodes.get(signalCode);
+  if (leftAt !== undefined && now - leftAt < MEET_SWITCH_BACK_TTL_MS) return false;
+  return true;
+}
+
+/**
+ * A mic-held recording reached its scheduled end. What the open mic means
+ * depends on the SAME verdict that governs a split mid-meeting — the
+ * scheduled end is not a licence to cut on a room code alone:
+ *   'handover' — judgeMeetSwitch says split: the next meeting is on screen
+ *                and has been; end this recording, start that one.
+ *   'extend'   — the mic is open and nothing says the call moved (same
+ *                room, a title-only signal, this recording's room still on
+ *                screen, the other room seen only just now): running over.
+ *   'stop'     — the mic is closed, or the ceiling is reached.
+ */
+export function judgeMicOverrun(input: {
+  inMeet: boolean;
+  micInCall: boolean;
+  underCeiling: boolean;
+  switchVerdict: 'keep' | 'wait' | 'split';
+}): 'handover' | 'extend' | 'stop' {
+  if (!input.inMeet || !input.micInCall) return 'stop';
+  if (input.switchVerdict === 'split') return 'handover';
+  return input.underCeiling ? 'extend' : 'stop';
+}
+
+/**
+ * After the calendar lookup (awaited — signals keep arriving meanwhile), may
+ * this start still go ahead? Not if anything began capturing in the
+ * meantime, and not if this event already has a take that is capturing or
+ * still in the pipeline.
+ */
+export function mayStartAfterPick(
+  recordings: ReadonlyArray<{ eventId: string; state: RecordingStatus['state'] }>,
+  eventId: string,
+): 'ok' | 'another-recording' | 'same-event-busy' {
+  const own = recordings.find((r) => r.eventId === eventId);
+  if (own && (blocksNewRecording(own.state) || takeStillInPipeline(own.state))) return 'same-event-busy';
+  return recordings.some((r) => blocksNewRecording(r.state)) ? 'another-recording' : 'ok';
+}
+
+/**
+ * Give up waiting on `work` after `ms`. The work itself is not cancelled —
+ * this only stops a caller from being held (and a flag from staying set)
+ * by a child process that never exits.
+ */
+export function settleWithin<T>(work: Promise<T>, ms: number): Promise<{ timedOut: false; value: T } | { timedOut: true }> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve({ timedOut: true }), ms);
+    work.then(
+      (value) => { clearTimeout(timer); resolve({ timedOut: false, value }); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
 }
 
 /**
