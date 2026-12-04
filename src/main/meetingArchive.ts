@@ -51,6 +51,7 @@ import { authClientForAccount } from './auth';
 import { getAccount, listAccounts } from './tokenStore';
 import { DriveAppDataAPI, type AppDataFile } from './driveAppData';
 import { rlog } from './recorderLog';
+import { isDiarizationSkipped, parseSpeakerSidecar } from '@shared/diarizationStatus';
 
 export type ArtifactKind = 'audio' | 'transcript' | 'summary';
 
@@ -90,6 +91,36 @@ export interface ArchiveMeta {
   // Mac made this take?" when two of them could have. Absent on archives
   // written before it existed.
   hostname?: string;
+  // Whether speaker separation ran: "ok" | "disabled" | "skipped:<reason>"
+  // (see @shared/diarizationStatus). Absent on recordings processed before
+  // post-meet.sh reported it.
+  diarization?: string;
+  // "remote" | "room" | "mono" — which channel layout post-meet.sh found.
+  // "room" means the transcript has no [Me]: everyone was on the mic.
+  speakerMode?: string;
+}
+
+// What post-meet.sh's <base>.speakers.json says about this recording. The
+// sidecar is written when the recording is PROCESSED and is the only source:
+// nothing here looks at today's settings or venv, so uploading the same
+// recording again next month cannot rewrite what happened. No sidecar (a
+// recording processed before it existed) → the fields are left out.
+// A skip is also written to recorder.log — the script's own stderr only
+// reaches that log when the whole run fails.
+function speakerStatusFor(
+  eventId: string,
+  audioFile: string | null | undefined,
+): { diarization?: string; speakerMode?: string } {
+  if (!audioFile) return {};
+  let text: string | null = null;
+  try { text = fs.readFileSync(audioFile.replace(/\.m4a$/, '.speakers.json'), 'utf-8'); }
+  catch { /* no sidecar — processed by an older script, or not yet */ }
+  const sidecar = parseSpeakerSidecar(text);
+  const diarization = sidecar?.diarization;
+  if (isDiarizationSkipped(diarization)) {
+    rlog(`diarization(${eventId}) ${diarization} — speaker separation is enabled but did not run; transcript has no [SPKn] labels`);
+  }
+  return { diarization, speakerMode: sidecar?.mode };
 }
 
 export interface ArchivedRecording {
@@ -472,6 +503,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
   const startedAt = startedAtFromAudioFile(input.audioFile)
     ?? prevMeta?.startedAt ?? input.startedAt;
   const endsAt = input.endsAt ?? prevMeta?.endsAt;
+  const speakers = speakerStatusFor(input.eventId, input.audioFile);
   const result: UploadResult = {
     uploaded: {},
     meta: {
@@ -484,6 +516,8 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
       sizes: {},
       audioBytes: localAudioBytes,
       hostname: os.hostname(),
+      diarization: speakers.diarization,
+      speakerMode: speakers.speakerMode,
     },
     errors: {},
   };
