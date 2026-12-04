@@ -33,7 +33,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, Notification, powerMonitor, powerSaveBlocker, shell } from 'electron';
 import { IPC, DEFAULT_MERGE_CRITERIA } from '@shared/types';
-import type { CalendarEvent, RecentRecording, RecordingStatus, UiSettings } from '@shared/types';
+import type { CalendarEvent, RecentRecording, RecorderRoomTab, RecordingStatus, UiSettings } from '@shared/types';
 import { dedupEvents } from '@shared/dedup';
 import { getUiSettings } from './settings';
 import { getCaptureMic, getCaptureVoiceProcessing } from './device';
@@ -58,6 +58,11 @@ import {
   ACTIVE_MEET_IDLE_THRESHOLD_SECS, ACTIVE_MEET_RESUME_WINDOW_MS, type PresenceSample,
   isResumingMeet, judgeActiveMeetPresence, resumeKeys,
 } from '@shared/activeMeetPresence';
+import {
+  ROOM_BLOCK_TTL_MS, ROOM_OVERRUN_MAX_MS, ROOM_RESTARTABLE_STOP_REASONS,
+  findRoomModeEvent, judgeMicReleased, judgeRoomModeStart, judgeRoomOverrun,
+  judgeRoomPrompt, judgeRoomTabGone, roomPromptBlockedNow,
+} from '@shared/roomMode';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -268,6 +273,48 @@ let activeMeetLatched = false;
 // skip is logged once per stretch rather than on every detector tick.
 // Cleared when a start goes through and when the Meet signal drops.
 let lastPresenceSkipReason: 'locked' | 'idle' | null = null;
+// "A Meet tab was seen and nothing was recorded" is the question every
+// missed meeting starts with, and the answer used to be nowhere. Each
+// reason is written to recorder.log ONCE per Meet session — the detector
+// re-signals every 10-20 s — keyed by room (or title) + reason. Cleared when
+// no Meet tab is left and when a recording starts.
+const meetSkipLogged = new Set<string>();
+function logMeetSkip(meetKey: string, reason: string, detail: string): void {
+  const key = `${meetKey}|${reason}`;
+  if (meetSkipLogged.has(key)) return;
+  meetSkipLogged.add(key);
+  const line = `Meet seen, not recording — ${reason}: ${detail}`;
+  console.log(`[yCal recorder] ${line}`);
+  rlog(line);
+}
+// Room mode (@shared/roomMode). Room codes whose recording ended on this Mac
+// → when: room mode will not start them again until the tab is closed (or
+// ROOM_BLOCK_TTL_MS passes), or a tab left open after the meeting would
+// record again on every pass. A dead ffmpeg doesn't count.
+const roomModeEndedCodes = new Map<string, number>();
+// eventId → when a room session's tab was first missed (the stop debounce).
+const roomTabGoneSince = new Map<string, number>();
+// One room-mode start at a time: the calendar lookup is awaited, and the
+// detector signals again before it returns.
+let roomStartInFlight = false;
+// Physical-meeting prompts already shown: eventId → the event's end (ms),
+// so each event asks once and the map can be pruned. The notification is
+// kept so a recording that starts anyway can take the question back.
+const roomPrompted = new Map<string, number>();
+const roomPromptNotifications = new Map<string, Notification>();
+// fetchCandidates() result shared by the room-mode start and the prompt, so
+// the two together cost one calendar read a minute, not one per signal.
+const ROOM_CANDIDATES_TTL_MS = 60_000;
+let roomCandidatesCache: { at: number; events: CalendarEvent[] } | null = null;
+async function roomCandidates(ui: UiSettings): Promise<CalendarEvent[]> {
+  const now = Date.now();
+  if (roomCandidatesCache && now - roomCandidatesCache.at < ROOM_CANDIDATES_TTL_MS) {
+    return roomCandidatesCache.events;
+  }
+  const events = await fetchCandidates(ui);
+  roomCandidatesCache = { at: now, events };
+  return events;
+}
 // Meetings this Mac recorded recently, keyed by resumeKeys() (Meet room
 // code and/or detector tab title) → ms of the last start or stop here. An
 // activeMeet restart that hits either key bypasses the presence gate — see
@@ -785,6 +832,8 @@ function recoverInFlightRecordings(): void {
     let endsAt: number | undefined;
     let accountId: string | undefined;
     let manual = false;
+    let room: RecordingStatus['room'];
+    let meetCode: string | undefined;
     try {
       const meta = JSON.parse(fs.readFileSync(path.join(STATE_DIR, `${eventId}.meta.json`), 'utf8'));
       if (typeof meta.title === 'string' && meta.title.trim()) title = meta.title;
@@ -794,6 +843,12 @@ function recoverInFlightRecordings(): void {
         accountId = meta.accountId;
       }
       if (meta.manual === true) manual = true;
+      // A room session adopted without this would be stopped by the first
+      // mic-closed signal — the very stop room mode exists to prevent.
+      if (meta.room === 'tab' || meta.room === 'prompt') {
+        room = meta.room;
+        if (typeof meta.meetCode === 'string' && meta.meetCode) meetCode = meta.meetCode;
+      }
     } catch { /* meta missing on pre-recovery builds — keep defaults */ }
     if (!endsAt && audioFile) {
       try {
@@ -812,6 +867,8 @@ function recoverInFlightRecordings(): void {
       audioFile,
       accountId,
       manual: manual || undefined,
+      room,
+      meetCode,
     };
     recordings.set(eventId, status);
     console.log(`[yCal recorder] adopted in-flight recording ${eventId} (pid ${pid})`);
@@ -858,7 +915,25 @@ async function tick(): Promise<void> {
     if (s.manual) continue;
     if (s.endsAt == null || now < s.endsAt) continue;
 
-    if (ui.recordingTrigger === 'activeMeet' && s.meetCode) {
+    if (ui.recordingTrigger === 'activeMeet' && s.meetCode && s.room === 'tab') {
+      // Room session: no mic to follow, so the tab is the only sign the
+      // meeting is running over — and a forgotten tab looks the same. Extend
+      // while it is confirmed open, up to ROOM_OVERRUN_MAX_MS and no further.
+      const original = s.originalEndsAt ?? s.endsAt;
+      const extendedMs = s.endsAt - original;
+      const tabOpen = extendedMs + OVERRUN_EXTEND_MS <= ROOM_OVERRUN_MAX_MS
+        ? await probeMeetCodeOpen(s.meetCode)
+        : null;
+      if (s.state !== 'recording') continue;   // stopped while the probe ran
+      if (judgeRoomOverrun(extendedMs, OVERRUN_EXTEND_MS, tabOpen) === 'extend') {
+        if (s.originalEndsAt == null) s.originalEndsAt = original;
+        s.endsAt = s.endsAt + OVERRUN_EXTEND_MS;
+        rlog(`overrun(${id}) room session, tab still open — extending to ${new Date(s.endsAt).toISOString()} (cap +${ROOM_OVERRUN_MAX_MS / 60_000}min)`);
+        pushStatus();
+        continue;
+      }
+      rlog(`overrun(${id}) room session stopping — tabOpen=${tabOpen} extendedMin=${Math.round(extendedMs / 60_000)} capMin=${ROOM_OVERRUN_MAX_MS / 60_000}`);
+    } else if (ui.recordingTrigger === 'activeMeet' && s.meetCode && s.room !== 'prompt') {
       const original = s.originalEndsAt ?? s.endsAt;
       const totalExtension = s.endsAt - original;
       const sig = getMeetSignal();
@@ -901,7 +976,14 @@ async function tick(): Promise<void> {
   // start recording at event.start even though the user isn't in Meet
   // yet) — short-circuit and rely on handleMeetSignal exclusively for
   // start. End-time auto-stop already ran above.
-  if (ui.recordingTrigger === 'activeMeet') return;
+  //
+  // One thing the detector cannot see is a meeting with no Meet tab at all
+  // (a physical room): for that, and only that, the calendar still gets a
+  // say here — as a question, never a silent start.
+  if (ui.recordingTrigger === 'activeMeet') {
+    await promptForRoomMeetings(ui);
+    return;
+  }
 
   const candidates = await fetchCandidates(ui).catch((e) => {
     console.error('[yCal recorder] candidates fetch failed', e);
@@ -961,16 +1043,54 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
     activeMeetLatched = false;
     rlog('activeMeet latch released — Meet signal dropped');
   }
+  // No Meet tab of any kind: the Meet session the once-per-session skip
+  // lines and the room-mode blocks are scoped to is over.
+  if (!signal.inMeet && !signal.roomTab) {
+    meetSkipLogged.clear();
+    roomModeEndedCodes.clear();
+  }
   const ui = getUiSettings();
   if (!ui.autoRecordMeetings) return;
   if (ui.recordingTrigger !== 'activeMeet') return;
   if (!scriptsInstalled()) return;
 
   if (signal.inMeet) {
+    const signalCode = extractMeetCode(signal.title) ?? undefined;
+    const meetKey = signalCode ?? signal.title ?? 'meet';
+    // The keys this Meet is remembered by: the room code every start
+    // stores, and the tab title too — a title-only signal ("Meet - …", no
+    // URL) has nothing else to match a restart by. resumeKeys keeps the
+    // title only for the 'title' source — a PWA's "title" is the same for
+    // every meeting.
+    const startKeys = resumeKeys(signalCode, signal.title, signal.source);
+    // A room session whose browser now holds the mic is an ordinary call
+    // after all (joined properly from the green room): from here on the
+    // mic's release ends it, exactly as for a recording that began with it.
+    if (signal.micInCall === true) {
+      for (const s of recordings.values()) {
+        if (s.state !== 'recording' || s.room !== 'tab') continue;
+        if (signalCode && s.meetCode && signalCode !== s.meetCode) continue;
+        s.room = undefined;
+        roomTabGoneSince.delete(s.eventId);
+        rlog(`room session ${s.eventId} — browser took the mic, now following the mic like any call`);
+        pushStatus();
+      }
+    }
     // Don't start if anything is already actively recording — the
     // detector might fire spuriously when the user toggles tabs.
     for (const s of recordings.values()) {
-      if (s.state === 'recording' || s.state === 'processing') return;
+      if (s.state !== 'recording' && s.state !== 'processing') continue;
+      // Quiet when the recording IS this Meet; a line when this Meet is
+      // going unrecorded behind another recording or its post-processing.
+      const sameMeet = s.state === 'recording' && (
+        (signalCode !== undefined && s.meetCode === signalCode)
+        || (activeMeetKeysByEventId.get(s.eventId) ?? []).some((k) => startKeys.includes(k))
+      );
+      if (!sameMeet) {
+        logMeetSkip(meetKey, s.state === 'recording' ? 'another recording is running' : 'previous recording still processing',
+          `blockedBy=${s.eventId} "${s.title}" state=${s.state} room=${signalCode ?? 'n/a'} source=${signal.source ?? 'n/a'}`);
+      }
+      return;
     }
     // Per-room block. If the previous attempt at THIS exact room failed
     // (script broken, mic permission denied, etc.), don't keep spamming
@@ -978,10 +1098,12 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
     // (the inMeet=false transition clears failedMeetCodes).
     // This stretch already ended by cap / manual stop — wait for the signal
     // to drop before recording this Meet again (see LATCHING_STOP_REASONS).
-    if (activeMeetLatched) return;
-    const signalCode = extractMeetCode(signal.title) ?? undefined;
+    if (activeMeetLatched) {
+      logMeetSkip(meetKey, 'latched', `the last recording of this Meet ended by cap / manual stop; leave + rejoin to record again. room=${signalCode ?? 'n/a'}`);
+      return;
+    }
     if (signalCode && failedMeetCodes.has(signalCode)) {
-      console.log(`[yCal recorder] in-Meet signal ignored — ${signalCode} previously failed; leave + rejoin to retry`);
+      logMeetSkip(meetKey, 'previous start failed', `${signalCode} failed to start; leave + rejoin to retry`);
       return;
     }
     // Cooldown after a stop. A stale Meet tab (or a sleep/wake bounce)
@@ -991,7 +1113,7 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
     // popover during the cooldown.
     const sinceStop = Date.now() - lastActiveMeetStopAt;
     if (lastActiveMeetStopAt > 0 && sinceStop < ACTIVE_MEET_COOLDOWN_MS) {
-      console.log(`[yCal recorder] in-Meet signal ignored — cooldown ${Math.round(sinceStop / 1000)}s/${ACTIVE_MEET_COOLDOWN_MS / 1000}s`);
+      logMeetSkip(meetKey, 'cooldown', `${Math.round(sinceStop / 1000)}s of ${ACTIVE_MEET_COOLDOWN_MS / 1000}s since the last stop. room=${signalCode ?? 'n/a'}`);
       return;
     }
     // Presence gate: only the Mac somebody is using records. A Meet tab
@@ -1026,16 +1148,14 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
       rlog(`activeMeet restart for a meeting this Mac recorded — presence gate bypassed: ${presenceDetail}`);
     }
     const event = await pickEventForActiveMeet(ui, signal);
-    // Remember the tab title as well as the room code startRecording()
-    // stores: a title-only signal ("Meet - …", no URL) has nothing else
-    // to match the restart by. resumeKeys keeps the title only for the
-    // 'title' source — a PWA's "title" is the same for every meeting.
-    const startKeys = resumeKeys(signalCode, signal.title, signal.source);
     activeMeetKeysByEventId.set(event.id, startKeys);
     rememberMeet(startKeys);
+    meetSkipLogged.clear();
     void startRecording(event, { activeMeet: true });
   } else {
     lastPresenceSkipReason = null;
+    // A Meet tab is open but no browser holds the mic (null: no tab).
+    const roomTab = signal.roomTab ?? null;
     // Tab-closed signal. The global probe lost the Meet — but that could
     // be a brief glitch (osascript timeout in a busy multi-tab browser,
     // hidden window state, etc.) rather than the user actually leaving.
@@ -1066,18 +1186,67 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
         continue;
       }
 
+      // Started from the physical-meeting prompt: there is no Meet for the
+      // detector to follow. It ends at the event's end (tick) or by hand.
+      if (s.room === 'prompt') continue;
+
       // The mic probe saw the browser release the mic: the call is over,
       // even if the tab (a "You left the meeting" page) is still open.
       // Authoritative, so neither the tab probe nor the calendar window
       // below may keep this recording alive.
-      if (signal.micInCall === false) {
+      //
+      // Except in a meeting room. A room session never had the mic; and a
+      // recording that lost it minutes after starting, tab still open and
+      // event still running, went from the green room into Companion mode —
+      // it carries on as a room session (judgeMicReleased has the rule).
+      if (signal.micInCall === false && s.room !== 'tab') {
+        const verdict = judgeMicReleased({
+          meetCode: s.meetCode,
+          tabCodes: roomTab?.codes ?? [],
+          hasCalendarEvent: Boolean(s.accountId),
+          startedAt: s.startedAt,
+          endsAt: s.endsAt,
+          now,
+        });
+        if (verdict === 'handover') {
+          s.room = 'tab';
+          persistRecordingMeta(s);
+          rlog(`mic released ${Math.round((now - s.startedAt) / 1000)}s into ${id} with room ${s.meetCode} still open and its event running — Companion mode, continuing as a room session`);
+          pushStatus();
+          continue;
+        }
         void stopRecording(id, 'inMeet-false-mic-released');
         stoppedAny = true;
         continue;
       }
 
+      // A room session's own tab, seen by this very probe: nothing to do.
+      if (s.room === 'tab' && s.meetCode && roomTab?.codes.includes(s.meetCode)) {
+        roomTabGoneSince.delete(id);
+        continue;
+      }
+
       if (s.meetCode) {
         const stillOpen = await probeMeetCodeOpen(s.meetCode);
+        if (s.state !== 'recording') continue;   // stopped while the probe ran
+        if (s.room === 'tab' && stillOpen !== null) {
+          // No detector debounce covers a room session (the signal was
+          // inMeet=false all along), so the tab has to stay gone for
+          // ROOM_TAB_GONE_DEBOUNCE_MS before the recording ends.
+          if (stillOpen) { roomTabGoneSince.delete(id); continue; }
+          const goneSince = roomTabGoneSince.get(id) ?? null;
+          if (judgeRoomTabGone(goneSince, now) === 'wait') {
+            if (goneSince === null) {
+              roomTabGoneSince.set(id, now);
+              rlog(`room session ${id} — tab for ${s.meetCode} not found, waiting to confirm`);
+            }
+            continue;
+          }
+          rlog(`room session ${id} — tab for ${s.meetCode} gone for ${Math.round((now - (goneSince ?? now)) / 1000)}s, stopping`);
+          void stopRecording(id, 'room-tab-gone');
+          stoppedAny = true;
+          continue;
+        }
         if (stillOpen === true) {
           console.log(`[yCal recorder] inMeet=false ignored for ${id} — meet code ${s.meetCode} still open in browser`);
           continue;
@@ -1106,6 +1275,147 @@ async function handleMeetSignal(signal: MeetSignal): Promise<void> {
     // confirmed it). Forget any room-codes we'd blocked from earlier
     // failed starts so the next rejoin gets a fresh try.
     if (failedMeetCodes.size > 0) failedMeetCodes.clear();
+    if (roomTab) await considerRoomModeStart(ui, roomTab);
+  }
+}
+
+// A Meet tab is open and no browser holds the mic. Companion mode in a
+// meeting room — or a forgotten tab, a "You left" page, a tab synced from
+// another Mac. @shared/roomMode decides; this samples what it needs, cheap
+// gates first so the Mac that should stay quiet never reaches the calendar,
+// and writes down why whenever the answer is no.
+async function considerRoomModeStart(ui: UiSettings, tab: RecorderRoomTab): Promise<void> {
+  if (roomStartInFlight) return;
+  const meetKey = tab.codes[0] ?? tab.title ?? 'meet';
+  const tabDetail = `rooms=${tab.codes.join(',') || 'n/a'} selected=${tab.activeCodes.join(',') || 'n/a'} source=${tab.source ?? 'n/a'}`;
+  const busy = (): RecordingStatus | null => {
+    for (const s of recordings.values()) {
+      if (s.state === 'recording' || s.state === 'processing') return s;
+    }
+    return null;
+  };
+  // This tab's own recording is running: the normal case, nothing to say.
+  for (const s of recordings.values()) {
+    if (s.state === 'recording' && s.meetCode && tab.codes.includes(s.meetCode)) return;
+  }
+  const blocker = busy();
+  if (blocker) {
+    logMeetSkip(meetKey, blocker.state === 'recording' ? 'another recording is running' : 'previous recording still processing',
+      `mic closed; blockedBy=${blocker.eventId} "${blocker.title}" state=${blocker.state} ${tabDetail}`);
+    return;
+  }
+  const now = Date.now();
+  for (const [code, at] of roomModeEndedCodes) {
+    if (now - at >= ROOM_BLOCK_TTL_MS) roomModeEndedCodes.delete(code);
+  }
+  const presence = sampleUserPresence();
+  const gate = judgeRoomModeStart({
+    tab,
+    presence,
+    recentMeets: recentMeetsOnThisMac,
+    endedCodes: roomModeEndedCodes,
+    cooldown: lastActiveMeetStopAt > 0 && now - lastActiveMeetStopAt < ACTIVE_MEET_COOLDOWN_MS,
+    now,
+  });
+  const presenceDetail = `idleState=${presence.idleState} idleSecs=${Number.isFinite(presence.idleSecs) ? Math.round(presence.idleSecs) : 'n/a'} thresholdSecs=${ACTIVE_MEET_IDLE_THRESHOLD_SECS}`;
+  if (!gate.start) {
+    logMeetSkip(meetKey, `browser mic closed, ${gate.reason}`, `${tabDetail} ${presenceDetail}`);
+    return;
+  }
+  roomStartInFlight = true;
+  try {
+    let found: ReturnType<typeof findRoomModeEvent>;
+    try {
+      found = findRoomModeEvent(await roomCandidates(ui), gate.codes, Date.now());
+    } catch (e) {
+      logMeetSkip(meetKey, 'browser mic closed, calendar lookup failed', `${tabDetail} error=${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (!found) {
+      logMeetSkip(meetKey, 'browser mic closed, no calendar event in progress for this room', `${tabDetail} ${presenceDetail}`);
+      return;
+    }
+    if (busy()) return;   // something started while the calendar answered
+    rlog(`room mode start — ${found.event.id} "${found.event.title}" room=${found.code} ${gate.resuming.includes(found.code) ? 'restart of a room this Mac recorded' : 'tab selected, Mac in use'}: ${tabDetail} ${presenceDetail}`);
+    meetSkipLogged.clear();
+    await startRecording(found.event, { activeMeet: true, room: 'tab' });
+    // A start that failed must not be retried on every signal.
+    if (recordings.get(found.event.id)?.state === 'failed') {
+      roomModeEndedCodes.set(found.code, Date.now());
+    }
+  } finally {
+    roomStartInFlight = false;
+  }
+}
+
+// A meeting with no Meet tab — a physical room — is invisible to the
+// detector. In activeMeet mode the calendar is consulted for exactly this:
+// an accepted event with other people in it that started a few minutes ago
+// with nothing recording gets ONE "record?" notification. Never a silent
+// start. judgeRoomPrompt has the rule; presence is checked first so the Mac
+// nobody is at makes no calendar call and shows nothing.
+async function promptForRoomMeetings(ui: UiSettings): Promise<void> {
+  const now = Date.now();
+  for (const [id, end] of roomPrompted) {
+    if (now < end) continue;
+    roomPrompted.delete(id);
+    // Unanswered and over: same as the calendar trigger's "ignored = skip".
+    if (pendingConfirm.delete(id)) skipped.add(id);
+    roomPromptNotifications.delete(id);
+  }
+  let recording = false;
+  for (const s of recordings.values()) {
+    if (s.state === 'recording') { recording = true; break; }
+  }
+  if (recording) return;
+  const presence = sampleUserPresence();
+  const sig = getMeetSignal();
+  const ctx = { now, recording, presence, inMeet: sig.inMeet };
+  // An idle Mac stops here, before the calendar.
+  if (roomPromptBlockedNow(ctx) !== null) return;
+  let events: CalendarEvent[];
+  try { events = await roomCandidates(ui); }
+  catch (e) { console.error('[yCal recorder] candidates fetch for the room prompt failed', e); return; }
+  for (const ev of events) {
+    if (roomPrompted.has(ev.id) || recordings.has(ev.id) || skipped.has(ev.id) || pendingConfirm.has(ev.id)) continue;
+    if (!judgeRoomPrompt(ev, ctx).prompt) continue;
+    const end = Date.parse(ev.end);
+    roomPrompted.set(ev.id, end);
+    rlog(`room prompt(${ev.id}) "${ev.title}" — started ${Math.round((now - Date.parse(ev.start)) / 60_000)}min ago, nothing recording; asking`);
+    const shown = askToStart(ev, {
+      neverAutoStart: true,
+      onStart: () => {
+        roomPromptNotifications.delete(ev.id);
+        // The notification can sit in Notification Center for hours.
+        if (Date.now() >= end) { rlog(`room prompt(${ev.id}) Start ignored — the event is over`); return; }
+        for (const s of recordings.values()) {
+          if (s.state === 'recording') { rlog(`room prompt(${ev.id}) Start ignored — ${s.eventId} is already recording`); return; }
+        }
+        void startRecording(ev, { room: 'prompt' });
+      },
+    });
+    if (shown) roomPromptNotifications.set(ev.id, shown);
+    return;   // one question at a time; the next tick takes the next event
+  }
+}
+
+// Rewrite the per-recording sidecar recoverInFlightRecordings() reads, after
+// a field it carries changed mid-recording.
+function persistRecordingMeta(s: RecordingStatus): void {
+  try {
+    const metaPath = path.join(STATE_DIR, `${s.eventId}.meta.json`);
+    fs.mkdirSync(path.dirname(metaPath), { recursive: true });
+    fs.writeFileSync(metaPath, JSON.stringify({
+      title: s.title,
+      startedAt: s.startedAt,
+      endsAt: s.endsAt,
+      accountId: s.accountId ?? null,
+      manual: s.manual === true,
+      room: s.room ?? null,
+      meetCode: s.meetCode ?? null,
+    }));
+  } catch (e) {
+    console.error('[yCal recorder] failed to write meta sidecar', e);
   }
 }
 
@@ -1201,14 +1511,28 @@ function synthesizeMeetEvent(signal: MeetSignal): CalendarEvent {
 // brings yCal forward so the user can use the popover instead. We
 // register the event in pendingConfirm so subsequent polls don't
 // re-fire the notification — one shot per event.
-function askToStart(event: CalendarEvent): void {
+//
+// `onStart` replaces what the Start button does (default: record the
+// event). `neverAutoStart` is for a caller that must not record without an
+// answer: where the calendar trigger falls back to recording when it cannot
+// ask, such a caller gets nothing. Returns the notification when one was
+// shown.
+function askToStart(
+  event: CalendarEvent,
+  opts: { onStart?: () => void; neverAutoStart?: boolean } = {},
+): Notification | null {
+  const start = opts.onStart ?? ((): void => { void startRecording(event); });
   pendingConfirm.set(event.id, { event, notifiedAt: Date.now() });
   if (!Notification.isSupported()) {
+    pendingConfirm.delete(event.id);
+    if (opts.neverAutoStart) {
+      rlog(`askToStart(${event.id}) notifications unsupported — not recording without an answer`);
+      return null;
+    }
     // No native notifications — fall back to recording anyway, since
     // the user explicitly enabled auto-record but we can't ask them.
-    void startRecording(event);
-    pendingConfirm.delete(event.id);
-    return;
+    start();
+    return null;
   }
   try {
     const startTime = new Date(event.start).toLocaleTimeString(undefined, {
@@ -1231,7 +1555,7 @@ function askToStart(event: CalendarEvent): void {
     n.on('action', (_e, idx) => {
       if (idx === 0) {
         pendingConfirm.delete(event.id);
-        void startRecording(event);
+        start();
       } else if (idx === 1) {
         pendingConfirm.delete(event.id);
         skipped.add(event.id);
@@ -1245,11 +1569,17 @@ function askToStart(event: CalendarEvent): void {
       if (w && !w.isDestroyed()) { w.show(); w.focus(); }
     });
     n.show();
+    return n;
   } catch (e) {
     console.error('[yCal recorder] notification failed', e);
-    // Fall back to recording — better than silently doing nothing.
     pendingConfirm.delete(event.id);
-    void startRecording(event);
+    if (opts.neverAutoStart) {
+      rlog(`askToStart(${event.id}) notification failed — not recording without an answer`);
+      return null;
+    }
+    // Fall back to recording — better than silently doing nothing.
+    start();
+    return null;
   }
 }
 
@@ -1346,9 +1676,16 @@ function writeRecordingContext(
 
 async function startRecording(
   ev: CalendarEvent,
-  opts: { manual?: boolean; activeMeet?: boolean } = {},
+  opts: { manual?: boolean; activeMeet?: boolean; room?: 'tab' | 'prompt' } = {},
 ): Promise<void> {
   const manual = opts.manual === true;
+  // Whatever starts, an unanswered "record?" for a physical meeting is moot
+  // now: one recording at a time, and this is it.
+  for (const [id, n] of roomPromptNotifications) {
+    try { n.close(); } catch { /* already gone */ }
+    pendingConfirm.delete(id);
+  }
+  roomPromptNotifications.clear();
   // An activeMeet start is ended by the detector, so a calendar event whose
   // scheduled end has already passed (a meeting running late) gets a first
   // window from now instead — otherwise tick() stops it on the next pass
@@ -1393,10 +1730,11 @@ async function startRecording(
     accountId: ev.accountId || undefined,
     meetCode,
     manual: manual || undefined,
+    room: opts.room,
   };
   recordings.set(ev.id, status);
   rememberMeet(resumeKeys(meetCode, null, null));
-  rlog(`startRecording(${ev.id}) title="${ev.title}" manual=${manual} endsAt=${Number.isFinite(endsAt) ? new Date(endsAt).toISOString() : 'null'} maxSecs=${maxSecs} meetCode=${meetCode ?? 'none'} accountId=${ev.accountId || 'none'}`);
+  rlog(`startRecording(${ev.id}) title="${ev.title}" manual=${manual} room=${opts.room ?? 'no'} endsAt=${Number.isFinite(endsAt) ? new Date(endsAt).toISOString() : 'null'} maxSecs=${maxSecs} meetCode=${meetCode ?? 'none'} accountId=${ev.accountId || 'none'}`);
   // Clear cooldown — explicit start (manual or automatic) means this
   // is the recording we want, not a stale-tab echo.
   lastActiveMeetStopAt = 0;
@@ -1404,19 +1742,9 @@ async function startRecording(
 
   // Persist enough metadata next to the pid files so recoverInFlightRecordings()
   // can rebuild a useful status row after a yCal crash / update / restart.
-  try {
-    const metaPath = path.join(STATE_DIR, `${ev.id}.meta.json`);
-    fs.mkdirSync(path.dirname(metaPath), { recursive: true });
-    fs.writeFileSync(metaPath, JSON.stringify({
-      title: ev.title,
-      startedAt: status.startedAt,
-      endsAt,
-      accountId: ev.accountId || null,
-      manual,
-    }));
-  } catch (e) {
-    console.error('[yCal recorder] failed to write meta sidecar', e);
-  }
+  // Persist enough metadata next to the pid files so recoverInFlightRecordings()
+  // can rebuild a useful status row after a yCal crash / update / restart.
+  persistRecordingMeta(status);
 
   // Engage the power-save blocker BEFORE spawning ffmpeg so the child
   // inherits a non-suspended scheduler context. We pair with a release
@@ -1519,6 +1847,12 @@ async function stopRecording(eventId: string, reason = 'unspecified'): Promise<v
   // late restart needs it.
   rememberMeet([...resumeKeys(status.meetCode, null, null), ...(activeMeetKeysByEventId.get(eventId) ?? [])]);
   activeMeetKeysByEventId.delete(eventId);
+  roomTabGoneSince.delete(eventId);
+  // Room mode must not pick this room up again off a tab that outlives the
+  // meeting — unless the recording merely fell over (dead ffmpeg).
+  if (status.meetCode && !ROOM_RESTARTABLE_STOP_REASONS.has(reason)) {
+    roomModeEndedCodes.set(status.meetCode, Date.now());
+  }
   // Every stop starts the activeMeet cooldown — not just the inMeet=false
   // path, or a cap stop is followed by a restart seconds later.
   lastActiveMeetStopAt = Date.now();

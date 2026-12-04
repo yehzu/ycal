@@ -23,13 +23,20 @@
 // Meet. Muting keeps the capture open, leaving releases it. If the mic
 // probe can't answer (null) the tab alone decides, as it always did.
 //
+// A tab whose browser has the mic closed still reports not-in-Meet, but the
+// signal now says so: it carries `roomTab` (the room codes open in Chrome /
+// Arc, and which of them is a window's selected tab). The recorder's room
+// mode decides what that means — Companion mode in a meeting room looks
+// exactly like this. See @shared/roomMode.
+//
 // Debounce: a single negative probe doesn't stop the recording. Users
 // briefly tab to another app during meetings (Slack, Notion, browser
 // other tabs); without debounce we'd flicker the recording state.
 // 90s sustained "no Meet" tips us into the stopped state.
 
 import { execFile } from 'node:child_process';
-import type { RecorderMeetSignal } from '@shared/types';
+import type { RecorderMeetSignal, RecorderRoomTab } from '@shared/types';
+import { meetCodeOf, parseRoomTabs } from '@shared/roomMode';
 import { probeBrowserMic } from './micUsage';
 
 const POLL_MS_IDLE = 20_000;
@@ -120,6 +127,31 @@ const ARC_PROBE = `tell application "Arc"
     end try
   end repeat
   return "no"
+end tell`;
+
+// Room-tab probe, run only when a Meet tab was found with the browser mic
+// closed. Lists every meet.google.com tab as `tab|<url>` and each window's
+// selected one as `active|<url>` too — "selected" is what separates the tab
+// somebody is looking at from one Arc merely synced into the sidebar. `|`
+// rather than a tab character: inside these tell blocks `tab` is a class.
+const roomTabsProbe = (app: 'Google Chrome' | 'Arc'): string => `tell application "${app}"
+  if not running then return ""
+  set output to ""
+  repeat with winIdx from 1 to count of windows
+    try
+      set urlText to (URL of active tab of window winIdx) as text
+      if urlText contains "meet.google.com" then set output to output & "active|" & urlText & linefeed
+    end try
+    try
+      repeat with tabRef in tabs of window winIdx
+        try
+          set urlText to (URL of tabRef) as text
+          if urlText contains "meet.google.com" then set output to output & "tab|" & urlText & linefeed
+        end try
+      end repeat
+    end try
+  end repeat
+  return output
 end tell`;
 
 // Diagnostic dumps. Three independent osascript invocations — each
@@ -246,9 +278,7 @@ function looksLikeMeetingUrl(text: string): boolean {
 // trailing slashes, and various URL shapes Google emits (e.g.
 // "https://meet.google.com/lookup/abc-defg-hij" or the bare code).
 export function extractMeetCode(url: string | null | undefined): string | null {
-  if (!url) return null;
-  const m = /meet\.google\.com\/(?:[a-z]+\/)?([a-z]{3,4}-[a-z]{3,4}-[a-z]{3,4})/i.exec(url);
-  return m ? m[1].toLowerCase() : null;
+  return meetCodeOf(url);
 }
 
 // "Meet - <something>" tab title — real meetings render the meeting
@@ -288,15 +318,36 @@ function parseYes(raw: string, lastProbedAt: number): MeetSignal | null {
 
 // The tab probe, then the mic gate on top of a hit. A tab whose browser
 // has the mic closed comes back inMeet=false with micInCall=false, which
-// tick() debounces like any other negative.
+// tick() debounces like any other negative — plus `roomTab`, so the
+// recorder can tell "no Meet" from "a Meet tab without the mic".
 async function probe(): Promise<MeetSignal> {
   const tab = await probeTabs();
   if (!tab.inMeet) return tab;
   const micInCall = await probeBrowserMic();
   if (micInCall === false) {
-    return { inMeet: false, title: null, source: null, lastProbedAt: tab.lastProbedAt, micInCall };
+    const roomTab = await probeRoomTab(tab);
+    return { inMeet: false, title: null, source: null, lastProbedAt: tab.lastProbedAt, micInCall, roomTab };
   }
   return { ...tab, micInCall };
+}
+
+// Which rooms are open, and which are on screen. A browser that isn't
+// installed or doesn't answer contributes nothing; the tab probe's own hit
+// is folded in when it carried a URL, so a room found there is never lost
+// to a failed script here.
+async function probeRoomTab(tab: MeetSignal): Promise<RecorderRoomTab> {
+  const codes = new Set<string>();
+  const activeCodes = new Set<string>();
+  for (const app of ['Google Chrome', 'Arc'] as const) {
+    try {
+      const found = parseRoomTabs(await runScript(roomTabsProbe(app), 8_000));
+      for (const c of found.codes) codes.add(c);
+      for (const c of found.activeCodes) activeCodes.add(c);
+    } catch { /* not installed / not running / timed out */ }
+  }
+  const own = tab.source === 'title' ? null : meetCodeOf(tab.title);
+  if (own) codes.add(own);
+  return { title: tab.title, source: tab.source, codes: [...codes], activeCodes: [...activeCodes] };
 }
 
 async function probeTabs(): Promise<MeetSignal> {
@@ -388,9 +439,10 @@ async function tick(): Promise<void> {
     if (changed) reschedule();
   } else {
     if (!state.inMeet) {
-      // Idle → idle: just update the timestamp so the UI sees we
-      // probed recently.
-      state = { ...state, lastProbedAt: now };
+      // Idle → idle: update the timestamp so the UI sees we probed
+      // recently, and carry this probe's mic verdict and room tab — a
+      // room-mode recording lives entirely in this state.
+      state = { ...state, lastProbedAt: now, micInCall: next.micInCall ?? null, roomTab: next.roomTab ?? null };
       for (const fn of listeners) fn(state);
       return;
     }
@@ -398,7 +450,7 @@ async function tick(): Promise<void> {
     if (now - outSince >= OFF_DEBOUNCE_MS) {
       // Carry the mic verdict onto the off-transition: micInCall=false
       // tells the recorder the call ended even if the tab is still open.
-      state = { inMeet: false, title: null, source: null, lastProbedAt: now, micInCall: next.micInCall ?? null };
+      state = { inMeet: false, title: null, source: null, lastProbedAt: now, micInCall: next.micInCall ?? null, roomTab: next.roomTab ?? null };
       outSince = 0;
       reschedule();
       for (const fn of listeners) fn(state);
