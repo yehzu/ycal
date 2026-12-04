@@ -1425,8 +1425,36 @@ fi
 
 echo "[post-meet] summarising via $CLAUDE_BIN → $summary" >&2
 summary_raw="${base}.summary.raw"
-if ! "$CLAUDE_BIN" -p < "${base}.summary.prompt.tmp" > "$summary_raw" 2>"${base}.summary.log"; then
-  echo "[post-meet] claude failed — see ${base}.summary.log" >&2
+claude_rc=0
+"$CLAUDE_BIN" -p < "${base}.summary.prompt.tmp" > "$summary_raw" 2>"${base}.summary.log" || claude_rc=$?
+if [[ "$claude_rc" -ne 0 ]]; then
+  # Say WHY in the log. claude's stderr alone left it at 0 bytes when this
+  # step failed: `claude -p` reports most failures (not logged in, a credit
+  # or rate limit, an API error) on STDOUT, which the cleanup below then
+  # deleted. Record the exit code and the head of that stdout — HERE, in
+  # the log next to the recording, and nowhere else.
+  #
+  # Our own stderr is another matter: yCal copies it into
+  # ~/Library/Logs/yCal/recorder.log, the pending-summary marker and the
+  # status row. A claude that died half-way has meeting content on its
+  # stdout, and that must not leave this folder. So stderr gets the exit
+  # code and at most one short line of reason: the first line claude wrote
+  # to STDERR, or — only when stdout is too short to be a summary (≤ 400
+  # bytes: an error message) — its first line. ASCII only, 200 chars.
+  claude_reason="$(awk 'NF { print; exit }' "${base}.summary.log" 2>/dev/null || true)"
+  if [[ -z "$claude_reason" && -s "$summary_raw" && "$(wc -c < "$summary_raw" | tr -d ' ')" -le 400 ]]; then
+    claude_reason="$(awk 'NF { print; exit }' "$summary_raw" 2>/dev/null || true)"
+  fi
+  claude_reason="$(printf '%s' "$claude_reason" | LC_ALL=C tr -cd '\11\40-\176' | tr -s ' \t' ' ' | cut -c1-200)"
+  {
+    echo "[post-meet] $(date -u +%Y-%m-%dT%H:%M:%SZ) ${CLAUDE_BIN} -p exited ${claude_rc} (prompt $(wc -c < "${base}.summary.prompt.tmp" | tr -d ' ') bytes, stdout $(wc -c < "$summary_raw" | tr -d ' ') bytes)"
+    if [[ -s "$summary_raw" ]]; then
+      echo "[post-meet] --- claude stdout (first 4000 bytes) ---"
+      head -c 4000 "$summary_raw"
+      echo
+    fi
+  } >> "${base}.summary.log" 2>/dev/null || true
+  echo "[post-meet] claude failed (exit ${claude_rc})${claude_reason:+: $claude_reason} — details in the recording's summary.log" >&2
   rm -f "${base}.summary.prompt.tmp" "$summary_raw"
   exit 4
 fi

@@ -58,6 +58,11 @@ import {
   ACTIVE_MEET_IDLE_THRESHOLD_SECS, ACTIVE_MEET_RESUME_WINDOW_MS, type PresenceSample,
   isResumingMeet, judgeActiveMeetPresence, resumeKeys,
 } from '@shared/activeMeetPresence';
+import { isSummaryPending, judgeSummaryRetry, nextSummaryPending } from '@shared/summaryRetry';
+import {
+  type SummarySweepReport, beginAutomaticRetry, readSummaryPending, summaryPendingPath,
+  sweepPendingSummaries,
+} from './summaryRetrySweep';
 import {
   ROOM_OVERRUN_MAX_MS, type RoomEnded,
   findRoomModeEvent, initialEnds, judgeHandoverCheckpoint, judgeMicReleased,
@@ -270,6 +275,11 @@ const pendingConfirm = new Map<string, { event: CalendarEvent; notifiedAt: numbe
 let pollTimer: NodeJS.Timeout | null = null;
 let uploadRetryTimer: NodeJS.Timeout | null = null;
 const UPLOAD_RETRY_MS = 30 * 60_000;
+// Summaries that failed are swept more often than uploads: the sweep only
+// reads marker files, and the per-marker backoff (@shared/summaryRetry)
+// decides whether anything actually runs.
+let summaryRetryTimer: NodeJS.Timeout | null = null;
+const SUMMARY_RETRY_SWEEP_MS = 10 * 60_000;
 let mainWindowRef: BrowserWindow | null = null;
 let detectorUnsub: (() => void) | null = null;
 // When the activeMeet detector last stopped a recording. Used to skip
@@ -504,6 +514,9 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
   // First pass after 2 min so launch-time Google auth isn't contended.
   setTimeout(() => { void retryPendingUploads(); }, 2 * 60_000);
   uploadRetryTimer = setInterval(() => { void retryPendingUploads(); }, UPLOAD_RETRY_MS);
+  // Same for summaries that failed (claude timeout, login, rate limit).
+  setTimeout(() => { void retryPendingSummaries(); }, 3 * 60_000);
+  summaryRetryTimer = setInterval(() => { void retryPendingSummaries(); }, SUMMARY_RETRY_SWEEP_MS);
   // First tick after 2s — gives the window time to paint and the user
   // time to grant mic permission if this is the very first launch.
   setTimeout(() => { void tick(); }, 2_000);
@@ -531,6 +544,7 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
 export function stopMeetRecorder(): void {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   if (uploadRetryTimer) { clearInterval(uploadRetryTimer); uploadRetryTimer = null; }
+  if (summaryRetryTimer) { clearInterval(summaryRetryTimer); summaryRetryTimer = null; }
   // Synchronously stop any in-flight recordings before we exit. We used
   // to leave ffmpeg + coreaudio-tap running ("the user may be mid-meeting,
   // they'll self-terminate at their -t boundary") — but that orphans a
@@ -824,6 +838,14 @@ export async function reprocessRecording(
   if (!safe) {
     throw new Error('audio file is not under the recordings dir');
   }
+  // One post-meet.sh per recording at a time. A run already in flight — a
+  // background summary retry, an earlier click, the resume after a restart
+  // — writes the same <base>.summary.raw and transcript; a second one
+  // beside it would interleave with it.
+  if ([...recordings.values()].some((r) => (r.eventId === eventId || r.audioFile === safe)
+    && (r.state === 'processing' || r.state === 'uploading'))) {
+    throw new Error('this recording is still being processed — wait for it to finish, then try again');
+  }
   // Drop any stale status for this event so postProcess's final
   // status.set isn't fighting an older 'done'/'failed' entry. Also
   // clear `skipped` so a later auto-record on the same eventId can
@@ -869,6 +891,14 @@ export async function resummarizeRecording(
   if (!fs.existsSync(transcript)) {
     throw new Error('no transcript on disk — use Re-process instead');
   }
+  // One post-meet.sh per recording at a time. A run already in flight — a
+  // background summary retry, an earlier click, the resume after a restart
+  // — writes the same <base>.summary.raw and transcript; a second one
+  // beside it would interleave with it.
+  if ([...recordings.values()].some((r) => (r.eventId === eventId || r.audioFile === safe)
+    && (r.state === 'processing' || r.state === 'uploading'))) {
+    throw new Error('this recording is still being processed — wait for it to finish, then try again');
+  }
   skipped.delete(eventId);
   const status: RecordingStatus = {
     eventId,
@@ -913,7 +943,9 @@ function recoverInFlightRecordings(): void {
     if (!alive) {
       // Stale pid file. Clean up so the next start for the same id
       // isn't confused by it.
-      for (const ext of ['pid', 'tap.pid', 'keep.pid', 'vpio.pid', 'file', 'fifo', 'stdin', 'mic.fifo', 'meta.json']) {
+      for (const ext of ['pid', 'tap.pid', 'keep.pid', 'vpio.pid', 'file', 'fifo', 'stdin', 'mic.fifo', 'meta.json',
+        // record-meet.sh's watcher, and its opt-in feeder layout.
+        'watch.pid', 'mic.pid', 'mic.pump.pid', 'mic.state', 'micsrc.fifo']) {
         try { fs.unlinkSync(path.join(STATE_DIR, `${eventId}.${ext}`)); } catch { /* */ }
       }
       continue;
@@ -2579,11 +2611,21 @@ async function postProcess(
   // The user picked this file (Reprocess / Re-summarize): its upload may
   // replace a bigger archived take.
   explicit = false,
+  // An automatic summary retry (retryPendingSummaries). Nobody asked for
+  // it, so it says nothing: no "re-summarizing", no "notes ready", no
+  // "transcription failed" five times over for one expired login. It logs,
+  // and noteSummaryFailure notifies once if the last attempt fails.
+  background = false,
 ): Promise<void> {
-  try {
-    fs.writeFileSync(postPendingPath(audioFile), JSON.stringify({ eventId, title, accountId: accountId ?? null, summaryOnly, explicit }));
-  } catch (e) {
-    console.error('[yCal recorder] failed to write post-pending marker', e);
+  // A background summary retry leaves no post-pending marker: its
+  // summary-pending marker already guarantees another try, and a resume at
+  // the next launch would run it as a foreground job, notifications and all.
+  if (!background) {
+    try {
+      fs.writeFileSync(postPendingPath(audioFile), JSON.stringify({ eventId, title, accountId: accountId ?? null, summaryOnly, explicit }));
+    } catch (e) {
+      console.error('[yCal recorder] failed to write post-pending marker', e);
+    }
   }
   if (postProcessQueue.pending > 0) {
     rlog(`postProcess(${eventId}) queued behind ${postProcessQueue.pending} running/waiting`);
@@ -2610,7 +2652,7 @@ async function postProcess(
   try {
     const scripted = await postProcessQueue.run(async () => {
       try {
-        notify(summaryOnly ? 'yCal · re-summarizing' : 'yCal · transcribing', title);
+        if (!background) notify(summaryOnly ? 'yCal · re-summarizing' : 'yCal · transcribing', title);
         // Resolve the effective glossary (global ∪ per-event) for this
         // recording and materialise the three sidecar files post-meet.sh
         // can consume. Empty glossary → buildRuntimeFiles returns nulls
@@ -2688,13 +2730,15 @@ async function postProcess(
         });
         return { stdout, envExtras, diarizeWarning };
       } finally {
-        try { fs.unlinkSync(postPendingPath(audioFile)); } catch { /* */ }
+        if (!background) { try { fs.unlinkSync(postPendingPath(audioFile)); } catch { /* */ } }
       }
     });
     const { stdout, envExtras } = scripted;
     let diarizeWarning = scripted.diarizeWarning;
     const summary = stdout.trim() || audioFile.replace(/\.m4a$/, '.summary.md');
     const transcript = audioFile.replace(/\.m4a$/, '.transcript.txt');
+    // The summary step succeeded: nothing left for retryPendingSummaries.
+    clearSummaryPending(audioFile);
     const status = recordings.get(eventId);
     if (status) {
       status.state = 'uploading';
@@ -2736,14 +2780,16 @@ async function postProcess(
       if (diarizeWarning) finalStatus.warning = diarizeWarning;
       pushStatus();
     }
-    const n = new Notification({
-      title: 'yCal · meeting notes ready',
-      body: title,
-    });
-    n.on('click', () => {
-      void shell.openPath(fs.existsSync(summary) ? summary : audioFile);
-    });
-    n.show();
+    if (!background) {
+      const n = new Notification({
+        title: 'yCal · meeting notes ready',
+        body: title,
+      });
+      n.on('click', () => {
+        void shell.openPath(fs.existsSync(summary) ? summary : audioFile);
+      });
+      n.show();
+    }
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     console.error('[yCal recorder] post-process failed', message);
@@ -2756,7 +2802,15 @@ async function postProcess(
       status.error = message;
       pushStatus();
     }
-    notify('yCal · transcription failed', message.slice(0, 140));
+    if (!background) notify('yCal · transcription failed', message.slice(0, 140));
+    // A transcript without a summary is retried later — see
+    // retryPendingSummaries. Before the upload below, so the marker exists
+    // even if the app quits while Drive is slow.
+    noteSummaryFailure(eventId, audioFile, title, accountId, message, background);
+    // A failed automatic retry produced nothing new: the audio and the
+    // transcript were uploaded when the first run failed, and sending
+    // them again would only re-push megabytes that did not change.
+    if (background) return;
     // Whatever the pipeline did produce still goes to Drive. A summary
     // that failed (claude timeout, auth) used to skip the upload outright,
     // stranding a finished transcript on this Mac — 13 recordings by
@@ -3256,6 +3310,139 @@ export async function retryPendingUploads(): Promise<{ retried: number; stillPen
   }
   if (retried > 0) rlog(`retryPendingUploads retried=${retried} stillPending=${stillPending}`);
   return { retried, stillPending };
+}
+
+// ── Summary retry ───────────────────────────────────────────────────────
+// `<base>.summary-pending.json` beside the audio marks a recording whose
+// transcript exists but whose summary step failed. Until this existed a
+// failed `claude -p` was final: the note showed a transcript and no
+// summary until somebody noticed and pressed Re-summarize. Written by
+// postProcess's failure path, removed when a summary step succeeds (the
+// automatic retry, or an explicit Re-summarize / Reprocess), swept by
+// retryPendingSummaries(). When and how often is @shared/summaryRetry; what
+// a sweep does with each marker is ./summaryRetrySweep (Electron-free, so
+// it is tested for real).
+function clearSummaryPending(audioFile: string): void {
+  try { fs.unlinkSync(summaryPendingPath(audioFile)); } catch { /* none */ }
+}
+
+// Is there a transcript here that the summary on disk does not cover?
+function summaryIsPendingFor(audioFile: string): boolean {
+  const stat = (f: string): { bytes: number; mtimeMs: number } => {
+    try { const st = fs.statSync(f); return { bytes: st.size, mtimeMs: st.mtimeMs }; }
+    catch { return { bytes: 0, mtimeMs: 0 }; }
+  };
+  const t = stat(audioFile.replace(/\.m4a$/, '.transcript.txt'));
+  const m = stat(audioFile.replace(/\.m4a$/, '.summary.md'));
+  return isSummaryPending({
+    transcriptBytes: t.bytes, transcriptMtimeMs: t.mtimeMs,
+    summaryBytes: m.bytes, summaryMtimeMs: m.mtimeMs,
+  });
+}
+
+// Called from postProcess's failure path with post-meet.sh's stderr. Marks
+// the summary pending when that is what is missing — a run that died before
+// producing a transcript is not this function's business (a summary-only
+// retry could not help it) and leaves no marker.
+//
+// `background` is an automatic retry. Those are silent; the one exception
+// is here: when the LAST automatic attempt fails, say so once, and say it
+// is the summary — the transcript is fine.
+function noteSummaryFailure(
+  eventId: string,
+  audioFile: string,
+  title: string,
+  accountId: string | undefined,
+  message: string,
+  background: boolean,
+): void {
+  if (!summaryIsPendingFor(audioFile)) return;
+  const marker = summaryPendingPath(audioFile);
+  const now = Date.now();
+  // The marker and recorder.log get one short line, never the script's
+  // whole stderr (see shortFailureReason).
+  const reason = shortFailureReason(message);
+  const next = nextSummaryPending(
+    readSummaryPending(marker),
+    { eventId, title, accountId: accountId ?? null, error: reason },
+    now,
+  );
+  const verdict = judgeSummaryRetry(next, now);
+  if (verdict.action === 'give-up') next.gaveUp = true;
+  try {
+    fs.writeFileSync(marker, JSON.stringify(next, null, 2));
+  } catch (e) {
+    rlog(`summary(${eventId}) could not write the pending marker:`, e);
+    return;
+  }
+  // post-meet.sh's summary.log holds what claude itself printed. A timeout
+  // (we killed the script) or a failure before claude ran leaves it empty or
+  // absent, so put our side of the story there too — that file stays next
+  // to the recording.
+  try {
+    fs.appendFileSync(
+      audioFile.replace(/\.m4a$/, '.summary.log'),
+      `[yCal] ${new Date(now).toISOString()} summary attempt ${next.attempts} failed: ${reason}\n`,
+    );
+  } catch { /* the marker carries the reason too */ }
+  rlog(`summary(${eventId}) failed (attempt ${next.attempts}): ${reason} — ${
+    verdict.action === 'wait' ? `retry due ${new Date(verdict.dueAt).toISOString()}`
+      : verdict.action === 'give-up' ? 'no automatic retries left' : 'retry due now'
+  }`);
+  if (background && verdict.action === 'give-up') {
+    notify('yCal · summary failed',
+      `${title || 'Meeting'} — the transcript is saved, but the summary failed ${next.attempts} times. Open the note and choose Re-summarize.`);
+  }
+}
+
+// Sweep the pending markers and re-run the summary step for each one that
+// is due. Never two sweeps at once.
+let summaryRetryRunning = false;
+export async function retryPendingSummaries(): Promise<SummarySweepReport> {
+  if (summaryRetryRunning) return { retried: 0, stillPending: 0, gaveUp: 0 };
+  summaryRetryRunning = true;
+  try {
+    return await sweepPendingSummaries({
+      dir: recordingsDir(),
+      now: Date.now,
+      isPending: summaryIsPendingFor,
+      // Busy = anything else has, or is about to have, this recording:
+      //   * a status row that is recording / processing / uploading. A job
+      //     waiting its turn on postProcessQueue is 'processing' already —
+      //     every caller sets the row before it queues;
+      //   * a post-pending marker. That recording was queued or mid-script
+      //     when yCal last quit and belongs to resumePendingPostProcess,
+      //     which runs it in full; a summary-only retry beside it would be
+      //     a second post-meet.sh on the same files.
+      isBusy: (eventId, audioFile) => fs.existsSync(postPendingPath(audioFile))
+        || [...recordings.values()].some((r) =>
+          (r.audioFile === audioFile || r.eventId === eventId)
+          && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading')),
+      run: async (job) => {
+        // Shows the row as processing — and touches nothing else. Not the
+        // skip list: see beginAutomaticRetry.
+        beginAutomaticRetry({ recordings, skipped }, job, resolveOriginalStartedAt(job.eventId, job.audioFile));
+        pushStatus();
+        // Never throws: a failure lands in its own catch, which bumps the
+        // marker through noteSummaryFailure; a success removes the marker.
+        // summaryOnly, not explicit, background (silent, no re-upload of
+        // unchanged artifacts when it fails).
+        await postProcess(job.eventId, job.audioFile, job.title, job.accountId, true, job.extraContext, false, true);
+      },
+      log: (message) => rlog(message),
+    });
+  } finally {
+    summaryRetryRunning = false;
+  }
+}
+
+// What of a failed post-process run may leave the recording's own folder:
+// one line, at most 200 characters. The message is post-meet.sh's whole
+// stderr; its last non-empty line names the step that failed.
+function shortFailureReason(message: string): string {
+  const lines = message.split('\n').map((l) => l.trim()).filter(Boolean);
+  const last = lines[lines.length - 1] ?? 'unknown failure';
+  return last.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').slice(0, 200);
 }
 
 function eventIdFromAudioFile(audioFile: string): string | null {

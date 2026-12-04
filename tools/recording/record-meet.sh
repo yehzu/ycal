@@ -32,14 +32,38 @@
 # Env overrides:
 #   YCAL_RECORDING_DIR     output directory (default ~/Recordings/yCal)
 #   YCAL_MIC_NAME          substring match for mic. In raw mode selects the
-#                          avfoundation device (default: first audio device);
-#                          in VPIO mode pins voiceproc-mic's input device.
+#                          avfoundation device (default: the macOS default
+#                          input device, falling back to the first audio
+#                          device when that lookup fails); in VPIO mode pins
+#                          voiceproc-mic's input device.
 #   YCAL_MIC_VPIO          set to 1 to capture the mic via voiceproc-mic
 #                          (Apple Voice Processing) instead of raw avfoundation.
 #   YCAL_COREAUDIO_TAP     path to the coreaudio-tap binary
 #                          (default: ~/.ycal/bin/coreaudio-tap)
 #   YCAL_VPIO_BIN          path to the voiceproc-mic binary
 #                          (default: ~/.ycal/bin/voiceproc-mic)
+#   YCAL_MIC_FEEDER       set to 1 for the opt-in mic layout that survives
+#                          the mic going away mid-meeting (see "Mic feeder").
+#                          Off by default: it has not recorded a real
+#                          meeting yet. Needs perl.
+#   YCAL_MIC_FREEZE_SECS   (feeder layout) seconds without mic data after
+#                          which the feeder is replaced (default 20)
+#   YCAL_MIC_MAX_RESTARTS  (feeder layout) how many feeders that worked and
+#                          then died are replaced per recording (default 20)
+#   YCAL_MIC_RETRY_SECS    (feeder layout) how often to look again for an
+#                          input device while there is none (default 10)
+#   YCAL_MIC_START_SECS    (feeder layout) how long start waits for the
+#                          first mic audio before failing (default 5)
+#   YCAL_OUTPUT_FREEZE_SECS  output-not-growing time after which the
+#                          recording is ended (default 240)
+#   YCAL_WATCH_POLL_SECS   watcher poll interval (default 10; 2 in the
+#                          feeder layout)
+#   YCAL_RECORDER_LOG      where the capture lines go
+#                          (default ~/Library/Logs/yCal/recorder.log)
+#   YCAL_SYSTEM_PROFILER   system_profiler binary used to find the default
+#                          input device (default /usr/sbin/system_profiler)
+#   YCAL_RECORD_MEET_LIB   set to 1 to source this file for its functions
+#                          without creating directories or running a command.
 #
 # State (PIDs + audio path) lives in ~/.ycal/recordings/ keyed by event id.
 
@@ -54,7 +78,23 @@ TAP_BIN="${YCAL_COREAUDIO_TAP:-${YCAL_DIR}/bin/coreaudio-tap}"
 # cancels speaker bleed so an open mic (no headphones) doesn't pollute the
 # "you" channel. Falls back to raw avfoundation otherwise.
 VPIO_BIN="${YCAL_VPIO_BIN:-${YCAL_DIR}/bin/voiceproc-mic}"
-mkdir -p "$STATE_DIR" "$OUT_DIR"
+RECORDER_LOG="${YCAL_RECORDER_LOG:-${HOME}/Library/Logs/yCal/recorder.log}"
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+[[ "${YCAL_RECORD_MEET_LIB:-}" == "1" ]] || mkdir -p "$STATE_DIR" "$OUT_DIR"
+
+# One line to stderr and one to yCal's recorder.log. yCal drops this
+# script's stderr when `start` succeeds, and the watcher runs detached with
+# no stderr at all — so without the file, which mic a recording used and
+# every mid-meeting mic restart would leave no trace. Same line shape as
+# recorderLog.ts (`<ISO time> <message>`). Never fails the caller.
+rec_log() {
+  local event_id="$1"; shift
+  echo "[record-meet] $*" >&2
+  {
+    mkdir -p "$(dirname "$RECORDER_LOG")" \
+      && printf '%s record-meet(%s) %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$event_id" "$*" >> "$RECORDER_LOG"
+  } 2>/dev/null || true
+}
 
 list_devices() {
   # ffmpeg exits non-zero when given an empty input — expected. We strip
@@ -69,30 +109,414 @@ list_devices() {
 
 # macOS ships BSD awk, which lacks gawk's 3-arg match($0, /regex/, m).
 # We use POSIX match() + substr() + index() instead. Each device line
-# looks like `[AVFoundation indev @ 0xNNN] [N] Name`; we anchor on the
-# rightmost \[[0-9]+\] segment to pull idx + the trailing name.
-device_index() {
-  list_devices | awk -v name="$1" '
+# looks like `[AVFoundation indev @ 0xNNN] [N] Name`; match() returns the
+# LEFTMOST `[digits] ` segment, which is the index — the log prefix before
+# it is never digits-only, and a device NAME containing `[2] ` comes after.
+#
+# The pickers below read `list_devices` output on stdin and take the wanted
+# name through the environment (awk -v would eat its backslashes), so
+# tests/recorder/check.mjs can drive them with canned listings.
+
+# Index of the first device whose name CONTAINS $1, case-insensitively.
+# This is what a pinned YCAL_MIC_NAME has always meant.
+pick_device_index_substring() {
+  YCAL_PICK="$1" awk '
+    BEGIN { want = tolower(ENVIRON["YCAL_PICK"]) }
     {
-      if (match($0, /\[[0-9]+\] /)) {
+      if (want != "" && match($0, /\[[0-9]+\] /)) {
         idx  = substr($0, RSTART+1, RLENGTH-3)
         rest = substr($0, RSTART+RLENGTH)
-        if (index(tolower(rest), tolower(name)) > 0) { print idx; exit }
+        if (index(tolower(rest), want) > 0) { print idx; exit }
       }
     }'
 }
 
-first_mic_index() {
-  list_devices | awk '
+# Index of the device whose name IS $1 — exact first, then ignoring case.
+# Never a substring: a system default called "Microphone" must not select
+# "External Microphone" just because that one is listed first. Two devices
+# with the same name (two identical USB mics) resolve to the first.
+pick_device_index_exact() {
+  YCAL_PICK="$1" awk '
+    BEGIN { want = ENVIRON["YCAL_PICK"]; lwant = tolower(want) }
     {
-      if (match($0, /\[[0-9]+\] /)) {
-        idx = substr($0, RSTART+1, RLENGTH-3)
-        print idx; exit
+      if (want != "" && exact == "" && match($0, /\[[0-9]+\] /)) {
+        idx  = substr($0, RSTART+1, RLENGTH-3)
+        rest = substr($0, RSTART+RLENGTH)
+        sub(/[ \t\r]+$/, "", rest)
+        if (rest == want) exact = idx
+        else if (loose == "" && tolower(rest) == lwant) loose = idx
+      }
+    }
+    END { if (exact != "") print exact; else if (loose != "") print loose }'
+}
+
+pick_first_device_index() {
+  awk '
+    {
+      if (!done && match($0, /\[[0-9]+\] /)) {
+        print substr($0, RSTART+1, RLENGTH-3); done = 1
       }
     }'
 }
 
-# Background watcher with two independent triggers, polled every 10s:
+# Name of the device at index $1.
+device_name_at() {
+  YCAL_PICK="$1" awk '
+    {
+      if (!done && match($0, /\[[0-9]+\] /)) {
+        if (substr($0, RSTART+1, RLENGTH-3) == ENVIRON["YCAL_PICK"]) {
+          rest = substr($0, RSTART+RLENGTH)
+          sub(/[ \t\r]+$/, "", rest)
+          print rest; done = 1
+        }
+      }
+    }'
+}
+
+device_index()    { list_devices | pick_device_index_substring "$1"; }
+first_mic_index() { list_devices | pick_first_device_index; }
+
+# Name of the macOS default INPUT device, read from `system_profiler
+# SPAudioDataType -json` on stdin. JSON rather than the text report because
+# its keys are not localised. The report is pretty-printed one key per
+# line, each device a flat object, so a line scan is enough: remember the
+# object's `_name`, note the default-input flag, decide at the closing
+# brace. Prints nothing when no device carries the flag.
+parse_default_input_name() {
+  awk '
+    function value(line,   v) {
+      v = line
+      sub(/^[^:]*:[ \t]*"/, "", v)
+      sub(/"[ \t]*,?[ \t\r]*$/, "", v)
+      gsub(/\\"/, "\"", v)
+      gsub(/\\\//, "/", v)
+      gsub(/\\\\/, "\\", v)
+      return v
+    }
+    found { next }
+    /^[ \t]*"_name"[ \t]*:[ \t]*"/ { name = value($0); next }
+    /"coreaudio_default_audio_input_device"[ \t]*:[ \t]*"spaudio_yes"/ { isdef = 1; next }
+    /^[ \t]*[{]/ { name = ""; isdef = 0; next }
+    /^[ \t]*[}]/ {
+      if (isdef && name != "") { print name; found = 1 }
+      name = ""; isdef = 0
+    }'
+}
+
+# Ask macOS which input device is the default. Bounded at
+# DEFAULT_INPUT_TIMEOUT_SECS of WALL CLOCK: nothing is recording while this
+# runs, `start` is awaited by yCal with no timeout, and a recording that
+# starts on the wrong mic beats one that starts late or never. (The bound
+# used to be "50 naps of 0.1 s", which measured ~10 s, not 5.) Prints
+# nothing on any failure; returns 124 when the lookup had to be abandoned.
+DEFAULT_INPUT_TIMEOUT_SECS=2
+default_input_name() {
+  local bin="${YCAL_SYSTEM_PROFILER:-/usr/sbin/system_profiler}" report pid began=$SECONDS timed_out=0
+  command -v "$bin" >/dev/null 2>&1 || return 0
+  report="$(mktemp "${TMPDIR:-/tmp}/ycal-audio.XXXXXX" 2>/dev/null)" || return 0
+  "$bin" SPAudioDataType -json > "$report" 2>/dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( SECONDS - began >= DEFAULT_INPUT_TIMEOUT_SECS )); then timed_out=1; break; fi
+    sleep 0.05
+  done
+  if [[ $timed_out -eq 1 ]]; then
+    kill -KILL "$pid" 2>/dev/null || true
+    rm -f "$report"
+    return 124
+  else
+    wait "$pid" 2>/dev/null || true
+    parse_default_input_name < "$report" || true
+  fi
+  rm -f "$report"
+}
+
+# Choose the avfoundation device for the raw mic leg. Sets:
+#   MIC_IDX    avfoundation audio index ("" = no input device at all)
+#   MIC_LABEL  that device's name
+#   MIC_HOW    pinned | system-default | first-device
+#   MIC_NOTE   why a preferred choice was passed over ("" when it wasn't)
+#
+# Order: the pinned name (YCAL_MIC_NAME) → the macOS default input device →
+# the first listed device. Until 0.8.50 "system default" WAS the first
+# listed device — avfoundation index 0, which is whatever enumerates first
+# (often the built-in mic) rather than what is selected in Sound settings.
+# A pinned mic that is unplugged falls through to the default instead of
+# failing: mid-meeting that is the only useful answer, and at start a
+# recording on the default mic beats no recording.
+MIC_IDX=""; MIC_LABEL=""; MIC_HOW=""; MIC_NOTE=""
+resolve_mic() {
+  local devices def def_rc=0
+  devices="$(list_devices)"
+  MIC_IDX=""; MIC_LABEL=""; MIC_HOW=""; MIC_NOTE=""
+  if [[ -n "${YCAL_MIC_NAME:-}" ]]; then
+    MIC_IDX="$(printf '%s\n' "$devices" | pick_device_index_substring "$YCAL_MIC_NAME")"
+    if [[ -n "$MIC_IDX" ]]; then
+      MIC_HOW="pinned"
+    else
+      MIC_NOTE="pinned mic \"${YCAL_MIC_NAME}\" not found"
+    fi
+  fi
+  if [[ -z "$MIC_IDX" ]]; then
+    def="$(default_input_name)" || def_rc=$?
+    if [[ $def_rc -eq 124 ]]; then
+      MIC_NOTE="${MIC_NOTE:+$MIC_NOTE; }the macOS default-input lookup did not answer within ${DEFAULT_INPUT_TIMEOUT_SECS}s"
+    elif [[ -z "$def" ]]; then
+      MIC_NOTE="${MIC_NOTE:+$MIC_NOTE; }could not read the macOS default input device"
+    else
+      MIC_IDX="$(printf '%s\n' "$devices" | pick_device_index_exact "$def")"
+      if [[ -n "$MIC_IDX" ]]; then
+        MIC_HOW="system-default"
+      else
+        MIC_NOTE="${MIC_NOTE:+$MIC_NOTE; }macOS default input \"${def}\" is not in ffmpeg's device list"
+      fi
+    fi
+  fi
+  if [[ -z "$MIC_IDX" ]]; then
+    MIC_IDX="$(printf '%s\n' "$devices" | pick_first_device_index)"
+    [[ -n "$MIC_IDX" ]] && MIC_HOW="first-device"
+  fi
+  [[ -n "$MIC_IDX" ]] || return 1
+  MIC_LABEL="$(printf '%s\n' "$devices" | device_name_at "$MIC_IDX")"
+  return 0
+}
+
+# ── Mic feeder (opt-in: YCAL_MIC_FEEDER=1) ──────────────────────────────
+# By default the mic is opened the way it always was: by the mux ffmpeg
+# itself (raw), or by voiceproc-mic writing straight into the mux's FIFO
+# (VPIO). That layout cannot survive the mic going away — `join` is a hard
+# sync, so when the mic stops delivering the whole mux stalls and after
+# OUTPUT_FREEZE_SECS the watcher ends the recording. It stays the default
+# because it is the one that has recorded real meetings; everything below
+# has only been run against stand-ins.
+#
+# With YCAL_MIC_FEEDER=1 three processes replace that one input:
+#
+#   feeder  opens the mic (an avfoundation ffmpeg, or voiceproc-mic) and
+#           writes 48 kHz mono f32le into <id>.micsrc.fifo. Replaceable.
+#   pump    reads that FIFO and writes <id>.mic.fifo, which the mux reads.
+#           It lives as long as the recording and emits audio at WALL-CLOCK
+#           rate whatever the feeder does: the feeder's samples while they
+#           arrive, silence while they don't.
+#   watcher replaces a feeder that exited or went quiet, on whatever the
+#           input device is at that moment.
+#
+# The pump is the point. The system-audio tap is wall-clock paced too — it
+# pads silence and, after being blocked, back-fills up to a second per tick
+# — so a mic stream that merely PAUSED while its feeder was swapped would
+# leave the two channels sliding apart for good: the tap makes up the lost
+# time, the mic never does. Measured that way, sys−mic grew to ~5.6 s after
+# a few swaps. Filling the gap with silence keeps both channels on the same
+# clock, keeps the timeline whole, and means the mux never stalls on the
+# mic at all — a mic that is gone for the rest of the meeting costs the mic
+# channel, not the recording.
+#
+# The pump runs the mic stream a fixed distance behind the wall clock and
+# returns it to that distance after every gap, so a swap moves the mic
+# channel by tens of milliseconds at most.
+
+# The pump, as a perl program (perl ships with macOS; start() falls back to
+# the direct layout without it). Kept inside this file so that the three
+# files yCal syncs into ~/.ycal stay three.
+#   argv: <source fifo> <mux fifo> <state file>
+#   env:  PUMP_LATE_MS (default 150), PUMP_KEEP_MS (default 60),
+#         PUMP_EARLY_MS (default 20)
+# The state file is one line, rewritten about once a second:
+#   <epoch of last real mic data, 0 = none yet> <real bytes> <silence bytes> <dropped bytes>
+mic_pump_program() {
+  cat <<'PERL'
+use strict; use warnings;
+use Fcntl; use Time::HiRes qw(time);
+my ($src, $out, $state) = @ARGV;
+my $RATE = 48000; my $BPS = 4;                       # 48 kHz mono float32
+# The stream runs KEEP behind the wall clock. It is put there at the start
+# and again by every fill, so a feeder that takes over after a gap lands
+# where the previous one was. Further behind than LATE → silence is added;
+# further ahead than EARLY → samples are dropped.
+my $LATE  = int($RATE * ($ENV{PUMP_LATE_MS}  // 150) / 1000) * $BPS;
+my $KEEP  = int($RATE * ($ENV{PUMP_KEEP_MS}  // 60)  / 1000) * $BPS;
+my $EARLY = int($RATE * ($ENV{PUMP_EARLY_MS} // 20)  / 1000) * $BPS;
+my $WARMUP = 0.25;                                   # seconds of feeder output ignored at the start
+my $starved = 1;                                     # no mic data since the last fill (or the start)
+my $MAXPEND = $RATE * $BPS * 2;                      # 2 s queued for a mux that is not reading
+$SIG{PIPE} = 'IGNORE';
+my $run = 1; $SIG{TERM} = $SIG{INT} = sub { $run = 0 };
+# O_RDWR on the source: the open never blocks and a feeder exiting is not EOF.
+sysopen(my $in, $src, O_RDWR | O_NONBLOCK) or die "pump: open $src: $!\n";
+# Blocks until the mux opens its end, which is when the recording begins.
+sysopen(my $o, $out, O_WRONLY) or die "pump: open $out: $!\n";
+fcntl($o, F_SETFL, fcntl($o, F_GETFL, 0) | O_NONBLOCK);
+# Whatever the feeder queued before the mux was ready is stale: drop it.
+{ my $junk; 1 while (sysread($in, $junk, 65536)); }
+my $t0 = time; my $sent = 0;
+my ($pending, $carry) = ('', '');
+my ($real, $sil, $drop, $last_real, $last_state) = (0, 0, 0, 0, 0);
+sub write_state {
+  if (open(my $s, '>', "$state.tmp")) {
+    printf $s "%d %d %d %d\n", $last_real, $real, $sil, $drop;
+    close $s; rename "$state.tmp", $state;
+  }
+}
+write_state();
+while ($run) {
+  my $now = time;
+  my $target = int(($now - $t0) * $RATE) * $BPS;     # bytes that should exist by now
+  my $first = !$last_real;
+  # A mux that is not reading (the tap side stalled) gets no more queued
+  # than MAXPEND: leave the feeder's data in its pipe and add no silence.
+  # $sent stops with it, so the backlog is made up by the wall clock once
+  # the mux reads again — the same catch-up the tap does on its side.
+  my $full = length($pending) >= $MAXPEND;
+  while (!$full) {
+    my $n = sysread($in, my $buf, 65536);
+    last unless $n;
+    $carry .= $buf;
+  }
+  # At the very start the feeder hands over a burst: what queued while the
+  # mux was getting ready, then its catch-up. Taking it would park the
+  # stream at the EARLY edge instead of KEEP behind, and the first swap
+  # would then move it. Ignore the feeder until that has passed; the fill
+  # below puts the stream at KEEP meanwhile.
+  if ($now - $t0 < $WARMUP && length $carry) { $carry = ''; $last_real = int($now); }
+  my $usable = length($carry) - (length($carry) % $BPS);
+  if ($usable) {
+    my $chunk = substr($carry, 0, $usable, '');
+    my $room = $target + $EARLY - $sent;             # do not run ahead of the clock
+    $room = 0 if $room < 0; $room -= $room % $BPS;
+    if ($room < length $chunk) { $drop += length($chunk) - $room; $chunk = substr($chunk, 0, $room); }
+    if (length $chunk) { $pending .= $chunk; $sent += length $chunk; $real += length $chunk; $starved = 0; }
+    $last_real = int($now);
+  }
+  # The mic is not keeping up: silence, up to KEEP behind the clock. Once
+  # that has started it continues on every pass until mic data returns, so
+  # the stream is AT KEEP when it does — not somewhere between KEEP and
+  # LATE, which is what would decide where the next feeder lands.
+  if (!$full && ($target - $sent > $LATE || ($starved && $target - $sent > $KEEP))) {
+    $starved = 1;
+    my $fill = $target - $sent - $KEEP;
+    $fill = $RATE * $BPS if $fill > $RATE * $BPS;    # at most 1 s per pass, like the tap
+    $fill -= $fill % $BPS;
+    $pending .= "\0" x $fill; $sent += $fill; $sil += $fill;
+    $carry = '';                                     # a partial sample from a dead feeder
+  }
+  while (length $pending) {
+    my $w = syswrite($o, $pending);
+    if (defined $w) { substr($pending, 0, $w, ''); next; }
+    $run = 0 if $!{EPIPE};                           # the mux is gone
+    last;                                            # EAGAIN: the pipe is full
+  }
+  if (($first && $last_real) || $now - $last_state >= 1) { $last_state = $now; write_state(); }
+  # Sleep on the file descriptors, not on the clock alone: wake as soon as
+  # the feeder has data or the mux has room. With a plain 10 ms nap this
+  # loop was measured at ~14 passes a second, each writing 8 KiB — 0.6x
+  # real time, with the mux starving.
+  my ($rin, $win) = ('', '');
+  vec($rin, fileno($in), 1) = 1 unless length($pending) >= $MAXPEND;
+  vec($win, fileno($o), 1) = 1 if length $pending;
+  select($rin, $win, undef, 0.01);
+}
+write_state();
+PERL
+}
+
+# Start a feeder for the opt-in layout. Sets FEED_PID and records it in
+# <id>.mic.pid (and <id>.vpio.pid in VPIO mode, which yCal's stale-state
+# cleanup already knows). Returns 2 when there is no input device to open
+# — and then leaves NO pid file behind, so nothing mistakes "never started"
+# for "started and died".
+FEED_PID=""
+start_mic_feeder() {
+  local event_id="$1"
+  local src_fifo="${STATE_DIR}/${event_id}.micsrc.fifo"
+  local mic_log="${STATE_DIR}/${event_id}.mic.log"
+  FEED_PID=""
+  rm -f "${STATE_DIR}/${event_id}.mic.pid"
+  # Only ever write into the FIFO. If it is gone the recording is being
+  # torn down, and `>` would create a plain file and fill it with PCM.
+  [[ -p "$src_fifo" ]] || return 3
+  if [[ "${YCAL_MIC_VPIO:-}" == "1" && -x "$VPIO_BIN" ]]; then
+    # YCAL_MIC_NAME (if set) is read by the helper to pin the device;
+    # otherwise it opens the system default input itself.
+    nohup "$VPIO_BIN" > "$src_fifo" 2>> "${STATE_DIR}/${event_id}.vpio.log" &
+    FEED_PID=$!
+    echo "$FEED_PID" > "${STATE_DIR}/${event_id}.vpio.pid"
+    rec_log "$event_id" "mic: voiceproc-mic (${YCAL_MIC_NAME:-system default input}) feeder pid=$FEED_PID"
+  else
+    resolve_mic || return 2
+    # -ac 1 / -ar 48000 are OUTPUT options here (the avfoundation indev
+    # rejects them as input options). -flush_packets 1 keeps the FIFO fed
+    # packet by packet instead of in 32 KB bursts.
+    nohup ffmpeg -hide_banner -nostdin -loglevel warning \
+      -f avfoundation -i ":${MIC_IDX}" \
+      -vn -ac 1 -ar 48000 -f f32le -flush_packets 1 pipe:1 \
+      > "$src_fifo" 2>> "$mic_log" &
+    FEED_PID=$!
+    rec_log "$event_id" "mic: \"${MIC_LABEL}\" [avfoundation :${MIC_IDX}] via ${MIC_HOW}${MIC_NOTE:+ — $MIC_NOTE} feeder pid=$FEED_PID"
+  fi
+  echo "$FEED_PID" > "${STATE_DIR}/${event_id}.mic.pid"
+  return 0
+}
+
+# TERM, then KILL: a feeder stuck on a vanished device may not act on TERM.
+kill_feeder() {
+  local pid="$1"
+  [[ -n "$pid" ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || return 0
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+}
+
+# Epoch second of the last real mic data the pump saw (0 = none yet).
+pump_last_real() {
+  local v="" f="${STATE_DIR}/${1}.mic.state"
+  if [[ -f "$f" ]]; then read -r v _ < "$f" || true; fi
+  [[ "$v" =~ ^[0-9]+$ ]] || v=0
+  echo "$v"
+}
+
+# What the watcher makes of the current feeder — pure, table-tested in
+# tests/recorder/check.mjs. Prints one word, or nothing when all is well.
+#   $1 process alive (1/0)
+#   $2 it has delivered audio since it started (1/0)
+#   $3 seconds since its last audio (or since its start, if none)
+#   $4 MIC_FREEZE_SECS
+#
+#   exited          it worked, then the process ended    → replace, uses budget
+#   stalled         it worked, then went quiet           → replace, uses budget
+#   failed-to-open  it never delivered a sample          → retry later, FREE
+#
+# Only a feeder that actually delivered audio can use up the restart budget.
+# One that never opened its device — no permission, or the device vanished
+# between being listed and being opened — is the same situation as "no
+# input device", and that may last an hour without costing anything.
+feeder_verdict() {
+  local alive="$1" delivered="$2" quiet_for="$3" threshold="$4"
+  if [[ "$alive" != "1" ]]; then
+    if [[ "$delivered" == "1" ]]; then echo "exited"; else echo "failed-to-open"; fi
+  elif (( quiet_for >= threshold )); then
+    if [[ "$delivered" == "1" ]]; then echo "stalled"; else echo "failed-to-open"; fi
+  fi
+}
+
+# Seconds to wait before replacing a feeder that died, given how many have
+# died in a row (1 = the first). The first is replaced at once — that is the
+# AirPods case — and a device that keeps dropping is retried ever more
+# slowly instead of burning the budget in a minute.
+feeder_backoff_secs() {
+  case "$1" in
+    0|1) echo 0 ;;
+    2)   echo 5 ;;
+    3)   echo 10 ;;
+    4)   echo 20 ;;
+    5)   echo 40 ;;
+    *)   echo 60 ;;
+  esac
+}
+
+# Background watcher with three independent triggers:
 #
 #   1. Tap-log trigger: if coreaudio-tap's log shows the restart counter
 #      exhaust (10/10) AND subsequent dead-audio events (the tap is
@@ -110,27 +534,61 @@ first_mic_index() {
 #      We lost ~55 min of a 100-min meeting to exactly this (2026-06-02):
 #      tap.log was 108B with no error, output froze at 45 min. So we watch
 #      the output file directly: if it hasn't grown for OUTPUT_FREEZE_SECS
-#      while ffmpeg is alive, the mux is wedged (real audio — even dead
-#      silence — keeps fragmented AAC growing every ~4s, so zero growth for
-#      minutes is definitive), and we end the recording. The fragmented-mp4
-#      container (see the ffmpeg invocation) means everything captured up
-#      to the freeze is already a valid, playable file — NO `tap-exhausted`
-#      marker here, so the gate transcribes it normally.
+#      while ffmpeg is alive, the mux is wedged (with -flush_packets 1 the
+#      fragmented AAC grows every ~4s, dead silence included, so zero
+#      growth for minutes is definitive), and we end the recording. The
+#      fragmented-mp4 container (see the ffmpeg invocation) means
+#      everything captured up to the freeze is already a valid, playable
+#      file — NO `tap-exhausted` marker here, so the gate transcribes it
+#      normally.
+#
+#   3. Mic supervision — ONLY in the opt-in feeder layout (it is keyed on
+#      <id>.mic.pump.pid, which the default layout never writes): replace
+#      a feeder that exited or stopped delivering. See "Mic feeder".
 #
 # Exits when ffmpeg is gone (recording ended for any reason) or when the
-# parent script explicitly SIGTERMs it.
-OUTPUT_FREEZE_SECS=240
-watch_tap_health() {
-  local tap_log="$1"
+# parent script explicitly SIGTERMs it. On the way out it reaps the feeder
+# and the pump, so a recording that ended WITHOUT `stop` (ffmpeg's -t
+# boundary, a crash) cannot leave a process holding the mic.
+OUTPUT_FREEZE_SECS="${YCAL_OUTPUT_FREEZE_SECS:-240}"
+MIC_FREEZE_SECS="${YCAL_MIC_FREEZE_SECS:-20}"
+MIC_MAX_RESTARTS="${YCAL_MIC_MAX_RESTARTS:-20}"
+MIC_RETRY_SECS="${YCAL_MIC_RETRY_SECS:-10}"
+
+watch_recording() {
+  local event_id="$1"
   local ffmpeg_pid="$2"
-  local marker_file="$3"
-  local out_file="$4"
+  local out_file="$3"
+  local tap_log="${STATE_DIR}/${event_id}.tap.log"
+  local marker_file="${STATE_DIR}/${event_id}.tap-exhausted"
+  local mic_pid_file="${STATE_DIR}/${event_id}.mic.pid"
+  local pump_pid_file="${STATE_DIR}/${event_id}.mic.pump.pid"
+  local nap_pid=""
+  # 10 s is what the default layout has always polled at. The feeder layout
+  # polls faster: its checks are a stat and a kill -0, and the poll is what
+  # bounds how long a dead mic goes unnoticed.
+  local poll=10
+  [[ -f "$pump_pid_file" ]] && poll=2
+  poll="${YCAL_WATCH_POLL_SECS:-$poll}"
   # Trap so a SIGTERM from stop() exits the loop instead of leaving an
-  # orphan polling the log after the recording is gone.
-  trap 'exit 0' TERM INT
+  # orphan polling the log after the recording is gone. The poll sleeps in
+  # the background under `wait` so the trap runs at once rather than after
+  # the sleep.
+  trap '[[ -n "$nap_pid" ]] && kill "$nap_pid" 2>/dev/null; exit 0' TERM INT
   local last_size=-1 last_grow=$SECONDS
+  # Trigger 3 state. feed_pid is "" while there is no feeder to supervise.
+  local feed_pid="" feed_started=0 mic_restarts=0 mic_streak=0 mic_next_try=0
+  local mic_gave_up=0 mic_absent_logged=0 now last_real delivered quiet_for alive verdict wait_s
+  if [[ -f "$mic_pid_file" ]]; then
+    feed_pid="$(cat "$mic_pid_file" 2>/dev/null)"
+    feed_started="$(date +%s)"
+  fi
   while kill -0 "$ffmpeg_pid" 2>/dev/null; do
-    sleep 10
+    sleep "$poll" &
+    nap_pid=$!
+    wait "$nap_pid" 2>/dev/null
+    nap_pid=""
+    kill -0 "$ffmpeg_pid" 2>/dev/null || break
 
     # ── Trigger 2: output-freeze watchdog ──────────────────────────────
     if [[ -n "$out_file" && -f "$out_file" ]]; then
@@ -139,12 +597,66 @@ watch_tap_health() {
       if [[ "$sz" -gt "$last_size" ]]; then
         last_size="$sz"; last_grow=$SECONDS
       elif (( SECONDS - last_grow >= OUTPUT_FREEZE_SECS )); then
-        echo "[record-meet] output frozen ${OUTPUT_FREEZE_SECS}s (size=${sz}B) — mux wedged (tap likely stalled); ending recording" >&2
+        rec_log "$event_id" "output frozen ${OUTPUT_FREEZE_SECS}s (size=${sz}B) — mux wedged (tap likely stalled); ending recording"
         # No failure marker: the fragmented mp4 is valid up to the freeze.
         kill -INT "$ffmpeg_pid" 2>/dev/null || true
         sleep 5;  kill -0 "$ffmpeg_pid" 2>/dev/null && kill -TERM "$ffmpeg_pid" 2>/dev/null || true
         sleep 5;  kill -0 "$ffmpeg_pid" 2>/dev/null && kill -KILL "$ffmpeg_pid" 2>/dev/null || true
-        exit 0
+        break
+      fi
+    fi
+
+    # ── Trigger 3: mic supervision (feeder layout only) ────────────────
+    if [[ -f "$pump_pid_file" ]]; then
+      now="$(date +%s)"
+      if [[ -n "$feed_pid" ]]; then
+        last_real="$(pump_last_real "$event_id")"
+        alive=0; kill -0 "$feed_pid" 2>/dev/null && alive=1
+        if (( last_real >= feed_started )); then
+          delivered=1; quiet_for=$(( now - last_real ))
+        else
+          delivered=0; quiet_for=$(( now - feed_started ))
+        fi
+        verdict="$(feeder_verdict "$alive" "$delivered" "$quiet_for" "$MIC_FREEZE_SECS")"
+        case "$verdict" in
+          exited|stalled)
+            mic_restarts=$(( mic_restarts + 1 ))
+            mic_streak=$(( mic_streak + 1 ))
+            wait_s="$(feeder_backoff_secs "$mic_streak")"
+            mic_next_try=$(( now + wait_s ))
+            rec_log "$event_id" "mic: feeder ${verdict} (${mic_restarts}/${MIC_MAX_RESTARTS} of the restart budget) — silence on the mic channel, new feeder in ${wait_s}s"
+            kill_feeder "$feed_pid"; feed_pid=""; rm -f "$mic_pid_file"
+            ;;
+          failed-to-open)
+            mic_next_try=$(( now + MIC_RETRY_SECS ))
+            if (( mic_absent_logged == 0 )); then
+              mic_absent_logged=1
+              rec_log "$event_id" "mic: feeder never delivered audio (could not open the device) — silence on the mic channel, retrying every ${MIC_RETRY_SECS}s; not counted against the restart budget"
+            fi
+            kill_feeder "$feed_pid"; feed_pid=""; rm -f "$mic_pid_file"
+            ;;
+          *)
+            # Healthy for a minute: the next death is a first one again.
+            if (( delivered == 1 && now - feed_started >= 60 )); then mic_streak=0; fi
+            if (( delivered == 1 )); then mic_absent_logged=0; fi
+            ;;
+        esac
+      fi
+      if [[ -z "$feed_pid" ]] && (( now >= mic_next_try )); then
+        if (( mic_restarts >= MIC_MAX_RESTARTS )); then
+          if (( mic_gave_up == 0 )); then
+            mic_gave_up=1
+            rec_log "$event_id" "mic: restart budget used up (${mic_restarts}) — the recording continues with silence on the mic channel"
+          fi
+        elif start_mic_feeder "$event_id"; then
+          feed_pid="$FEED_PID"; feed_started="$(date +%s)"
+        else
+          mic_next_try=$(( now + MIC_RETRY_SECS ))
+          if (( mic_absent_logged == 0 )); then
+            mic_absent_logged=1
+            rec_log "$event_id" "mic: no input device to open${MIC_NOTE:+ ($MIC_NOTE)} — silence on the mic channel, looking again every ${MIC_RETRY_SECS}s; not counted against the restart budget"
+          fi
+        fi
       fi
     fi
 
@@ -161,18 +673,51 @@ watch_tap_health() {
     exhausted_line=$(grep -n "restart 10/10" "$tap_log" | tail -1 | cut -d: -f1)
     dead_count=$(awk -v start="$exhausted_line" 'NR > start && /dead audio/' "$tap_log" | wc -l | tr -d ' ')
     if [[ "${dead_count:-0}" -ge 3 ]]; then
-      echo "[record-meet] tap permanently dead (restart 10/10 exhausted + ${dead_count} subsequent dead-audio events) — SIGINT ffmpeg" >&2
+      rec_log "$event_id" "tap permanently dead (restart 10/10 exhausted + ${dead_count} subsequent dead-audio events) — SIGINT ffmpeg"
       printf 'tap-exhausted\n' > "$marker_file" 2>/dev/null || true
       kill -INT "$ffmpeg_pid" 2>/dev/null || true
-      exit 0
+      break
     fi
   done
+
+  # ffmpeg is gone (or going). Nothing reads the mic FIFO any more.
+  if [[ -f "$pump_pid_file" ]]; then
+    kill_feeder "$feed_pid"
+    [[ -f "$mic_pid_file" ]] && kill_feeder "$(cat "$mic_pid_file" 2>/dev/null)"
+    kill -TERM "$(cat "$pump_pid_file" 2>/dev/null)" 2>/dev/null || true
+  fi
 }
 
+# `start` proper is start_once; this wrapper is the safety net for the
+# default-device lookup. Choosing the macOS default input instead of
+# avfoundation's first device must never make a start FAIL that would have
+# succeeded before: if the mux ffmpeg dies on startup, the device came from
+# that lookup (not a pinned mic), and it is not the first device anyway,
+# try once more on the first device — what `main` has always opened —
+# before giving up. Default layout only: the opt-in feeder layout has its
+# own start check, and VPIO does not go through the lookup.
+START_FAILED_AT=""
+FORCE_FIRST_MIC=0
 start() {
+  local rc=0 first
+  START_FAILED_AT=""; FORCE_FIRST_MIC=0
+  start_once "$@" || rc=$?
+  if [[ $rc -eq 3 && "$START_FAILED_AT" == "mux" && "$MIC_HOW" == "system-default" ]]; then
+    first="$(first_mic_index)"
+    if [[ -n "$first" && "$first" != "$MIC_IDX" ]]; then
+      rec_log "${1:-?}" "mic: ffmpeg could not start on \"${MIC_LABEL}\" [avfoundation :${MIC_IDX}] (the macOS default input) — trying once more on the first device [avfoundation :${first}]"
+      FORCE_FIRST_MIC=1; rc=0
+      start_once "$@" || rc=$?
+    fi
+  fi
+  return $rc
+}
+
+start_once() {
   local event_id="${1:?event_id required}"
   local title="${2:-meeting}"
   local max_seconds="${3:-}"
+  START_FAILED_AT=""
   local pid_file="${STATE_DIR}/${event_id}.pid"
   local tap_pid_file="${STATE_DIR}/${event_id}.tap.pid"
   local audio_marker="${STATE_DIR}/${event_id}.file"
@@ -198,17 +743,39 @@ start() {
   if [[ "${YCAL_MIC_VPIO:-}" == "1" && -x "$VPIO_BIN" ]]; then
     use_vpio=1
   fi
-  local mic=""
-  if [[ $use_vpio -eq 0 ]]; then
-    if [[ -n "${YCAL_MIC_NAME:-}" ]]; then
-      mic="$(device_index "$YCAL_MIC_NAME")"
+  # The opt-in feeder layout (see "Mic feeder"). Needs perl for the pump;
+  # without it we record the way we always have rather than not at all.
+  local use_feeder=0
+  if [[ "${YCAL_MIC_FEEDER:-}" == "1" ]]; then
+    if command -v perl >/dev/null 2>&1; then
+      use_feeder=1
     else
-      mic="$(first_mic_index)"
+      rec_log "$event_id" "mic: YCAL_MIC_FEEDER=1 but perl is not on PATH — using the direct layout"
     fi
-    if [[ -z "$mic" ]]; then
+  fi
+  local mic=""
+  if [[ $use_vpio -eq 0 && $use_feeder -eq 0 && $FORCE_FIRST_MIC -eq 1 ]]; then
+    # The second attempt of start(): the first device, as on `main`.
+    local devices_now; devices_now="$(list_devices)"
+    MIC_IDX="$(printf '%s\n' "$devices_now" | pick_first_device_index)"
+    if [[ -z "$MIC_IDX" ]]; then
       echo "[record-meet] no microphone device found" >&2
       return 2
     fi
+    MIC_LABEL="$(printf '%s\n' "$devices_now" | device_name_at "$MIC_IDX")"
+    MIC_HOW="first-device"; MIC_NOTE="the macOS default input could not be opened"
+    mic="$MIC_IDX"
+    rec_log "$event_id" "mic: \"${MIC_LABEL}\" [avfoundation :${MIC_IDX}] via ${MIC_HOW} — ${MIC_NOTE}"
+  elif [[ $use_vpio -eq 0 && $use_feeder -eq 0 ]]; then
+    if ! resolve_mic; then
+      rec_log "$event_id" "mic: no input device found${MIC_NOTE:+ ($MIC_NOTE)}"
+      echo "[record-meet] no microphone device found" >&2
+      return 2
+    fi
+    mic="$MIC_IDX"
+    rec_log "$event_id" "mic: \"${MIC_LABEL}\" [avfoundation :${MIC_IDX}] via ${MIC_HOW}${MIC_NOTE:+ — $MIC_NOTE}"
+  elif [[ $use_feeder -eq 0 ]]; then
+    rec_log "$event_id" "mic: voiceproc-mic (${YCAL_MIC_NAME:-system default input})"
   fi
 
   local stamp safe file
@@ -218,8 +785,12 @@ start() {
   file="${OUT_DIR}/${stamp}__${safe}__${event_id}.m4a"
 
   # Named pipe carries 16 kHz mono float32 PCM from coreaudio-tap to ffmpeg.
-  # Recreate fresh in case a previous run left a stale node.
-  rm -f "$fifo"; mkfifo "$fifo"
+  # Recreate fresh in case a previous run left a stale node. The feeder
+  # layout's files go too: the watcher's mic supervision is keyed on them,
+  # and a stale one would switch it on for a default-layout recording.
+  rm -f "$fifo" "${STATE_DIR}/${event_id}.mic.pid" "${STATE_DIR}/${event_id}.mic.pump.pid" \
+    "${STATE_DIR}/${event_id}.mic.state" "${STATE_DIR}/${event_id}.micsrc.fifo"
+  mkfifo "$fifo"
 
   # coreaudio-tap watches its stdin for EOF as a "parent died" signal.
   # /dev/null fires that watcher immediately (read returns 0), so the
@@ -255,11 +826,34 @@ start() {
     < "$stdin_fifo" > "$fifo" 2> "${STATE_DIR}/${event_id}.tap.log" &
   local tap_pid=$!
 
-  # Mic leg. VPIO path: a second FIFO fed by voiceproc-mic (48 kHz mono
-  # float32, already echo-cancelled). Raw path: avfoundation opens the
-  # hardware device directly. mic_input holds the ffmpeg args for input #1.
-  local mic_fifo="" vpio_pid="" mic_input=()
-  if [[ $use_vpio -eq 1 ]]; then
+  # Mic leg. mic_input holds the ffmpeg args for input #1.
+  #   default, VPIO  a second FIFO fed by voiceproc-mic (48 kHz mono
+  #                  float32, already echo-cancelled).
+  #   default, raw   avfoundation opens the hardware device directly.
+  #   feeder layout  the same second FIFO, fed by the pump, which is fed
+  #                  by a replaceable feeder through <id>.micsrc.fifo.
+  local mic_fifo="" vpio_pid="" pump_pid="" feed_pid="" mic_input=()
+  if [[ $use_feeder -eq 1 ]]; then
+    local src_fifo="${STATE_DIR}/${event_id}.micsrc.fifo"
+    mic_fifo="${STATE_DIR}/${event_id}.mic.fifo"
+    rm -f "$mic_fifo"; mkfifo "$mic_fifo" "$src_fifo"
+    nohup perl -e "$(mic_pump_program)" "$src_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.mic.state" \
+      >/dev/null 2>> "${STATE_DIR}/${event_id}.mic.log" &
+    pump_pid=$!
+    local feeder_rc=0
+    start_mic_feeder "$event_id" || feeder_rc=$?
+    if [[ $feeder_rc -ne 0 ]]; then
+      kill -TERM "$tap_pid"  2>/dev/null || true
+      kill -TERM "$keep_pid" 2>/dev/null || true
+      kill -TERM "$pump_pid" 2>/dev/null || true
+      rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "$src_fifo"
+      rec_log "$event_id" "mic: no input device found${MIC_NOTE:+ ($MIC_NOTE)}"
+      echo "[record-meet] no microphone device found" >&2
+      return 2
+    fi
+    feed_pid="$FEED_PID"
+    mic_input=(-f f32le -ar 48000 -ac 1 -i "$mic_fifo")
+  elif [[ $use_vpio -eq 1 ]]; then
     mic_fifo="${STATE_DIR}/${event_id}.mic.fifo"
     rm -f "$mic_fifo"; mkfifo "$mic_fifo"
     # YCAL_MIC_NAME (if set) is read by the helper to pin the device.
@@ -309,12 +903,22 @@ start() {
   # every ~4s, so the file is valid and plays everything captured up to the
   # last flush no matter how ffmpeg dies. SIGINT-flush-the-trailer is now
   # best-effort polish, not a correctness requirement.
+  #
+  # -flush_packets 1 is what makes "every ~4s" true ON DISK. Without it
+  # ffmpeg (8.1) holds the fragments in a 256 KiB write buffer: measured,
+  # the file then grows in 256 KiB steps — every ~11 s for a tone at
+  # 192 kbps, and not once in 30 s for digital silence (~0.5 kB/s, i.e.
+  # one step per ~9 min). The watcher reads "the file stopped growing" as
+  # "the mux is wedged", so a buffered quiet stretch looked exactly like a
+  # stall, and a kill lost whatever sat in the buffer. With the flag the
+  # file grows at every fragment, silence included.
   nohup ffmpeg -hide_banner -y \
     -f f32le -ar 16000 -ac 1 -i "$fifo" \
     "${mic_input[@]}" \
     -filter_complex "[0:a]aresample=48000,aformat=channel_layouts=mono[sys];[1:a]aresample=48000,aformat=channel_layouts=mono[mic];[mic][sys]join=inputs=2:channel_layout=stereo[a]" \
     -map "[a]" -ar 48000 -ac 2 -c:a aac -b:a 192k \
     -movflags +frag_keyframe+empty_moov+default_base_moof -frag_duration 4000000 \
+    -flush_packets 1 \
     "${ts_arg[@]}" \
     "$file" \
     > "${STATE_DIR}/${event_id}.ffmpeg.log" 2>&1 &
@@ -328,20 +932,26 @@ start() {
     kill -TERM "$tap_pid"  2>/dev/null || true
     kill -TERM "$keep_pid" 2>/dev/null || true
     [[ -n "$vpio_pid" ]] && kill -TERM "$vpio_pid" 2>/dev/null || true
-    rm -f "$fifo" "$stdin_fifo" "$mic_fifo"
+    [[ -n "$feed_pid" ]] && kill_feeder "$feed_pid"
+    [[ -n "$pump_pid" ]] && kill -TERM "$pump_pid" 2>/dev/null || true
+    rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.micsrc.fifo" "${STATE_DIR}/${event_id}.mic.pid"
     echo "[record-meet] ffmpeg died on startup — see ${STATE_DIR}/${event_id}.ffmpeg.log" >&2
+    # Only the default layout's raw mic leg can be retried on another device.
+    [[ $use_vpio -eq 0 && $use_feeder -eq 0 ]] && START_FAILED_AT="mux"
     return 3
   fi
   if ! kill -0 "$tap_pid" 2>/dev/null; then
     kill -INT  "$pid"      2>/dev/null || true
     kill -TERM "$keep_pid" 2>/dev/null || true
     [[ -n "$vpio_pid" ]] && kill -TERM "$vpio_pid" 2>/dev/null || true
-    rm -f "$fifo" "$stdin_fifo" "$mic_fifo"
+    [[ -n "$feed_pid" ]] && kill_feeder "$feed_pid"
+    [[ -n "$pump_pid" ]] && kill -TERM "$pump_pid" 2>/dev/null || true
+    rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.micsrc.fifo" "${STATE_DIR}/${event_id}.mic.pid"
     echo "[record-meet] coreaudio-tap died on startup — see ${STATE_DIR}/${event_id}.tap.log" >&2
     echo "                Likely: Screen Recording permission not granted." >&2
     return 3
   fi
-  if [[ $use_vpio -eq 1 ]] && ! kill -0 "$vpio_pid" 2>/dev/null; then
+  if [[ $use_feeder -eq 0 && $use_vpio -eq 1 ]] && ! kill -0 "$vpio_pid" 2>/dev/null; then
     kill -INT  "$pid"      2>/dev/null || true
     kill -TERM "$tap_pid"  2>/dev/null || true
     kill -TERM "$keep_pid" 2>/dev/null || true
@@ -350,26 +960,56 @@ start() {
     echo "                Likely: Microphone permission not granted, or no input device." >&2
     return 3
   fi
+  if [[ $use_feeder -eq 1 ]]; then
+    # Fail fast, as the direct layout does when ffmpeg cannot open the mic.
+    # "The feeder process is alive" proves nothing — only audio does. So
+    # wait for the pump to report real mic data: until the feeder dies, or
+    # YCAL_MIC_START_SECS (default 5) pass without a sample.
+    local waited=0 limit=$(( ${YCAL_MIC_START_SECS:-5} * 10 )) mic_ok=0
+    while (( waited < limit )); do
+      if (( $(pump_last_real "$event_id") > 0 )); then mic_ok=1; break; fi
+      kill -0 "$feed_pid" 2>/dev/null || break
+      kill -0 "$pump_pid" 2>/dev/null || break
+      sleep 0.1; waited=$(( waited + 1 ))
+    done
+    # One last look: the feeder may have delivered and exited in between.
+    (( $(pump_last_real "$event_id") > 0 )) && mic_ok=1
+    if [[ $mic_ok -eq 0 ]]; then
+      kill -INT  "$pid"      2>/dev/null || true
+      kill -TERM "$tap_pid"  2>/dev/null || true
+      kill -TERM "$keep_pid" 2>/dev/null || true
+      kill_feeder "$feed_pid"
+      kill -TERM "$pump_pid" 2>/dev/null || true
+      rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.micsrc.fifo" \
+        "${STATE_DIR}/${event_id}.mic.pid" "${STATE_DIR}/${event_id}.vpio.pid" "${STATE_DIR}/${event_id}.mic.state"
+      rec_log "$event_id" "mic: the feeder delivered no audio at start — not recording"
+      echo "[record-meet] microphone delivered no audio on startup — see ${STATE_DIR}/${event_id}.mic.log" >&2
+      echo "                Likely: Microphone permission not granted, or the input device went away." >&2
+      return 3
+    fi
+  fi
 
   echo "$pid"      > "$pid_file"
   echo "$tap_pid"  > "$tap_pid_file"
   echo "$keep_pid" > "${STATE_DIR}/${event_id}.keep.pid"
   [[ -n "$vpio_pid" ]] && echo "$vpio_pid" > "${STATE_DIR}/${event_id}.vpio.pid"
+  [[ -n "$pump_pid" ]] && echo "$pump_pid" > "${STATE_DIR}/${event_id}.mic.pump.pid"
   echo "$file"     > "$audio_marker"
 
-  # Spawn the tap-health watcher AFTER the trio is confirmed alive — it
-  # SIGINTs ffmpeg if it sees the tap exhaust its 10-retry budget AND
-  # keep dying. The marker file lets meetRecorder distinguish "tap
-  # permanently died" failures from generic silent-recording failures
-  # when it surfaces the error in the popover.
+  # Spawn the watcher AFTER the group is confirmed alive — it SIGINTs
+  # ffmpeg if it sees the tap exhaust its 10-retry budget AND keep dying,
+  # and ends a recording whose output froze. The marker file lets
+  # meetRecorder distinguish "tap permanently died" failures from generic
+  # silent-recording failures when it surfaces the error in the popover.
+  # It is this script again (`_watch`) so that, in the feeder layout, it
+  # has the functions and environment it needs to start a new feeder.
   local tap_marker="${STATE_DIR}/${event_id}.tap-exhausted"
   rm -f "$tap_marker"
-  nohup bash -c "$(declare -f watch_tap_health); OUTPUT_FREEZE_SECS=${OUTPUT_FREEZE_SECS:-240}; watch_tap_health '${STATE_DIR}/${event_id}.tap.log' '$pid' '$tap_marker' '$file'" \
-    > /dev/null 2>&1 &
+  nohup bash "$SELF" _watch "$event_id" "$pid" "$file" > /dev/null 2>&1 &
   local watch_pid=$!
   echo "$watch_pid" > "${STATE_DIR}/${event_id}.watch.pid"
 
-  echo "[record-meet] started ffmpeg=$pid tap=$tap_pid keep=$keep_pid watch=$watch_pid${vpio_pid:+ vpio=$vpio_pid} → $file" >&2
+  echo "[record-meet] started ffmpeg=$pid tap=$tap_pid keep=$keep_pid watch=$watch_pid${vpio_pid:+ vpio=$vpio_pid}${pump_pid:+ pump=$pump_pid feeder=$feed_pid} → $file" >&2
   printf '%s\n' "$file"
 }
 
@@ -380,10 +1020,13 @@ stop() {
   local keep_pid_file="${STATE_DIR}/${event_id}.keep.pid"
   local watch_pid_file="${STATE_DIR}/${event_id}.watch.pid"
   local vpio_pid_file="${STATE_DIR}/${event_id}.vpio.pid"
+  local mic_pid_file="${STATE_DIR}/${event_id}.mic.pid"
+  local pump_pid_file="${STATE_DIR}/${event_id}.mic.pump.pid"
   local audio_marker="${STATE_DIR}/${event_id}.file"
   local fifo="${STATE_DIR}/${event_id}.fifo"
   local stdin_fifo="${STATE_DIR}/${event_id}.stdin"
   local mic_fifo="${STATE_DIR}/${event_id}.mic.fifo"
+  local src_fifo="${STATE_DIR}/${event_id}.micsrc.fifo"
   local file=""
   [[ -f "$audio_marker" ]] && file="$(cat "$audio_marker")"
 
@@ -391,6 +1034,22 @@ stop() {
     echo "[record-meet] no active recording for $event_id" >&2
     [[ -n "$file" ]] && printf '%s\n' "$file"
     return 1
+  fi
+
+  # Feeder layout only: the watcher goes FIRST, and we wait for it. There
+  # it is the one process that starts things — a feeder restart landing
+  # after the FIFOs below are removed would write PCM into a plain file of
+  # that name. It exits on SIGTERM at once (it polls under `wait`); 1s is
+  # a ceiling, not a delay. The default layout skips this, so its stop
+  # takes exactly as long as it always did (yCal's quit path allows 8s).
+  if [[ -f "$pump_pid_file" && -f "$watch_pid_file" ]]; then
+    local early_watch_pid; early_watch_pid="$(cat "$watch_pid_file")"
+    if kill -TERM "$early_watch_pid" 2>/dev/null; then
+      for _ in $(seq 1 10); do
+        sleep 0.1; kill -0 "$early_watch_pid" 2>/dev/null || break
+      done
+      kill -KILL "$early_watch_pid" 2>/dev/null || true
+    fi
   fi
 
   # SIGINT ffmpeg first — lets it write a clean closing fragment and exit
@@ -434,6 +1093,13 @@ stop() {
       kill -KILL "$vpio_pid" 2>/dev/null || true
     fi
   fi
+  # Feeder layout: the feeder, then the pump.
+  if [[ -f "$mic_pid_file" ]]; then
+    kill_feeder "$(cat "$mic_pid_file")"
+  fi
+  if [[ -f "$pump_pid_file" ]]; then
+    kill -TERM "$(cat "$pump_pid_file")" 2>/dev/null || true
+  fi
   # Finally the stdin keeper (the silent `sleep` that held the FIFO
   # write-end open). Untouched by either SIGINT or SIGTERM up to this
   # point — if we orphaned it on a crash it would idle for 24h until
@@ -448,7 +1114,8 @@ stop() {
     local watch_pid; watch_pid="$(cat "$watch_pid_file")"
     kill -TERM "$watch_pid" 2>/dev/null || true
   fi
-  rm -f "$pid_file" "$tap_pid_file" "$keep_pid_file" "$watch_pid_file" "$vpio_pid_file" "$audio_marker" "$fifo" "$stdin_fifo" "$mic_fifo"
+  rm -f "$pid_file" "$tap_pid_file" "$keep_pid_file" "$watch_pid_file" "$vpio_pid_file" "$audio_marker" "$fifo" "$stdin_fifo" "$mic_fifo" \
+    "$mic_pid_file" "$pump_pid_file" "$src_fifo" "${STATE_DIR}/${event_id}.mic.state"
   echo "[record-meet] stopped $event_id" >&2
   [[ -n "$file" ]] && printf '%s\n' "$file"
 }
@@ -462,11 +1129,23 @@ status() {
   echo "stopped"; return 1
 }
 
+# Sourced for its functions (tests): stop before the command dispatch.
+if [[ "${YCAL_RECORD_MEET_LIB:-}" == "1" ]]; then
+  return 0 2>/dev/null || exit 0
+fi
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   start)        start "$@" ;;
   stop)         stop  "$@" ;;
   status)       status "$@" ;;
   list-devices) list_devices ;;
+  # Internal: the detached watcher `start` spawns. Not under `set -e` — a
+  # failed probe inside the loop must not end the supervision. The explicit
+  # `exit` matters: this process lives as long as the meeting, and yCal may
+  # overwrite this file meanwhile (an update re-syncs ~/.ycal on launch).
+  # bash reads a script as it goes, so without it the watcher would resume
+  # reading at its old offset in the NEW file once the loop returned.
+  _watch)       set +e; watch_recording "$@"; exit 0 ;;
   *) echo "usage: $0 {start|stop|status|list-devices} ..." >&2; exit 2 ;;
 esac

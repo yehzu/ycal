@@ -2003,6 +2003,8 @@ EXIT CODES
   0  success
   1  usage or runtime error (details on stderr)
   2  not configured / no accounts signed in
+  3  yCal is not running and --no-launch (or YCAL_NO_LAUNCH=1) was given.
+     The socket client only: it then fails at once instead of starting yCal.
 `;
 }
 

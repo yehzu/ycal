@@ -12,6 +12,9 @@
 //      the connection dropped mid-answer), the GUI is up — say so and stop.
 //      Launching a second copy would neither help nor be honest.
 //   4. If yCal.app isn't installed, fail with code 2.
+//   5. With --no-launch (or YCAL_NO_LAUNCH=1), step 2 is replaced by an
+//      immediate failure with code 3: the caller asked a question and does
+//      not want an app started as a side effect of asking it.
 //
 // Pure Node, no Electron import — that's what keeps the dock quiet.
 'use strict';
@@ -22,7 +25,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 
-const APP_PATH = '/Applications/yCal.app';
+// YCAL_APP_PATH / YCAL_OPEN_BIN exist for tests/launch, which must be able
+// to exercise the launch path without starting the real app.
+const APP_PATH = process.env.YCAL_APP_PATH || '/Applications/yCal.app';
+const OPEN_BIN = process.env.YCAL_OPEN_BIN || '/usr/bin/open';
 const APP_BIN = path.join(APP_PATH, 'Contents/MacOS/yCal');
 // app.name resolves to "ycal" (the package.json name field) — that's the
 // real userData dir name. macOS's default APFS volume is case-insensitive
@@ -31,7 +37,21 @@ const SOCK = path.join(
   os.homedir(),
   'Library/Application Support/ycal/cli.sock',
 );
-const args = process.argv.slice(2);
+// `--no-launch` is this client's own flag: it never reaches the app, whose
+// argument parser would read it as an unknown option (and, placed before
+// the command, as a flag that swallows the command as its value). It only
+// matters when the socket is unreachable — see main().
+//
+// Only the exact token is removed. In the app's grammar (parseArgs in
+// main/cli.ts) a token starting with `--` is never the VALUE of another
+// option — `--query --no-launch` is two flags — so an exact match is always
+// the flag. The text can only be a value as `--opt=--no-launch`, which is a
+// different token and passes through untouched.
+const rawArgs = process.argv.slice(2);
+const args = rawArgs.filter((a) => a !== '--no-launch');
+const NO_LAUNCH_ENV = (process.env.YCAL_NO_LAUNCH || '').trim().toLowerCase();
+const noLaunch = args.length !== rawArgs.length
+  || ['1', 'true', 'yes', 'on'].includes(NO_LAUNCH_ENV);
 
 // Mirror the command-discovery part of main/cli.ts so an argument value such
 // as `ycal find update` does not accidentally opt into the streaming updater
@@ -408,6 +428,22 @@ async function main() {
   // alive. Don't fall through to the launch path.
   if (attempt.outcome !== 'unreachable') return reportLiveFailure(attempt);
 
+  // The socket never accepted, so yCal is not running. A caller that only
+  // wants an answer if one is available — a status line, a cron check, an
+  // agent polling the calendar — said so with --no-launch: fail now, with
+  // a distinct exit code, instead of opening an app on somebody's screen
+  // and waiting up to 15 s for it. Checked before the "is it installed"
+  // test: not running is the answer either way.
+  if (noLaunch) {
+    process.stderr.write(
+      `ycal: yCal is not running, and ${args.length !== rawArgs.length ? '--no-launch' : 'YCAL_NO_LAUNCH'} says not to start it`
+      + ` — ${describeCommand()} was not run.\n`
+      + '  Open yCal (it can start at login: Settings → General → Open yCal at login),\n'
+      + '  or run the command again without --no-launch to have it launched.\n',
+    );
+    process.exit(3);
+  }
+
   // Slow path: the socket never accepted. Launch the GUI, then poll.
   if (!fs.existsSync(APP_BIN)) {
     process.stderr.write(
@@ -421,7 +457,7 @@ async function main() {
   // from background agents/scripts; stealing focus from whatever the user is
   // doing is never what they want. Also matters when the GUI *is* running but
   // the socket didn't answer in time — plain `open -a` would activate it.
-  const proc = spawn('/usr/bin/open', ['-g', '-a', APP_PATH], {
+  const proc = spawn(OPEN_BIN, ['-g', '-a', APP_PATH], {
     stdio: 'ignore',
     detached: true,
   });

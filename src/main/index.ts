@@ -27,6 +27,7 @@ import {
 import { refreshTraySoon, startTray, stopTray } from './tray';
 import { runCli, extractCliArgs, isCliInvocation } from './cli';
 import { startCliServer } from './cliServer';
+import { getLoginItemStatus, setOpenAtLogin, syncLoginItemAtLaunch, wasOpenedAtLogin } from './loginItem';
 import {
   getRhythm, setOverride, clearOverride, setDefault,
 } from './rhythm';
@@ -121,7 +122,10 @@ function createWindow(): BrowserWindow {
     },
   });
 
-  win.once('ready-to-show', () => win.show());
+  // Started by macOS as a login item: show the window without taking focus
+  // from whatever the user opened first. (Electron cannot start a login
+  // item hidden on macOS 13+ — `openAsHidden` does nothing there.)
+  win.once('ready-to-show', () => { if (wasOpenedAtLogin()) win.showInactive(); else win.show(); });
 
   // Any window.open(url) from the renderer (e.g. clicked links in event
   // descriptions) opens in the user's default browser instead of a new
@@ -561,6 +565,9 @@ function registerIpc() {
   });
 
   // ── Drive sync (cross-device with iOS) ────────────────────────────
+  ipcMain.handle(IPC.LoginItemGetStatus, () => getLoginItemStatus());
+  ipcMain.handle(IPC.LoginItemSetEnabled, (_e, enabled: boolean) => setOpenAtLogin(!!enabled));
+
   ipcMain.handle(IPC.DriveSyncGetStatus, () => driveSyncGetStatus());
   ipcMain.handle(IPC.DriveSyncSetEnabled, (_e, enabled: boolean) =>
     driveSyncSetEnabled(!!enabled),
@@ -1045,6 +1052,9 @@ if (isCliInvocation(process.argv)) {
     startTray(win);
     startMeetRecorder(win);
     bindRecorderSetup(win);
+    // First run of the installed app registers it as a login item, once.
+    // After that only the Settings switch does. /Applications builds only.
+    syncLoginItemAtLaunch();
 
     // Global shortcut for the quick-add popup. registerAll-style: log on
     // failure (another app may already own the chord) but don't block app
