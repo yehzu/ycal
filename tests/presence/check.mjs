@@ -280,8 +280,11 @@ const CASES = [
   // the same still-open Meet from starting again until the signal drops —
   // the 2026-10-21 two-hourly loop. Tripwires, like the gate's wiring above.
   ['handleMeetSignal checks the latch before it starts a recording',
-    () => IN_MEET.includes('if (activeMeetLatched) return;')
-      && IN_MEET.indexOf('if (activeMeetLatched) return;') < IN_MEET.indexOf('startRecording('),
+    () => {
+      // The latch returns (after one "why not" log line) ahead of any start.
+      const latch = /if \(activeMeetLatched\) \{\n[^\n]*\n\s*return;\n\s*\}/.exec(IN_MEET);
+      return latch !== null && latch.index < IN_MEET.indexOf('startRecording(');
+    },
     true],
   ['the latch is released on a dropped signal before any early return',
     () => {
