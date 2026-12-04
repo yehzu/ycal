@@ -8,13 +8,15 @@
 // with `diarization: "ok" | "disabled" | "skipped:<reason>"`, and the upload
 // copies it into the archive's meta.json.
 //
-// One case the script cannot see: yCal only asks it to diarize when the venv
-// is ready, so "enabled in Settings, venv not ready" reaches the script as
-// plain "not asked" and it reports "disabled". That is resolved here, from
-// the setting and the venv probe.
+// The sidecar is written when the recording is processed and is the ONLY
+// source. An earlier version inferred "enabled but venv not ready" at upload
+// time from the current settings, which let a later re-upload rewrite the
+// record ("disabled" → "skipped:venv-not-ready" or back). That case is now
+// reported by the script itself: yCal passes YCAL_DIARIZE_REQUESTED=1
+// whenever the toggle is on, and the script writes "skipped:venv-not-ready"
+// when it was not also handed an interpreter.
 //
-// Pure on purpose (tests/speakers/check.mjs): main reads the sidecar,
-// the setting and the probe, and hands them over.
+// Pure on purpose (tests/speakers/check.mjs).
 
 export interface SpeakerSidecar {
   // 'remote' — mic = the user, system channel = everyone else.
@@ -37,22 +39,6 @@ export function parseSpeakerSidecar(text: string | null | undefined): SpeakerSid
   } catch {
     return null;
   }
-}
-
-// undefined = nothing is known (a recording processed before the sidecar
-// existed): the caller keeps whatever the archive already says rather than
-// stamping a guess.
-export function resolveDiarizationStatus(input: {
-  sidecar: SpeakerSidecar | null;
-  enabled: boolean;
-  venvReady: boolean;
-}): string | undefined {
-  const reported = input.sidecar?.diarization;
-  if (!reported) return undefined;
-  if (reported === 'disabled' && input.enabled && !input.venvReady) {
-    return 'skipped:venv-not-ready';
-  }
-  return reported;
 }
 
 export function isDiarizationSkipped(status: string | undefined): boolean {

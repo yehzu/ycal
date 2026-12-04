@@ -4,10 +4,14 @@
 //   npm run test:speakers
 //
 // Its way of being wrong is quiet: a transcript always comes out, just with
-// the wrong names on it. A meeting-room recording where every line is [Me];
-// the loudspeakers re-captured by the mic and transcribed as the user; 200
-// invented lines over a silent channel; diarization that never ran and left
-// no trace. Each case below is one of those.
+// the wrong names on it — or with lines missing. A meeting-room recording
+// where every line is [Me]; the loudspeakers re-captured by the mic and
+// transcribed as the user; 200 invented lines over a silent channel;
+// diarization that never ran and left no trace. And the other direction,
+// which is worse: a heuristic meant to clean those up deleting something
+// the user really said. Half the cases below are of that second kind —
+// one quiet sentence, a reply repeated minutes apart, a reply at the end of
+// a playback segment, a whisper timestamp that is seconds early.
 //
 // The REAL post-meet.sh (and the real diarize.py labelling) runs end to end
 // on synthetic stereo recordings built here — PCM synthesised in this file,
@@ -93,7 +97,7 @@ function mixDelayed(dst, src, delayS, gain) {
 
 const track = (seconds) => new Float32Array(Math.floor(seconds * SR));
 
-function writeRecording(file, channels) {
+function writeRecording(file, channels, padToS) {
   const n = channels[0].length;
   const pcm = Buffer.alloc(n * channels.length * 2);
   for (let i = 0; i < n; i++) {
@@ -107,6 +111,8 @@ function writeRecording(file, channels) {
   const r = spawnSync('ffmpeg', [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-f', 's16le', '-ar', String(SR), '-ac', String(channels.length), '-i', raw,
+    // Long fixtures are a short synthesised head padded with digital silence.
+    ...(padToS ? ['-af', `apad=whole_dur=${padToS}`] : []),
     '-c:a', 'aac', '-b:a', channels.length === 2 ? '192k' : '96k', file,
   ], { encoding: 'utf-8' });
   fs.rmSync(raw);
@@ -123,6 +129,11 @@ echo "$ch" >> "$STUB_DIR/whisper-calls.log"
 if [[ "$ch" == "transcript" ]]; then echo "mono speech" > "$base.txt"; exit 0; fi
 if [[ -f "$STUB_DIR/$ch.json" ]]; then cp "$STUB_DIR/$ch.json" "$base.json"
 else echo '{"transcription":[]}' > "$base.json"; fi
+# Runs between the script's \`levels\` and \`merge\` steps, so it can hand
+# the merge a sidecar its audio path will choke on.
+if [[ -n "\${STUB_CORRUPT_LEVELS:-}" ]]; then
+  echo '{"mode":"remote","gate":true,"channels":{"mic":"oops","system":"oops"}}' > "\${base%.*}.speakers.json"
+fi
 `;
 const CLAUDE_STUB = `#!/bin/bash
 cat > "$STUB_DIR/prompt.txt"
@@ -143,7 +154,7 @@ const seg = (fromS, toS, text) => ({
 
 // Run post-meet.sh on a recording. `mic` / `sys` are the canned whisper
 // segments; `env` adds or overrides environment; `turns` feeds diarize.py.
-function run({ channels, mic, sys, env = {}, turns, context }) {
+function run({ channels, mic, sys, env = {}, turns, context, padTo, script = POST_SH }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-speakers-'));
   const stub = path.join(dir, 'stub');
   fs.mkdirSync(stub);
@@ -153,7 +164,7 @@ function run({ channels, mic, sys, env = {}, turns, context }) {
     return p;
   };
   const audio = path.join(dir, 'meeting.m4a');
-  writeRecording(audio, channels);
+  writeRecording(audio, channels, padTo);
   if (mic) fs.writeFileSync(path.join(stub, 'mic.json'), JSON.stringify({ transcription: mic }));
   if (sys) fs.writeFileSync(path.join(stub, 'sys.json'), JSON.stringify({ transcription: sys }));
   if (turns) fs.writeFileSync(path.join(stub, 'turns.json'), JSON.stringify(turns));
@@ -166,7 +177,7 @@ function run({ channels, mic, sys, env = {}, turns, context }) {
     YCAL_DIARIZE_VENV_PY: exe('venv-python', DIARIZE_STUB),
   } : {};
   const { DIARIZE: _d, ...extra } = env;
-  const r = spawnSync('/bin/bash', [POST_SH, audio, 'Synthetic meeting'], {
+  const r = spawnSync('/bin/bash', [script, audio, 'Synthetic meeting'], {
     encoding: 'utf-8',
     env: {
       // The caller's environment (python3 may be a shim that needs HOME),
@@ -257,6 +268,54 @@ const explain = (r) => `exit ${r.code}\n${r.stderr.split('\n').filter((l) => l.s
     r.speakers?.mode === 'room' && !labels(r.transcript).includes('Me'), explain(r));
 }
 
+// A little remote audio is not a meeting room. The room rule is an absolute
+// allowance for a chime, not a share of the recording.
+{
+  // 60-minute hybrid meeting: the room on the mic, 35 s from a remote
+  // participant. (1 % of an hour is 36 s — a share rule calls this a room.)
+  const mic = track(120);
+  voice(mic, 1, 50, { f0: 120, seed: 31 });
+  const sys = track(120);
+  voice(sys, 60, 95, { f0: 190, seed: 32 });
+  const r = run({
+    channels: [mic, sys], padTo: 3600,
+    mic: [seg(1, 50, 'people in the room')], sys: [seg(60, 95, 'the remote participant')],
+  });
+  check('mode: 60-min meeting with 35 s of remote speech stays REMOTE (Me/Other kept)',
+    r.code === 0 && r.speakers?.mode === 'remote' && r.speakers?.systemChannel === 'active'
+      && labels(r.transcript).join(',') === 'Me,Other', `${JSON.stringify(r.speakers?.channels)}\n${explain(r)}`);
+}
+{
+  // 3-minute call, the other side spoke for 4 s.
+  const mic = track(180);
+  voice(mic, 5, 170, { f0: 110, seed: 33 });
+  const sys = track(180);
+  voice(sys, 90, 94, { f0: 190, seed: 34 });
+  const base = { channels: [mic, sys], mic: [seg(5, 80, 'the user explains'), seg(95, 170, 'the user goes on')], sys: [seg(90, 94, 'a short answer')] };
+  const r = run(base);
+  check('mode: 3-min call where the other side spoke 4 s stays REMOTE',
+    r.code === 0 && r.speakers?.mode === 'remote' && r.speakers?.modeSource === 'auto'
+      && labels(r.transcript).join(',') === 'Me,Other,Me', `${JSON.stringify(r.speakers?.channels?.system)}\n${explain(r)}`);
+
+  const forced = run({ ...base, env: { YCAL_SPEAKER_MODE: 'room' } });
+  check('mode: YCAL_SPEAKER_MODE=room overrides the guess and is recorded',
+    forced.speakers?.mode === 'room' && forced.speakers?.modeSource === 'override'
+      && !labels(forced.transcript).includes('Me'), explain(forced));
+  const bogus = run({ ...base, env: { YCAL_SPEAKER_MODE: 'banana' } });
+  check('mode: an unknown YCAL_SPEAKER_MODE falls back to auto, with a warning',
+    bogus.speakers?.mode === 'remote' && bogus.speakers?.modeSource === 'auto'
+      && /is not room\|remote\|auto/.test(bogus.stderr), explain(bogus));
+}
+{
+  // The reverse: a room recording the script would call a room, forced remote.
+  const mic = track(40);
+  voice(mic, 1, 38, { f0: 120, seed: 35 });
+  const r = run({ channels: [mic, track(40)], mic: [seg(1, 38, 'only the user, capture failed')], env: { YCAL_SPEAKER_MODE: 'remote' } });
+  check('mode: YCAL_SPEAKER_MODE=remote keeps [Me] when the system channel is digital silence',
+    r.speakers?.mode === 'remote' && r.speakers?.modeSource === 'override'
+      && r.speakers?.systemChannel === 'digital-silence' && labels(r.transcript).join(',') === 'Me', explain(r));
+}
+
 // ── S2 · audio bleed ─────────────────────────────────────────────────────
 // Loudspeakers + open mic. The far end plays at time t; the mic hears it at
 // t (−20 dB), the system channel records it LAG seconds later. The user
@@ -268,12 +327,18 @@ function bleedFixture(seconds, { bleedGain = 0.1 } = {}) {
   const own = track(seconds);          // the user's own voice at the mic
   const micSegs = [];
   const sysSegs = [];
-  const expected = { bleed: [], own: [] };
+  const expected = { bleed: [], own: [], mixed: [] };
   let n = 0;
   for (let t = 2; t + 6 < seconds - LAG; t += 8, n++) {
     voice(far, t, t + 5, { f0: 180 + (n % 3) * 30, seed: 100 + n });
     sysSegs.push(seg(t + LAG, t + 5 + LAG, `remote sentence number ${n} about the quarterly roadmap`));
-    if (n % 9 === 4) {
+    if (n % 9 === 6) {
+      // Playback, then the user's own one-second reply — and whisper put
+      // both in ONE segment. Judged as a whole it is "mostly playback".
+      voice(own, t + 5.05, t + 6.05, { f0: 110, seed: 300 + n });
+      micSegs.push(seg(t, t + 6.1, `garbled echo ${n} zzz and then the user replies ${n}`));
+      expected.mixed.push(`garbled echo ${n} zzz and then the user replies ${n}`);
+    } else if (n % 9 === 4) {
       // The user talks over the far end — louder at the mic than playback.
       voice(own, t + 0.5, t + 4.5, { f0: 110, seed: 500 + n });
       micSegs.push(seg(t, t + 5, `user interrupts over remote ${n}`));
@@ -298,6 +363,7 @@ function bleedFixture(seconds, { bleedGain = 0.1 } = {}) {
   return { channels: [mic, sys], mic: micSegs, sys: sysSegs, expected };
 }
 
+const meMaybe = (t) => lines(t).filter((l) => /^\[\d+:\d+\] Me\?:/.test(l)).join('\n');
 for (const [name, seconds, how] of [['5 min', 300, 'minute-vote'], ['70 s', 70, 'whole-file']]) {
   const f = bleedFixture(seconds);
   const r = run(f);
@@ -305,27 +371,76 @@ for (const [name, seconds, how] of [['5 min', 300, 'minute-vote'], ['70 s', 70, 
   check(`bleed (${name}): lag recovered from the audio (${how})`,
     r.code === 0 && b.lagHow === how && Math.abs(b.lagMs - LAG * 1000) <= 60,
     `${JSON.stringify(b)}\n${explain(r)}`);
-  check(`bleed (${name}): every re-captured segment is dropped by audio, none by text`,
-    b.audioDropped === f.expected.bleed.length && b.textDropped === 0
-      && f.expected.bleed.every((t) => !r.transcript.includes(t)),
-    `${JSON.stringify(b)} expected ${f.expected.bleed.length}\n${r.log}`);
-  check(`bleed (${name}): the user's own speech survives — alone and over the far end`,
-    f.expected.own.length >= 2 && f.expected.own.every((t) => r.transcript.includes(t)),
+  check(`bleed (${name}): re-captured segments are MARKED [Me?], not dropped`,
+    b.action === 'mark' && b.audioDropped === 0 && b.textDropped === 0
+      && b.audioMarked >= f.expected.bleed.length
+      && f.expected.bleed.every((t) => meMaybe(r.transcript).includes(t)),
+    `${JSON.stringify({ ...b, segments: undefined })} expected ${f.expected.bleed.length}\n${r.log}`);
+  check(`bleed (${name}): no mic text is missing from the transcript`,
+    f.mic.every((m) => r.transcript.includes(m.text.trim())), r.transcript);
+  check(`bleed (${name}): the user's own speech stays [Me] — alone and over the far end`,
+    f.expected.own.length >= 2 && f.expected.own.every((t) => r.transcript.includes(t) && !meMaybe(r.transcript).includes(t)),
     `${r.log}\n${r.transcript}`);
-  check(`bleed (${name}): every drop is explained in the debug log`,
-    (r.log.match(/DROP \(audio\): system audio under \d+% of it, envelope correlation/g) ?? []).length
-      === f.expected.bleed.length);
+  check(`bleed (${name}): every mark is explained in the log and listed in the sidecar`,
+    (r.log.match(/MARK \[Me\?\] \(audio\): system audio under \d+% of it, envelope correlation/g) ?? []).length === b.audioMarked
+      && b.segments?.length === b.audioMarked
+      && b.segments.every((x) => typeof x.cover === 'number' && typeof x.corr === 'number' && typeof x.unexplained === 'number'),
+    JSON.stringify(b.segments?.[0]));
+  check(`bleed (${name}): the summary prompt is told not to credit [Me?] to the user`,
+    /Note on \[Me\?\] lines/.test(r.prompt) && /Do not attribute \[Me\?\] lines to the user/.test(r.prompt));
   check(`bleed (${name}): system lines are moved onto the mic clock by the audio lag`,
-    r.speakers?.merge?.offsetSource === 'audio' && Math.abs(r.speakers.merge.offsetMs - LAG * 1000) <= 60
-      && /^\[00:0[12]\] Other:/m.test(r.transcript), `${JSON.stringify(r.speakers?.merge)}\n${r.transcript}`);
+    r.speakers?.merge?.offsetSource === 'audio' && Math.abs(r.speakers.merge.offsetMs - LAG * 1000) <= 60,
+    `${JSON.stringify(r.speakers?.merge?.offsetMs)}\n${r.transcript}`);
 }
 
 {
-  // The escape hatch restores the text-only merge: nothing is matched.
   const f = bleedFixture(70);
-  const r = run({ ...f, env: { YCAL_SPEAKER_AUDIO: '0' } });
-  check('bleed: YCAL_SPEAKER_AUDIO=0 falls back to the text-only merge',
-    r.code === 0 && f.expected.bleed.every((t) => r.transcript.includes(t)), explain(r));
+  // Opt-in: only YCAL_BLEED_DROP=1 lets the audio verdict remove a line.
+  const dropped = run({ ...f, env: { YCAL_BLEED_DROP: '1' } });
+  const b = dropped.speakers?.merge?.bleed ?? {};
+  check('bleed: YCAL_BLEED_DROP=1 drops what the audio judged, and logs each',
+    dropped.code === 0 && b.action === 'drop' && b.audioMarked === 0 && b.audioDropped >= f.expected.bleed.length
+      && f.expected.bleed.every((t) => !dropped.transcript.includes(t))
+      && f.expected.own.every((t) => dropped.transcript.includes(t))
+      && (dropped.log.match(/DROP \(audio, YCAL_BLEED_DROP=1\)/g) ?? []).length === b.audioDropped,
+    `${JSON.stringify({ ...b, segments: undefined })}\n${explain(dropped)}`);
+  check('bleed: with nothing labelled [Me?], the prompt carries no [Me?] note',
+    !/Note on \[Me\?\] lines/.test(dropped.prompt));
+}
+
+// The far end sends the user's own voice back (headphones; the system
+// channel carries it ~300 ms late and quieter). The mic leads and is LOUDER
+// than the system channel — the opposite of playback. The lag looks
+// trustworthy; the gain says the model does not apply.
+{
+  const seconds = 300;
+  const own = track(seconds);
+  const far = track(seconds);
+  const micSegs = [];
+  const sysSegs = [];
+  let n = 0;
+  for (let t = 2; t + 7 < seconds; t += 8, n++) {
+    voice(own, t, t + 4, { f0: 110, seed: 1100 + n });
+    micSegs.push(seg(t, t + 4, `user point ${n} about budgets`));
+    if (n % 4 === 0) {
+      voice(far, t + 5, t + 7, { f0: 190, seed: 1300 + n });
+      sysSegs.push(seg(t + 5, t + 7, `remote remark ${n}`));
+    }
+  }
+  const mic = track(seconds);
+  mixDelayed(mic, own, 0, 1);
+  noise(mic, 0.0005, 7);
+  const sys = track(seconds);
+  mixDelayed(sys, far, 0, 1);
+  mixDelayed(sys, own, 0.3, 0.3);
+  const r = run({ channels: [mic, sys], mic: micSegs, sys: sysSegs });
+  const b = r.speakers?.merge?.bleed ?? {};
+  check('echo of the user from the far end: positive gain → bleed model not trusted',
+    r.code === 0 && typeof b.distrusted === 'string' && b.gainDb > -6 && b.audioMarked === 0 && b.audioDropped === 0
+      && /Model NOT trusted/.test(r.log) && r.speakers.merge.offsetSource !== 'audio',
+    `${JSON.stringify({ ...b, segments: undefined })}\n${explain(r)}`);
+  check('echo of the user from the far end: every line the user spoke is still [Me]',
+    micSegs.every((m) => r.transcript.includes(m.text.trim())) && meMaybe(r.transcript) === '', r.transcript);
 }
 
 // Headphones: the mic holds only the user. Nothing may be dropped by audio,
@@ -349,8 +464,8 @@ for (const [name, seconds, how] of [['5 min', 300, 'minute-vote'], ['70 s', 70, 
   micSegs.push(seg(10.2, 14.8, 'remote sentence number 1 about the quarterly roadmap'));
   const r = run({ channels: [mic, sys], mic: micSegs, sys: sysSegs });
   const b = r.speakers?.merge?.bleed ?? {};
-  check('headphones: no lag is trusted, so the audio drops nothing',
-    r.code === 0 && b.lagMs === null && b.audioDropped === 0
+  check('headphones: no lag is trusted, so the audio marks and drops nothing',
+    r.code === 0 && b.lagMs === null && b.audioDropped === 0 && b.audioMarked === 0
       && /audio lag: .*NOT trusted/.test(r.log), `${JSON.stringify(b)}\n${explain(r)}`);
   check('headphones: every line the user spoke over the far end is kept',
     Array.from({ length: n }, (_, i) => `user talking point ${i} on hiring`).every((t) => r.transcript.includes(t)),
@@ -406,6 +521,94 @@ for (const [name, seconds, how] of [['5 min', 300, 'minute-vote'], ['70 s', 70, 
     (r.log.match(/^silence-gate mic .* DROP:/gm) ?? []).length === 20 && /repeat-collapse system .*6 identical/.test(r.log));
 }
 {
+  // The same short reply, given six times across the meeting, is six lines.
+  const mic = track(120);
+  const sys = track(120);
+  const replies = ['OK', 'OK.', 'ok', '好', '好。', '好'];
+  const micSegs = [];
+  const sysSegs = [];
+  replies.forEach((text, i) => {
+    const t = 8 + i * 18;
+    voice(sys, t - 7, t - 1, { f0: 190, seed: 40 + i });
+    sysSegs.push(seg(t - 7, t - 1, `remote question ${i} about the plan`));
+    voice(mic, t, t + 0.8, { f0: 110, seed: 60 + i });
+    micSegs.push(seg(t, t + 0.8, text));
+  });
+  const r = run({ channels: [mic, sys], mic: micSegs, sys: sysSegs });
+  check('repeat collapse: identical replies given at different moments are all kept',
+    r.code === 0 && r.speakers?.merge?.repeatsCollapsed === 0
+      && labels(r.transcript).filter((l) => l === 'Me').length === 6, explain(r));
+}
+{
+  // In a room three people can answer "好" back to back; speakers are not
+  // known when the collapse would run, so the room's mic is left alone.
+  const mic = track(30);
+  voice(mic, 1, 9, { f0: 120, seed: 71 });
+  voice(mic, 10, 10.8, { f0: 120, seed: 72 });
+  voice(mic, 11, 11.8, { f0: 210, seed: 73 });
+  voice(mic, 12, 12.8, { f0: 160, seed: 74 });
+  const r = run({
+    channels: [mic, track(30)],
+    mic: [seg(1, 9, 'shall we ship it'), seg(10, 10.8, '好'), seg(11, 11.8, '好'), seg(12, 12.8, '好')],
+  });
+  check('repeat collapse: never across (possibly different) speakers in room mode',
+    r.speakers?.mode === 'room' && r.speakers?.merge?.repeatsCollapsed === 0
+      && (r.transcript.match(/好/g) ?? []).length === 3, explain(r));
+}
+{
+  // One 1.0 s sentence from the user in a ten-minute call.
+  const mic = track(60);
+  voice(mic, 30, 31, { f0: 110, seed: 81 });
+  const sys = track(60);
+  voice(sys, 1, 28, { f0: 190, seed: 82 });
+  voice(sys, 33, 58, { f0: 190, seed: 83 });
+  const r = run({
+    channels: [mic, sys], padTo: 600,
+    mic: [seg(30, 31, 'yes I agree')], sys: [seg(1, 28, 'a long remote monologue'), seg(33, 58, 'which carries on')],
+  });
+  check('channel skip: one 1 s sentence in a 10-min call is transcribed and kept',
+    r.code === 0 && [...r.whisperCalls].sort().join(',') === 'mic,sys' && /\] Me: yes I agree/.test(r.transcript),
+    `mic: ${JSON.stringify(r.speakers?.channels?.mic)}\n${explain(r)}`);
+}
+{
+  // A very quiet mic: all of its speech sits under −55 dBFS.
+  const mic = track(120);
+  const sys = track(120);
+  const micSegs = [];
+  const sysSegs = [];
+  for (let i = 0; i < 15; i++) {
+    const t = 2 + i * 7.5;
+    voice(mic, t, t + 3, { f0: 110, seed: 200 + i, amp: 0.0015 });
+    micSegs.push(seg(t, t + 3, `quiet sentence ${i} from the user`));
+    voice(sys, t + 3.5, t + 6.5, { f0: 190, seed: 230 + i });
+    sysSegs.push(seg(t + 3.5, t + 6.5, `remote response ${i}`));
+  }
+  const r = run({ channels: [mic, sys], mic: micSegs, sys: sysSegs });
+  const m = r.speakers?.channels?.mic ?? {};
+  check('channel skip: a very quiet mic (speech under −55 dBFS) loses nothing',
+    r.code === 0 && m.peakDb < -55 && m.activeS < 1 && r.whisperCalls.includes('mic')
+      && micSegs.every((s) => r.transcript.includes(s.text.trim())) && (r.speakers.merge.silenceDropped ?? 0) === 0,
+    `mic: ${JSON.stringify(m)} merge: ${JSON.stringify(r.speakers?.merge)}\n${explain(r)}`);
+}
+{
+  // A 0.8 s utterance whisper stamped 2.5 s early, on an otherwise silent
+  // mic — next to a line invented a minute from any sound.
+  const mic = track(120);
+  voice(mic, 20, 20.8, { f0: 110, seed: 91 });
+  const sys = track(120);
+  voice(sys, 40, 110, { f0: 190, seed: 92 });
+  const r = run({
+    channels: [mic, sys],
+    mic: [seg(17.5, 18.3, 'quick reply'), seg(80, 82, 'Thanks for watching.')],
+    sys: [seg(40, 110, 'the far end')],
+  });
+  check('silence gate: a short utterance with an early timestamp is kept',
+    r.code === 0 && r.transcript.includes('quick reply'), `${r.log}\n${explain(r)}`);
+  check('silence gate: a line with nothing audible within ±5 s is still dropped, and logged',
+    !r.transcript.includes('Thanks for watching') && r.speakers?.merge?.silenceDropped === 1
+      && /silence-gate mic .* DROP: 0\.00 s above .* within ±5 s/.test(r.log), r.log);
+}
+{
   // Nothing audible anywhere: the gate does not trust itself, and the
   // recording is transcribed as before rather than failed.
   const r = run({
@@ -455,6 +658,16 @@ for (const [name, seconds, how] of [['5 min', 300, 'minute-vote'], ['70 s', 70, 
   check('diarize.py gone → "skipped:diarize-script-missing"',
     noScript.speakers?.diarization === 'skipped:diarize-script-missing', explain(noScript));
 
+  // yCal passes YCAL_DIARIZE_REQUESTED=1 whenever the toggle is on; with the
+  // venv unusable it does not pass YCAL_DIARIZE_ENABLED.
+  const notReady = run({ ...base, env: { YCAL_DIARIZE_REQUESTED: '1' } });
+  check('requested, venv not ready → "skipped:venv-not-ready", written at processing time',
+    notReady.code === 0 && notReady.speakers?.diarization === 'skipped:venv-not-ready'
+      && notReady.stderr.includes('DIARIZATION SKIPPED (venv-not-ready)')
+      && notReady.log.includes('diarization skipped:venv-not-ready'), explain(notReady));
+  const both = run({ ...base, env: { DIARIZE: true, YCAL_DIARIZE_REQUESTED: '1' } });
+  check('requested and ready → "ok"', both.speakers?.diarization === 'ok', explain(both));
+
   const off = run(base);
   check('not requested → "disabled", no SKIPPED line',
     off.speakers?.diarization === 'disabled' && !off.stderr.includes('DIARIZATION SKIPPED'), explain(off));
@@ -465,43 +678,96 @@ for (const [name, seconds, how] of [['5 min', 300, 'minute-vote'], ['70 s', 70, 
     explain(mono));
 }
 
-// The case post-meet.sh cannot see — enabled in Settings, venv not ready, so
-// yCal never asks it to diarize — is resolved in TypeScript.
+// The archive copies the sidecar and nothing else. Uploading the same
+// recording again — after the toggle or the venv changed — must not rewrite
+// what happened when it was processed.
 {
   const built = await esbuild.build({
     entryPoints: [path.join(ROOT, 'src/shared/diarizationStatus.ts')],
     bundle: true, format: 'esm', platform: 'node', write: false,
     alias: { '@shared': path.join(ROOT, 'src/shared') },
   });
-  const { resolveDiarizationStatus: resolve, parseSpeakerSidecar: parse, isDiarizationSkipped } = await import(
+  const mod = await import(
     'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64')
   );
-  const side = (diarization) => parse(JSON.stringify({ mode: 'remote', diarization }));
-  const cases = [
-    ['enabled, venv not ready, script not asked → skipped:venv-not-ready',
-      resolve({ sidecar: side('disabled'), enabled: true, venvReady: false }), 'skipped:venv-not-ready'],
-    ['toggle off → disabled', resolve({ sidecar: side('disabled'), enabled: false, venvReady: false }), 'disabled'],
-    ['toggle on, venv ready, script says disabled → disabled (not a guess)',
-      resolve({ sidecar: side('disabled'), enabled: true, venvReady: true }), 'disabled'],
-    ['script says ok → ok', resolve({ sidecar: side('ok'), enabled: true, venvReady: false }), 'ok'],
-    ["script's own reason wins", resolve({ sidecar: side('skipped:model-load-failed'), enabled: true, venvReady: false }), 'skipped:model-load-failed'],
-    ['no sidecar (older script) → unknown, never a guess',
-      resolve({ sidecar: null, enabled: true, venvReady: false }), undefined],
-    ['unreadable sidecar → unknown', resolve({ sidecar: parse('{not json'), enabled: true, venvReady: false }), undefined],
-  ];
-  for (const [name, got, want] of cases) check(`status: ${name}`, got === want, `got ${got}`);
+  const { parseSpeakerSidecar: parse, isDiarizationSkipped } = mod;
+  for (const value of ['ok', 'disabled', 'skipped:venv-not-ready', 'skipped:model-load-failed']) {
+    check(`status: sidecar "${value}" is passed through unchanged`,
+      parse(JSON.stringify({ mode: 'remote', diarization: value })).diarization === value);
+  }
+  check('status: no sidecar / unreadable sidecar → nothing to write',
+    parse(null) === null && parse('{not json') === null && parse('{"mode":"room"}').diarization === undefined);
   check('status: skipped is recognised, ok/disabled/unknown are not',
     isDiarizationSkipped('skipped:venv-not-ready') && !isDiarizationSkipped('ok')
       && !isDiarizationSkipped('disabled') && !isDiarizationSkipped(undefined));
   check('status: the sidecar keeps the recording mode', parse('{"mode":"room","diarization":"ok"}').mode === 'room');
+  check('status: nothing in the shared module can infer a status from settings',
+    !('resolveDiarizationStatus' in mod));
 
-  // Source tripwires: the status has to reach meta.json and recorder.log.
+  // Source tripwires.
   const archive = fs.readFileSync(path.join(ROOT, 'src/main/meetingArchive.ts'), 'utf-8');
   const upload = archive.slice(archive.indexOf('export async function uploadMeetingArtifacts'));
-  check('archive: uploadMeetingArtifacts writes `diarization` into meta.json',
-    /diarization:\s*speakers\.diarization/.test(upload.slice(0, upload.indexOf('const plan'))));
+  const metaBlock = upload.slice(0, upload.indexOf('const plan'));
+  check('archive: uploadMeetingArtifacts writes the sidecar value into meta.json — no fallback, no inference',
+    /diarization:\s*speakers\.diarization,/.test(metaBlock) && /speakerMode:\s*speakers\.speakerMode,/.test(metaBlock));
+  const statusFn = archive.slice(archive.indexOf('function speakerStatusFor'), archive.indexOf('export interface ArchivedRecording'));
+  check('archive: a re-upload cannot rewrite the status (no settings or venv probe at upload time)',
+    statusFn.length > 0 && !/getUiSettings|isDiarizeVenvReady|recorderDiarize/.test(archive.replace(/\/\/.*$/gm, '')));
   check('archive: a skip is written to recorder.log',
-    /if \(isDiarizationSkipped\(diarization\)\) \{\s*rlog\(/.test(archive));
+    /if \(isDiarizationSkipped\(diarization\)\) \{\s*rlog\(/.test(statusFn));
+  const recorder = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf-8');
+  check('recorder: YCAL_DIARIZE_REQUESTED is set whenever the toggle is on, before the venv check',
+    /if \(diarizeCfg\?\.enabled\) \{\s*(\/\/.*\s*)*envExtras\.YCAL_DIARIZE_REQUESTED = '1';\s*if \(isDiarizeVenvReady\(\)\)/.test(recorder));
+}
+
+// ── Escape hatch and fallback ────────────────────────────────────────────
+// YCAL_SPEAKER_AUDIO=0 must give exactly what the script gave before any of
+// this existed. Compared against that script itself, from git.
+{
+  const PRE_PR = '6beaabd03395728e085d79594032787f0f15125c';
+  const old = spawnSync('git', ['-C', ROOT, 'show', `${PRE_PR}:tools/recording/post-meet.sh`], { encoding: 'utf-8', maxBuffer: 1 << 26 });
+  if (old.status !== 0) {
+    check('escape hatch: pre-PR script available from git', false, `git show ${PRE_PR} failed (shallow clone?): ${old.stderr}`);
+  } else {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-speakers-old-'));
+    const oldScript = path.join(dir, 'post-meet.sh');
+    fs.writeFileSync(oldScript, old.stdout, { mode: 0o755 });
+
+    // Everything the new steps would touch: playback the text check cannot
+    // match and some it can, a decoder loop, lines over silence, spaced
+    // repeats, and a silent stretch.
+    const f = bleedFixture(70);
+    f.mic.push(seg(10.2, 14.8, 'remote sentence number 1 about the quarterly roadmap'));
+    f.mic.push(...Array.from({ length: 5 }, (_, i) => seg(40 + i, 41 + i, 'Thanks for watching.')));
+    f.sys.push(...Array.from({ length: 4 }, (_, i) => seg(50 + i, 51 + i, 'I think so.')));
+    const silentMic = {
+      channels: [track(40), f.channels[1].slice(0, 40 * SR)],
+      mic: Array.from({ length: 6 }, (_, i) => seg(i * 3, i * 3 + 2, 'Please subscribe.')),
+      sys: [seg(3.5, 8.5, 'remote speaks'), seg(11.5, 16.5, 'remote again')],
+    };
+    for (const [name, fx] of [['bleed + loops', f], ['silent mic', silentMic]]) {
+      const before = run({ ...fx, script: oldScript });
+      const after = run({ ...fx, env: { YCAL_SPEAKER_AUDIO: '0' } });
+      check(`escape hatch (${name}): YCAL_SPEAKER_AUDIO=0 transcript is byte-identical to the pre-PR script's`,
+        before.code === 0 && after.code === 0 && before.transcript.length > 0 && before.transcript === after.transcript,
+        `--- pre-PR\n${before.transcript}\n--- YCAL_SPEAKER_AUDIO=0\n${after.transcript}\n${explain(after)}`);
+      const on = run(fx);
+      check(`escape hatch (${name}): …and the fixture is one the audio steps do change`,
+        on.code === 0 && on.transcript !== before.transcript);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+{
+  // The audio path throws mid-merge (the levels sidecar is garbage by the
+  // time the merge reads it): a transcript must still come out.
+  const f = bleedFixture(70);
+  const r = run({ ...f, env: { STUB_CORRUPT_LEVELS: '1' } });
+  check('fallback: an exception in the audio path re-runs the merge on text alone',
+    r.code === 0 && r.speakers?.mergeFallback === 'text-only'
+      && /audio path failed — re-running the merge on text alone/.test(r.stderr)
+      && /Traceback/.test(r.log)
+      && f.mic.every((m) => r.transcript.includes(m.text.trim())), explain(r));
 }
 
 console.log('');

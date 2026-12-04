@@ -68,7 +68,7 @@ MERGE_GAP_S = 0.3
 
 def parse_transcript(path: Path) -> list[tuple[float, str, str]]:
     out: list[tuple[float, str, str]] = []
-    pat = re.compile(r"^\[(\d+):(\d+)\]\s+(Me|Other):\s+(.*)$")
+    pat = re.compile(r"^\[(\d+):(\d+)\]\s+(Me\?|Me|Other):\s+(.*)$")
     for line in path.read_text().splitlines():
         m = pat.match(line)
         if not m:
@@ -310,8 +310,10 @@ def main() -> int:
     upgraded = 0
     unmatched = 0
     for t, spk, txt in lines:
-        if spk == "Me":
-            lab = "Me"
+        if spk in ("Me", "Me?"):
+            # The mic's lines are not this channel's to name. [Me?] is the
+            # merge's mark for a mic line that is probably playback.
+            lab = spk
         else:
             lab = label_at(t)
             if lab:

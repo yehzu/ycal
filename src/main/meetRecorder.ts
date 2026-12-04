@@ -2668,6 +2668,9 @@ async function postProcess(
         const diarizeCfg = getUiSettings().recorderDiarize;
         let diarizeWarning: string | undefined;
         if (diarizeCfg?.enabled) {
+          // Tells post-meet.sh the toggle is on even when the venv is not ready,
+          // so it records "skipped:venv-not-ready" rather than "disabled".
+          envExtras.YCAL_DIARIZE_REQUESTED = '1';
           if (isDiarizeVenvReady()) {
             envExtras.YCAL_DIARIZE_ENABLED = '1';
             envExtras.YCAL_DIARIZE_PY = DIARIZE_PY;

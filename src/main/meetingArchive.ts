@@ -51,11 +51,7 @@ import { authClientForAccount } from './auth';
 import { getAccount, listAccounts } from './tokenStore';
 import { DriveAppDataAPI, type AppDataFile } from './driveAppData';
 import { rlog } from './recorderLog';
-import { getUiSettings } from './settings';
-import { isDiarizeVenvReady } from './recorderSetup';
-import {
-  isDiarizationSkipped, parseSpeakerSidecar, resolveDiarizationStatus,
-} from '@shared/diarizationStatus';
+import { isDiarizationSkipped, parseSpeakerSidecar } from '@shared/diarizationStatus';
 
 export type ArtifactKind = 'audio' | 'transcript' | 'summary';
 
@@ -104,8 +100,11 @@ export interface ArchiveMeta {
   speakerMode?: string;
 }
 
-// What post-meet.sh's <base>.speakers.json says about this recording, with
-// the one case the script cannot see (enabled, venv not ready) filled in.
+// What post-meet.sh's <base>.speakers.json says about this recording. The
+// sidecar is written when the recording is PROCESSED and is the only source:
+// nothing here looks at today's settings or venv, so uploading the same
+// recording again next month cannot rewrite what happened. No sidecar (a
+// recording processed before it existed) → the fields are left out.
 // A skip is also written to recorder.log — the script's own stderr only
 // reaches that log when the whole run fails.
 function speakerStatusFor(
@@ -117,11 +116,7 @@ function speakerStatusFor(
   try { text = fs.readFileSync(audioFile.replace(/\.m4a$/, '.speakers.json'), 'utf-8'); }
   catch { /* no sidecar — processed by an older script, or not yet */ }
   const sidecar = parseSpeakerSidecar(text);
-  const diarization = resolveDiarizationStatus({
-    sidecar,
-    enabled: getUiSettings().recorderDiarize?.enabled ?? false,
-    venvReady: isDiarizeVenvReady(),
-  });
+  const diarization = sidecar?.diarization;
   if (isDiarizationSkipped(diarization)) {
     rlog(`diarization(${eventId}) ${diarization} — speaker separation is enabled but did not run; transcript has no [SPKn] labels`);
   }
@@ -521,8 +516,8 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
       sizes: {},
       audioBytes: localAudioBytes,
       hostname: os.hostname(),
-      diarization: speakers.diarization ?? prevMeta?.diarization,
-      speakerMode: speakers.speakerMode ?? prevMeta?.speakerMode,
+      diarization: speakers.diarization,
+      speakerMode: speakers.speakerMode,
     },
     errors: {},
   };

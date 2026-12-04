@@ -44,39 +44,65 @@ The recording is stereo: left = your mic, right = system audio (what the
 meeting app plays). `post-meet.sh` turns that into speaker labels, and
 writes what it decided — and why — next to the audio:
 
-- `<audio>.speakers.json` — the mode, each channel's levels, how many
-  segments each step dropped, and `diarization`.
+- `<audio>.speakers.json` — the mode, each channel's levels, what each step
+  did, and `diarization`.
 - `<audio>.speakers.log` — one line per decision, with the numbers behind it.
+
+The rule throughout: text is removed only where nothing was said. Anything
+judged from the audio that could be wrong about real speech **marks** the
+line instead.
 
 | Situation | What the script sees | Labels |
 | --- | --- | --- |
 | Online meeting, headphones | both channels carry speech, no bleed | mic → `Me`; system → `Other`, or `SPK1…` with diarization |
-| Online meeting, loudspeakers | the mic's level track follows the system channel, delayed and quieter | as above; mic segments that are playback are dropped |
-| Meeting room / companion mode | system channel has under 5 s of audio (or under 1 % of the recording) | **room mode**: mic → `Other`, or `SPK1…` with diarization run on the mic. No `Me`. |
-| A channel with under 1 s of audible signal | — | not transcribed at all |
+| Online meeting, loudspeakers | the mic's level track follows the system channel, delayed and quieter | as above; mic lines that look like playback become `Me?` |
+| Meeting room / companion mode | the system channel never holds 2 s of audio within any 5 s (chimes at most) | **room mode**: mic → `Other`, or `SPK1…` with diarization run on the mic. No `Me`. |
+| A channel that is digital silence throughout (no frame above −70 dBFS) | — | not transcribed |
 
-**Silence gate.** Whisper invents text over silence. A segment with less
-than 0.1 s of audible signal under it (±0.5 s) is dropped, and three or
-more identical consecutive lines collapse into one. "Audible" means above
-−55 dBFS and at least 6 dB above the channel's own noise floor.
+**Mode.** Chimes are short and scattered; a person talking is not. So the
+test is the busiest 5 s of the system channel, not its total or its share
+of the recording — a 3-minute call where the other side spoke for 4 s, or
+an hour-long hybrid meeting with 30 s of remote speech, stays an ordinary
+(remote) meeting. When the guess is wrong, reprocess with
+`YCAL_SPEAKER_MODE=room` or `=remote`; the sidecar records
+`"modeSource": "override"`. (There is no setting for this in the app yet.)
 
-**Bleed.** Without headphones the mic hears the loudspeakers. The lag
-between the two channels is measured once per recording from the audio
-(each minute votes; a tight majority is trusted), and a mic segment is
-dropped only when all three hold: system audio is playing under ≥ 85 % of
-it, the two level tracks correlate (≥ 0.40), and no more than 15 % of it is
-over 6 dB louder than playback is at the mic. You talking over the far end
-fails the third test and is kept. Segments under 0.5 s, and recordings
-where no lag can be trusted, fall back to the older text-similarity check.
+**Silence gate.** Whisper invents text over silence. A segment is dropped
+only when there is under 0.1 s of signal within ±5 s of it — "signal"
+being anything above the channel's noise floor + 6 dB, or above −70 dBFS
+on a digitally clean channel. A quiet mic, one short sentence in a long
+call, or a timestamp that is seconds early all survive. A decoder loop —
+three or more identical lines back to back, each within 2 s of the last —
+collapses into one; the same reply given at different moments never does,
+and the room's mic is never collapsed.
+
+**Bleed.** Without headphones the mic hears the loudspeakers. As always, a
+mic line that is text-similar to a nearby system line is dropped. On top
+of that the audio is checked: the lag between the channels is measured once
+per recording (each minute votes; a tight majority is trusted), and a mic
+segment is judged playback when system audio is under ≥ 85 % of it, the
+two level tracks correlate (≥ 0.40), and no more than 15 % of it is over
+6 dB louder than playback is at the mic. Such a line is **kept and
+labelled `Me?`**, and the summary prompt is told not to credit `Me?` lines
+to you. The verdict is per whisper segment, so a segment that is mostly
+playback can still contain your short reply — which is why it is a mark.
+`YCAL_BLEED_DROP=1` drops them instead. If the mic turns out as loud as
+the system channel or louder (learned gain above −6 dB; real playback
+measured −18 to −20 dB), that is the far end echoing your own voice, and
+nothing is marked.
 
 **Diarization status.** `diarization` is `"ok"`, `"disabled"`, or
-`"skipped:<reason>"` — `missing-dependency`, `model-load-failed`,
-`inference-failed`, `venv-python-missing`, `diarize-script-missing`,
-`mono-recording`, or, added by yCal when the toggle is on but the venv is
-not usable, `venv-not-ready`. yCal copies the field into the archive's
-`meta.json` and writes skips to `~/Library/Logs/yCal/recorder.log`. A venv
-breaks silently when Homebrew upgrades the python it was built on: re-run
+`"skipped:<reason>"` — `venv-not-ready`, `missing-dependency`,
+`model-load-failed`, `inference-failed`, `venv-python-missing`,
+`diarize-script-missing`, `mono-recording`. It is written when the
+recording is processed; yCal copies it into the archive's `meta.json`
+as-is and writes skips to `~/Library/Logs/yCal/recorder.log`. A venv breaks
+silently when Homebrew upgrades the python it was built on: re-run
 **Setup / Upgrade diarize venv**, then Reprocess.
+
+`YCAL_SPEAKER_AUDIO=0` switches all of the above off except the text
+check; the transcript is then byte-identical to the older script's. If the
+audio steps fail, the merge re-runs that way on its own.
 
 `npm run test:speakers` runs the real script on synthetic recordings.
 
@@ -138,7 +164,9 @@ before every meeting.
 | `YCAL_WHISPER_BIN`   | `whisper-cli` (on PATH)                  | Alternative whisper binary                   |
 | `YCAL_CLAUDE_BIN`    | `claude` (on PATH)                       | Alternative claude binary (cmux fork OK)     |
 | `YCAL_SUMMARY_PROMPT`| (built-in generic meeting-notes prompt)  | Override prompt file                         |
-| `YCAL_SPEAKER_AUDIO` | `1`                                      | `0` = text-only merge: no room mode, silence gate or audio bleed check |
+| `YCAL_SPEAKER_AUDIO` | `1`                                      | `0` = text-only merge, identical to the older script |
+| `YCAL_SPEAKER_MODE`  | `auto`                                   | `room` / `remote`: override who is assumed to be on the mic |
+| `YCAL_BLEED_DROP`    | unset                                    | `1` = drop mic lines the audio judges to be playback instead of labelling them `Me?` |
 
 ## Troubleshooting
 
@@ -157,15 +185,20 @@ before every meeting.
 - **Empty transcript** — re-listen to the .m4a; if you can hear it, the
   whisper model may not be loaded. Verify with `whisper-cli -m
   ~/.ycal/models/ggml-large-v3-turbo.bin --help` (should not error).
-- **Every line is `Other` / nobody is `Me`** — the system channel was
-  silent, so the recording was treated as a meeting room (`"mode": "room"`
-  in `.speakers.json`). Expected in a room; in an online meeting it means
-  the system-audio capture failed — see "Silent recording".
+- **Every line is `Other` / nobody is `Me`** — the system channel held
+  nothing but chimes, so the recording was treated as a meeting room
+  (`"mode": "room"` in `.speakers.json`). Expected in a room. If it was an
+  online meeting whose system-audio capture failed, reprocess with
+  `YCAL_SPEAKER_MODE=remote`.
+- **A room meeting came out all `Me`** — reprocess with
+  `YCAL_SPEAKER_MODE=room`.
+- **`Me?` lines** — your mic picked them up, but the audio says they are
+  probably the loudspeakers. `<audio>.speakers.log` has the numbers for
+  each (`MARK [Me?]`).
 - **No `SPK` labels although diarization is on** — read `diarization` in
   `<audio>.speakers.json`; the reason is there.
-- **A line of yours is missing** — search `<audio>.speakers.log` for
-  `DROP`; each dropped segment is listed with the numbers that decided it.
-  `YCAL_SPEAKER_AUDIO=0` reprocesses without the audio checks.
+- **A line is missing** — search `<audio>.speakers.log` for `DROP`; every
+  removed segment is listed with what decided it.
 - **Claude summary fails** — `~/.ycal/recordings/<id>.summary.log`
   has the stderr from the CLI. If you're rate-limited, drop to a faster
   model via a `YCAL_CLAUDE_BIN` wrapper script.
