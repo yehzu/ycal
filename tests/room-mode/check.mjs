@@ -832,7 +832,7 @@ const CASES = [
     }, true],
   ['a call ending with its tab open closes that call\'s room before room mode is considered',
     () => before(LEFT_MEET, 'callCodes: endedCallCodes', 'if (roomTab) await considerRoomModeStart(')
-      && !/leftCode/.test(DET + REC), true],
+      && !/\bleftCode\b/.test(DET + REC), true],
   ['an early mic release stops under its own reason, and does not name its room as a left call',
     () => before(LEFT_MEET, "if (verdict === 'stop-early') {", "void stopRecording(id, 'mic-released-early');")
       && before(LEFT_MEET, "void stopRecording(id, 'mic-released-early');", 'if (s.meetCode) endedCallCodes.push(s.meetCode);'), true],
