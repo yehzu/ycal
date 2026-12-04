@@ -539,8 +539,7 @@ async function runTick(): Promise<void> {
       // tells the recorder the call ended even if the tab is still open.
       // leftCall marks this one signal as the end of a call, apart from the
       // idle signals after it.
-      // leftCode: the room of the call that just ended, when it was known.
-      state = { inMeet: false, title: null, source: null, lastProbedAt: now, micInCall: next.micInCall ?? null, roomTab: next.roomTab ?? null, tabProbe: next.tabProbe, leftCall: true, leftCode: meetCodeOf(state.title) ?? state.roomCode ?? null };
+      state = { inMeet: false, title: null, source: null, lastProbedAt: now, micInCall: next.micInCall ?? null, roomTab: next.roomTab ?? null, tabProbe: next.tabProbe, leftCall: true };
       outSince = 0;
       reschedule();
       for (const fn of listeners) fn(state);

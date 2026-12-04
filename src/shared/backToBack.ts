@@ -213,20 +213,9 @@ export function mayStartAfterPick(
   return recordings.some((r) => blocksNewRecording(r.state)) ? 'another-recording' : 'ok';
 }
 
-/**
- * Give up waiting on `work` after `ms`. The work itself is not cancelled —
- * this only stops a caller from being held (and a flag from staying set)
- * by a child process that never exits.
- */
-export function settleWithin<T>(work: Promise<T>, ms: number): Promise<{ timedOut: false; value: T } | { timedOut: true }> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve({ timedOut: true }), ms);
-    work.then(
-      (value) => { clearTimeout(timer); resolve({ timedOut: false, value }); },
-      (e) => { clearTimeout(timer); reject(e); },
-    );
-  });
-}
+// The bounded wait a hand-over uses lives with the room-mode rules, which
+// need it too.
+export { settleWithin } from './roomMode';
 
 /**
  * The calendar event for a known room code, with the same window and

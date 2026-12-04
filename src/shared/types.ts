@@ -383,9 +383,6 @@ export interface RecorderMeetSignal {
   // debounced inMeet → not-inMeet transition), as opposed to the idle
   // signals that follow it.
   leftCall?: boolean;
-  // With leftCall: the room code of the call that ended, when the detector
-  // knew it (null for a call seen only by its window title).
-  leftCode?: string | null;
 }
 
 // The Meet tab(s) behind a mic-closed signal. `codes` are the room codes of

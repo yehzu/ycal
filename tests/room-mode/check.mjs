@@ -40,7 +40,8 @@ const {
   judgeMicReleased, judgeHandoverCheckpoint, judgeRoomPromotion,
   judgeRoomTabGone, judgeRoomOverrun, judgeRoomPrompt, roomPromptBlockedNow,
   roomStopIsDeliberate, recoveredOriginalEndsAt, targetedProbeVerdict, createSingleFlight,
-  judgeRoomHandOver, findRoomHandOverEvent, promptOpenFor,
+  judgeRoomHandOver, findRoomHandOverEvent, promptOpenFor, mayStartFromPrompt,
+  unknownProbeLeftToTick, roomAutoStartAllowed, settleWithin, ROOM_AUTO_START_MAX,
   ROOM_HANDOVER_DEBOUNCE_MS, ROOM_NEXT_EVENT_LEAD_MS, ROOM_FRONT_EARLY_MS, ROOM_END_PROBE_RETRY_MS,
   emptyRecorderMemory, pruneRecorderMemory, parseRecorderMemory,
   ROOM_OVERRUN_MAX_MS, ROOM_TAB_GONE_DEBOUNCE_MS, ROOM_HANDOVER_MAX_MS,
@@ -67,7 +68,7 @@ const UNKNOWN = { idleState: 'unknown', idleSecs: NaN };
 // [code, msAgo, reason]: how recordings of rooms ended here. `seen` is a
 // list of [code, msAgo]: when a room's tab was last in the frontmost
 // window of the frontmost app. The default is the clean Companion join.
-const endedMap = (ended) => new Map(ended.map(([code, ago, reason = 'tick-endsAt-reached']) => [code, { at: NOW - ago, reason }]));
+const endedMap = (ended) => new Map(ended.map(([code, ago, reason = 'tick-endsAt-reached', mic]) => [code, { at: NOW - ago, reason, ...(mic ? { mic: true } : {}) }]));
 const seenMap = (seen) => new Map(seen.map(([code, ago]) => [code, NOW - ago]));
 const start = ({
   codes = [ROOM], activeCodes = [ROOM], frontCodes = [ROOM], presence = ACTIVE,
@@ -121,12 +122,14 @@ const nextEvent = (over = {}) => event({ id: 'evNext', meetUrl: `meet.google.com
 const handOver = ({
   eventEndsAt = NOW - 2 * MIN, activeCodes = [OTHER], presence = IDLE, ended = [],
   pending = { code: OTHER, since: NOW - ROOM_HANDOVER_DEBOUNCE_MS }, events = [nextEvent()],
+  seen = [[OTHER, 30_000]],
 } = {}) => {
+  const frontSeen = seenMap(seen);
   const v = judgeRoomHandOver({
-    sessionCode: ROOM, eventEndsAt, tab: { activeCodes }, presence, ended: endedMap(ended), pending, now: NOW,
+    sessionCode: ROOM, eventEndsAt, tab: { activeCodes }, presence, ended: endedMap(ended), frontSeen, pending, now: NOW,
   });
   if (v.verdict !== 'ask-calendar') return v.verdict;
-  return findRoomHandOverEvent(events, v.code, NOW) ? `hand over to ${v.code}` : 'no event';
+  return findRoomHandOverEvent(events, v.code, frontSeen, NOW) ? `hand over to ${v.code}` : 'no event';
 };
 
 // A run of detector signals through the "is every Meet tab closed?" tracker,
@@ -227,17 +230,27 @@ const CASES = [
     () => clearedAt([[0, NO_TAB], [60_000, NO_TAB], [80_000, TAB_NO_MIC], [100_000, NO_TAB], [150_000, NO_TAB]]), []],
 
   // ── R1: which endings close a room, and what a restart is allowed ─────
-  // T2: two classes of stop. Ended on purpose → the room is closed. Fell
-  // over → nothing is closed; the room starts again through every check.
+  // F1: a stop is DELIBERATE unless it is on the short incidental list.
   ['a recording ended on purpose closes its room',
     () => ['manual-ipc', 'call-left', 'inMeet-false-mic-released', 'tick-endsAt-reached', 'autoRecord-toggled-off',
-      'room-handed-over', 'start-failed']
+      'room-handed-over', 'meet-room-changed', 'start-failed', 'room-handover-unconfirmed']
       .map((reason) => [roomStopIsDeliberate(reason), roomEndBlocks({ at: NOW - MIN, reason }, NOW)]),
-    Array(7).fill([true, true])],
-  ['a recording that fell over does not',
-    () => ['room-handover-unconfirmed', 'system-suspend', 'room-tab-gone', 'room-probe-unknown-at-end', 'ffmpeg-exited']
-      .map((reason) => [roomStopIsDeliberate(reason), roomEndBlocks({ at: NOW - MIN, reason }, NOW)]),
-    Array(5).fill([false, false])],
+    Array(9).fill([true, true])],
+  // The regression: at home, closing the Meet tab to leave a call.
+  ['a mic call ended by closing its tab is deliberate: room closed, prompt closed',
+    () => ['inMeet-false-targetedProbe-confirmed-gone', 'inMeet-false-no-calendar-window'].map((reason) => [
+      roomStopIsDeliberate(reason),
+      roomEndBlocks({ at: NOW - MIN, reason }, NOW),
+      promptOpenFor({ prompted: false, capturing: false, lastStopReason: reason }),
+    ]), [[true, true, false], [true, true, false]]],
+  ['a reason nobody listed (a new one, a typo, "unspecified") is deliberate',
+    () => ['some-new-reason', 'unspecified', ''].map((reason) => [roomStopIsDeliberate(reason), promptOpenFor({ prompted: false, capturing: false, lastStopReason: reason })]),
+    Array(3).fill([true, false])],
+  ['exactly five ways of falling over leave the room and the prompt open',
+    () => ['system-suspend', 'room-tab-gone', 'room-probe-unknown-at-end', 'ffmpeg-exited', 'mic-released-early']
+      .map((reason) => [roomStopIsDeliberate(reason), roomEndBlocks({ at: NOW - MIN, reason }, NOW),
+        promptOpenFor({ prompted: false, capturing: false, lastStopReason: reason })]),
+    Array(5).fill([false, false, true])],
   ['a room with no recorded ending is open; a block lapses after its TTL',
     () => [
       roomEndBlocks(undefined, NOW),
@@ -257,9 +270,12 @@ const CASES = [
   ['a recording of this room already ended here, tab still open → no start',
     () => start({ ended: [[ROOM, 5 * MIN]] }), { start: false, reason: 'room-already-ended-here' }],
   ['after an incidental stop the room starts again — when every check of a fresh start passes',
-    () => ['ffmpeg-exited', 'system-suspend', 'room-tab-gone', 'room-handover-unconfirmed', 'room-probe-unknown-at-end']
+    () => ['ffmpeg-exited', 'system-suspend', 'room-tab-gone', 'mic-released-early', 'room-probe-unknown-at-end']
       .map((reason) => wouldStart({ ended: [[ROOM, 5 * MIN, reason]] })),
     [true, true, true, true, true]],
+  // F4: a handed-over session that failed its second look stays stopped.
+  ['after an unconfirmed handover the room does NOT start again (a click on the leftover tab must not record)',
+    () => wouldStart({ ended: [[ROOM, 5 * MIN, 'room-handover-unconfirmed']] }), false],
   ['…and not otherwise: after a lid close, an idle Mac / unselected tab / never-frontmost tab still refuses',
     () => [
       start({ ended: [[ROOM, 5 * MIN, 'system-suspend']], presence: IDLE }).reason,
@@ -285,14 +301,14 @@ const CASES = [
     { start: true, codes: [OTHER] }],
   // The other entry: a mic call whose recording died (ffmpeg), then the
   // user leaves and the "You left" tab stays up, selected, Mac in use.
-  // T3: only the room of the call that ended is closed.
-  ['leaving a call closes THAT room, not a tab opened ahead of the next meeting',
-    () => roomsClosedByLeaving({ leftCode: ROOM, tabCodes: [ROOM, OTHER], liveRoomCodes: [], ended: new Map(), now: NOW }),
+  // T3 / F3: only rooms KNOWN to be the ended call's are closed.
+  ['leaving a call closes that call\'s room, not a tab opened ahead of the next meeting',
+    () => roomsClosedByLeaving({ callCodes: [ROOM], tabCodes: [ROOM, OTHER], liveRoomCodes: [], ended: new Map(), now: NOW }),
     [ROOM]],
   ['…so the next meeting\'s pre-opened tab can still start',
     () => {
       const ended = new Map();
-      for (const code of roomsClosedByLeaving({ leftCode: ROOM, tabCodes: [ROOM, OTHER], liveRoomCodes: [], ended, now: NOW })) {
+      for (const code of roomsClosedByLeaving({ callCodes: [ROOM], tabCodes: [ROOM, OTHER], liveRoomCodes: [], ended, now: NOW })) {
         ended.set(code, { at: NOW, reason: 'call-left' });
       }
       const gate = (code) => judgeRoomModeStart({
@@ -301,19 +317,41 @@ const CASES = [
       });
       return [gate(OTHER), gate(ROOM)];
     }, [{ start: true, codes: [OTHER] }, { start: false, reason: 'room-already-ended-here' }]],
-  ['the ended call\'s room unknown (seen by title only): only rooms this Mac has a recording on record for',
+  ['the call\'s room is not among the open tabs → nothing is closed (never "whatever is selected")',
+    () => roomsClosedByLeaving({ callCodes: [ROOM], tabCodes: [OTHER], liveRoomCodes: [], ended: new Map(), now: NOW }), []],
+  // F6: no recording was running when the call ended.
+  ['unknown call: a room whose MIC recording died here recently is that call\'s room → closed',
     () => roomsClosedByLeaving({
-      leftCode: null, tabCodes: [ROOM, OTHER], liveRoomCodes: [],
-      ended: endedMap([[ROOM, 20 * MIN, 'ffmpeg-exited']]), now: NOW,
+      callCodes: [], tabCodes: [ROOM, OTHER], liveRoomCodes: [],
+      ended: endedMap([[ROOM, 20 * MIN, 'ffmpeg-exited', true]]), now: NOW,
     }), [ROOM]],
-  ['…and with no recording on record for any of them, nothing is closed',
-    () => roomsClosedByLeaving({ leftCode: null, tabCodes: [ROOM, OTHER], liveRoomCodes: [], ended: new Map(), now: NOW }), []],
+  ['unknown call: a ROOM session\'s incidental record does not make it the call\'s room → not closed',
+    () => roomsClosedByLeaving({
+      callCodes: [], tabCodes: [ROOM], liveRoomCodes: [],
+      ended: endedMap([[ROOM, 20 * MIN, 'room-tab-gone'], [OTHER, 20 * MIN, 'ffmpeg-exited']]), now: NOW,
+    }), []],
+  ['unknown call: a mic record older than the TTL is ignored',
+    () => roomsClosedByLeaving({
+      callCodes: [], tabCodes: [ROOM], liveRoomCodes: [],
+      ended: endedMap([[ROOM, ROOM_BLOCK_TTL_MS, 'ffmpeg-exited', true]]), now: NOW,
+    }), []],
+  ['unknown call: a mic recording stopped as mic-released-early stays open (F9)',
+    () => roomsClosedByLeaving({
+      callCodes: [], tabCodes: [ROOM], liveRoomCodes: [],
+      ended: endedMap([[ROOM, MIN, 'mic-released-early', true]]), now: NOW,
+    }), []],
+  ['unknown call, nothing on record → nothing is closed',
+    () => roomsClosedByLeaving({ callCodes: [], tabCodes: [ROOM, OTHER], liveRoomCodes: [], ended: new Map(), now: NOW }), []],
+  ['a stop records whether the recording was following the mic',
+    () => [stopLeaves({ meetCode: ROOM, reason: 'ffmpeg-exited', now: NOW, micHeld: true }).endedRoom.ended,
+      stopLeaves({ meetCode: ROOM, reason: 'room-tab-gone', now: NOW, micHeld: false }).endedRoom.ended],
+    [{ at: NOW, reason: 'ffmpeg-exited', mic: true }, { at: NOW, reason: 'room-tab-gone' }]],
   // A mic call whose recording died (ffmpeg), then the user leaves and the
   // "You left" tab stays up, selected, Mac in use.
   ['a call left after its recording died: room closed, no start on the "You left" tab',
     () => {
-      const ended = endedMap([[ROOM, 20 * MIN, 'ffmpeg-exited']]);
-      for (const code of roomsClosedByLeaving({ leftCode: ROOM, tabCodes: [ROOM], liveRoomCodes: [], ended, now: NOW })) {
+      const ended = endedMap([[ROOM, 20 * MIN, 'ffmpeg-exited', true]]);
+      for (const code of roomsClosedByLeaving({ callCodes: [], tabCodes: [ROOM], liveRoomCodes: [], ended, now: NOW })) {
         ended.set(code, { at: NOW, reason: 'call-left' });
       }
       return judgeRoomModeStart({
@@ -322,7 +360,7 @@ const CASES = [
       });
     }, { start: false, reason: 'room-already-ended-here' }],
   ['a room a handover just took over is not closed by the same release',
-    () => roomsClosedByLeaving({ leftCode: ROOM, tabCodes: [ROOM, OTHER], liveRoomCodes: [ROOM], ended: new Map(), now: NOW }),
+    () => roomsClosedByLeaving({ callCodes: [ROOM], tabCodes: [ROOM, OTHER], liveRoomCodes: [ROOM], ended: new Map(), now: NOW }),
     []],
 
   // ── A / R8: starting off a tab without the mic ────────────────────────
@@ -422,18 +460,33 @@ const CASES = [
     () => [released({ startedAt: NOW - ROOM_HANDOVER_MAX_MS }), released({ startedAt: NOW - ROOM_HANDOVER_MAX_MS - 1000 })],
     ['handover', 'stop']],
   // Leaving a home call early with the "You left" tab still up.
-  ['mic released early, tab open but NOT the selected tab → stop',
-    () => released({ tab: { codes: [ROOM], activeCodes: [] } }), 'stop'],
-  ['mic released early, tab selected, Mac idle → stop',
-    () => released({ presence: IDLE }), 'stop'],
-  ['mic released early, tab selected, Mac locked or presence unknown → stop',
-    () => [released({ presence: LOCKED }), released({ presence: UNKNOWN })], ['stop', 'stop']],
+  // Handover is still refused in all of these — the recording stops. F9:
+  // within the window, tab open and event running, the stop is recorded
+  // as 'mic-released-early' so it closes neither the room nor the prompt.
+  ['mic released early, tab open but NOT the selected tab → no handover: stops, as an early release',
+    () => released({ tab: { codes: [ROOM], activeCodes: [] } }), 'stop-early'],
+  ['mic released early, tab selected, Mac idle → no handover: stops, as an early release',
+    () => released({ presence: IDLE }), 'stop-early'],
+  ['mic released early, tab selected, Mac locked or presence unknown → no handover: stops, as an early release',
+    () => [released({ presence: LOCKED }), released({ presence: UNKNOWN })], ['stop-early', 'stop-early']],
+  ['the F9 dead end is open again: green room → Companion while on the slides, then back to the tab → room mode starts',
+    () => {
+      const verdict = released({ tab: { codes: [ROOM], activeCodes: [] } });
+      const reason = verdict === 'stop-early' ? 'mic-released-early' : 'inMeet-false-mic-released';
+      return [reason, wouldStart({ ended: [[ROOM, 3 * MIN, reason, true]] }),
+        promptOpenFor({ prompted: false, capturing: false, lastStopReason: reason })];
+    }, ['mic-released-early', true, true]],
+  ['mic released after the 7-minute window stays a deliberate stop, whatever the tab',
+    () => {
+      const verdict = released({ startedAt: NOW - ROOM_HANDOVER_MAX_MS - 1000, tab: { codes: [ROOM], activeCodes: [] } });
+      return [verdict, wouldStart({ ended: [[ROOM, MIN, 'inMeet-false-mic-released', true]] })];
+    }, ['stop', false]],
   ['mic released 30 min in → the call was left: stop, as before',
     () => released({ startedAt: NOW - 30 * MIN }), 'stop'],
   ['mic released and the tab is gone too → stop',
     () => [released({ tab: null }), released({ tab: { codes: [], activeCodes: [] } })], ['stop', 'stop']],
-  ['mic released, a different room is the selected one → stop',
-    () => released({ tab: { codes: [ROOM, OTHER], activeCodes: [OTHER] } }), 'stop'],
+  ['mic released early, a different room is the selected one (own tab still open) → no handover, early release',
+    () => released({ tab: { codes: [ROOM, OTHER], activeCodes: [OTHER] } }), 'stop-early'],
   ['mic released on an ad-hoc Meet with no calendar event → stop (nothing bounds it)',
     () => released({ hasCalendarEvent: false }), 'stop'],
   ['mic released after the event ended → stop',
@@ -509,6 +562,37 @@ const CASES = [
   ['a forgotten tab is extended up to the cap and not past it — an inconclusive probe cannot push past it either',
     () => [...[0, 15 * MIN, 30 * MIN].map((done) => judgeRoomOverrun(done, 15 * MIN, true)), judgeRoomOverrun(30 * MIN, 15 * MIN, null, 0)],
     ['extend', 'extend', 'stop', 'stop']],
+  // F2: while tick() is retrying, the signal path must not stop it.
+  ['a room session at its end with an unanswered probe is left to tick() for the retry window',
+    () => [
+      unknownProbeLeftToTick({ room: 'tab', endsAt: NOW, now: NOW }),
+      unknownProbeLeftToTick({ room: 'tab', endsAt: NOW - ROOM_END_PROBE_RETRY_MS + 1, now: NOW }),
+      unknownProbeLeftToTick({ room: 'tab', endsAt: NOW - ROOM_END_PROBE_RETRY_MS, now: NOW }),
+    ], [true, true, false]],
+  ['before its end, and for anything but a room session, the old fallback applies',
+    () => [
+      unknownProbeLeftToTick({ room: 'tab', endsAt: NOW + MIN, now: NOW }),
+      unknownProbeLeftToTick({ room: undefined, endsAt: NOW - MIN, now: NOW }),
+      unknownProbeLeftToTick({ room: 'prompt', endsAt: NOW - MIN, now: NOW }),
+    ], [false, false, false]],
+  // F10
+  ['automatic room-mode starts are capped at three per event',
+    () => [ROOM_AUTO_START_MAX, ...[0, 1, 2, 3, 4].map(roomAutoStartAllowed)], [3, true, true, true, false, false]],
+  // F5
+  ['the prompt\'s Start is refused while an earlier take of the same event is processing or uploading',
+    () => ['processing', 'uploading'].map((state) => mayStartFromPrompt([{ eventId: 'ev1', state }], 'ev1')),
+    ['same-event-busy', 'same-event-busy']],
+  ['…and while anything is capturing; another event\'s pipeline, or a finished take, does not hold it',
+    () => [
+      mayStartFromPrompt([{ eventId: 'other', state: 'recording' }], 'ev1'),
+      mayStartFromPrompt([{ eventId: 'other', state: 'processing' }, { eventId: 'ev1', state: 'done' }], 'ev1'),
+      mayStartFromPrompt([{ eventId: 'ev1', state: 'failed' }], 'ev1'),
+      mayStartFromPrompt([], 'ev1'),
+    ], ['recording', 'ok', 'ok', 'ok']],
+  // F8: the hand-over's stop is bounded.
+  ['a stop that never returns releases the hand-over after the timeout; one that returns in time does not time out',
+    async () => [await settleWithin(new Promise(() => {}), 30), await settleWithin(sleep(1).then(() => 'stopped'), 200)],
+    [{ timedOut: true }, { timedOut: false, value: 'stopped' }]],
   // T1: after an app restart the cap still counts from the event's end.
   ['a room session adopted after a restart counts its cap from the saved event end, not the extended endsAt',
     () => {
@@ -560,6 +644,11 @@ const CASES = [
   ['the other room seen only just now, or for less than the debounce → wait',
     () => [handOver({ pending: null }), handOver({ pending: { code: OTHER, since: NOW - ROOM_HANDOVER_DEBOUNCE_MS + 1 } })],
     ['wait', 'wait']],
+  // F8: B's tab must have been in front of the owner, not just selected.
+  ['refused when the next room\'s tab was never frontmost',
+    () => handOver({ seen: [] }), 'keep'],
+  ['refused when it was frontmost only long before its event (left selected from earlier)',
+    () => handOver({ seen: [[OTHER, ROOM_FRONT_EARLY_MS + 1000]] }), 'no event'],
   ['the session\'s own tab still selected (in another window) → keep',
     () => handOver({ activeCodes: [ROOM, OTHER] }), 'keep'],
   ['no other room selected → keep',
@@ -639,7 +728,7 @@ const CASES = [
   ['the prompt stays open after an incidental stop, and is closed by a deliberate one',
     () => [
       promptOpenFor({ prompted: false, capturing: false, lastStopReason: undefined }),
-      promptOpenFor({ prompted: false, capturing: false, lastStopReason: 'room-handover-unconfirmed' }),
+      promptOpenFor({ prompted: false, capturing: false, lastStopReason: 'mic-released-early' }),
       promptOpenFor({ prompted: false, capturing: false, lastStopReason: 'system-suspend' }),
       promptOpenFor({ prompted: false, capturing: false, lastStopReason: 'manual-ipc' }),
       promptOpenFor({ prompted: false, capturing: false, lastStopReason: 'tick-endsAt-reached' }),
@@ -722,12 +811,12 @@ const CASES = [
       const guard = LEFT_MEET.indexOf("if (signal.micInCall === false && s.room !== 'tab') {");
       const stop = LEFT_MEET.indexOf("stopRecording(id, 'inMeet-false-mic-released')");
       return guard >= 0 && stop > guard
-        && before(LEFT_MEET.slice(guard, stop), 'judgeMicReleased(', "if (verdict !== 'stop') {")
+        && before(LEFT_MEET.slice(guard, stop), 'judgeMicReleased(', "if (verdict === 'revert' || verdict === 'handover') {")
         && LEFT_MEET.split("'inMeet-false-mic-released'").length - 1 === 1;
     }, true],
   ['every automatic move into room mode announces itself with a Stop button',
     () => [
-      before(LEFT_MEET, "if (verdict !== 'stop') {", "if (back === 'tab') notifyRoomMode(s);"),
+      before(LEFT_MEET, "if (verdict === 'revert' || verdict === 'handover') {", "if (back === 'tab') notifyRoomMode(s);"),
       START.includes("if (opts.room === 'tab') notifyRoomMode(status);"),
       /function notifyRoomMode\([\s\S]*?text: 'Stop',\s*run: \(\) => \{ void stopRecordingManual\(s\.eventId\); \}/.test(REC),
     ], [true, true, true]],
@@ -742,14 +831,22 @@ const CASES = [
         && before(inMeet, 's.room = undefined', 'persistRecordingMeta(s)');
     }, true],
   ['a call ending with its tab open closes that call\'s room before room mode is considered',
-    () => before(LEFT_MEET, 'leftCode: signal.leftCode', 'if (roomTab) await considerRoomModeStart(')
-      && DET.includes('leftCall: true, leftCode: meetCodeOf(state.title)'), true],
+    () => before(LEFT_MEET, 'callCodes: endedCallCodes', 'if (roomTab) await considerRoomModeStart(')
+      && !/\bleftCode\b/.test(DET + REC), true],
+  ['an early mic release stops under its own reason, and does not name its room as a left call',
+    () => before(LEFT_MEET, "if (verdict === 'stop-early') {", "void stopRecording(id, 'mic-released-early');")
+      && before(LEFT_MEET, "void stopRecording(id, 'mic-released-early');", 'endedCallCodes.push('), true],
+  ['the signal path leaves a retrying end-probe to tick()',
+    () => before(LEFT_MEET, 'if (unknownProbeLeftToTick({ room: s.room, endsAt: s.endsAt, now })) continue;', 'const calendarStillInWindow'), true],
+  ['every automatic room start takes one of the event\'s three, and the prompt\'s Start asks mayStartFromPrompt',
+    () => [REC.split('takeRoomAutoStart(').length - 1, PROMPT.includes('mayStartFromPrompt([...recordings.values()], ev.id)')],
+    [3, true]],
   ['the room hand-over runs its tab rule, then the calendar, then stops before it starts — with no cooldown',
     () => {
       const HO = bodyOf(REC, 'async function considerRoomHandOver(');
       return before(HO, 'judgeRoomHandOver({', 'findRoomHandOverEvent(')
-        && before(HO, 'findRoomHandOverEvent(', "await stopRecording(s.eventId, 'room-handed-over'")
-        && before(HO, "await stopRecording(s.eventId, 'room-handed-over'", 'lastActiveMeetStopAt = 0;')
+        && before(HO, 'findRoomHandOverEvent(', "stopRecording(s.eventId, 'room-handed-over'")
+        && before(HO, "stopRecording(s.eventId, 'room-handed-over'", 'lastActiveMeetStopAt = 0;')
         && before(HO, 'lastActiveMeetStopAt = 0;', "await startRecording(next, { activeMeet: true, room: 'tab' })")
         && before(LEFT_MEET, 'considerRoomHandOver(ui, roomTab)', 'considerRoomModeStart(ui, roomTab)');
     }, true],
@@ -765,7 +862,7 @@ const CASES = [
   ['a room session stops on a missing tab only after the debounce',
     () => before(LEFT_MEET, 'judgeRoomTabGone(', "stopRecording(id, 'room-tab-gone')"), true],
   ['a stop writes its ending through stopLeaves and saves it',
-    () => before(STOP, 'stopLeaves({ meetCode: status.meetCode, reason', 'rememberOnDisk();'), true],
+    () => before(STOP, 'stopLeaves({', 'rememberOnDisk();') && STOP.includes('micHeld: status.room === undefined && !status.manual,'), true],
   ['the memory is read back before recordings are adopted at launch',
     () => before(bodyOf(REC, 'export function startMeetRecorder('), 'recallFromDisk();', 'recoverInFlightRecordings();'), true],
   ['a start takes its ends from initialEnds',

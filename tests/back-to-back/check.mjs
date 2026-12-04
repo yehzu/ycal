@@ -410,8 +410,17 @@ const CASES = [
         before(HO, 'mayStartAfterPick(', "await stopRecording(s.eventId, 'room-handed-over', { handOver: true });"),
       ];
     }, [true, true, true]],
-  ['a call\'s room, for "which room did that call leave", includes the one resolved for a window title',
-    () => DET.includes('leftCode: meetCodeOf(state.title) ?? state.roomCode ?? null'), true],
+  // F3: the room a call "left" is the recording's own, never the tab the
+  // detector happened to find (which may be the next meeting's, pre-opened).
+  ['the detector names no "left" room; the recorder uses the ended recording\'s own rooms',
+    () => [/\bleftCode\b/.test(DET + REC),
+      REC.includes('endedCallCodes.push(...sessionRoomCodes(s.meetCode, activeMeetKeysByEventId.get(id)));')],
+    [false, true]],
+  ['a recording\'s own rooms include one adopted for it, and not the next meeting\'s selected tab',
+    () => {
+      const own = sessionRoomCodes(A, ['title:Meet - Sync', `room:${C}`]);
+      return [own, own.includes(B)];
+    }, [[A, C], false]],
   ['a hand-over stop does not latch (the next meeting must be able to start)',
     () => (/LATCHING_STOP_REASONS = new Set\(\[([^\]]*)\]\)/.exec(REC)?.[1] ?? "'meet-room-changed'").includes("'meet-room-changed'"),
     false],
