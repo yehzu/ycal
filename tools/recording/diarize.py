@@ -2,10 +2,16 @@
 """
 yCal — speaker diarization splicer.
 
-Reads the system-audio (right) channel WAV from a stereo recording, runs
-NVIDIA Nemotron-3-Diarization through Hugging Face Transformers, then
-rewrites a yCal stereo transcript by replacing [Other] labels with
-[SPK1]/[SPK2]/… based on the speaker active at each segment's timestamp.
+Reads one channel of a stereo recording as a mono WAV, runs NVIDIA
+Nemotron-3-Diarization through Hugging Face Transformers, then rewrites a
+yCal stereo transcript by replacing [Other] labels with [SPK1]/[SPK2]/…
+based on the speaker active at each segment's timestamp.
+
+Which channel is post-meet.sh's call: normally the system-audio (right)
+channel, where everyone but the user is. In "room" mode — the system channel
+was silent, so the whole meeting is on the mic — it hands over the mic
+(left) channel instead and has already labelled every mic line [Other];
+nothing here needs to know the difference.
 
 Why a separate Python process: the model needs Python + PyTorch + ~379 MB
 of weights. Keeping it out-of-process means the main Electron app stays
@@ -62,7 +68,7 @@ MERGE_GAP_S = 0.3
 
 def parse_transcript(path: Path) -> list[tuple[float, str, str]]:
     out: list[tuple[float, str, str]] = []
-    pat = re.compile(r"^\[(\d+):(\d+)\]\s+(Me|Other):\s+(.*)$")
+    pat = re.compile(r"^\[(\d+):(\d+)\]\s+(Me\?|Me|Other):\s+(.*)$")
     for line in path.read_text().splitlines():
         m = pat.match(line)
         if not m:
@@ -161,25 +167,13 @@ def make_labeler(
     return label_at
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--audio", required=True, help="mono wav of system-audio channel")
-    ap.add_argument("--transcript", required=True, help="original [Me]/[Other] transcript")
-    ap.add_argument("--out", required=True, help="output diarized transcript path")
-    ap.add_argument("--max-speakers", type=int, default=MODEL_MAX_SPEAKERS)
-    ap.add_argument("--sys-offset-ms", type=int, default=0,
-                    help="how far post-meet.sh moved the system channel earlier to align it"
-                         " with the mic; speaker turns move by the same amount")
-    ap.add_argument("--segments",
-                    help="post-meet.sh's unmerged segments (JSONL); when present each segment"
-                         " is labelled on its own and same-speaker runs are joined afterwards")
-    args = ap.parse_args()
+def run_model(audio_path: str) -> list[dict] | int:
+    """Speaker turns ({Start, End, Speaker}) for a mono wav, or an exit code.
 
-    max_speakers = max(1, min(args.max_speakers, MODEL_MAX_SPEAKERS))
-    if max_speakers != args.max_speakers:
-        print(f"[diarize] --max-speakers clamped to {max_speakers} (model limit {MODEL_MAX_SPEAKERS})",
-              file=sys.stderr)
-
+    Exit codes are part of the contract with post-meet.sh, which records
+    them as the reason diarization was skipped: 3 missing dependency,
+    4 model load failed, 5 inference failed.
+    """
     # The model is public; nothing here needs to phone home beyond the
     # one-time weight download.
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
@@ -207,7 +201,7 @@ def main() -> int:
     # post-meet.sh hands us 16 kHz mono already; convert anyway so a
     # reprocess of an odd file can't feed the model the wrong rate.
     sr = processor.feature_extractor.sampling_rate
-    audio, file_sr = sf.read(args.audio, dtype="float32")
+    audio, file_sr = sf.read(audio_path, dtype="float32")
     if audio.ndim > 1:
         audio = audio.mean(axis=1)
     if file_sr != sr:
@@ -218,7 +212,7 @@ def main() -> int:
     devices = ["mps", "cpu"] if torch.backends.mps.is_available() else ["cpu"]
     raw: list[dict] | None = None
     for device in devices:
-        print(f"[diarize] running on {args.audio} (device: {device})…", file=sys.stderr, flush=True)
+        print(f"[diarize] running on {audio_path} (device: {device})…", file=sys.stderr, flush=True)
         try:
             model.to(device)
             inputs = processor(audio, sampling_rate=sr).to(device, dtype=model.dtype)
@@ -235,6 +229,39 @@ def main() -> int:
             print(f"[diarize] inference on {device} failed: {e}", file=sys.stderr, flush=True)
     if raw is None:
         return 5
+    return raw
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--audio", required=True,
+                    help="mono wav of the channel to separate (system audio; the mic in room mode)")
+    ap.add_argument("--transcript", required=True, help="original [Me]/[Other] transcript")
+    ap.add_argument("--out", required=True, help="output diarized transcript path")
+    ap.add_argument("--max-speakers", type=int, default=MODEL_MAX_SPEAKERS)
+    ap.add_argument("--sys-offset-ms", type=int, default=0,
+                    help="how far post-meet.sh moved the system channel earlier to align it"
+                         " with the mic; speaker turns move by the same amount")
+    ap.add_argument("--segments",
+                    help="post-meet.sh's unmerged segments (JSONL); when present each segment"
+                         " is labelled on its own and same-speaker runs are joined afterwards")
+    ap.add_argument("--turns",
+                    help="JSON list of {Start, End, Speaker} turns to use instead of running the"
+                         " model — lets the labelling be tested without torch or the weights")
+    args = ap.parse_args()
+
+    max_speakers = max(1, min(args.max_speakers, MODEL_MAX_SPEAKERS))
+    if max_speakers != args.max_speakers:
+        print(f"[diarize] --max-speakers clamped to {max_speakers} (model limit {MODEL_MAX_SPEAKERS})",
+              file=sys.stderr)
+
+    if args.turns:
+        raw = json.loads(Path(args.turns).read_text(encoding="utf-8"))
+    else:
+        got = run_model(args.audio)
+        if isinstance(got, int):
+            return got
+        raw = got
 
     # The model's times are on the system channel's own clock, but the
     # transcript's [Other] times were shifted onto the mic clock when
@@ -283,8 +310,10 @@ def main() -> int:
     upgraded = 0
     unmatched = 0
     for t, spk, txt in lines:
-        if spk == "Me":
-            lab = "Me"
+        if spk in ("Me", "Me?"):
+            # The mic's lines are not this channel's to name. [Me?] is the
+            # merge's mark for a mic line that is probably playback.
+            lab = spk
         else:
             lab = label_at(t)
             if lab:
