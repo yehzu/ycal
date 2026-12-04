@@ -35,8 +35,10 @@
 //            holds: the tab selected, this Mac in use, the event running.
 //            Otherwise it is somebody leaving the call, and it stops as it
 //            always did. A handed-over session is checked once more
-//            ROOM_HANDOVER_CHECK_MS later and stops unless the tab is
-//            still selected on a Mac in use.
+//            ROOM_HANDOVER_CHECK_MS later and stops if the tab is no
+//            longer selected or the Mac is locked. Not for mere idleness:
+//            in a meeting room the owner listens without touching the
+//            laptop, so idle is the normal state there.
 //   NEVER SILENT  every automatic move into room mode shows a notification
 //            with a Stop button.
 //   PROMPT   nothing recording a few minutes into an accepted event with
@@ -344,16 +346,24 @@ export function judgeMicReleased(input: MicReleasedInput): 'revert' | 'handover'
 /**
  * The second look at a session that moved into room mode on a mic release.
  * The release itself is ambiguous (Companion mode, or a call left with the
- * tab still up), so ROOM_HANDOVER_CHECK_MS later the tab must still be the
- * selected one on a Mac in use — or the recording stops. `selected` is null
- * when this signal carried no tab reading; the check then waits for one.
+ * tab still up), so ROOM_HANDOVER_CHECK_MS later the recording stops if the
+ * room's tab is no longer the selected one, or the Mac is locked.
+ *
+ * Input idleness alone keeps it going — unlike a START, which needs the Mac
+ * actively in use. Someone sitting in a meeting does not touch the laptop;
+ * stopping on idle would end exactly the recordings room mode is for.
+ * 'locked' is what powerMonitor can tell apart from idle (a closed lid
+ * suspends the Mac, which stops every recording anyway; a display merely
+ * asleep is not distinguishable unless it also locks). 'unknown' keeps
+ * recording too. `selected` is null when this signal carried no tab
+ * reading; the check then waits for one.
  */
 export function judgeHandoverCheckpoint(input: {
   since: number; now: number; selected: boolean | null; presence: PresenceSample;
 }): 'pending' | 'confirmed' | 'stop' {
   if (input.now - input.since < ROOM_HANDOVER_CHECK_MS) return 'pending';
   if (input.selected === null) return 'pending';
-  return input.selected && inUse(input.presence) ? 'confirmed' : 'stop';
+  return input.selected && input.presence.idleState !== 'locked' ? 'confirmed' : 'stop';
 }
 
 /**

@@ -1416,7 +1416,7 @@ async function handleMeetSignal(
           presence: sampleUserPresence(),
         });
         if (checkpoint === 'stop') {
-          rlog(`room session ${id} — ${Math.round((now - info.handoverAt) / 60_000)}min after the mic was released its tab is not selected or this Mac is not in use; stopping`);
+          rlog(`room session ${id} — ${Math.round((now - info.handoverAt) / 60_000)}min after the mic was released its tab is not selected or this Mac is locked; stopping`);
           void stopRecording(id, 'room-handover-unconfirmed');
           stoppedAny = true;
           continue;
@@ -1424,7 +1424,7 @@ async function handleMeetSignal(
         if (checkpoint === 'confirmed') {
           info.checkpointDone = true;
           persistRecordingMeta(s);
-          rlog(`room session ${id} — confirmed: tab still selected, Mac in use`);
+          rlog(`room session ${id} — confirmed: tab still selected, Mac not locked`);
         }
       }
 

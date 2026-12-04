@@ -386,9 +386,17 @@ const CASES = [
     () => judgeHandoverCheckpoint({ since: NOW - ROOM_HANDOVER_CHECK_MS, now: NOW, selected: true, presence: ACTIVE }), 'confirmed'],
   ['at the checkpoint: tab no longer selected → stop',
     () => judgeHandoverCheckpoint({ since: NOW - ROOM_HANDOVER_CHECK_MS, now: NOW, selected: false, presence: ACTIVE }), 'stop'],
-  ['at the checkpoint: Mac not in use → stop',
-    () => [IDLE, LOCKED, UNKNOWN].map((presence) => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: true, presence })),
-    ['stop', 'stop', 'stop']],
+  // In a meeting room the owner listens without touching the laptop: idle
+  // is the normal state, and must not end the recording.
+  ['at the checkpoint: idle but unlocked, tab selected ⇒ keep recording',
+    () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: true, presence: IDLE }), 'confirmed'],
+  ['at the checkpoint: Mac locked → stop, tab selected or not',
+    () => [true, false].map((selected) => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected, presence: LOCKED })),
+    ['stop', 'stop']],
+  ['at the checkpoint: presence unknown, tab selected ⇒ keep recording',
+    () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: true, presence: UNKNOWN }), 'confirmed'],
+  ['at the checkpoint: idle and the tab no longer selected → stop (the tab decides, not the idleness)',
+    () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: false, presence: IDLE }), 'stop'],
   ['at the checkpoint with no tab reading on this signal → wait for one',
     () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: null, presence: ACTIVE }), 'pending'],
 
