@@ -22,8 +22,12 @@ yCal main process
   └─ SIGTERM coreaudio-tap
 
 ~/.ycal/post-meet.sh <audio>      (kicked off automatically by yCal)
-  ├─ ffmpeg → 16 kHz mono wav
-  ├─ whisper-cli  → <audio>.transcript.txt
+  ├─ ffmpeg → mic.wav (left) + sys.wav (right), 16 kHz mono each
+  ├─ channel levels → mode: remote | room   (see "Who said what")
+  ├─ whisper-cli per channel (a silent channel is skipped)
+  ├─ merge: silence gate → align channels → drop mic bleed
+  ├─ diarize.py (optional) → [SPK1]… on the multi-speaker channel
+  │    → <audio>.transcript.txt, <audio>.speakers.json, <audio>.speakers.log
   └─ claude -p    → <audio>.summary.md
 ```
 
@@ -33,6 +37,48 @@ yCal main process
 ScreenCaptureKit audio-only mode as a stdout pipe. That's what lets us
 skip BlackHole and the Multi-Output Device dance — macOS 13+ ships
 everything we need.
+
+## Who said what
+
+The recording is stereo: left = your mic, right = system audio (what the
+meeting app plays). `post-meet.sh` turns that into speaker labels, and
+writes what it decided — and why — next to the audio:
+
+- `<audio>.speakers.json` — the mode, each channel's levels, how many
+  segments each step dropped, and `diarization`.
+- `<audio>.speakers.log` — one line per decision, with the numbers behind it.
+
+| Situation | What the script sees | Labels |
+| --- | --- | --- |
+| Online meeting, headphones | both channels carry speech, no bleed | mic → `Me`; system → `Other`, or `SPK1…` with diarization |
+| Online meeting, loudspeakers | the mic's level track follows the system channel, delayed and quieter | as above; mic segments that are playback are dropped |
+| Meeting room / companion mode | system channel has under 5 s of audio (or under 1 % of the recording) | **room mode**: mic → `Other`, or `SPK1…` with diarization run on the mic. No `Me`. |
+| A channel with under 1 s of audible signal | — | not transcribed at all |
+
+**Silence gate.** Whisper invents text over silence. A segment with less
+than 0.1 s of audible signal under it (±0.5 s) is dropped, and three or
+more identical consecutive lines collapse into one. "Audible" means above
+−55 dBFS and at least 6 dB above the channel's own noise floor.
+
+**Bleed.** Without headphones the mic hears the loudspeakers. The lag
+between the two channels is measured once per recording from the audio
+(each minute votes; a tight majority is trusted), and a mic segment is
+dropped only when all three hold: system audio is playing under ≥ 85 % of
+it, the two level tracks correlate (≥ 0.40), and no more than 15 % of it is
+over 6 dB louder than playback is at the mic. You talking over the far end
+fails the third test and is kept. Segments under 0.5 s, and recordings
+where no lag can be trusted, fall back to the older text-similarity check.
+
+**Diarization status.** `diarization` is `"ok"`, `"disabled"`, or
+`"skipped:<reason>"` — `missing-dependency`, `model-load-failed`,
+`inference-failed`, `venv-python-missing`, `diarize-script-missing`,
+`mono-recording`, or, added by yCal when the toggle is on but the venv is
+not usable, `venv-not-ready`. yCal copies the field into the archive's
+`meta.json` and writes skips to `~/Library/Logs/yCal/recorder.log`. A venv
+breaks silently when Homebrew upgrades the python it was built on: re-run
+**Setup / Upgrade diarize venv**, then Reprocess.
+
+`npm run test:speakers` runs the real script on synthetic recordings.
 
 ## One-time setup
 
@@ -92,6 +138,7 @@ before every meeting.
 | `YCAL_WHISPER_BIN`   | `whisper-cli` (on PATH)                  | Alternative whisper binary                   |
 | `YCAL_CLAUDE_BIN`    | `claude` (on PATH)                       | Alternative claude binary (cmux fork OK)     |
 | `YCAL_SUMMARY_PROMPT`| (built-in generic meeting-notes prompt)  | Override prompt file                         |
+| `YCAL_SPEAKER_AUDIO` | `1`                                      | `0` = text-only merge: no room mode, silence gate or audio bleed check |
 
 ## Troubleshooting
 
@@ -110,6 +157,15 @@ before every meeting.
 - **Empty transcript** — re-listen to the .m4a; if you can hear it, the
   whisper model may not be loaded. Verify with `whisper-cli -m
   ~/.ycal/models/ggml-large-v3-turbo.bin --help` (should not error).
+- **Every line is `Other` / nobody is `Me`** — the system channel was
+  silent, so the recording was treated as a meeting room (`"mode": "room"`
+  in `.speakers.json`). Expected in a room; in an online meeting it means
+  the system-audio capture failed — see "Silent recording".
+- **No `SPK` labels although diarization is on** — read `diarization` in
+  `<audio>.speakers.json`; the reason is there.
+- **A line of yours is missing** — search `<audio>.speakers.log` for
+  `DROP`; each dropped segment is listed with the numbers that decided it.
+  `YCAL_SPEAKER_AUDIO=0` reprocesses without the audio checks.
 - **Claude summary fails** — `~/.ycal/recordings/<id>.summary.log`
   has the stderr from the CLI. If you're rate-limited, drop to a faster
   model via a `YCAL_CLAUDE_BIN` wrapper script.

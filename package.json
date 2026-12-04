@@ -26,6 +26,7 @@
     "test:room-mode": "node tests/room-mode/check.mjs",
     "test:back-to-back": "node tests/back-to-back/check.mjs",
     "test:notes-overlay": "node tests/notes-overlay/check.mjs",
+    "test:speakers": "node tests/speakers/check.mjs",
     "test:watch": "sh scripts/watch-check.sh"
   },
   "bin": {

@@ -10,6 +10,10 @@
 # Outputs:
 #   <base>.transcript.txt
 #   <base>.summary.md
+#   <base>.speakers.json   how speakers were separated: mode (remote | room |
+#                          mono), per-channel levels, what the merge dropped,
+#                          and diarization: "ok" | "disabled" | "skipped:<reason>"
+#   <base>.speakers.log    every speaker-separation decision, one line each
 #
 # Env overrides:
 #   YCAL_WHISPER_MODEL     path to ggml model (default ~/.ycal/models/ggml-large-v3-turbo.bin)
@@ -31,6 +35,9 @@
 #                          (names, acronyms, what to emphasise). Appended to
 #                          the __CONTEXT__ block in the summary prompt.
 #                          Optional.
+#   YCAL_SPEAKER_AUDIO     when "0", skip the audio-level speaker logic (room
+#                          mode, silence gate, audio bleed check) and merge on
+#                          text alone, as before.
 
 set -euo pipefail
 
@@ -43,6 +50,8 @@ fi
 base="${audio%.*}"
 transcript="${base}.transcript.txt"
 summary="${base}.summary.md"
+speakers_json="${base}.speakers.json"
+speakers_log="${base}.speakers.log"
 
 MODEL="${YCAL_WHISPER_MODEL:-${HOME}/.ycal/models/ggml-large-v3-turbo.bin}"
 WHISPER_BIN="${YCAL_WHISPER_BIN:-whisper-cli}"
@@ -64,6 +73,8 @@ mic_json_base=""
 sys_json_base=""
 align_file=""
 segs_file=""
+speakers_py=""
+env_prefix=""
 context_block_file=""
 trap '[[ -n "$work" ]]               && rm -f "$work"; \
       [[ -n "$mic_wav" ]]            && rm -f "$mic_wav"; \
@@ -72,6 +83,8 @@ trap '[[ -n "$work" ]]               && rm -f "$work"; \
       [[ -n "$sys_json_base" ]]      && rm -f "${sys_json_base}.json"; \
       [[ -n "$align_file" ]]         && rm -f "$align_file"; \
       [[ -n "$segs_file" ]]          && rm -f "$segs_file"; \
+      [[ -n "$speakers_py" ]]        && rm -f "$speakers_py"; \
+      [[ -n "$env_prefix" ]]         && rm -f "$env_prefix" "${env_prefix}.mic" "${env_prefix}.system"; \
       [[ -n "$context_block_file" ]] && rm -f "$context_block_file"; \
       true' EXIT
 
@@ -130,46 +143,211 @@ if [[ "$channels" -ge 2 ]]; then
     -map "[l]" -ar 16000 -ac 1 "$mic_wav" \
     -map "[r]" -ar 16000 -ac 1 "$sys_wav"
 
-  if [[ -n "${YCAL_WHISPER_PROMPT:-}" && -s "${YCAL_WHISPER_PROMPT:-/dev/null}" ]]; then
-    echo "[post-meet] using whisper prompt ($(wc -c <"$YCAL_WHISPER_PROMPT") bytes)" >&2
-  fi
-
-  echo "[post-meet] transcribing mic channel (you)…" >&2
-  build_whisper_args "$mic_json_base" "-oj"
-  "$WHISPER_BIN" "${whisper_args[@]}" "$mic_wav" >&2
-  echo "[post-meet] transcribing system channel (others)…" >&2
-  build_whisper_args "$sys_json_base" "-oj"
-  "$WHISPER_BIN" "${whisper_args[@]}" "$sys_wav" >&2
-
-  if [[ ! -s "${mic_json_base}.json" && ! -s "${sys_json_base}.json" ]]; then
-    echo "[post-meet] both whisper passes produced no JSON — bailing" >&2; exit 3
-  fi
-
-  # Merge by timestamp. We collapse consecutive same-speaker segments
-  # (whisper splits aggressively at natural pauses) so the labeled output
-  # stays readable. We also do bleed suppression — when the user records
-  # without headphones, the mic picks up speaker bleed of the others,
-  # which whisper transcribes into [Me] segments that are near-duplicates
-  # of nearby [Other] segments. We drop those duplicate [Me] entries so
-  # the transcript reflects who actually spoke. System channel wins;
-  # mic-only content (user speaking when others aren't) is preserved.
-  # The merge writes the channel offset it applied (ms) to $align_file so
-  # diarization can move the speaker turns onto the same clock, and the
-  # segments it merged to $segs_file so diarization can label each one
-  # before same-speaker runs are joined.
-  align_file="$(mktemp -t ycal-align)"
-  segs_file="$(mktemp -t ycal-segs)"
-  if ! python3 - "${mic_json_base}.json" "${sys_json_base}.json" "$transcript" "$align_file" "$segs_file" <<'PY' 2>&2; then
-import json, sys, unicodedata, statistics
+  # === Speaker separation helper ===========================================
+  # One python program, three steps (levels | merge | set). It lives in this
+  # file — not beside it — because yCal installs a fixed list of scripts into
+  # ~/.ycal and a missing sibling would silently switch all of this off.
+  speakers_py="$(mktemp -t ycal-speakers)"
+  env_prefix="$(mktemp -t ycal-levels)"
+  cat > "$speakers_py" <<'SPEAKERS_PY'
+# Speaker separation for the stereo path: which channel holds whom, which mic
+# segments are the loudspeakers heard again, and which whisper lines were
+# invented over silence. Stdlib only (the system python3 has no numpy); the
+# audio work is 20 ms energy frames, cheap enough for a 3-hour recording.
+#
+#   levels  measure both channels → mode (remote | room) + whisper skip flags
+#   merge   gate + de-bleed + merge the two whisper JSONs into the transcript
+#   set     record one key in <base>.speakers.json
+#
+# Every decision is appended to <base>.speakers.log so a wrong label can be
+# traced to the number that caused it.
+import json, math, os, statistics, sys, unicodedata, wave
+from array import array
+from bisect import bisect_left, bisect_right
 from difflib import SequenceMatcher
+from itertools import accumulate
+from operator import mul
 
-mic_path, sys_path, out_path, align_path, segs_path = sys.argv[1:6]
+FRAME_MS = 20
+
+# --- "is anyone audible here?" ------------------------------------------
+# A frame is active when it is above BOTH an absolute level and the channel's
+# own noise floor (10th-percentile frame) by ACTIVE_REL_DB. The absolute
+# level alone would call a hissy mic "speech" forever; the relative one alone
+# would find speech in digital silence.
+ACTIVE_ABS_DB = -55.0
+ACTIVE_REL_DB = 6.0
+ACTIVE_CAP_DB = -30.0     # a channel that is never quiet must not hide speech
+# A channel with less than this much active audio is not transcribed at all:
+# whisper over silence invents text (207 identical [Me] lines on one near-
+# silent mic channel).
+SILENT_CHANNEL_S = 1.0
+# Room mode: the system channel carried no meeting — nothing but a stray
+# notification sound. Then everyone is on the mic and mic ≠ "Me".
+ROOM_SYS_ACTIVE_S = 5.0
+ROOM_SYS_ACTIVE_SHARE = 0.01
+
+ROOM_LINE_MS = 30000      # room mode: start a new transcript line at least this often
+
+# --- hallucination gate --------------------------------------------------
+# A whisper segment whose (padded) time span holds less active audio than
+# this was not spoken. Padding absorbs whisper's loose timestamps.
+SEG_MIN_ACTIVE_S = 0.10
+SEG_PAD_MS = 500
+# Three or more identical consecutive lines on one channel are a decoder
+# loop, not speech. Two are left alone ("對" "對").
+REPEAT_RUN = 3
+
+# --- audio bleed ---------------------------------------------------------
+LAG_MIN_MS, LAG_MAX_MS = -2000, 10000   # system minus mic, same as the text vote
+LAG_STEP = 2                            # 40 ms steps over that range
+MODULATION_FRAMES = 50                  # 1 s: the slow part removed before correlating
+LAG_CHUNK = 3000                        # each minute votes with its own best lag
+LAG_CHUNK_MIN_ACTIVE = 250              # … if both channels have ≥ 5 s of audio in it
+LAG_MIN_CHUNKS = 4                      # fewer minutes than this cannot vote
+LAG_CLUSTER_MS = 800                    # votes this close together count as one lag
+LAG_MIN_SHARE = 0.6                     # of the voting minutes
+LAG_CHUNK_MIN_CORR = 0.10               # median correlation of the agreeing minutes
+LAG_MIN_CORR = 0.30                     # short recording: one correlation over the file
+LAG_MIN_PROMINENCE = 0.12               # … this far above any lag ≥ 0.5 s away
+LAG_LOCAL_SLACK = 3                     # ±60 ms per-segment search beyond the vote's spread
+SMOOTH_FRAMES = 5                       # 100 ms levels for the level comparison
+BLEED_MIN_ACTIVE_FRAMES = 25            # 0.5 s; shorter segments go to the text check
+BLEED_MIN_COVER = 0.85                  # share of the mic speech with system audio under it
+BLEED_MIN_CORR = 0.40                   # the two envelopes must move together
+GAIN_MIN_SEGMENTS = 5                   # segments needed to learn the playback level
+BLEED_MARGIN_DB = 6.0
+BLEED_MAX_UNEXPLAINED = 0.15            # share louder than playback + margin
 
 DEDUP_THRESHOLD = 0.5
 
+
+def log_to(path):
+    def log(msg, echo=False):
+        if path:
+            try:
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(msg + "\n")
+            except OSError:
+                pass
+        if echo:
+            sys.stderr.write(f"[post-meet] {msg}\n")
+    return log
+
+
+def read_status(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_status(path, d):
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+# === levels ==============================================================
+def frame_levels(wav_path):
+    """dBFS of every FRAME_MS frame of a 16-bit mono wav."""
+    out = array('f')
+    with wave.open(wav_path, "rb") as w:
+        if w.getsampwidth() != 2 or w.getnchannels() != 1:
+            raise ValueError("expected 16-bit mono wav")
+        n = w.getframerate() * FRAME_MS // 1000
+        full = n * 32768.0 * 32768.0
+        while True:
+            buf = w.readframes(n * 500)
+            if not buf:
+                break
+            a = array('h')
+            a.frombytes(buf[:len(buf) // 2 * 2])
+            if sys.byteorder == "big":
+                a.byteswap()
+            mv = memoryview(a)
+            for i in range(0, len(a) - n + 1, n):
+                fr = mv[i:i + n]
+                s = sum(map(mul, fr, fr))
+                out.append(10.0 * math.log10(s / full) if s > 0 else -120.0)
+    return out
+
+
+def channel_stats(db):
+    n = len(db)
+    if n == 0:
+        return {"durS": 0.0, "meanDb": -120.0, "peakDb": -120.0, "floorDb": -120.0,
+                "thresholdDb": ACTIVE_ABS_DB, "activeS": 0.0}
+    power = sum(10.0 ** (x / 10.0) for x in db) / n
+    floor = sorted(db)[n // 10]
+    thr = min(max(ACTIVE_ABS_DB, floor + ACTIVE_REL_DB), ACTIVE_CAP_DB)
+    active = sum(1 for x in db if x > thr)
+    return {
+        "durS": round(n * FRAME_MS / 1000.0, 2),
+        "meanDb": round(10.0 * math.log10(power), 1) if power > 0 else -120.0,
+        "peakDb": round(max(db), 1),
+        "floorDb": round(floor, 1),
+        "thresholdDb": round(thr, 1),
+        "activeS": round(active * FRAME_MS / 1000.0, 2),
+    }
+
+
+def decide_mode(mic, system):
+    """(mode, skip_mic, skip_sys, why) from the two channels' stats."""
+    room_limit = max(ROOM_SYS_ACTIVE_S, ROOM_SYS_ACTIVE_SHARE * system["durS"])
+    mic_silent = mic["activeS"] < SILENT_CHANNEL_S
+    sys_silent = system["activeS"] < SILENT_CHANNEL_S
+    if mic_silent and sys_silent:
+        # Nothing audible anywhere: more likely the gate is wrong about a
+        # very quiet recording than that there is nothing to transcribe.
+        return "remote", False, False, "both channels look silent — gate not trusted, transcribing both"
+    if system["activeS"] < room_limit:
+        return "room", False, sys_silent, (
+            f"system channel has {system['activeS']} s of audio (< {room_limit:.1f} s) — "
+            "everyone is on the mic, so the mic is not assumed to be [Me]")
+    return "remote", mic_silent, False, (
+        f"system channel has {system['activeS']} s of audio"
+        + ("; mic channel is silent — not transcribed" if mic_silent else ""))
+
+
+def cmd_levels(argv):
+    mic_wav, sys_wav, env_prefix, status_path, log_path = argv
+    try:
+        os.remove(log_path)
+    except OSError:
+        pass
+    log = log_to(log_path)
+    stats = {}
+    for name, wav in (("mic", mic_wav), ("system", sys_wav)):
+        db = frame_levels(wav)
+        with open(f"{env_prefix}.{name}", "wb") as f:
+            db.tofile(f)
+        stats[name] = channel_stats(db)
+        s = stats[name]
+        log(f"levels {name}: mean {s['meanDb']} dB, peak {s['peakDb']} dB, floor {s['floorDb']} dB, "
+            f"active above {s['thresholdDb']} dB for {s['activeS']} s of {s['durS']} s", echo=True)
+    mode, skip_mic, skip_sys, why = decide_mode(stats["mic"], stats["system"])
+    gate = not (stats["mic"]["activeS"] < SILENT_CHANNEL_S and stats["system"]["activeS"] < SILENT_CHANNEL_S)
+    log(f"mode {mode}: {why}", echo=True)
+    write_status(status_path, {
+        "mode": mode,
+        "channels": stats,
+        "whisperSkipped": [n for n, sk in (("mic", skip_mic), ("system", skip_sys)) if sk],
+        "gate": gate,
+    })
+    print(f"{mode} {int(skip_mic)} {int(skip_sys)}")
+    return 0
+
+
+# === merge ===============================================================
 def normalize(s):
     s = unicodedata.normalize('NFKC', s)
     return ''.join(c for c in s.lower() if c.isalnum())
+
 
 def load_segments(path, label):
     # whisper.cpp can split one CJK character's UTF-8 bytes across two
@@ -184,140 +362,540 @@ def load_segments(path, label):
         return []
     segs = []
     for s in data.get("transcription", []):
-        off_from = (s.get("offsets") or {}).get("from", 0)
-        text = (s.get("text") or "").replace("\ufffd", "").strip()
+        offsets = s.get("offsets") or {}
+        off_from = offsets.get("from", 0)
+        off_to = offsets.get("to", off_from)
+        text = (s.get("text") or "").replace("�", "").strip()
         if not text:
             continue
-        segs.append({'off': off_from, 'label': label, 'text': text, 'norm': normalize(text)})
+        # 'raw' and 'to' stay on the channel's own clock; 'off' is what the
+        # alignment below moves.
+        segs.append({'off': off_from, 'raw': off_from, 'to': max(off_to, off_from),
+                     'label': label, 'text': text, 'norm': normalize(text)})
     return segs
 
-mic = load_segments(mic_path, "Me")
-sys_segs = load_segments(sys_path, "Other")
 
-# === Channel-offset alignment ============================================
-# The coreaudio-tap helper writes the system channel LATE relative to the mic
-# (a tap-startup artifact: FIFO-buffered audio is read by ffmpeg before the
-# real audio + SCStream warm-up). The lag is steady within a recording but not
-# across builds: ~1.5 s when this was written (0.8.7), ~5.45 s on the Aug–Sep
-# 2026 recordings. Left uncorrected it misorders turn-taking, and once it
-# outgrows the bleed-suppression window the mic's copy of the far end comes
-# through as [Me] lines that repeat an [Other] line seconds later.
-#
-# We recover the offset from the data we already have: when the user isn't on
-# headphones the SAME far-end words land in BOTH channels (mic via acoustic
-# bleed), so a matched [Me]/[Other] pair has sys_off - mic_off ≈ the offset.
-# Each mic segment votes with the lag of its best text match; the estimate is
-# the median of the densest CLUSTER_MS-wide group of votes. Bleed piles its
-# votes onto one lag, while chance matches (stock phrases, the user repeating
-# someone) scatter across the search window — so we shift only when that
-# group is big enough both absolutely and as a share of all votes, and lies in
-# the plausible range. Otherwise timing is left untouched (headphone
-# recordings have no bleed to measure, but also no cross-channel content to
-# misorder). Stdlib only: no audio reprocessing, no numpy.
-SEARCH_MIN_MS, SEARCH_MAX_MS = -2000, 10000   # vote window (sys minus mic)
-MIN_OFFSET_MS, MAX_OFFSET_MS = 200, 9000      # offsets we will apply
-CLUSTER_MS = 1000
-MIN_VOTES = 8
-MIN_SHARE = 0.5
-deltas = []
-sys_sorted = sorted(sys_segs, key=lambda x: x['off'])
-for m in mic:
-    if len(m['norm']) < 4:
-        continue
-    best_dt, best_r = None, 0.0
-    for o in sys_sorted:
-        dt = o['off'] - m['off']
-        if dt < SEARCH_MIN_MS:
-            continue
-        if dt > SEARCH_MAX_MS:
-            break
-        if len(o['norm']) < 4:
-            continue
-        r = SequenceMatcher(None, m['norm'], o['norm']).ratio()
-        if r > best_r:
-            best_r, best_dt = r, dt
-    if best_dt is not None and best_r >= 0.7:
-        deltas.append(best_dt)
+def load_env(env_prefix, name):
+    a = array('f')
+    try:
+        with open(f"{env_prefix}.{name}", "rb") as f:
+            a.frombytes(f.read())
+    except OSError:
+        return None
+    return a
 
-deltas.sort()
-group, lo = [], 0
-for hi in range(len(deltas)):
-    while deltas[hi] - deltas[lo] > CLUSTER_MS:
-        lo += 1
-    if hi - lo + 1 > len(group):
-        group = deltas[lo:hi + 1]
-offset_ms = 0
-if group:
-    cand = int(statistics.median(group))
-    agree = f"{len(group)}/{len(deltas)} bleed matches agree on {cand}ms"
-    if (len(group) >= MIN_VOTES and len(group) >= MIN_SHARE * len(deltas)
-            and MIN_OFFSET_MS <= cand <= MAX_OFFSET_MS):
-        offset_ms = cand
+
+def active_prefix(db, thr):
+    """prefix[i] = number of active frames before frame i."""
+    return [0] + list(accumulate(1 if x > thr else 0 for x in db))
+
+
+def clock(ms):
+    return f"{ms // 60000:02d}:{(ms % 60000) / 1000:04.1f}"
+
+
+def gate_segments(segs, db, thr, name, log):
+    """Drop whisper segments whose time span holds no audible signal."""
+    pre = active_prefix(db, thr)
+    n = len(db)
+    kept, dropped = [], 0
+    for s in segs:
+        a = max(0, (s['raw'] - SEG_PAD_MS) // FRAME_MS)
+        b = min(n, (s['to'] + SEG_PAD_MS) // FRAME_MS + 1)
+        act = (pre[b] - pre[a]) * FRAME_MS / 1000.0 if b > a else 0.0
+        if act < SEG_MIN_ACTIVE_S:
+            dropped += 1
+            log(f"silence-gate {name} {clock(s['raw'])} DROP: {act:.2f} s audible in the segment "
+                f"(< {SEG_MIN_ACTIVE_S} s) — “{s['text'][:40]}”")
+        else:
+            kept.append(s)
+    return kept, dropped
+
+
+def collapse_repeats(segs, name, log):
+    """Keep one line of every run of REPEAT_RUN+ identical consecutive lines."""
+    out, dropped, i = [], 0, 0
+    while i < len(segs):
+        j = i
+        while j + 1 < len(segs) and segs[j + 1]['norm'] == segs[i]['norm'] and segs[i]['norm']:
+            j += 1
+        run = j - i + 1
+        out.append(segs[i])
+        if run >= REPEAT_RUN:
+            dropped += run - 1
+            log(f"repeat-collapse {name} {clock(segs[i]['raw'])}: {run} identical consecutive lines "
+                f"→ 1 — “{segs[i]['text'][:40]}”")
+        else:
+            out.extend(segs[i + 1:j + 1])
+        i = j + 1
+    return out, dropped
+
+
+def smooth(x, k):
+    """Centred moving average over k frames."""
+    n = len(x)
+    pre = [0.0] + list(accumulate(x))
+    h = k // 2
+    return [(pre[min(n, i + h + 1)] - pre[max(0, i - h)]) / (min(n, i + h + 1) - max(0, i - h))
+            for i in range(n)]
+
+
+def modulation(db, floor):
+    """The level track with its slow part removed (1 s moving average).
+
+    What is left is the syllable-rate rise and fall of speech. Raw levels
+    correlate across channels at every lag — people take turns — and that
+    broad hump buried the real peak on a recording with a noisy mic.
+    """
+    x = [v if v > floor else floor for v in db]
+    return [u - v for u, v in zip(x, smooth(x, MODULATION_FRAMES))]
+
+
+class Correlator:
+    """corr(lag, a, b): normalised correlation of m[i] with s[i + lag], i in [a, b)."""
+
+    def __init__(self, m, s):
+        self.m, self.s = m, s
+        self.m2 = [0.0] + list(accumulate(x * x for x in m))
+        self.s2 = [0.0] + list(accumulate(x * x for x in s))
+
+    def corr(self, lag, a, b):
+        a = max(a, 0, -lag)
+        b = min(b, len(self.m), len(self.s) - lag)
+        if b - a < 10:
+            return 0.0
+        den = (self.m2[b] - self.m2[a]) * (self.s2[b + lag] - self.s2[a + lag])
+        if den <= 0:
+            return 0.0
+        return sum(map(mul, self.m[a:b], self.s[a + lag:b + lag])) / math.sqrt(den)
+
+    def best(self, lags, a, b):
+        scored = [(self.corr(lag, a, b), lag) for lag in lags]
+        c, lag = max(scored)
+        return lag, c, scored
+
+
+def estimate_lag(cor, mic_active, sys_active, log):
+    """How much later the system channel carries what the mic re-captured.
+
+    Returns {'lag', 'spread', 'how', …} in frames, or None when the audio
+    does not show one. Each minute of the recording votes with its own best
+    lag; playback piles the votes onto one lag while minutes without bleed
+    scatter over the 12 s search range, so a tight majority is the evidence —
+    the same reasoning as the text vote, and it survives a lag that wanders
+    by a few hundred ms (seen on a real recording). Recordings too short to
+    vote fall back to one correlation over the whole file.
+    """
+    n = min(len(cor.m), len(cor.s))
+    lags = range(LAG_MIN_MS // FRAME_MS, LAG_MAX_MS // FRAME_MS + 1, LAG_STEP)
+    votes = []
+    for a in range(0, n - LAG_CHUNK + 1, LAG_CHUNK):
+        b = a + LAG_CHUNK
+        # A minute where either side is nearly idle has nothing to compare.
+        if (mic_active[b] - mic_active[a]) < LAG_CHUNK_MIN_ACTIVE or \
+           (sys_active[min(b, len(sys_active) - 1)] - sys_active[a]) < LAG_CHUNK_MIN_ACTIVE:
+            continue
+        lag, c, _ = cor.best(lags, a, b)
+        votes.append((lag, c))
+    if len(votes) >= LAG_MIN_CHUNKS:
+        by_lag = sorted(votes)
+        width = LAG_CLUSTER_MS // FRAME_MS
+        group, lo = [], 0
+        for hi in range(len(by_lag)):
+            while by_lag[hi][0] - by_lag[lo][0] > width:
+                lo += 1
+            if hi - lo + 1 > len(group):
+                group = by_lag[lo:hi + 1]
+        lag = int(statistics.median(g[0] for g in group))
+        c = statistics.median(g[1] for g in group)
+        share = len(group) / len(votes)
+        ok = share >= LAG_MIN_SHARE and c >= LAG_CHUNK_MIN_CORR
+        log(f"audio lag: {len(group)} of {len(votes)} minutes agree on {lag * FRAME_MS} ms "
+            f"(±{(group[-1][0] - group[0][0]) * FRAME_MS // 2} ms, median correlation {c:.2f}) — "
+            + ("trusted" if ok else f"NOT trusted (needs ≥ {LAG_MIN_SHARE:.0%} of minutes and ≥ {LAG_CHUNK_MIN_CORR})"),
+            echo=True)
+        if not ok:
+            return None
+        return {"lag": lag, "spread": (group[-1][0] - group[0][0]) // 2, "how": "minute-vote",
+                "corr": round(c, 3), "share": round(share, 2)}
+    lag, c, scored = cor.best(lags, 0, n)
+    away = [x for x, l in scored if abs(l - lag) * FRAME_MS >= 500]
+    prominence = c - (max(away) if away else 0.0)
+    ok = c >= LAG_MIN_CORR and prominence >= LAG_MIN_PROMINENCE
+    log(f"audio lag: best single lag {lag * FRAME_MS} ms (correlation {c:.2f}, {prominence:.2f} above "
+        f"any lag ≥ 0.5 s away) — "
+        + ("trusted" if ok else f"NOT trusted (needs ≥ {LAG_MIN_CORR} and ≥ {LAG_MIN_PROMINENCE})"), echo=True)
+    if not ok:
+        return None
+    return {"lag": lag, "spread": 0, "how": "whole-file", "corr": round(c, 3), "prominence": round(prominence, 3)}
+
+
+class BleedJudge:
+    """Is a mic segment the loudspeakers heard again?
+
+    A segment is bleed only when ALL of these hold, so the user talking
+    over the far end is kept:
+      cover        the system channel is playing under nearly all of it
+      correlation  the two level tracks rise and fall together
+      level        it is no louder than playback is at the mic (the gain is
+                   learned from the segments that pass the first two)
+    Each segment may sit a little off the recording's lag (it wanders), so
+    it is matched at its own best lag within the spread the vote saw.
+    """
+
+    def __init__(self, cor, mic_db, mic_thr, sys_db, sys_thr, est):
+        self.cor = cor
+        self.lag = est["lag"]
+        self.reach = est["spread"] + LAG_LOCAL_SLACK
+        self.mic_thr, self.sys_thr = mic_thr, sys_thr
+        self.mic_raw, self.sys_raw = mic_db, sys_db
+        self.mic = smooth(mic_db, SMOOTH_FRAMES)
+        self.sys = smooth(sys_db, SMOOTH_FRAMES)
+        self.gain = None
+        self.gain_segments = 0
+
+    def measure(self, seg):
+        """Lag, cover, correlation and level difference for one mic segment."""
+        a = max(0, seg['raw'] // FRAME_MS)
+        b = min(len(self.mic_raw), seg['to'] // FRAME_MS + 1)
+        ns = len(self.sys_raw)
+        act = [i for i in range(a, b) if self.mic_raw[i] > self.mic_thr]
+        if len(act) < BLEED_MIN_ACTIVE_FRAMES:
+            return None
+        lag, corr, _ = self.cor.best(range(self.lag - self.reach, self.lag + self.reach + 1), a, b)
+        covered, diffs = 0, []
+        for i in act:
+            j = i + lag
+            # Room reverb keeps the mic ringing after the playback stops.
+            lo, hi = max(0, j - 5), min(ns, j + 2)
+            if lo < hi and max(self.sys_raw[lo:hi]) > self.sys_thr:
+                covered += 1
+            lo, hi = max(0, j - 2), min(ns, j + 3)
+            if lo < hi:
+                diffs.append(self.mic[i] - max(self.sys[lo:hi]))
+        return {"lag": lag, "corr": corr, "cover": covered / len(act), "diffs": diffs, "n": len(act)}
+
+    def learn_gain(self, measures):
+        """Playback level at the mic relative to the system channel (dB)."""
+        per_seg = [statistics.median(m["diffs"]) for m in measures
+                   if m and m["diffs"] and m["cover"] >= BLEED_MIN_COVER and m["corr"] >= BLEED_MIN_CORR]
+        self.gain_segments = len(per_seg)
+        self.gain = statistics.median(per_seg) if len(per_seg) >= GAIN_MIN_SEGMENTS else None
+        return self.gain
+
+    def judge(self, m):
+        """(verdict, detail). verdict: 'bleed' | 'own' | 'unknown'."""
+        if m is None:
+            return "unknown", f"under {BLEED_MIN_ACTIVE_FRAMES * FRAME_MS} ms audible"
+        if self.gain is None:
+            return "unknown", "playback level not learned"
+        limit = self.gain + BLEED_MARGIN_DB
+        unexpl = sum(1 for d in m["diffs"] if d > limit) / len(m["diffs"]) if m["diffs"] else 1.0
+        detail = (f"system audio under {m['cover']:.0%} of it, envelope correlation {m['corr']:.2f} "
+                  f"at {m['lag'] * FRAME_MS} ms, {unexpl:.0%} louder than playback could be")
+        if m["cover"] >= BLEED_MIN_COVER and m["corr"] >= BLEED_MIN_CORR and unexpl <= BLEED_MAX_UNEXPLAINED:
+            return "bleed", detail
+        return "own", detail
+
+
+def cmd_merge(argv):
+    mic_path, sys_path, out_path, align_path, segs_path, env_prefix, status_path, log_path = argv
+    log = log_to(log_path)
+    status = read_status(status_path)
+    room = status.get("mode") == "room"
+    # In room mode the mic holds the whole room, so nothing on it is known to
+    # be the user: lines start as [Other] and diarization names them SPKn.
+    mic = load_segments(mic_path, "Other" if room else "Me")
+    sys_segs = load_segments(sys_path, "Other")
+    stats = status.get("channels") or {}
+    mic_db = load_env(env_prefix, "mic") if env_prefix else None
+    sys_db = load_env(env_prefix, "system") if env_prefix else None
+    have_audio = bool(mic_db and sys_db and "mic" in stats and "system" in stats)
+    report = {"micSegments": len(mic), "systemSegments": len(sys_segs)}
+
+    # === Hallucination guard ============================================
+    if have_audio and status.get("gate", True):
+        mic, d1 = gate_segments(mic, mic_db, stats["mic"]["thresholdDb"], "mic", log)
+        sys_segs, d2 = gate_segments(sys_segs, sys_db, stats["system"]["thresholdDb"], "system", log)
+        report["silenceDropped"] = d1 + d2
+        if d1 + d2:
+            log(f"silence gate dropped {d1} mic + {d2} system segments transcribed over silence", echo=True)
+    mic, r1 = collapse_repeats(mic, "mic", log)
+    sys_segs, r2 = collapse_repeats(sys_segs, "system", log)
+    report["repeatsCollapsed"] = r1 + r2
+    if r1 + r2:
+        log(f"collapsed {r1} mic + {r2} system repeated lines (decoder loop)", echo=True)
+
+    # === Channel-offset alignment ========================================
+    # The coreaudio-tap helper writes the system channel LATE relative to the mic
+    # (a tap-startup artifact: FIFO-buffered audio is read by ffmpeg before the
+    # real audio + SCStream warm-up). The lag is steady within a recording but not
+    # across builds: ~1.5 s when this was written (0.8.7), ~5.45 s on the Aug–Sep
+    # 2026 recordings. Left uncorrected it misorders turn-taking, and once it
+    # outgrows the bleed-suppression window the mic's copy of the far end comes
+    # through as [Me] lines that repeat an [Other] line seconds later.
+    #
+    # We recover the offset from the data we already have: when the user isn't on
+    # headphones the SAME far-end words land in BOTH channels (mic via acoustic
+    # bleed), so a matched [Me]/[Other] pair has sys_off - mic_off ≈ the offset.
+    # Each mic segment votes with the lag of its best text match; the estimate is
+    # the median of the densest CLUSTER_MS-wide group of votes. Bleed piles its
+    # votes onto one lag, while chance matches (stock phrases, the user repeating
+    # someone) scatter across the search window — so we shift only when that
+    # group is big enough both absolutely and as a share of all votes, and lies in
+    # the plausible range. Otherwise the audio estimate below gets a say; with
+    # neither, timing is left untouched (headphone recordings have no bleed to
+    # measure, but also no cross-channel content to misorder).
+    SEARCH_MIN_MS, SEARCH_MAX_MS = LAG_MIN_MS, LAG_MAX_MS   # vote window (sys minus mic)
+    MIN_OFFSET_MS, MAX_OFFSET_MS = 200, 9000                # offsets we will apply
+    CLUSTER_MS = 1000
+    MIN_VOTES = 8
+    MIN_SHARE = 0.5
+    deltas = []
+    sys_sorted = sorted(sys_segs, key=lambda x: x['off'])
+    for m in mic:
+        if len(m['norm']) < 4:
+            continue
+        best_dt, best_r = None, 0.0
+        for o in sys_sorted:
+            dt = o['off'] - m['off']
+            if dt < SEARCH_MIN_MS:
+                continue
+            if dt > SEARCH_MAX_MS:
+                break
+            if len(o['norm']) < 4:
+                continue
+            r = SequenceMatcher(None, m['norm'], o['norm']).ratio()
+            if r > best_r:
+                best_r, best_dt = r, dt
+        if best_dt is not None and best_r >= 0.7:
+            deltas.append(best_dt)
+
+    deltas.sort()
+    group, lo = [], 0
+    for hi in range(len(deltas)):
+        while deltas[hi] - deltas[lo] > CLUSTER_MS:
+            lo += 1
+        if hi - lo + 1 > len(group):
+            group = deltas[lo:hi + 1]
+    offset_ms = 0
+    offset_source = None
+    if group:
+        cand = int(statistics.median(group))
+        agree = f"{len(group)}/{len(deltas)} bleed matches agree on {cand}ms"
+        if (len(group) >= MIN_VOTES and len(group) >= MIN_SHARE * len(deltas)
+                and MIN_OFFSET_MS <= cand <= MAX_OFFSET_MS):
+            offset_ms, offset_source = cand, "text"
+            log(f"aligned system channel −{offset_ms}ms ({agree})", echo=True)
+        else:
+            log(f"text vote on the channel offset inconclusive ({agree}; below confidence or out of range)", echo=True)
+
+    # === Audio bleed: the loudspeakers heard again by the mic =============
+    # The text check below only works when whisper wrote the two copies of a
+    # sentence alike. The audio does not depend on that: if the mic's level
+    # track is the system channel's, delayed and attenuated, the mic segment
+    # is playback. One lag per recording (envelope cross-correlation), one
+    # gain (median level difference where both are active), then each mic
+    # segment is tested against what the playback predicts.
+    judge = None
+    measures = {}
+    bleed = {"lagMs": None, "audioDropped": 0, "textDropped": 0}
+    if have_audio and status.get("gate", True) and not room and mic and sys_segs:
+        mic_thr, sys_thr = stats["mic"]["thresholdDb"], stats["system"]["thresholdDb"]
+        cor = Correlator(modulation(mic_db, stats["mic"]["floorDb"]),
+                         modulation(sys_db, max(stats["system"]["floorDb"], -70.0)))
+        est = estimate_lag(cor, active_prefix(mic_db, mic_thr), active_prefix(sys_db, sys_thr), log)
+        if est is None:
+            log("audio bleed: no decisions from the audio — text check only", echo=True)
+        else:
+            lag_ms = est["lag"] * FRAME_MS
+            bleed.update({"lagMs": lag_ms, "lagHow": est["how"], "lagCorr": est["corr"]})
+            judge = BleedJudge(cor, mic_db, mic_thr, sys_db, sys_thr, est)
+            measures = {id(m): judge.measure(m) for m in mic}
+            if judge.learn_gain(measures.values()) is None:
+                log(f"audio bleed: only {judge.gain_segments} mic segments track the system channel "
+                    f"(needs {GAIN_MIN_SEGMENTS}) — playback level not learned, text check only", echo=True)
+            else:
+                bleed["gainDb"] = round(judge.gain, 1)
+                log(f"audio bleed: playback reaches the mic at {judge.gain:+.1f} dB relative to the "
+                    f"system channel (median of {judge.gain_segments} segments)", echo=True)
+            if offset_ms and abs(offset_ms - lag_ms) > 1000:
+                log(f"note: text vote ({offset_ms} ms) and audio lag ({lag_ms} ms) disagree; "
+                    "the transcript keeps the text vote")
+            if not offset_ms and MIN_OFFSET_MS <= lag_ms <= MAX_OFFSET_MS:
+                offset_ms, offset_source = lag_ms, "audio"
+                log(f"aligned system channel −{offset_ms}ms (audio lag; the text vote had no answer)", echo=True)
+
+    if offset_ms:
         for o in sys_segs:
             o['off'] = max(0, o['off'] - offset_ms)
         sys_sorted = sorted(sys_segs, key=lambda x: x['off'])
-        sys.stderr.write(f"[post-meet] aligned system channel −{offset_ms}ms ({agree})\n")
-    else:
-        sys.stderr.write(f"[post-meet] channel offset left at 0 ({agree}; below confidence or out of range)\n")
-with open(align_path, "w") as f:
-    f.write(f"{offset_ms}\n")
+    with open(align_path, "w") as f:
+        f.write(f"{offset_ms}\n")
+    report["offsetMs"] = offset_ms
+    report["offsetSource"] = offset_source
 
-# === Bleed suppression ===================================================
-# For each [Me] segment, drop it if a nearby [Other] segment is text-similar
-# (>= DEDUP_THRESHOLD): that's the mic picking up speaker bleed of the others.
-# Window: tight once we've aligned the channels (matched content now sits at
-# ~0 lag); wider as a safety net when we couldn't measure/apply an offset.
-DEDUP_WINDOW_MS = 2000 if offset_ms else 4000
-suppressed = 0
-kept_mic = []
-sys_by_time = sys_sorted
-for m in mic:
-    if len(m['norm']) < 2:
-        kept_mic.append(m)  # too short to compare; keep it
-        continue
-    bled = False
-    for o in sys_by_time:
-        dt = o['off'] - m['off']
-        if dt < -DEDUP_WINDOW_MS:
+    # === Bleed suppression ===============================================
+    # Audio first (above); then, as before, drop a [Me] segment when a nearby
+    # [Other] segment is text-similar (>= DEDUP_THRESHOLD). Window: tight once
+    # the channels are aligned (matched content now sits at ~0 lag); wider as
+    # a safety net when no offset could be measured.
+    DEDUP_WINDOW_MS = 2000 if offset_ms else 4000
+    kept_mic = []
+    for m in mic:
+        verdict, detail = judge.judge(measures.get(id(m))) if judge else ("unknown", "")
+        if verdict == "bleed":
+            bleed["audioDropped"] += 1
+            log(f"bleed mic {clock(m['raw'])} DROP (audio): {detail} — “{m['text'][:40]}”")
             continue
-        if dt > DEDUP_WINDOW_MS:
-            break
-        if len(o['norm']) < 2:
+        text_hit = None
+        if len(m['norm']) >= 2 and not room:
+            for o in sys_sorted:
+                dt = o['off'] - m['off']
+                if dt < -DEDUP_WINDOW_MS:
+                    continue
+                if dt > DEDUP_WINDOW_MS:
+                    break
+                if len(o['norm']) < 2:
+                    continue
+                ratio = SequenceMatcher(None, m['norm'], o['norm']).ratio()
+                if ratio >= DEDUP_THRESHOLD:
+                    text_hit = (ratio, dt)
+                    break
+        if text_hit:
+            bleed["textDropped"] += 1
+            log(f"bleed mic {clock(m['raw'])} DROP (text): {text_hit[0]:.2f} similar to a system line "
+                f"{text_hit[1]:+d} ms away" + (f"; audio said {verdict}: {detail}" if detail else "")
+                + f" — “{m['text'][:40]}”")
             continue
-        if SequenceMatcher(None, m['norm'], o['norm']).ratio() >= DEDUP_THRESHOLD:
-            bled = True
-            break
-    if bled:
-        suppressed += 1
-    else:
+        if judge:
+            log(f"bleed mic {clock(m['raw'])} keep ({verdict}): {detail}")
         kept_mic.append(m)
 
-if suppressed > 0:
-    sys.stderr.write(f"[post-meet] bleed suppression dropped {suppressed} mic segments (of {len(mic)}; user is likely not on headphones)\n")
+    suppressed = bleed["audioDropped"] + bleed["textDropped"]
+    if suppressed > 0:
+        log(f"bleed suppression dropped {suppressed} mic segments of {len(mic)} "
+            f"({bleed['audioDropped']} by audio, {bleed['textDropped']} by text; "
+            "user is likely not on headphones)", echo=True)
+    report["bleed"] = bleed
 
-all_segs = kept_mic + sys_segs
-all_segs.sort(key=lambda x: x['off'])
+    all_segs = kept_mic + sys_segs
+    all_segs.sort(key=lambda x: x['off'])
 
-# Unmerged, for diarize.py: a run of [Other] segments can span several
-# speakers, and labelling the merged line by its first moment would hand
-# the whole run to whoever opened it.
-with open(segs_path, "w", encoding="utf-8") as f:
+    # Unmerged, for diarize.py: a run of [Other] segments can span several
+    # speakers, and labelling the merged line by its first moment would hand
+    # the whole run to whoever opened it.
+    with open(segs_path, "w", encoding="utf-8") as f:
+        for s in all_segs:
+            f.write(json.dumps({'off': s['off'], 'label': s['label'], 'text': s['text']}, ensure_ascii=False) + "\n")
+
+    # Room mode without diarization has one label for everybody; joining
+    # every segment would leave a single line stamped 00:00.
+    merged = []
     for s in all_segs:
-        f.write(json.dumps({'off': s['off'], 'label': s['label'], 'text': s['text']}, ensure_ascii=False) + "\n")
+        if (merged and merged[-1]['label'] == s['label']
+                and not (room and s['off'] - merged[-1]['off'] >= ROOM_LINE_MS)):
+            merged[-1]['text'] += ' ' + s['text']
+        else:
+            merged.append({'off': s['off'], 'label': s['label'], 'text': s['text']})
 
-merged = []
-for s in all_segs:
-    if merged and merged[-1]['label'] == s['label']:
-        merged[-1]['text'] += ' ' + s['text']
-    else:
-        merged.append({'off': s['off'], 'label': s['label'], 'text': s['text']})
+    with open(out_path, "w", encoding="utf-8") as f:
+        for s in merged:
+            mm = s['off'] // 60000
+            ss = (s['off'] % 60000) // 1000
+            f.write(f"[{mm:02d}:{ss:02d}] {s['label']}: {s['text']}\n")
 
-with open(out_path, "w", encoding="utf-8") as f:
-    for s in merged:
-        mm = s['off'] // 60000
-        ss = (s['off'] % 60000) // 1000
-        f.write(f"[{mm:02d}:{ss:02d}] {s['label']}: {s['text']}\n")
-PY
+    if status_path:
+        status["merge"] = report
+        write_status(status_path, status)
+    return 0
+
+
+def cmd_set(argv):
+    status_path, key, value = argv
+    status = read_status(status_path)
+    status[key] = value
+    write_status(status_path, status)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit({"levels": cmd_levels, "merge": cmd_merge, "set": cmd_set}[sys.argv[1]](sys.argv[2:]))
+SPEAKERS_PY
+  rm -f "$speakers_json" "$speakers_log"
+
+  # === Channel levels → mode ===============================================
+  # Before whisper runs, measure both channels:
+  #   • the system channel carried no meeting → "room" mode: everyone is on
+  #     the mic (meeting room, companion mode), so mic lines are NOT [Me] and
+  #     diarization runs on the mic channel instead;
+  #   • a channel with no audible signal is not transcribed at all — whisper
+  #     over silence invents text.
+  # A failure here is not fatal: we fall back to the text-only merge.
+  mode="remote"; skip_mic=0; skip_sys=0
+  if [[ "${YCAL_SPEAKER_AUDIO:-1}" != "0" ]]; then
+    if levels_out="$(python3 "$speakers_py" levels "$mic_wav" "$sys_wav" "$env_prefix" "$speakers_json" "$speakers_log")"; then
+      read -r mode skip_mic skip_sys <<<"$levels_out"
+    else
+      echo "[post-meet] channel level analysis failed — merging on text alone" >&2
+      mode="remote"; skip_mic=0; skip_sys=0
+      rm -f "$speakers_json" "${env_prefix}.mic" "${env_prefix}.system"
+    fi
+  else
+    echo "[post-meet] YCAL_SPEAKER_AUDIO=0 — audio-level speaker logic off" >&2
+  fi
+
+  if [[ -n "${YCAL_WHISPER_PROMPT:-}" && -s "${YCAL_WHISPER_PROMPT:-/dev/null}" ]]; then
+    echo "[post-meet] using whisper prompt ($(wc -c <"$YCAL_WHISPER_PROMPT") bytes)" >&2
+  fi
+
+  # A stale JSON from an earlier run must not stand in for a skipped pass.
+  rm -f "${mic_json_base}.json" "${sys_json_base}.json"
+  if [[ "$skip_mic" == "1" ]]; then
+    echo "[post-meet] mic channel is silent — not transcribed" >&2
+  else
+    if [[ "$mode" == "room" ]]; then
+      echo "[post-meet] transcribing mic channel (the room)…" >&2
+    else
+      echo "[post-meet] transcribing mic channel (you)…" >&2
+    fi
+    build_whisper_args "$mic_json_base" "-oj"
+    "$WHISPER_BIN" "${whisper_args[@]}" "$mic_wav" >&2
+  fi
+  if [[ "$skip_sys" == "1" ]]; then
+    echo "[post-meet] system channel is silent — not transcribed" >&2
+  else
+    echo "[post-meet] transcribing system channel (others)…" >&2
+    build_whisper_args "$sys_json_base" "-oj"
+    "$WHISPER_BIN" "${whisper_args[@]}" "$sys_wav" >&2
+  fi
+
+  if [[ ! -s "${mic_json_base}.json" && ! -s "${sys_json_base}.json" ]]; then
+    echo "[post-meet] both whisper passes produced no JSON — bailing" >&2; exit 3
+  fi
+
+  # Merge by timestamp (the `merge` step of the helper above). In order:
+  #   1. silence gate — a whisper segment with no audible signal under it
+  #      was invented; runs of 3+ identical lines collapse to one;
+  #   2. channel alignment — the system channel is written late; the offset
+  #      comes from the text vote, else from the audio lag;
+  #   3. bleed suppression — without headphones the mic re-captures the
+  #      loudspeakers, which whisper transcribes into [Me] lines. A mic
+  #      segment is dropped when the audio shows it is playback (its level
+  #      track follows the system channel and is no louder than playback)
+  #      or, as before, when a nearby [Other] line is text-similar. System
+  #      channel wins; the user talking over the others is kept;
+  #   4. consecutive same-speaker segments are joined.
+  # It writes the channel offset it applied (ms) to $align_file so
+  # diarization can move the speaker turns onto the same clock, and the
+  # segments it merged to $segs_file so diarization can label each one
+  # before same-speaker runs are joined.
+  align_file="$(mktemp -t ycal-align)"
+  segs_file="$(mktemp -t ycal-segs)"
+  merge_env="$env_prefix"
+  [[ -s "${env_prefix}.mic" && -s "${env_prefix}.system" ]] || merge_env=""
+  if ! python3 "$speakers_py" merge "${mic_json_base}.json" "${sys_json_base}.json" \
+         "$transcript" "$align_file" "$segs_file" "$merge_env" "$speakers_json" "$speakers_log" 2>&2; then
     echo "[post-meet] merge failed — bailing" >&2; exit 3
   fi
 
@@ -326,37 +904,67 @@ PY
   # is ready (yCal sets YCAL_DIARIZE_ENABLED only then), replace [Other]
   # labels with [SPK1]/[SPK2]/… (up to 8) — segment by segment from
   # $segs_file, then re-joined — based on Nemotron-3-Diarization's speaker
-  # separation of the system-audio (right) channel. No HF token needed — the
-  # model is not gated. The summary prompt knows what to do with these
-  # labels — map them to attendees from the calendar invite.
+  # separation of the channel that holds the multi-speaker mix: the
+  # system-audio (right) channel normally, the mic (left) channel in room
+  # mode, where the merge labelled every mic line [Other]. No HF token
+  # needed — the model is not gated. The summary prompt knows what to do
+  # with these labels — map them to attendees from the calendar invite.
   #
-  # We only run on the stereo path because the system-audio WAV ($sys_wav)
-  # is what holds the multi-speaker mix; the mono path has no separable
-  # signal to diarize. Failure is non-fatal: we fall back to [Other].
-  if [[ "${YCAL_DIARIZE_ENABLED:-}" == "1" \
-        && -n "${YCAL_DIARIZE_PY:-}" && -f "${YCAL_DIARIZE_PY:-}" \
-        && -n "${YCAL_DIARIZE_VENV_PY:-}" && -x "${YCAL_DIARIZE_VENV_PY:-}" \
-        && -s "$sys_wav" ]]; then
-    echo "[post-meet] running speaker diarization (under a minute per hour of audio; first run downloads the model)…" >&2
-    diarized="${transcript}.diarized"
-    # $sys_wav is still on the system channel's own clock; the transcript's
-    # [Other] times were moved onto the mic clock by the merge above. Hand
-    # diarize.py the same offset so it looks each line up at the right moment.
-    sys_offset_ms="$(cat "$align_file" 2>/dev/null || true)"
-    [[ "$sys_offset_ms" =~ ^[0-9]+$ ]] || sys_offset_ms=0
-    if "$YCAL_DIARIZE_VENV_PY" "$YCAL_DIARIZE_PY" \
-         --audio "$sys_wav" \
-         --transcript "$transcript" \
-         --sys-offset-ms "$sys_offset_ms" \
-         --segments "$segs_file" \
-         --out "$diarized" >&2; then
-      mv "$diarized" "$transcript"
-      echo "[post-meet] transcript upgraded with speaker labels" >&2
+  # Failure is non-fatal — the transcript keeps [Me]/[Other] — but never
+  # silent: the reason goes to stderr, $speakers_log and the `diarization`
+  # field of $speakers_json, which yCal copies into the archive metadata.
+  diar_status="disabled"
+  if [[ "${YCAL_DIARIZE_ENABLED:-}" == "1" ]]; then
+    diar_wav="$sys_wav"; diar_channel="system"
+    if [[ "$mode" == "room" ]]; then diar_wav="$mic_wav"; diar_channel="mic"; fi
+    if [[ -z "${YCAL_DIARIZE_PY:-}" || ! -f "${YCAL_DIARIZE_PY:-}" ]]; then
+      diar_status="skipped:diarize-script-missing"
+    elif [[ -z "${YCAL_DIARIZE_VENV_PY:-}" || ! -x "${YCAL_DIARIZE_VENV_PY:-}" ]]; then
+      diar_status="skipped:venv-python-missing"
+    elif [[ ! -s "$diar_wav" ]]; then
+      diar_status="skipped:no-channel-audio"
     else
-      echo "[post-meet] diarization exited non-zero — keeping stereo labels" >&2
-      rm -f "$diarized"
+      echo "[post-meet] running speaker diarization on the $diar_channel channel (under a minute per hour of audio; first run downloads the model)…" >&2
+      diarized="${transcript}.diarized"
+      # $sys_wav is still on the system channel's own clock; the transcript's
+      # [Other] times were moved onto the mic clock by the merge above. Hand
+      # diarize.py the same offset so it looks each line up at the right
+      # moment. The mic channel IS that clock, so room mode passes 0.
+      sys_offset_ms="$(cat "$align_file" 2>/dev/null || true)"
+      [[ "$sys_offset_ms" =~ ^[0-9]+$ ]] || sys_offset_ms=0
+      if [[ "$mode" == "room" ]]; then sys_offset_ms=0; fi
+      diar_rc=0
+      "$YCAL_DIARIZE_VENV_PY" "$YCAL_DIARIZE_PY" \
+           --audio "$diar_wav" \
+           --transcript "$transcript" \
+           --sys-offset-ms "$sys_offset_ms" \
+           --segments "$segs_file" \
+           --out "$diarized" >&2 || diar_rc=$?
+      if [[ "$diar_rc" == "0" && -s "$diarized" ]]; then
+        mv "$diarized" "$transcript"
+        diar_status="ok"
+        echo "[post-meet] transcript upgraded with speaker labels" >&2
+      else
+        # diarize.py's exit codes: 3 import error, 4 model load, 5 inference.
+        case "$diar_rc" in
+          0) diar_status="skipped:no-output" ;;
+          3) diar_status="skipped:missing-dependency" ;;
+          4) diar_status="skipped:model-load-failed" ;;
+          5) diar_status="skipped:inference-failed" ;;
+          *) diar_status="skipped:diarize-exit-${diar_rc}" ;;
+        esac
+        rm -f "$diarized"
+      fi
     fi
+    if [[ "$diar_status" == skipped:* ]]; then
+      echo "[post-meet] DIARIZATION SKIPPED (${diar_status#skipped:}) — speaker separation was requested but did not run; the transcript keeps its [Me]/[Other] labels" >&2
+      echo "diarization ${diar_status} — requested but did not run" >> "$speakers_log" || true
+    else
+      echo "diarization ok on the $diar_channel channel" >> "$speakers_log" || true
+    fi
+    python3 "$speakers_py" set "$speakers_json" diarizeChannel "$diar_channel" || true
   fi
+  python3 "$speakers_py" set "$speakers_json" diarization "$diar_status" || true
 else
   # === Mono path: legacy single-pass (pre-stereo recordings) ==============
   work="$(mktemp -t ycal-whisper).wav"
@@ -369,6 +977,14 @@ else
     echo "[post-meet] using whisper prompt ($(wc -c <"$YCAL_WHISPER_PROMPT") bytes)" >&2
   fi
   "$WHISPER_BIN" "${whisper_args[@]}" "$work" >&2
+
+  # One channel: nothing to separate. Say so rather than leave the field out.
+  diar_status="disabled"
+  if [[ "${YCAL_DIARIZE_ENABLED:-}" == "1" ]]; then
+    diar_status="skipped:mono-recording"
+    echo "[post-meet] DIARIZATION SKIPPED (mono-recording) — a one-channel recording has no speakers to separate" >&2
+  fi
+  printf '{\n  "mode": "mono",\n  "diarization": "%s"\n}\n' "$diar_status" > "$speakers_json" || true
 fi
 
 fi  # YCAL_SUMMARY_ONLY else-branch
@@ -580,6 +1196,17 @@ lines.append("")
 with open(out_path, "w", encoding="utf-8") as f:
     f.write("\n".join(lines))
 PY
+fi
+
+# Room mode (see the stereo path): the labels mean something else, and the
+# note above — "Map Me to the user" — would have claude hand the whole room's
+# speech to the user. Read from the sidecar so a summary-only re-run agrees.
+if grep -q '"mode": "room"' "$speakers_json" 2>/dev/null; then
+  {
+    echo ""
+    echo "Note on speaker labels: this meeting was recorded in a room on a single microphone, so every label — [SPK1], [SPK2], … or [Other] — is someone in the room, INCLUDING the user (\"You\" above). There is no [Me] label and no label is the user by default: map the user to an [SPKn] only on evidence, exactly as for any other attendee."
+    echo ""
+  } >> "$context_block_file"
 fi
 
 # Append the user's free-text context (Notes view → "Reprocess with
