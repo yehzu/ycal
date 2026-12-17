@@ -6,11 +6,16 @@
 // default as a "Load default" target without bouncing through IPC, and
 // keeps post-meet.sh runnable standalone (no app required) with a
 // sensible built-in fallback. When you change one, change the other.
+//
+// `__VOICES__` (its own line) is where post-meet.sh puts the speakers
+// recognised by voice (記住講者的聲音) as fixed names. With the setting off
+// the line is removed, so the prompt claude sees is unchanged.
 
 export const DEFAULT_SUMMARY_PROMPT = `You are an executive assistant turning a raw meeting transcript into a concise note for the participant who recorded it.
 
 Title: __TITLE__
 __CONTEXT__
+__VOICES__
 Transcript:
 \`\`\`
 __TRANSCRIPT__

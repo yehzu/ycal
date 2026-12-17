@@ -232,6 +232,49 @@ def run_model(audio_path: str) -> list[dict] | int:
     return raw
 
 
+def write_voices(args, raw, keep, intervals, seg_path) -> None:
+    """Voiceprints for this meeting (voiceprint.py). Never fatal: the
+    transcript is already written, and a failure here only means this
+    meeting teaches and recognises nobody."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import voiceprint
+        # Same compaction as make_labeler: SPKn by first appearance.
+        names: dict[int, str] = {}
+        for _, _, lab in intervals:
+            if lab not in names:
+                names[lab] = f"SPK{len(names) + 1}"
+        # Embedding reads the diarized channel itself, so its own clock:
+        # the raw turns, not the ones moved onto the transcript's clock.
+        turns: dict[str, list[tuple[float, float]]] = defaultdict(list)
+        for s in raw:
+            if s["End"] > s["Start"] and s["Speaker"] in keep:
+                turns[names[s["Speaker"]]].append((float(s["Start"]), float(s["End"])))
+        me_segments: list[tuple[float, float]] = []
+        if seg_path is not None and seg_path.is_file():
+            for line in seg_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                d = json.loads(line)
+                if d.get("label") == "Me" and d.get("dur"):
+                    me_segments.append((d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0))
+        voiceprint.compute(
+            mode=args.voice_mode,
+            diar_audio=args.audio,
+            turns_by_label=dict(turns),
+            library_path=args.voice_library,
+            out_path=args.voices_out,
+            mic_audio=args.mic_audio,
+            me_segments=me_segments,
+            sys_turns_raw=[(float(s["Start"]), float(s["End"])) for s in raw if s["End"] > s["Start"]],
+            sys_offset_s=max(0, args.sys_offset_ms) / 1000.0,
+            lag_s=(args.bleed_lag_ms / 1000.0) if args.bleed_lag_ms is not None else None,
+        )
+        print(f"[diarize] voiceprints written to {args.voices_out}", file=sys.stderr, flush=True)
+    except Exception as e:  # noqa: BLE001 — any failure only costs the voiceprints
+        print(f"[diarize] voiceprints skipped: {e}", file=sys.stderr, flush=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--audio", required=True,
@@ -245,6 +288,15 @@ def main() -> int:
     ap.add_argument("--segments",
                     help="post-meet.sh's unmerged segments (JSONL); when present each segment"
                          " is labelled on its own and same-speaker runs are joined afterwards")
+    ap.add_argument("--voices-out",
+                    help="voiceprints (記住講者的聲音): write per-speaker vectors + library matches"
+                         " here. Only passed when yCal's setting is on; without it nothing is computed")
+    ap.add_argument("--voice-library", help="yCal's library snapshot (people, negatives, thresholds)")
+    ap.add_argument("--voice-mode", default="remote", help="remote | room (post-meet.sh's mode)")
+    ap.add_argument("--mic-audio", help="mono wav of the mic channel (remote mode: the owner's voice)")
+    ap.add_argument("--bleed-lag-ms", type=int, default=None,
+                    help="speakers.json merge.bleed.lagMs: how much later the system channel"
+                         " carries what the mic re-captured")
     ap.add_argument("--turns",
                     help="JSON list of {Start, End, Speaker} turns to use instead of running the"
                          " model — lets the labelling be tested without torch or the weights")
@@ -328,6 +380,8 @@ def main() -> int:
     out_lines = [f"[{int(t // 60):02d}:{int(t % 60):02d}] {lab}: {txt}" for t, lab, txt in rows]
 
     Path(args.out).write_text("\n".join(out_lines) + "\n")
+    if args.voices_out and args.voice_library:
+        write_voices(args, raw, keep, intervals, seg_path)
     print(
         f"[diarize] upgraded {upgraded} [Other] segments, "
         f"{unmatched} unmatched (kept as [Other]); {len(out_lines)} lines written",

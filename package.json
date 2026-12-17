@@ -30,7 +30,8 @@
     "test:watch": "sh scripts/watch-check.sh",
     "test:recorder": "node tests/recorder/check.mjs",
     "test:summary-retry": "node tests/summary-retry/check.mjs",
-    "test:launch": "node tests/launch/check.mjs"
+    "test:launch": "node tests/launch/check.mjs",
+    "test:voiceprint": "node tests/voiceprint/check.mjs"
   },
   "bin": {
     "ycal": "bin/ycal"
@@ -91,7 +92,8 @@
         "to": "scripts",
         "filter": [
           "*.sh",
-          "*.py"
+          "*.py",
+          "LICENSE.*"
         ]
       }
     ],
