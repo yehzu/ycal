@@ -13,6 +13,9 @@
 //   * `task-provider.json`     — active task backend (separate so older yCal
 //                                builds cannot normalize unknown provider ids)
 //   * `tasks.md`               — markdown-provider task store
+//   * `voiceprints.json` / `meeting-voices.json` — 記住講者的聲音 library and
+//                                per-meeting speaker vectors (voiceprintStore;
+//                                merged per key, never overwritten)
 //
 // The `cloudStorage` preference itself lives in `device.json` (per-device,
 // userData) so we can read settings.json from the right location without
@@ -291,6 +294,12 @@ export const CLOUD_FILES = [
   // base note is rebuilt from the recording archive; only the corrections
   // travel here so they survive a reprocess and follow the user across Macs.
   'meeting-notes.json',
+  // 記住講者的聲音 (voiceprintStore): the voiceprint library and the last
+  // 30 days of per-meeting speaker vectors. Both merged per key with
+  // tombstones, like meeting-notes.json; neither exists until the setting
+  // is turned on.
+  'voiceprints.json',
+  'meeting-voices.json',
 ];
 
 // ── Cross-device file watcher ────────────────────────────────────────

@@ -58,6 +58,10 @@ import {
 import { applyTaskOps, getTasksLocal, ingestRemoteOverlay, setTasksLocal } from './tasksStore';
 import { ingestRemoteNotesOverlay, onRemoteNotesOverlay } from './notesOverlayStore';
 import {
+  clearAllVoiceprints, deleteVoicePerson, ingestRemoteMeetingVoices, ingestRemoteVoiceprints,
+  learnFromRename, listVoicePeople, rejectVoiceMatch,
+} from './voiceprintStore';
+import {
   diagnoseDetection, getMeetSignal, listRecentRecordings, listRecordings,
   recordingsDir, reprocessRecording, resummarizeRecording, safeRecordingPath, startMeetRecorder,
   startRecordingManual, stopMeetRecorder, stopRecordingManual,
@@ -76,7 +80,7 @@ import {
 } from './glossary';
 import { parseGlossary, type ImportFormat } from './glossaryImport';
 import {
-  applyOverlayOps, deleteNote, getNote, getNotesOverlayFile, listNotes, listNotesLocal, setNoteOverlay,
+  applyOverlayOps, deleteNote, ownerNameForNote, getNote, getNotesOverlayFile, listNotes, listNotesLocal, setNoteOverlay,
 } from './notesStore';
 import type {
   EventGlossary, GlossaryEntry, GlossaryFile, MeetingArchiveSummary,
@@ -921,10 +925,42 @@ function registerIpc() {
       const file = payload.ops
         ? applyOverlayOps(payload.eventId, payload.ops)
         : setNoteOverlay(payload.eventId, payload.overlay ?? {});
+      // 記住講者的聲音: a speaker renamed by the user (or 是他) teaches the
+      // library that voice. Only this path — the user's own edits — learns;
+      // Claude's speakerMap guesses never reach it. No-op when the setting
+      // is off.
+      for (const op of payload.ops ?? []) {
+        if (op.field === 'speakerNames' && op.key && !op.remove && typeof op.value === 'string') {
+          try { learnFromRename(payload.eventId, op.key, op.value, ownerNameForNote(payload.eventId)); }
+          catch (e) { console.error('[yCal voiceprint] learn failed', e); }
+        }
+      }
       return { ok: true as const, file };
     } catch (e) {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
+  });
+  ipcMain.handle(IPC.VoiceprintList, () => {
+    try { return { ok: true as const, people: listVoicePeople() }; }
+    catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
+  });
+  ipcMain.handle(IPC.VoiceprintClear, () => {
+    try { clearAllVoiceprints(); return { ok: true as const }; }
+    catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
+  });
+  ipcMain.handle(IPC.VoiceprintDeletePerson, (_e, payload: { id: string }) => {
+    try {
+      const r = deleteVoicePerson(payload.id);
+      return r.ok ? { ok: true as const } : { ok: false as const, error: r.error ?? 'not found' };
+    } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
+  });
+  ipcMain.handle(IPC.VoiceprintReject, (
+    _e, payload: { eventId: string; speakerId: string; personId?: string | null },
+  ) => {
+    try {
+      const r = rejectVoiceMatch(payload.eventId, payload.speakerId, payload.personId ?? null);
+      return r.ok ? { ok: true as const } : { ok: false as const, error: r.error ?? 'failed' };
+    } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
   });
   ipcMain.handle(IPC.NotesDelete, async (
     _e, payload: { eventId: string; accountId?: string | null },
@@ -1192,6 +1228,16 @@ function startCloudSync(win: BrowserWindow): void {
         case 'glossary.json':
           if (!isParseableJsonObject(body)) return;
           win.webContents.send(IPC.GlossaryChanged, getGlossary());
+          break;
+        // Voiceprints: merged per key against main's copy, like the Notes
+        // overlay — a stale peer blob cannot revive a cleared voiceprint.
+        case 'voiceprints.json':
+          if (!isParseableJsonObject(body)) return;
+          ingestRemoteVoiceprints(body);
+          break;
+        case 'meeting-voices.json':
+          if (!isParseableJsonObject(body)) return;
+          ingestRemoteMeetingVoices(body);
           break;
         case 'meeting-notes.json': {
           if (!isParseableJsonObject(body)) return;

@@ -419,6 +419,7 @@ export function NotesView({
           savedTick={savedTick}
           flash={flash}
           onDelete={handleDelete}
+          onReload={() => { void store.reloadNote(base.id, base.accountId ?? null); }}
         />
       ) : selSummary ? (
         <div className="nt-doc"><div className="nt-doc-empty">
@@ -576,7 +577,7 @@ function NoteCard({
 
 // ── right document ──────────────────────────────────────────────────────
 function NoteDoc({
-  base, overlay, recStatus, patchOverlay, glossary, savedTick, flash, onDelete,
+  base, overlay, recStatus, patchOverlay, glossary, savedTick, flash, onDelete, onReload,
 }: {
   base: MeetingNote;
   overlay: NoteOverlay | undefined;
@@ -586,6 +587,7 @@ function NoteDoc({
   savedTick: number;
   flash: () => void;
   onDelete: (id: string, accountId: string | null | undefined, title: string) => void;
+  onReload: () => void;
 }) {
   const note = useMemo(() => effectiveNote(base, overlay), [base, overlay]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -621,6 +623,29 @@ function NoteDoc({
     P((c) => ({ ...c, segSpeakers: { ...(c.segSpeakers || {}), [segId]: spId } }));
   const renameSpeaker = (spId: string, name: string): void =>
     P((c) => ({ ...c, speakerNames: { ...(c.speakerNames || {}), [spId]: name } }));
+
+  // 記住講者的聲音. 是他 = a rename to the suggested name (main learns the
+  // voice from that rename). 不是他 = main records the rejected pairing and
+  // unlearns the voice if it had been learned; a manual name that only
+  // echoed the rejected suggestion is dropped with it.
+  const confirmVoice = (spId: string, name: string): void => renameSpeaker(spId, name);
+  const rejectVoice = (spId: string, personId: string, name: string): void => {
+    void window.ycal.voiceprintReject({ eventId: base.id, speakerId: spId, personId }).then(() => {
+      if (overlay?.speakerNames?.[spId] === name) {
+        P((c) => {
+          const names = { ...(c.speakerNames || {}) };
+          delete names[spId];
+          return { ...c, speakerNames: names };
+        });
+      }
+      onReload();
+    });
+  };
+  const voiceRows = base.speakers.filter((s) => {
+    if (!s.voice) return false;
+    const manual = overlay?.speakerNames?.[s.id];
+    return !manual || manual === s.voice.name;
+  });
 
   const resolveAllFlags = (): void => {
     const map: Record<string, string> = {};
@@ -966,6 +991,25 @@ function NoteDoc({
             </span>
           </>}
         </div>
+
+        {voiceRows.length > 0 && (
+          <div className="nt-voice-row">
+            {voiceRows.map((s) => {
+              const v = s.voice!;
+              const confirmed = overlay?.speakerNames?.[s.id] === v.name;
+              return (
+                <span key={s.id} className="nt-voice-chip" title={`voice match ${v.score.toFixed(2)}`}>
+                  <span className="sp-dot" style={{ background: spkColor(s.hue) }} />
+                  {v.status === 'candidate' && !confirmed
+                    ? <>{s.name}：可能是 {v.name}？
+                      <button className="nt-btn" onClick={() => confirmVoice(s.id, v.name)}>是他</button></>
+                    : <>{v.name} · 聲紋</>}
+                  <button className="nt-btn" onClick={() => rejectVoice(s.id, v.personId, v.name)}>不是他</button>
+                </span>
+              );
+            })}
+          </div>
+        )}
 
         {/* status bar */}
         <div className="nt-statusbar">

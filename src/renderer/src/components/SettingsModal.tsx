@@ -6,6 +6,7 @@ import type {
   LoadBands, LoadWindowSettings, LoginItemStatus,
   MergeCriteria, RecentRecording, RecorderSetupProgress, RecorderSetupStatus,
   RecordingStatus, RhythmData, TaskProviderId, TaskProviderInfo, TempUnits, ThemeMode, UpdateStatus,
+  VoicePersonSummary,
 } from '@shared/types';
 import { useGlossary } from '../glossary';
 import { DEFAULT_SUMMARY_PROMPT } from '@shared/recorderPrompt';
@@ -74,6 +75,8 @@ interface Props {
   setRecordingVoiceProcessing: (v: boolean) => void;
   recorderDiarize: { enabled: boolean; hfToken: string | null };
   setRecorderDiarize: (v: { enabled: boolean; hfToken: string | null }) => void;
+  recorderVoiceprint: boolean;
+  setRecorderVoiceprint: (v: boolean) => void;
   // Day-load gauge window
   loadWindow: LoadWindowSettings;
   setLoadWindow: (next: LoadWindowSettings) => void;
@@ -262,6 +265,8 @@ export function SettingsModal(props: Props) {
                 setVoiceProcessing={props.setRecordingVoiceProcessing}
                 diarize={props.recorderDiarize}
                 setDiarize={props.setRecorderDiarize}
+                voiceprint={props.recorderVoiceprint}
+                setVoiceprint={props.setRecorderVoiceprint}
               />
             )}
             {tab === 'shortcuts' && <PrefsShortcuts />}
@@ -1976,6 +1981,7 @@ function PrefsRecording({
   uploadAudio, setUploadAudio,
   voiceProcessing, setVoiceProcessing,
   diarize, setDiarize,
+  voiceprint, setVoiceprint,
 }: {
   autoRecord: boolean;
   setAutoRecord: (v: boolean) => void;
@@ -1993,6 +1999,8 @@ function PrefsRecording({
   setVoiceProcessing: (v: boolean) => void;
   diarize: { enabled: boolean; hfToken: string | null };
   setDiarize: (v: { enabled: boolean; hfToken: string | null }) => void;
+  voiceprint: boolean;
+  setVoiceprint: (v: boolean) => void;
 }) {
   const [status, setStatus] = useState<RecorderSetupStatus | null>(null);
   const [installing, setInstalling] = useState<boolean>(false);
@@ -2294,6 +2302,7 @@ function PrefsRecording({
           onChange={(v) => setDiarize({ ...diarize, enabled: v })}
         />
       </PrefRow>
+      <VoiceprintPrefs enabled={voiceprint} setEnabled={setVoiceprint} diarizeOn={diarize.enabled} />
 
       <h3 className="pref-h" style={{ marginTop: 18 }}>Transcription model</h3>
       <p className="pref-row-hint" style={{ maxWidth: '60ch', marginTop: 0 }}>
@@ -3464,4 +3473,57 @@ function humaniseBaseName(base: string): string {
                  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][parseInt(mo, 10) - 1] ?? mo;
   const title = slug.replace(/-/g, ' ');
   return `${month} ${parseInt(d, 10)} ${hh}:${mm} · ${title}`;
+}
+
+// 記住講者的聲音 — cross-meeting voiceprints. Default off; needs speaker
+// separation. Clear-all and per-person delete go through main, which leaves
+// synced tombstones so another Mac's older copy cannot bring them back.
+function VoiceprintPrefs({ enabled, setEnabled, diarizeOn }: {
+  enabled: boolean; setEnabled: (v: boolean) => void; diarizeOn: boolean;
+}) {
+  const [people, setPeople] = useState<VoicePersonSummary[] | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const reload = useCallback(() => {
+    void window.ycal.voiceprintList().then((r) => setPeople(r.ok ? r.people : []));
+  }, []);
+  useEffect(() => { if (enabled) reload(); }, [enabled, reload]);
+  const clearAll = async (): Promise<void> => {
+    if (!window.confirm('Clear every voiceprint on all your Macs? Names already in notes stay.')) return;
+    const r = await window.ycal.voiceprintClear();
+    setMsg(r.ok ? 'All voiceprints cleared.' : `Clear failed: ${r.error}`);
+    reload();
+  };
+  const remove = async (p: VoicePersonSummary): Promise<void> => {
+    const r = await window.ycal.voiceprintDeletePerson({ id: p.id });
+    setMsg(r.ok ? `Forgot ${p.owner ? 'your own voice' : p.name}.` : `Delete failed: ${r.error}`);
+    reload();
+  };
+  return (
+    <>
+      <PrefRow
+        label="記住講者的聲音"
+        hint={!diarizeOn
+          ? 'Needs speaker separation (above). Off: nothing is computed or stored.'
+          : enabled
+            ? 'Names you give speakers in Notes are learned and filled in for later meetings. Voiceprints sync with your notes.'
+            : 'Off — no voiceprints are computed or stored.'}
+      >
+        <PrefSwitch value={enabled} onChange={setEnabled} />
+      </PrefRow>
+      {enabled && people && people.length > 0 && (
+        <div className="pref-row-hint" style={{ display: 'grid', gap: 4, marginTop: 4 }}>
+          {people.map((p) => (
+            <div key={p.id} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <span>{p.owner ? 'Me (your voice)' : p.name}</span>
+              <span style={{ color: 'var(--ink-mute)' }}>{p.vectors} sample{p.vectors === 1 ? '' : 's'}</span>
+              <button className="pref-btn" onClick={() => { void remove(p); }}>Forget</button>
+            </div>
+          ))}
+        </div>
+      )}
+      <PrefRow label="Clear voiceprints" hint={msg ?? 'Removes every voiceprint and per-meeting voice sample, on every Mac.'}>
+        <button className="pref-btn" onClick={() => { void clearAll(); }}>Clear all</button>
+      </PrefRow>
+    </>
+  );
 }

@@ -223,6 +223,14 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     }),
   },
   {
+    key: 'recorderVoiceprint.enabled',
+    type: 'boolean',
+    default: false,
+    description: '記住講者的聲音: recognise speakers across meetings by voice (needs diarization).',
+    read: (s) => s.ui.recorderVoiceprint?.enabled,
+    patch: (_s, v) => ({ ui: { recorderVoiceprint: { enabled: v as boolean } } }),
+  },
+  {
     key: 'recorderDiarize.hfToken',
     type: 'string',
     nullable: true,

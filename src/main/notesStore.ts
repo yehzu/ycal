@@ -35,10 +35,12 @@ import type {
   MeetingNoteSummary,
   NoteAction,
   NoteSegment,
-  NoteSpeaker,
+  NoteSpeaker, NoteSpeakerVoice,
   NoteStatus,
   NoteTerm,
 } from '@shared/types';
+import { voicesForMeeting } from './voiceprintStore';
+import { resolveSpeakerName, speakerIdOf, type MeetingVoices } from '@shared/voiceprint';
 import { deleteNoteOverlay } from './notesOverlayStore';
 import { getEffectiveEntries, getGlossary } from './glossary';
 import {
@@ -89,9 +91,8 @@ function prettyLabel(label: string, meName: string | null): string {
   return l;
 }
 
-function labelId(label: string): string {
-  return 'sp-' + label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
-}
+// Shared with voiceprintStore, which maps a renamed speaker id back to its label.
+const labelId = speakerIdOf;
 
 // ── filename / timing ───────────────────────────────────────────────────
 
@@ -166,18 +167,28 @@ function buildSpeakers(
   labels: string[],
   speakerMap: Record<string, string>,
   meName: string | null,
+  voices: MeetingVoices | null = null,
 ): NoteSpeaker[] {
   return labels.map((label, i) => {
-    const mapped = speakerMap[label] || speakerMap[label.toUpperCase()] || null;
-    const name = mapped || prettyLabel(label, meName);
-    const isUnmapped = !mapped && /^(spk\s*\d+|other)$/i.test(label.trim());
+    const claude = speakerMap[label] || speakerMap[label.toUpperCase()] || null;
+    // 記住講者的聲音: an auto voice match beats Claude's guess; a candidate
+    // never names anyone. (A manual rename beats both — it is applied over
+    // this in the renderer from the overlay.)
+    const match = voices?.matches[label] ?? null;
+    const { name: resolved, source } = resolveSpeakerName({ voice: match, claude, ownerName: meName });
+    const name = resolved || prettyLabel(label, meName);
+    const isUnmapped = !resolved && /^(spk\s*\d+|other)$/i.test(label.trim());
+    const voice: NoteSpeakerVoice | undefined = match
+      ? { status: match.status, name: match.owner ? (meName || 'Me') : match.name, personId: match.personId, score: match.score, ...(match.owner ? { owner: true } : {}) }
+      : undefined;
     return {
       id: labelId(label),
       label,
       name,
       initials: initialsOf(name),
-      role: isUnmapped ? 'Unidentified' : null,
+      role: source === 'voice' && match?.owner ? 'Me' : isUnmapped ? 'Unidentified' : null,
       hue: SPEAKER_HUES[i % SPEAKER_HUES.length],
+      ...(voice ? { voice } : {}),
     };
   });
 }
@@ -479,6 +490,12 @@ interface NoteSources {
   hasSummary: boolean;
 }
 
+/** The user's own name for a meeting (its context.json), for the voiceprint
+ *  owner check. Null when this Mac has no local copy. */
+export function ownerNameForNote(eventId: string): string | null {
+  return readContextMeName(localSourcesFor(eventId)?.audioFile ?? null);
+}
+
 function localSourcesFor(eventId: string): NoteSources | null {
   const recents = listRecentRecordings(500);
   // Pick the LARGEST recording for this event, not the most-recently-
@@ -642,7 +659,7 @@ export async function getNote(
     source = 'transcript-only';
   }
 
-  const speakers = buildSpeakers(labels, speakerMap, meName);
+  const speakers = buildSpeakers(labels, speakerMap, meName, voicesForMeeting(eventId));
   const actions: NoteAction[] = actionsRaw.map((a, i) => ({
     id: 'a-' + i, text: a.text, owner: a.owner, done: false,
   }));

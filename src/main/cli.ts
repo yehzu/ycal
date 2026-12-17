@@ -16,6 +16,9 @@
 //   • All times ISO 8601 with offset; durations explicit in minutes.
 //   • Descriptions HTML-stripped; null when empty.
 //   • Calendar/account references include both id + human label.
+import {
+  clearAllVoiceprints, deleteVoicePerson, isVoiceprintEnabled, listVoicePeople,
+} from './voiceprintStore';
 import { app, BrowserWindow } from 'electron';
 import { readFileSync, existsSync } from 'node:fs';
 import os from 'node:os';
@@ -57,7 +60,10 @@ import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
 } from './meetingArchive';
 import { getNote, listNotes } from './notesStore';
-import { backfillArchive, rehomeArchives, type BackfillReport } from './meetRecorder';
+import {
+  backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
+  type BackfillReport,
+} from './meetRecorder';
 import { dedupEvents } from '@shared/dedup';
 import { htmlToPlainText } from '@shared/htmlText';
 import { DEFAULT_MERGE_CRITERIA, IPC } from '@shared/types';
@@ -1813,6 +1819,57 @@ async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
   throw new CliError(`unknown recorder action "${action}" (expected status | setup | backfill)`);
 }
 
+// ---------- 記住講者的聲音: `ycal voiceprint` ----------
+
+const VOICEPRINT_USAGE = 'usage: ycal voiceprint list | clear --yes | forget <name> | backfill [--dry-run] | status';
+
+async function cmdVoiceprint(args: ParsedArgs, io: CliIo): Promise<number> {
+  const [action = 'list', ...rest] = args.positional;
+  const format = getFormat(args);
+  if (action === 'list' || action === 'status') {
+    const people = listVoicePeople();
+    const doc = {
+      command: 'voiceprint', action, enabled: isVoiceprintEnabled(), people,
+      ...(action === 'status' ? { backfill: voiceBackfillStatus() } : {}),
+    };
+    emit(doc, format, () => [
+      `記住講者的聲音: ${doc.enabled ? 'on' : 'off'}`,
+      ...people.map((p) => `  ${p.owner ? 'Me (your voice)' : p.name} — ${p.vectors} sample(s)${p.negatives ? `, ${p.negatives} rejected` : ''}`),
+      ...(people.length === 0 ? ['  (no voiceprints)'] : []),
+      ...(action === 'status' ? [`backfill: ${doc.backfill!.running ? 'running' : 'idle'} — ${doc.backfill!.done}/${doc.backfill!.queued} done, ${doc.backfill!.failed} failed`] : []),
+    ].join('\n'), io);
+    return 0;
+  }
+  if (action === 'clear') {
+    if (!args.flags.yes) throw new CliError('this deletes every voiceprint on all your Macs — re-run with --yes');
+    clearAllVoiceprints();
+    emit({ command: 'voiceprint', action: 'clear', ok: true }, format, () => 'All voiceprints cleared (synced as a tombstone).', io);
+    return 0;
+  }
+  if (action === 'forget') {
+    const who = rest.join(' ').trim();
+    if (!who) throw new CliError(VOICEPRINT_USAGE);
+    const r = deleteVoicePerson(who);
+    if (!r.ok) throw new CliError(r.error ?? 'not found');
+    emit({ command: 'voiceprint', action: 'forget', ok: true, id: r.id }, format, () => `Forgot “${who}”.`, io);
+    return 0;
+  }
+  if (action === 'backfill') {
+    if (args.flags['dry-run']) {
+      const plan = planVoiceBackfill();
+      emit({ command: 'voiceprint', action: 'backfill', dryRun: true, meetings: plan.map((p) => p.eventId) }, format,
+        () => `${plan.length} recent diarized meeting(s) have no voiceprints yet; none are re-summarised.`, io);
+      return 0;
+    }
+    const r = startVoiceBackfill();
+    if (!r.ok) throw new CliError(r.error ?? 'backfill failed to start');
+    emit({ command: 'voiceprint', action: 'backfill', queued: r.queued }, format,
+      () => `${r.queued} meeting(s) queued in the app (no summaries are redone). Progress: ycal voiceprint status`, io);
+    return 0;
+  }
+  throw new CliError(`unknown voiceprint action "${action}". ${VOICEPRINT_USAGE}`);
+}
+
 function renderBackfill(r: BackfillReport, dryRun: boolean): string {
   const verb = dryRun ? 'would upload' : 'queued for upload (see recorder.log)';
   const lines = [
@@ -1894,6 +1951,13 @@ COMMANDS
   recorder status           Recording-pipeline readiness: ffmpeg, whisper-cli,
                             model, coreaudio-tap, scripts, diarize venv (and
                             its transformers commit vs the pinned one).
+  voiceprint list           記住講者的聲音: who the voiceprint library knows.
+  voiceprint clear --yes    Delete every voiceprint (library + per-meeting
+                            vectors) on all your Macs (synced tombstone).
+  voiceprint forget <name>  Delete one person's voiceprint ("me" = your own).
+  voiceprint backfill       Compute voiceprints for recent diarized meetings
+                            that lack them (background; never re-summarises).
+                            Flag: --dry-run. Progress: voiceprint status.
   recorder setup            Build / upgrade the speaker-diarization venv —
                             the Settings "Setup/Upgrade diarize venv" button.
                             Streams progress to stderr; exit 1 on failure.
@@ -2154,6 +2218,8 @@ export async function runCli(
         return cmdConfig(args, io);
       case 'recorder':
         return await cmdRecorder(args, io);
+      case 'voiceprint':
+        return await cmdVoiceprint(args, io);
       default:
         io.err.write(`ycal: unknown command "${args.command}"\n\n`);
         io.err.write(helpText(version));
