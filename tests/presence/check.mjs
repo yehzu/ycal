@@ -272,6 +272,13 @@ const CASES = [
       browserCapturingMic([{ pid: 5, bundleId: 'com.apple.WebKit.GPU', input: true, output: false }]),
     ],
     [true, true]],
+  ['Zen counts, whichever of its processes holds the mic',
+    () => [
+      browserCapturingMic([{ pid: 7, bundleId: 'app.zen-browser.zen', input: true, output: false }]),
+      browserCapturingMic([{ pid: 8, bundleId: 'app.zen-browser.plugincontainer', input: true, output: true }]),
+      browserCapturingMic([{ pid: 9, bundleId: 'app.zen-browser.zen', input: false, output: true }]),
+    ],
+    [true, true, false]],
   ['another app on the mic (Zoom, Slack huddle) is not a Meet',
     () => browserCapturingMic([{ pid: 6, bundleId: 'us.zoom.xos', input: true, output: true }]),
     false],
