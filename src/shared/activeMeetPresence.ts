@@ -135,6 +135,7 @@ export const MEET_BROWSER_BUNDLE_PREFIXES = [
   'com.vivaldi.Vivaldi',
   'com.operasoftware.',
   'org.mozilla.firefox',
+  'app.zen-browser.',      // Zen (Firefox fork): main app + plugin-container / media helpers
   'com.apple.Safari',
   'com.apple.WebKit.GPU',
 ] as const;
