@@ -197,6 +197,9 @@ For dev work, `npm run ycal -- <args>` runs the CLI from the freshly built sourc
 | `ycal recorder status` | Recording-pipeline readiness (ffmpeg, whisper, model, tap, scripts, diarize venv + its transformers commit). |
 | `ycal recorder setup [--all]` | Build / upgrade the diarize venv — the Settings "Setup/Upgrade diarize venv" button. `--all` first installs ffmpeg / whisper-cpp and the model. |
 | `ycal recorder backfill [--dry-run] [--reprocess]` | Upload local recordings that never reached Drive (so your other Macs see them), after retrying failed uploads. `--reprocess` also re-runs the pipeline on ones with no transcript. |
+| `ycal voiceprint list` / `status` | 記住講者的聲音: who the voiceprint library knows (and backfill progress). |
+| `ycal voiceprint clear --yes` / `forget <name>` | Delete every voiceprint, or one person's (`me` = your own), on all your Macs. |
+| `ycal voiceprint backfill [--dry-run]` | Compute voiceprints for recent diarized meetings that lack them. Never re-summarises. |
 | `ycal recorder rehome <eventId>... [--dry-run]` | Move a meeting's Drive archive to the account that owns the calendar event, then remove the copies other accounts hold. |
 | `ycal --help` | Full reference. |
 
@@ -531,6 +534,7 @@ src/
 - Refresh tokens are encrypted via the OS keystore (Keychain on macOS) before being written to disk.
 - The renderer process runs with `contextIsolation: true` and `nodeIntegration: false`. All Google API calls happen in the main process; the renderer only sees event objects via IPC.
 - Content Security Policy in the renderer disallows arbitrary network calls — events come from main, fonts from Google Fonts, nothing else.
+- 記住講者的聲音 (Settings → Recording, off by default) stores speaker voice vectors — biometric data that can identify a person, though not reconstruct their voice — in `voiceprints.json` and `meeting-voices.json`, which sync like your notes (iCloud / Drive appdata). Clear them in Settings or with `ycal voiceprint clear --yes`. The voice model (~28 MB) is downloaded once from Hugging Face when first used.
 - The app makes one outbound connection on sign-in (to `accounts.google.com`) and ongoing connections to `googleapis.com`. No telemetry.
 
 To revoke access entirely: <https://myaccount.google.com/permissions>.
