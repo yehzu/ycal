@@ -45,7 +45,9 @@ export const VOICE_NEGATIVE_BLOCK = 0.5;
 export const VOICE_MAX_VECTORS_PER_PERSON = 30;
 /** meeting-voices.json keeps meetings this recent. */
 export const VOICE_MEETING_RETAIN_DAYS = 30;
-/** Tombstones older than this are dropped (well past any offline peer). */
+/** Only in meeting-voices.json: a per-key delete (a pruned or replaced
+ *  speaker vector) older than this is compacted away. Person deletions,
+ *  clears and negatives are never garbage-collected. */
 export const VOICE_TOMBSTONE_RETAIN_MS = 60 * 24 * 60 * 60 * 1000;
 
 export const VOICE_THRESHOLDS = {
@@ -61,78 +63,126 @@ export const MEETING_VOICES_FILE = 'meeting-voices.json';
 /** The owner's own print (accumulated from online meetings' mic channel). */
 export const OWNER_PERSON_ID = 'owner';
 
-// ── Generic per-key LWW file ─────────────────────────────────────────────
+// ── Generic per-key LWW file, with generations ───────────────────────────
+//
+// Per-key values merge by clock (last writer wins). Deletions that must
+// hold no matter whose clock is ahead — clear-all and deleting one person
+// (or meeting) — do NOT use timestamps: they use GENERATIONS.
+//   - The file has a current generation id (`epoch`); a group (one person,
+//     one meeting) has one too (`groupGens[group]`). Every entry records
+//     the file epoch (`e`) and group generation (`g`) it was written under.
+//   - Clear-all adds every epoch seen to `deadEpochs` and starts a new one;
+//     deleting a group adds its generations to `deadGens` and starts a new
+//     one. An entry whose `e` or `g` is dead is dropped, whatever its clock —
+//     so a Mac with a fast clock, or one that wrote while offline before
+//     hearing of the clear, can never bring the data back.
+//   - Semantics: a clear / forget removes what THIS Mac knew at that
+//     moment. Generation ids are random per Mac, so data another Mac wrote
+//     under a generation the clearing Mac never saw survives (e.g. two
+//     clears made in a network partition, then a re-clear on one side, can
+//     leave an unseen generation alive). Accepted trade-off: a fresh or
+//     reinstalled Mac never loses what it learns to an old clear.
+//   - The dead sets are grow-only unions and are never garbage-collected
+//     (ids are tiny). Only per-key deletes in meeting-voices.json are ever
+//     compacted (see compactKeyed).
 
-/** One key: `c` = clock (ms); `v` absent = the key was deleted at `c`. */
-export interface LwwEntry { c: number; v?: unknown }
+/** One key: `c` = clock (ms); `v` absent = deleted; `e`/`g` = generations. */
+export interface LwwEntry { c: number; v?: unknown; e?: string; g?: string }
 
 export interface KeyedFile {
-  version: 1;
+  version: 2;
   /** `<group>|<rest>` → entry. The group is a person or a meeting. */
   entries: Record<string, LwwEntry>;
-  /** Group deletes: group → ms. Wipes that group's keys stamped at or before. */
-  tombstones?: Record<string, number>;
-  /** Clear-all: wipes every key stamped at or before it. */
-  clearedAt?: number;
+  /** Current file generation (new writes carry it). */
+  epoch?: string;
+  /** Current generation per group. */
+  groupGens?: Record<string, string>;
+  /** Cleared file generations (grow-only). */
+  deadEpochs?: string[];
+  /** Deleted group generations (grow-only). */
+  deadGens?: string[];
   updatedAt: number;
 }
 
 export interface KeyedOp { key: string; value?: unknown; remove?: boolean }
 
-export const emptyKeyed = (): KeyedFile => ({ version: 1, entries: {}, updatedAt: 0 });
+export const emptyKeyed = (): KeyedFile => ({ version: 2, entries: {}, updatedAt: 0 });
 
 export const groupOf = (key: string): string => {
   const i = key.indexOf('|');
   return i < 0 ? key : key.slice(0, i);
 };
 
+/** Fresh generation id. */
+export const newGenId = (): string =>
+  (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+
+const strArr = (x: unknown): string[] =>
+  Array.isArray(x) ? [...new Set(x.filter((s): s is string => typeof s === 'string'))].sort() : [];
+
 /** Coerce anything parsed off disk / the network into a file shape. */
 export function normalizeKeyed(raw: unknown): KeyedFile {
   const r = (raw && typeof raw === 'object') ? raw as Partial<KeyedFile> : {};
   const entries: Record<string, LwwEntry> = {};
   if (r.entries && typeof r.entries === 'object') {
-    for (const [k, e] of Object.entries(r.entries)) {
-      if (!e || typeof e !== 'object' || !Number.isFinite((e as LwwEntry).c)) continue;
-      entries[k] = 'v' in e && (e as LwwEntry).v !== undefined
-        ? { c: (e as LwwEntry).c, v: (e as LwwEntry).v } : { c: (e as LwwEntry).c };
+    for (const [k, e0] of Object.entries(r.entries)) {
+      const e = e0 as LwwEntry;
+      if (!e || typeof e !== 'object' || !Number.isFinite(e.c)) continue;
+      entries[k] = {
+        c: e.c,
+        ...(e.v !== undefined ? { v: e.v } : {}),
+        ...(typeof e.e === 'string' ? { e: e.e } : {}),
+        ...(typeof e.g === 'string' ? { g: e.g } : {}),
+      };
     }
   }
-  const tombstones: Record<string, number> = {};
-  if (r.tombstones && typeof r.tombstones === 'object') {
-    for (const [g, t] of Object.entries(r.tombstones)) if (Number.isFinite(t)) tombstones[g] = t as number;
+  const groupGens: Record<string, string> = {};
+  if (r.groupGens && typeof r.groupGens === 'object') {
+    for (const [k, v] of Object.entries(r.groupGens)) if (typeof v === 'string') groupGens[k] = v;
   }
+  const deadEpochs = strArr(r.deadEpochs);
+  const deadGens = strArr(r.deadGens);
   return {
-    version: 1,
+    version: 2,
     entries,
     updatedAt: Number.isFinite(r.updatedAt) ? r.updatedAt as number : 0,
-    ...(Object.keys(tombstones).length ? { tombstones } : {}),
-    ...(Number.isFinite(r.clearedAt) && (r.clearedAt as number) > 0 ? { clearedAt: r.clearedAt } : {}),
+    ...(typeof r.epoch === 'string' ? { epoch: r.epoch } : {}),
+    ...(Object.keys(groupGens).length ? { groupGens } : {}),
+    ...(deadEpochs.length ? { deadEpochs } : {}),
+    ...(deadGens.length ? { deadGens } : {}),
   };
 }
 
-/** Drop every entry a tombstone or the clear covers. */
-function applyTombstones(f: KeyedFile): KeyedFile {
+/** Drop every entry written under a dead generation. */
+function dropDead(f: KeyedFile): KeyedFile {
+  const de = new Set(f.deadEpochs ?? []);
+  const dg = new Set(f.deadGens ?? []);
   const entries: Record<string, LwwEntry> = {};
-  const cleared = f.clearedAt ?? 0;
   for (const [k, e] of Object.entries(f.entries)) {
-    if (e.c <= cleared) continue;
-    const t = f.tombstones?.[groupOf(k)];
-    if (t !== undefined && e.c <= t) continue;
+    if ((e.e && de.has(e.e)) || (e.g && dg.has(e.g))) continue;
     entries[k] = e;
   }
-  return { ...f, entries };
+  const groupGens: Record<string, string> = {};
+  for (const [g, id] of Object.entries(f.groupGens ?? {})) if (!dg.has(id)) groupGens[g] = id;
+  const out: KeyedFile = { ...f, entries };
+  if (Object.keys(groupGens).length) out.groupGens = groupGens; else delete out.groupGens;
+  if (out.epoch && de.has(out.epoch)) delete out.epoch;
+  return out;
 }
+
+/** Of two live generation ids, the deterministic winner. */
+const pickGen = (a: string | undefined, b: string | undefined, dead: Set<string>): string | undefined => {
+  const live = [a, b].filter((x): x is string => !!x && !dead.has(x)).sort();
+  return live[live.length - 1];
+};
 
 /**
  * Union two copies key by key: higher clock wins (a delete is a key with a
- * clock and no value, so a newer delete beats an older value and vice
- * versa); on a tie the present value wins over a delete, then `a`. Group
- * tombstones and the clear take the max of both sides and then wipe what
- * they cover — so a stale peer that still holds a cleared value can never
- * write it back. `now` prunes tombstones older than VOICE_TOMBSTONE_RETAIN_MS
- * (never the clear: it is one number and must outlive any offline Mac).
+ * clock and no value); on a tie the present value wins, then `a`. Dead
+ * generation sets union, then wipe what they cover regardless of clocks.
+ * `_now` is accepted for call-site symmetry; nothing here expires.
  */
-export function mergeKeyed(aRaw: unknown, bRaw: unknown, now?: number): KeyedFile {
+export function mergeKeyed(aRaw: unknown, bRaw: unknown, _now?: number): KeyedFile {
   const a = normalizeKeyed(aRaw);
   const b = normalizeKeyed(bRaw);
   const entries: Record<string, LwwEntry> = {};
@@ -144,63 +194,75 @@ export function mergeKeyed(aRaw: unknown, bRaw: unknown, now?: number): KeyedFil
     else if (ea.c !== eb.c) entries[k] = ea.c > eb.c ? ea : eb;
     else entries[k] = (ea.v === undefined && eb.v !== undefined) ? eb : ea;
   }
-  const tombstones: Record<string, number> = {};
-  for (const src of [a.tombstones, b.tombstones]) {
-    for (const [g, t] of Object.entries(src ?? {})) {
-      if (now !== undefined && now - t > VOICE_TOMBSTONE_RETAIN_MS) continue;
-      tombstones[g] = Math.max(tombstones[g] ?? 0, t);
-    }
+  const deadEpochs = [...new Set([...(a.deadEpochs ?? []), ...(b.deadEpochs ?? [])])].sort();
+  const deadGens = [...new Set([...(a.deadGens ?? []), ...(b.deadGens ?? [])])].sort();
+  const de = new Set(deadEpochs); const dg = new Set(deadGens);
+  const groupGens: Record<string, string> = {};
+  for (const g of new Set([...Object.keys(a.groupGens ?? {}), ...Object.keys(b.groupGens ?? {})])) {
+    const w = pickGen(a.groupGens?.[g], b.groupGens?.[g], dg);
+    if (w) groupGens[g] = w;
   }
-  const clearedAt = Math.max(a.clearedAt ?? 0, b.clearedAt ?? 0);
-  return applyTombstones({
-    version: 1,
+  const epoch = pickGen(a.epoch, b.epoch, de);
+  return dropDead({
+    version: 2,
     entries,
     updatedAt: Math.max(a.updatedAt, b.updatedAt),
-    ...(Object.keys(tombstones).length ? { tombstones } : {}),
-    ...(clearedAt > 0 ? { clearedAt } : {}),
+    ...(epoch ? { epoch } : {}),
+    ...(Object.keys(groupGens).length ? { groupGens } : {}),
+    ...(deadEpochs.length ? { deadEpochs } : {}),
+    ...(deadGens.length ? { deadGens } : {}),
   });
 }
 
-/** The clock floor a new stamp on `key` must clear to survive a merge. */
-function floorFor(f: KeyedFile, key: string): number {
-  return Math.max(f.entries[key]?.c ?? 0, f.tombstones?.[groupOf(key)] ?? 0, f.clearedAt ?? 0);
-}
-
-/** Apply ops, stamping each key strictly after anything it already had. */
-export function applyKeyedOps(file: unknown, ops: readonly KeyedOp[], now: number): KeyedFile {
-  const base = applyTombstones(normalizeKeyed(file));
+/** Apply ops, stamping each key strictly after anything it already had,
+ *  under the file's current epoch and the key's group generation. */
+export function applyKeyedOps(
+  file: unknown, ops: readonly KeyedOp[], now: number, newId: () => string = newGenId,
+): KeyedFile {
+  const base = dropDead(normalizeKeyed(file));
   if (ops.length === 0) return base;
   const entries = { ...base.entries };
+  const groupGens = { ...(base.groupGens ?? {}) };
+  // Generations are random per Mac: a clear / forget removes exactly the
+  // generations the clearing Mac had seen at that moment, never data a Mac
+  // it had not heard from writes later (or wrote unseen).
+  const epoch = base.epoch ?? newId();
   let stamped = 0;
   for (const op of ops) {
-    const c = Math.max(now, floorFor({ ...base, entries }, op.key) + 1);
+    const grp = groupOf(op.key);
+    const g = groupGens[grp] ??= newId();
+    const c = Math.max(now, (entries[op.key]?.c ?? 0) + 1);
     stamped = Math.max(stamped, c);
-    entries[op.key] = op.remove || op.value === undefined ? { c } : { c, v: op.value };
+    entries[op.key] = op.remove || op.value === undefined
+      ? { c, e: epoch, g } : { c, v: op.value, e: epoch, g };
   }
-  return { ...base, entries, updatedAt: Math.max(base.updatedAt, stamped) };
+  return { ...base, entries, epoch, groupGens, updatedAt: Math.max(base.updatedAt, stamped) };
 }
 
-/** Delete a whole group (a person, a meeting), leaving a tombstone. */
-export function tombstoneGroup(file: unknown, group: string, now: number): KeyedFile {
+/** Delete a whole group (a person, a meeting): its generations die. */
+export function tombstoneGroup(
+  file: unknown, group: string, now: number, newId: () => string = newGenId,
+): KeyedFile {
   const base = normalizeKeyed(file);
-  let last = 0;
-  for (const [k, e] of Object.entries(base.entries)) if (groupOf(k) === group) last = Math.max(last, e.c);
-  const t = Math.max(now, last + 1, base.tombstones?.[group] ?? 0);
-  return applyTombstones({
-    ...base,
-    tombstones: { ...(base.tombstones ?? {}), [group]: t },
-    updatedAt: Math.max(base.updatedAt, t),
-  });
+  const dead = new Set(base.deadGens ?? []);
+  if (base.groupGens?.[group]) dead.add(base.groupGens[group]);
+  for (const [k, e] of Object.entries(base.entries)) if (groupOf(k) === group && e.g) dead.add(e.g);
+  const groupGens = { ...(base.groupGens ?? {}), [group]: newId() };
+  return dropDead({ ...base, groupGens, deadGens: [...dead].sort(), updatedAt: Math.max(base.updatedAt, now) });
 }
 
-/** Clear everything, leaving a clear-all marker after the newest key. */
-export function clearKeyed(file: unknown, now: number): KeyedFile {
+/** Clear everything: every epoch seen dies, a new one starts. */
+export function clearKeyed(file: unknown, now: number, newId: () => string = newGenId): KeyedFile {
   const base = normalizeKeyed(file);
-  let last = base.clearedAt ?? 0;
-  for (const e of Object.values(base.entries)) last = Math.max(last, e.c);
-  for (const t of Object.values(base.tombstones ?? {})) last = Math.max(last, t);
-  const clearedAt = Math.max(now, last + 1);
-  return { version: 1, entries: {}, clearedAt, updatedAt: Math.max(base.updatedAt, clearedAt) };
+  const dead = new Set(base.deadEpochs ?? []);
+  if (base.epoch) dead.add(base.epoch);
+  for (const e of Object.values(base.entries)) if (e.e) dead.add(e.e);
+  return {
+    version: 2, entries: {}, epoch: newId(),
+    deadEpochs: [...dead].sort(),
+    ...(base.deadGens?.length ? { deadGens: base.deadGens } : {}),
+    updatedAt: Math.max(base.updatedAt, now),
+  };
 }
 
 /** Deterministic serialization (sorted keys) for change detection. */
@@ -209,8 +271,9 @@ export function keyedSignature(f: KeyedFile): string {
     Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
   return JSON.stringify({
     e: sort(f.entries as Record<string, unknown>),
-    t: sort((f.tombstones ?? {}) as Record<string, unknown>),
-    c: f.clearedAt ?? 0,
+    ep: f.epoch ?? null,
+    gg: sort((f.groupGens ?? {}) as Record<string, unknown>),
+    de: f.deadEpochs ?? [], dg: f.deadGens ?? [],
   });
 }
 
@@ -507,8 +570,11 @@ export function pruneMeetingVoicesOps(file: KeyedFile, now: number): KeyedOp[] {
   return ops;
 }
 
-/** Drop stamped deletes of pruned meetings once they are older than the
- *  tombstone retention, so meeting-voices.json does not grow forever. */
+/** meeting-voices.json only: drop per-key deletes older than
+ *  VOICE_TOMBSTONE_RETAIN_MS so the file does not grow forever. A
+ *  long-offline Mac may then re-send those old meetings' vectors; they are
+ *  older than the 30-day window and are pruned again on the next run.
+ *  Never used on voiceprints.json. */
 export function compactKeyed(file: KeyedFile, now: number): KeyedFile {
   const entries: Record<string, LwwEntry> = {};
   for (const [k, e] of Object.entries(file.entries)) {
@@ -542,3 +608,8 @@ export function resolveSpeakerName(input: {
   if (input.claude && input.claude.trim()) return { name: input.claude.trim(), source: 'claude' };
   return { name: null, source: null };
 }
+
+/** Notes' placeholder names ("Speaker 2", "Other speaker", raw labels):
+ *  never learned as a person. */
+export const isDefaultSpeakerName = (name: string): boolean =>
+  /^(speaker\s*\d+|other speaker|other|spk\s*\d+|me\??|unknown|unmapped)$/i.test(name.trim());

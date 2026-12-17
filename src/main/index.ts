@@ -59,7 +59,7 @@ import { applyTaskOps, getTasksLocal, ingestRemoteOverlay, setTasksLocal } from 
 import { ingestRemoteNotesOverlay, onRemoteNotesOverlay } from './notesOverlayStore';
 import {
   clearAllVoiceprints, deleteVoicePerson, ingestRemoteMeetingVoices, ingestRemoteVoiceprints,
-  learnFromRename, listVoicePeople, rejectVoiceMatch,
+  learnFromRename, listVoicePeople, rejectVoiceMatch, unlearnRename,
 } from './voiceprintStore';
 import {
   diagnoseDetection, getMeetSignal, listRecentRecordings, listRecordings,
@@ -922,6 +922,9 @@ function registerIpc() {
     _e, payload: { eventId: string; overlay?: NoteOverlay; ops?: NoteOverlayOp[] },
   ) => {
     try {
+      // The manual names before this edit: a removed or replaced one is
+      // unlearned below.
+      const prevNames = getNotesOverlayFile().notes[payload.eventId]?.speakerNames ?? {};
       const file = payload.ops
         ? applyOverlayOps(payload.eventId, payload.ops)
         : setNoteOverlay(payload.eventId, payload.overlay ?? {});
@@ -930,10 +933,15 @@ function registerIpc() {
       // Claude's speakerMap guesses never reach it. No-op when the setting
       // is off.
       for (const op of payload.ops ?? []) {
-        if (op.field === 'speakerNames' && op.key && !op.remove && typeof op.value === 'string') {
-          try { learnFromRename(payload.eventId, op.key, op.value, ownerNameForNote(payload.eventId)); }
-          catch (e) { console.error('[yCal voiceprint] learn failed', e); }
-        }
+        if (op.field !== 'speakerNames' || !op.key) continue;
+        const prev = prevNames[op.key];
+        const next = !op.remove && typeof op.value === 'string' ? op.value : undefined;
+        if (prev === next) continue;
+        try {
+          const owner = ownerNameForNote(payload.eventId);
+          if (prev) unlearnRename(payload.eventId, op.key, prev, owner);
+          if (next) learnFromRename(payload.eventId, op.key, next, owner);
+        } catch (e) { console.error('[yCal voiceprint] learn failed', e); }
       }
       return { ok: true as const, file };
     } catch (e) {

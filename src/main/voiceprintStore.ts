@@ -22,7 +22,7 @@ import {
   applyKeyedOps, clearKeyed, compactKeyed, emptyKeyed, keyedSignature, learnOps,
   learnOwnerOps, librarySnapshot, libraryPeople, matchKey, meetingVoicesOf,
   meetingVoicesOps, mergeKeyed, normalizeKeyed, normalizeName, personIdFor,
-  pruneMeetingVoicesOps, rejectOps, speakerIdOf, tombstoneGroup,
+  pruneMeetingVoicesOps, rejectOps, speakerIdOf, tombstoneGroup, vecKey, isDefaultSpeakerName,
   type KeyedFile, type KeyedOp, type MeetingVoices, type VoicesSidecar,
 } from '@shared/voiceprint';
 import { readJsonStrict, writeJson } from './cloudStore';
@@ -30,13 +30,20 @@ import { getUiSettings } from './settings';
 
 class KeyedStore {
   private authoritative: KeyedFile | null = null;
-  constructor(readonly filename: string) {}
+  /** `compact`: meeting-voices.json only — see compactKeyed. */
+  constructor(readonly filename: string, private readonly compact = false) {}
+
+  /** Whether this Mac holds the file at all. */
+  exists(): boolean {
+    return readJsonStrict<KeyedFile>(this.filename).status !== 'missing';
+  }
 
   private reconcileDisk(): KeyedFile {
     const res = readJsonStrict<KeyedFile>(this.filename);
     if (res.status === 'corrupt') return this.authoritative ?? emptyKeyed();
     const disk = res.data ? normalizeKeyed(res.data) : emptyKeyed();
-    const merged = compactKeyed(mergeKeyed(this.authoritative ?? disk, disk, Date.now()), Date.now());
+    const m = mergeKeyed(this.authoritative ?? disk, disk, Date.now());
+    const merged = this.compact ? compactKeyed(m, Date.now()) : m;
     this.authoritative = merged;
     if (res.data && keyedSignature(merged) !== keyedSignature(disk)) writeJson(this.filename, merged);
     return merged;
@@ -58,6 +65,9 @@ class KeyedStore {
 
   /** Fold a remote body (Drive pull / iCloud re-read) in; see notesOverlayStore. */
   ingestRemote(body: string): { file: KeyedFile; changed: boolean } {
+    // Feature off and nothing of ours here: do not start keeping (or
+    // relaying) another Mac's voiceprints.
+    if (!isVoiceprintEnabled() && !this.exists()) return { file: emptyKeyed(), changed: false };
     const base = this.reconcileDisk();
     let remote: KeyedFile;
     try {
@@ -78,7 +88,7 @@ class KeyedStore {
 }
 
 const library = new KeyedStore(VOICEPRINTS_FILE);
-const meetings = new KeyedStore(MEETING_VOICES_FILE);
+const meetings = new KeyedStore(MEETING_VOICES_FILE, true);
 
 export { VOICEPRINTS_FILE, MEETING_VOICES_FILE };
 
@@ -163,6 +173,9 @@ export function learnFromRename(
   // a rename to the user's own name) feeds the owner print, not a person.
   const own = normalizeName(name);
   const isOwner = own === 'me' || (!!ownerName && own === normalizeName(ownerName));
+  // Placeholder labels ("Speaker 2", "Other speaker") are never learned;
+  // "Me" is not a placeholder here — it feeds the owner print.
+  if (!isOwner && isDefaultSpeakerName(name)) return false;
   const ops = isOwner
     ? learnOwnerOps(library.get(), eventId, mv.speakers[label], mv.at || Date.now(), label)
     : learnOps(library.get(), name, eventId, label, mv.speakers[label], mv.at || Date.now());
@@ -206,7 +219,9 @@ export function deleteVoicePerson(idOrName: string): { ok: boolean; id?: string;
     ?? people.find((x) => normalizeName(x.name) === wanted)
     ?? (normalizeName(idOrName) === 'me' ? people.find((x) => x.id === OWNER_PERSON_ID) : undefined);
   const id = p?.id ?? (idOrName.startsWith('n') && idOrName.length === 17 ? idOrName : personIdFor(idOrName));
-  if (!p && !library.get().entries[`p:${id}|name`]) return { ok: false, error: `no voiceprint for “${idOrName}”` };
+  if (!library.exists() || (!p && !library.get().entries[`p:${id}|name`])) {
+    return { ok: false, error: `no voiceprint for “${idOrName}”` };
+  }
   library.commit(tombstoneGroup(library.get(), `p:${id}`, Date.now()));
   // Matches already shown for that person go too.
   const mv = meetings.get();
@@ -222,9 +237,30 @@ export function deleteVoicePerson(idOrName: string): { ok: boolean; id?: string;
 
 /** Clear every voiceprint (library + meeting vectors), as synced markers. */
 export function clearAllVoiceprints(): void {
+  // No file on this Mac: nothing to clear, and no file is created.
   const now = Date.now();
-  library.commit(clearKeyed(library.get(), now));
-  meetings.commit(clearKeyed(meetings.get(), now));
+  if (library.exists()) library.commit(clearKeyed(library.get(), now));
+  if (meetings.exists()) meetings.commit(clearKeyed(meetings.get(), now));
+}
+
+/**
+ * A manual rename removed or replaced: the vector this meeting+speaker
+ * taught `previousName` is unlearned (a stamped delete, so it syncs).
+ */
+export function unlearnRename(
+  eventId: string, speakerId: string, previousName: string, ownerName?: string | null,
+): boolean {
+  if (!isVoiceprintEnabled() || !previousName.trim() || !library.exists()) return false;
+  const mv = meetingVoicesOf(meetings.get(), eventId);
+  if (!mv) return false;
+  const label = labelForSpeakerId(mv, speakerId);
+  if (!label) return false;
+  const own = normalizeName(previousName);
+  const pid = own === 'me' || (!!ownerName && own === normalizeName(ownerName)) ? OWNER_PERSON_ID : personIdFor(previousName);
+  const key = vecKey(pid, eventId, label);
+  if (library.get().entries[key]?.v === undefined) return false;
+  library.apply([{ key, remove: true }]);
+  return true;
 }
 
 /**

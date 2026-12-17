@@ -1636,7 +1636,13 @@ function SpeakerPopover({
         </button>
       ))}
       <div className="nt-spk-note">Rename {cur ? cur.name : 'speaker'} everywhere:</div>
-      <form className="nt-spk-rename" onSubmit={(e) => { e.preventDefault(); if (name.trim()) { onRename(pop.spId, name.trim()); onClose(); } }}>
+      <form className="nt-spk-rename" onSubmit={(e) => {
+        e.preventDefault();
+        // Submitting the name already shown is not a rename: it would store
+        // (and teach the voiceprint) a Claude guess or a "Speaker N" label.
+        if (name.trim() && name.trim() !== cur?.name) onRename(pop.spId, name.trim());
+        onClose();
+      }}>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Speaker name" autoFocus />
         <button type="submit">Rename</button>
       </form>

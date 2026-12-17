@@ -158,8 +158,8 @@ check('AC4: the snapshot carries exactly those thresholds to python',
     && /onClick=\{\(\) => confirmVoice\(s\.id, v\.name\)\}>是他</.test(nv));
   check('AC1: a candidate is shown as 可能是…？ with 是他 / 不是他', /可能是 \{v\.name\}？/.test(nv) && />不是他</.test(nv));
   const idx = src('src/main/index.ts');
-  check('AC1: main learns from every speakerNames rename the renderer sends',
-    /op\.field === 'speakerNames' && op\.key && !op\.remove && typeof op\.value === 'string'[\s\S]{0,120}learnFromRename\(payload\.eventId, op\.key, op\.value/.test(idx));
+  check('AC1: main learns from every changed speakerNames rename the renderer sends',
+    /if \(op\.field !== 'speakerNames' \|\| !op\.key\) continue;[\s\S]{0,400}if \(next\) learnFromRename\(payload\.eventId, op\.key, next, owner\)/.test(idx));
   check('AC1: Notes speaker ids match the store\'s (speakerIdOf is notesStore\'s labelId)',
     /const labelId = speakerIdOf;/.test(src('src/main/notesStore.ts')) && speakerIdOf('SPK1') === 'sp-spk1');
   // Two Macs learning the same new name create ONE person.
@@ -313,6 +313,59 @@ print(json.dumps(V.owner_spans(me, sys_raw, 0.0, 5.0)))
     && /case 'meeting-voices\.json':[\s\S]{0,120}ingestRemoteMeetingVoices\(body\)/.test(idx));
 }
 
+// ══ Review · clock skew and tombstone lifetime ═════════════════════════
+{
+  const SKEW = 10 * 60 * 1000;   // the peer's clock runs 10 minutes ahead
+  const shared = learn(emptyKeyed(), 'Alice Example', 'm1', 'SPK1', ALICE, T0);
+  // Mac B (fast clock) learns something new, offline, BEFORE it hears of A's clear.
+  const macB = learn(shared, 'Bob Example', 'm2', 'SPK2', BOB, T0 + SKEW);
+  const macA = clearKeyed(shared, T0 + 60_000);
+  for (const [n, m] of [['A∪B', mergeKeyed(macA, macB)], ['B∪A', mergeKeyed(macB, macA)]]) {
+    check(`REVIEW-3 (${n}): a +10 min peer's unsynced entries do not survive a clear`, libraryPeople(m).length === 0,
+      JSON.stringify(libraryPeople(m).map((p) => p.name)));
+  }
+  const synced = mergeKeyed(macB, macA);
+  const after = learn(synced, 'Carol Example', 'm3', 'SPK1', randVec(5), T0 + 120_000);
+  check('REVIEW-3: what the peer learns after hearing the clear is kept',
+    libraryPeople(mergeKeyed(after, macB)).map((p) => p.name).join() === 'Carol Example');
+  // Person delete vs a fast-clock peer adding a vector to that person.
+  const pid = personIdFor('Alice Example');
+  const fast = learn(shared, 'Alice Example', 'm4', 'SPK1', withCos(ALICE, 0.9, 3), T0 + SKEW);
+  const del = tombstoneGroup(shared, `p:${pid}`, T0 + 60_000);
+  check('REVIEW-3: a +10 min peer\'s new vector for a deleted person does not resurrect them',
+    !libraryPeople(mergeKeyed(del, fast)).some((p) => p.id === pid) && !libraryPeople(mergeKeyed(fast, del)).some((p) => p.id === pid));
+  const retaught = learn(mergeKeyed(del, fast), 'Alice Example', 'm5', 'SPK1', ALICE, T0 + 120_000);
+  const rp = libraryPeople(mergeKeyed(retaught, fast)).find((p) => p.id === pid);
+  check('REVIEW-3: a person re-taught after the delete holds only the new vector', rp?.vectors.length === 1 && rp.vectors[0].meetingId === 'm5');
+  // Tombstone lifetime: a Mac offline for a year.
+  const neg = applyKeyedOps(shared, rejectOps(shared, pid, 'mz', 'SPK9', { v: BOB }, T0 + 1), T0 + 1);
+  const offline = learn(neg, 'Dan Example', 'm6', 'SPK1', randVec(8), T0 + 2);   // synced, then offline for a year
+  const gone = tombstoneGroup(offline, `p:${personIdFor('Dan Example')}`, T0 + 3);
+  const yearLater = T0 + 365 * 864e5;
+  const m = mergeKeyed(gone, offline, yearLater);
+  check('REVIEW-4: a person deleted a year ago stays deleted when a long-offline Mac returns',
+    !libraryPeople(m).some((p) => p.name === 'Dan Example'));
+  check('REVIEW-4: negatives are kept forever', libraryPeople(m).find((p) => p.id === pid)?.negatives.length === 1);
+  // Re-review 1: generations are per Mac.
+  const oldClear = clearKeyed(shared, T0 + 10);
+  const fresh = learn(emptyKeyed(), 'Erin Example', 'm7', 'SPK1', randVec(9), T0 + 20);   // new Mac, never synced
+  check('RE-1: a fresh Mac keeps what it learned after merging an old clear',
+    libraryPeople(mergeKeyed(fresh, oldClear)).some((p) => p.name === 'Erin Example')
+    && libraryPeople(mergeKeyed(oldClear, fresh)).some((p) => p.name === 'Erin Example'));
+  const forgot = tombstoneGroup(shared, `p:${pid}`, T0 + 30);
+  const relearned = learn(forgot, 'Alice Example', 'm8', 'SPK1', ALICE, T0 + 40);
+  const rel = libraryPeople(mergeKeyed(relearned, forgot)).find((p) => p.id === pid);
+  check('RE-1: relearning after forget keeps the new vectors', rel?.vectors.length === 1 && rel.vectors[0].meetingId === 'm8');
+  const macX = learn(emptyKeyed(), 'Fay Example', 'm9', 'SPK1', randVec(10), T0 + 50);
+  const macY = learn(emptyKeyed(), 'Fay Example', 'm10', 'SPK2', randVec(11), T0 + 51);
+  const syncedXY = mergeKeyed(macX, macY);
+  const fayGone = tombstoneGroup(syncedXY, `p:${personIdFor('Fay Example')}`, T0 + 60);
+  check('RE-1: same person created on two Macs, then forgotten on a synced Mac, is gone from both copies',
+    !libraryPeople(mergeKeyed(fayGone, macX)).some((p) => p.name === 'Fay Example')
+    && !libraryPeople(mergeKeyed(macY, fayGone)).some((p) => p.name === 'Fay Example'));
+  check('REVIEW-4: the GC rule is documented in the README', /VOICE_TOMBSTONE_RETAIN_MS|60 days/.test(read(path.join(ROOT, 'README.md'))));
+}
+
 // ══ AC8 · priority and prompts ════════════════════════════════════════════
 {
   const auto = { personId: 'p', name: 'Voice Name', score: 0.8, lead: 0.4, status: 'auto' };
@@ -381,6 +434,15 @@ print(json.dumps(V.owner_spans(me, sys_raw, 0.0, 5.0)))
   check('AC5: off — a rename learns nothing', S.learnFromRename('m1', 'sp-spk1', 'Alice Example') === false);
   check('AC5: off — no voiceprint file is written', vpFiles().length === 0, vpFiles().join());
   check('AC5: off — voices are not shown in Notes', S.voicesForMeeting('m1') === null);
+  S.clearAllVoiceprints();
+  check('REVIEW-5: off, no files — clear is a no-op and creates no file', vpFiles().length === 0, vpFiles().join());
+  check('REVIEW-5: off, no files — forget is a no-op and creates no file',
+    S.deleteVoicePerson('Alice Example').ok === false && vpFiles().length === 0, vpFiles().join());
+  const peerBody = JSON.stringify(applyKeyedOps(emptyKeyed(), learnOps(emptyKeyed(), 'Alice Example', 'mx', 'SPK1', { v: ALICE }, T0), T0));
+  const relay = S.ingestRemoteVoiceprints(peerBody);
+  S.ingestRemoteMeetingVoices(peerBody);
+  check('REVIEW-5: off, no files — a remote copy is neither stored nor relayed',
+    relay.changed === false && vpFiles().length === 0, vpFiles().join());
   const s0 = fs.readFileSync(settingsPath, 'utf-8');
   check('AC5: off — settings.json is untouched', s0 === fs.readFileSync(settingsPath, 'utf-8'));
 
@@ -404,6 +466,28 @@ print(json.dumps(V.owner_spans(me, sys_raw, 0.0, 5.0)))
   check('AC3: on — rejecting the learned person unlearns the vector',
     S.rejectVoiceMatch('m1', 'sp-spk1', personIdFor('Alice Example')).ok
     && S.listVoicePeople().find((p) => p.name === 'Alice Example')?.vectors === 0);
+  check('REVIEW-1: a default label ("Speaker 2", "Other speaker") is never learned',
+    S.learnFromRename('m1', 'sp-spk1', 'Speaker 2') === false && S.learnFromRename('m1', 'sp-spk1', 'Other speaker') === false
+    && !S.listVoicePeople().some((p) => /speaker/i.test(p.name)));
+  const ownBefore = S.listVoicePeople().find((p) => p.owner)?.vectors ?? 0;
+  check('RE-3: renaming a room speaker to "Me" feeds the owner print',
+    S.learnFromRename('m1', 'sp-spk1', 'Me') === true && S.listVoicePeople().find((p) => p.owner)?.vectors === ownBefore + 1);
+  S.unlearnRename('m1', 'sp-spk1', 'Me');
+  check('RE-3: …and removing that rename unlearns it from the owner print',
+    S.listVoicePeople().find((p) => p.owner)?.vectors === ownBefore);
+  S.learnFromRename('m1', 'sp-spk1', 'First Pick');
+  const libBefore = read(path.join(userData, 'voiceprints.json'));
+  S.unlearnRename('m1', 'sp-spk1', 'First Pick');
+  S.learnFromRename('m1', 'sp-spk1', 'Second Pick');
+  check('REVIEW-2: changing a manual rename moves the vector: old person has none, new one has it',
+    S.listVoicePeople().find((p) => p.name === 'First Pick')?.vectors === 0
+    && S.listVoicePeople().find((p) => p.name === 'Second Pick')?.vectors === 1);
+  S.ingestRemoteVoiceprints(libBefore);
+  check('REVIEW-2: …and the unlearn syncs (a peer copy still holding it does not restore it)',
+    S.listVoicePeople().find((p) => p.name === 'First Pick')?.vectors === 0);
+  S.unlearnRename('m1', 'sp-spk1', 'Second Pick');
+  check('REVIEW-2: removing a manual rename unlearns its vector',
+    S.listVoicePeople().find((p) => p.name === 'Second Pick')?.vectors === 0);
   // Summary-only: manual names go in as fixed, ahead of the voice.
   S.learnFromRename('m1', 'sp-spk1', 'Alice Example');
   const sumFile = path.join(sidecarDir, 'sum.voices.json');
@@ -423,11 +507,11 @@ print(json.dumps(V.owner_spans(me, sys_raw, 0.0, 5.0)))
   check('AC6: a stale peer copy arriving after the clear does not write it back',
     S.listVoicePeople().length === 0 && S.voicesForMeeting('m1') === null && back.changed === true);
   const disk = JSON.parse(read(path.join(userData, 'voiceprints.json')));
-  check('AC6: the disk keeps the clear marker (so it propagates on the next push)', disk.clearedAt > 0 && Object.keys(disk.entries).length === 0);
+  check('AC6: the disk keeps the clear marker (so it propagates on the next push)', disk.deadEpochs?.length > 0 && Object.keys(disk.entries).length === 0);
   // Overwrite the file wholesale with the stale copy, as iCloud would.
   fs.writeFileSync(path.join(userData, 'voiceprints.json'), stalePeer);
   check('AC6: even a stale blob replacing the file on disk is merged away on the next read',
-    S.listVoicePeople().length === 0 && JSON.parse(read(path.join(userData, 'voiceprints.json'))).clearedAt > 0);
+    S.listVoicePeople().length === 0 && JSON.parse(read(path.join(userData, 'voiceprints.json'))).deadEpochs?.length > 0);
   // Per-person delete.
   writeSidecar({ ...SIDE, matches: {} });
   S.ingestVoicesSidecar('m2', sidecar, T0 + 2);
@@ -442,6 +526,17 @@ print(json.dumps(V.owner_spans(me, sys_raw, 0.0, 5.0)))
   fs.rmSync(stubDir, { recursive: true, force: true });
   fs.rmSync(sidecarDir, { recursive: true, force: true });
 
+  {
+    const nv = src('src/renderer/src/components/NotesView.tsx');
+    check('REVIEW-1: Rename with the name already shown submits nothing',
+      /if \(name\.trim\(\) && name\.trim\(\) !== cur\?\.name\) onRename\(pop\.spId, name\.trim\(\)\);/.test(nv));
+    const idx = src('src/main/index.ts');
+    check('REVIEW-1/2: main learns only a changed name, and unlearns the previous manual one',
+      /if \(prev === next\) continue;[\s\S]{0,200}if \(prev\) unlearnRename\([\s\S]{0,120}if \(next\) learnFromRename\(/.test(idx)
+      && /const prevNames = getNotesOverlayFile\(\)\.notes\[payload\.eventId\]\?\.speakerNames/.test(idx));
+    check('REVIEW-4: only meeting-voices.json is ever compacted',
+      /new KeyedStore\(VOICEPRINTS_FILE\)/.test(src('src/main/voiceprintStore.ts')) && /new KeyedStore\(MEETING_VOICES_FILE, true\)/.test(src('src/main/voiceprintStore.ts')));
+  }
   const set = src('src/renderer/src/components/SettingsModal.tsx');
   check('AC5/AC6: Settings has the 記住講者的聲音 switch, a Clear-all button and per-person Forget',
     /label="記住講者的聲音"/.test(set) && /window\.ycal\.voiceprintClear\(\)/.test(set) && /window\.ycal\.voiceprintDeletePerson\(/.test(set));
