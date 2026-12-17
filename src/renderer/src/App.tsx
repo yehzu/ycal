@@ -155,6 +155,11 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     enabled: initialUi.recorderDiarize?.enabled ?? false,
     hfToken: initialUi.recorderDiarize?.hfToken ?? null,
   }));
+  // 記住講者的聲音 (voiceprints). Undefined until the user touches it, so a
+  // settings save never adds the key on its own (default off).
+  const [recorderVoiceprint, setRecorderVoiceprint] = useState<{ enabled: boolean } | undefined>(
+    () => initialUi.recorderVoiceprint,
+  );
   const [loadWindow, setLoadWindow] = useState<LoadWindowSettings>(
     () => ({ ...DEFAULT_LOAD_WINDOW, ...(initialUi.loadWindow ?? {}) }),
   );
@@ -291,6 +296,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           hfToken: raw.recorderDiarize.hfToken ?? null,
         });
       }
+      if (raw.recorderVoiceprint !== undefined) setRecorderVoiceprint({ enabled: raw.recorderVoiceprint.enabled === true });
       if (raw.loadWindow !== undefined) setLoadWindow({ ...DEFAULT_LOAD_WINDOW, ...raw.loadWindow });
       if (raw.loadBands !== undefined) setLoadBands({ ...DEFAULT_LOAD_BANDS, ...raw.loadBands });
       if (raw.customTagSuggestions !== undefined) setCustomTagSuggestions(raw.customTagSuggestions);
@@ -403,6 +409,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       recordingUploadAudio,
       recordingVoiceProcessing,
       recorderDiarize,
+      ...(recorderVoiceprint !== undefined ? { recorderVoiceprint } : {}),
       loadWindow,
       loadBands,
       customTagSuggestions,
@@ -413,7 +420,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     mergeCriteria, showWeekNums, showWeather, units, hideReadOnly, hideDisabledCals,
     autoRolloverPastTasks, autoRecordMeetings, recordingConfirmBeforeStart,
     recordingTrigger, recordingWhisperModel, recordingSummaryPrompt,
-    recordingUploadAudio, recordingVoiceProcessing, recorderDiarize,
+    recordingUploadAudio, recordingVoiceProcessing, recorderDiarize, recorderVoiceprint,
     loadWindow, loadBands, customTagSuggestions, theme,
   ]);
 
@@ -1020,6 +1027,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           setRecordingVoiceProcessing={setRecordingVoiceProcessing}
           recorderDiarize={recorderDiarize}
           setRecorderDiarize={setRecorderDiarize}
+          recorderVoiceprint={recorderVoiceprint?.enabled === true}
+          setRecorderVoiceprint={(v: boolean) => setRecorderVoiceprint({ enabled: v })}
           loadWindow={loadWindow}
           setLoadWindow={setLoadWindow}
           loadBands={loadBands}

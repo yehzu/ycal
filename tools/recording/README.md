@@ -30,8 +30,17 @@ yCal main process
   ├─ merge: silence gate → align channels → drop mic bleed
   ├─ diarize.py (optional) → [SPK1]… on the multi-speaker channel
   │    → <audio>.transcript.txt, <audio>.speakers.json, <audio>.speakers.log
+  │    └─ voiceprint.py (only with 記住講者的聲音 on) → <audio>.voices.json,
+  │         moved into the synced voiceprint store by yCal, then deleted
   └─ claude -p    → <audio>.summary.md
 ```
+
+`campplus_dtdnn.py` / `campplus_layers.py` are the CAM++ speaker-embedding
+network from [modelscope/3D-Speaker](https://github.com/modelscope/3D-Speaker)
+(Apache-2.0, `LICENSE.3D-Speaker.txt`), vendored unmodified except for one
+import path. The weights (`funasr/campplus`, Apache-2.0, ~28 MB) are
+downloaded into the Hugging Face cache on first use, pinned by revision and
+checksum.
 
 `coreaudio-tap` is a small Mach-O helper from
 [`CJHwong/lazy-take-notes`](https://github.com/CJHwong/lazy-take-notes)

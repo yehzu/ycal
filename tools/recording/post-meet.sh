@@ -47,6 +47,12 @@
 #   YCAL_BLEED_DROP        when "1", mic segments the AUDIO judges to be
 #                          loudspeaker playback are dropped. Default: they
 #                          are kept and labelled [Me?].
+#   YCAL_VOICEPRINT        set to "1" by yCal only when 記住講者的聲音 is on
+#                          (with YCAL_VOICE_LIBRARY = its library snapshot).
+#                          Diarization then also writes <base>.voices.json
+#                          (per-speaker vectors + matches) and the summary
+#                          prompt gets the voice-recognised names as fixed.
+#                          Unset: nothing of this runs and no file appears.
 #   YCAL_DIARIZE_REQUESTED set to "1" by yCal whenever diarization is switched
 #                          on, even when the venv is not usable and
 #                          YCAL_DIARIZE_ENABLED is therefore unset — so that
@@ -90,6 +96,7 @@ segs_file=""
 speakers_py=""
 env_prefix=""
 context_block_file=""
+voices_block_file=""
 trap '[[ -n "$work" ]]               && rm -f "$work"; \
       [[ -n "$mic_wav" ]]            && rm -f "$mic_wav"; \
       [[ -n "$sys_wav" ]]            && rm -f "$sys_wav"; \
@@ -100,6 +107,7 @@ trap '[[ -n "$work" ]]               && rm -f "$work"; \
       [[ -n "$speakers_py" ]]        && rm -f "$speakers_py"; \
       [[ -n "$env_prefix" ]]         && rm -f "$env_prefix" "${env_prefix}.mic" "${env_prefix}.system"; \
       [[ -n "$context_block_file" ]] && rm -f "$context_block_file"; \
+      [[ -n "$voices_block_file" ]]  && rm -f "$voices_block_file"; \
       true' EXIT
 
 # YCAL_SUMMARY_ONLY=1 skips transcription entirely and re-runs only the
@@ -938,7 +946,11 @@ def merge(argv, text_only):
     # the whole run to whoever opened it.
     with open(segs_path, "w", encoding="utf-8") as f:
         for s in all_segs:
-            f.write(json.dumps({'off': s['off'], 'label': s['label'], 'text': s['text']}, ensure_ascii=False) + "\n")
+            row = {'off': s['off'], 'label': s['label'], 'text': s['text']}
+            # Voiceprints need how long each [Me] line lasted (owner print).
+            if os.environ.get("YCAL_VOICEPRINT") == "1":
+                row['dur'] = max(0, s['to'] - s['raw'])
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     # Room mode without diarization has one label for everybody; joining
     # every segment would leave a single line stamped 00:00.
@@ -1095,12 +1107,25 @@ SPEAKERS_PY
       sys_offset_ms="$(cat "$align_file" 2>/dev/null || true)"
       [[ "$sys_offset_ms" =~ ^[0-9]+$ ]] || sys_offset_ms=0
       if [[ "$mode" == "room" ]]; then sys_offset_ms=0; fi
+      # Voiceprints (記住講者的聲音) ride on the same run: only when yCal
+      # switched them on and handed over its library snapshot.
+      voice_args=()
+      if [[ "${YCAL_VOICEPRINT:-}" == "1" && -s "${YCAL_VOICE_LIBRARY:-/dev/null}" ]]; then
+        rm -f "${base}.voices.json"
+        voice_args=(--voices-out "${base}.voices.json" --voice-library "$YCAL_VOICE_LIBRARY" --voice-mode "$mode")
+        if [[ "$mode" != "room" && -s "$mic_wav" ]]; then voice_args+=(--mic-audio "$mic_wav"); fi
+        bleed_lag_ms="$(python3 -c 'import json,sys
+try: print(int(((json.load(open(sys.argv[1])).get("merge") or {}).get("bleed") or {}).get("lagMs")))
+except Exception: pass' "$speakers_json" 2>/dev/null || true)"
+        if [[ "$bleed_lag_ms" =~ ^-?[0-9]+$ ]]; then voice_args+=(--bleed-lag-ms "$bleed_lag_ms"); fi
+      fi
       diar_rc=0
       "$YCAL_DIARIZE_VENV_PY" "$YCAL_DIARIZE_PY" \
            --audio "$diar_wav" \
            --transcript "$transcript" \
            --sys-offset-ms "$sys_offset_ms" \
            --segments "$segs_file" \
+           ${voice_args[@]+"${voice_args[@]}"} \
            --out "$diarized" >&2 || diar_rc=$?
       if [[ "$diar_rc" == "0" && -s "$diarized" ]]; then
         mv "$diarized" "$transcript"
@@ -1232,6 +1257,7 @@ You are an executive assistant turning a raw meeting transcript into a concise n
 
 Title: __TITLE__
 __CONTEXT__
+__VOICES__
 Transcript:
 ```
 __TRANSCRIPT__
@@ -1402,6 +1428,39 @@ if [[ -n "${YCAL_EXTRA_CONTEXT:-}" && -s "${YCAL_EXTRA_CONTEXT}" ]]; then
   echo "[post-meet] folded user extra-context ($(wc -c <"$YCAL_EXTRA_CONTEXT") bytes)" >&2
 fi
 
+# Names recognised by voice (記住講者的聲音): only "auto" matches — a
+# candidate is never given to claude as a name. They are FIXED: claude must
+# not re-map those labels. Written to its own block and substituted at
+# __VOICES__ (or appended to the context when a custom template lacks the
+# placeholder). With the setting off the block is empty and the
+# placeholder line disappears, so the prompt is exactly what it was.
+voices_block_file="$(mktemp -t ycal-voices-block)"
+: > "$voices_block_file"
+if [[ "${YCAL_VOICEPRINT:-}" == "1" && -s "${base}.voices.json" ]]; then
+  python3 - "${base}.voices.json" "$voices_block_file" <<'PY' 2>/dev/null || true
+import json, re, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+num = lambda lab: int(re.sub(r"\D", "", lab) or 0)
+rows = []
+for lab, m in sorted((d.get("matches") or {}).items(), key=lambda kv: num(kv[0])):
+    if m.get("status") != "auto" or not m.get("name"):
+        continue
+    who = 'the user ("You" above)' if m.get("owner") else m["name"]
+    rows.append(f"- [{lab}] — {who}")
+if rows:
+    out = ["", "Speakers identified by voice (FIXED — recognised from the user's earlier, confirmed meetings). Use these names for these labels as given: do not re-map them, and put them in speakerMap exactly as written. Map only the remaining labels yourself:"]
+    out += rows
+    out.append("")
+    open(sys.argv[2], "w", encoding="utf-8").write("\n".join(out) + "\n")
+PY
+  if [[ -s "$voices_block_file" ]] && ! printf '%s' "$prompt_template" | grep -q '__VOICES__'; then
+    cat "$voices_block_file" >> "$context_block_file"
+  fi
+fi
+
 # Hand-fold the template — simpler than escaping shell-special chars in the
 # transcript through printf/$(…). The transcript can contain back-ticks and $.
 {
@@ -1409,6 +1468,13 @@ fi
     | awk -v t="$title" '{gsub(/__TITLE__/, t); print}' \
     | awk -v f="$context_block_file" '
         /__CONTEXT__/ {
+          while ((getline line < f) > 0) print line
+          close(f); next
+        }
+        { print }
+      ' \
+    | awk -v f="$voices_block_file" '
+        /^__VOICES__$/ {
           while ((getline line < f) > 0) print line
           close(f); next
         }

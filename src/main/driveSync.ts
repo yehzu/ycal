@@ -26,6 +26,9 @@ import {
 import { ingestRemoteOverlay } from './tasksStore';
 import { ingestRemoteNotesOverlay, NOTES_OVERLAY_FILE } from './notesOverlayStore';
 import {
+  ingestRemoteMeetingVoices, ingestRemoteVoiceprints, MEETING_VOICES_FILE, VOICEPRINTS_FILE,
+} from './voiceprintStore';
+import {
   getDriveSyncAccountId, getDriveSyncEnabled,
   setDriveSyncAccountId, setDriveSyncEnabled,
 } from './device';
@@ -189,6 +192,15 @@ async function pullAll(): Promise<void> {
       // note edit made here since. The store tells the renderer itself.
       if (f === NOTES_OVERLAY_FILE) {
         const { file: merged, changed } = ingestRemoteNotesOverlay(body);
+        if (changed) schedulePush(f, JSON.stringify(merged, null, 2));
+        continue;
+      }
+      // Voiceprints: the same per-key merge (voiceprintStore). A clear or a
+      // forgotten person travels as a tombstone; an older peer copy that
+      // still holds the vectors cannot write them back.
+      if (f === VOICEPRINTS_FILE || f === MEETING_VOICES_FILE) {
+        const { file: merged, changed } = f === VOICEPRINTS_FILE
+          ? ingestRemoteVoiceprints(body) : ingestRemoteMeetingVoices(body);
         if (changed) schedulePush(f, JSON.stringify(merged, null, 2));
         continue;
       }

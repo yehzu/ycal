@@ -376,8 +376,12 @@ const CASES = [
       const script = POST.indexOf('execScript([POST_SH, audioFile, title]');
       const closed = POST.indexOf('const { stdout, envExtras } = scripted;');
       const upload = POST.indexOf('await uploadArtifacts({');
-      return [REC.split('postProcessQueue.run(').length - 1, queued >= 0 && script > queued && closed > script && upload > closed];
-    }, [1, true]],
+      // Two callers: postProcess, and the voiceprint backfill — which queues
+      // only its diarize.py run (backfillOneMeeting uploads nothing).
+      const vb = REC.slice(REC.indexOf('async function backfillOneMeeting'));
+      return [REC.split('postProcessQueue.run(').length - 1, queued >= 0 && script > queued && closed > script && upload > closed,
+        /postProcessQueue\.run\(\(\) => backfillOneMeeting\(job\)\)/.test(REC) && !/uploadArtifacts|uploadMeetingArtifacts/.test(vb)];
+    }, [2, true, true]],
   ['a recording waiting for its turn leaves a marker, and launch picks up what is left',
     () => before(POST, 'fs.writeFileSync(postPendingPath(audioFile)', 'await postProcessQueue.run(')
       && before(bodyOf('export function startMeetRecorder('), 'recoverInFlightRecordings();', 'resumePendingPostProcess();'),

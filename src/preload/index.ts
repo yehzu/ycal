@@ -26,6 +26,7 @@ import type {
   NoteOverlay,
   NoteOverlayOp,
   NotesOverlayFile,
+  VoicePersonSummary,
   RecentRecording,
   RecorderMeetSignal,
   RecorderSetupProgress,
@@ -352,6 +353,15 @@ const api = {
     payload: { eventId: string; accountId?: string | null },
   ): Promise<Result<{ removed: number; driveDeleted: number }>> =>
     ipcRenderer.invoke(IPC.NotesDelete, payload),
+  // 記住講者的聲音 — library list / clear / forget one person / 不是他.
+  voiceprintList: (): Promise<Result<{ people: VoicePersonSummary[] }>> =>
+    ipcRenderer.invoke(IPC.VoiceprintList),
+  voiceprintClear: (): Promise<Result<object>> => ipcRenderer.invoke(IPC.VoiceprintClear),
+  voiceprintDeletePerson: (payload: { id: string }): Promise<Result<object>> =>
+    ipcRenderer.invoke(IPC.VoiceprintDeletePerson, payload),
+  voiceprintReject: (
+    payload: { eventId: string; speakerId: string; personId?: string | null },
+  ): Promise<Result<object>> => ipcRenderer.invoke(IPC.VoiceprintReject, payload),
   onNotesOverlayChanged: (handler: (next: NotesOverlayFile) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: NotesOverlayFile): void =>
       handler(payload);

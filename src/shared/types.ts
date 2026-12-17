@@ -281,6 +281,12 @@ export interface UiSettings {
     enabled: boolean;
     hfToken: string | null;
   };
+  // 記住講者的聲音 — cross-meeting voiceprints. Default off. Needs
+  // recorderDiarize.enabled (it names [SPKn] labels). Off: no vectors are
+  // computed and no voiceprint file is written (src/main/voiceprintStore.ts).
+  recorderVoiceprint?: {
+    enabled: boolean;
+  };
 }
 
 // Recording-pipeline dependency status. Surfaced to the Settings →
@@ -1011,6 +1017,11 @@ export const IPC = {
   NotesGetOverlay: 'ycal:notesGetOverlay',
   NotesSetOverlay: 'ycal:notesSetOverlay',
   NotesOverlayChanged: 'ycal:notesOverlayChanged',  // main → renderer push
+  // 記住講者的聲音 (src/main/voiceprintStore.ts).
+  VoiceprintList: 'ycal:voiceprintList',
+  VoiceprintClear: 'ycal:voiceprintClear',
+  VoiceprintDeletePerson: 'ycal:voiceprintDeletePerson',
+  VoiceprintReject: 'ycal:voiceprintReject',   // 不是他
   // Permanently delete one meeting note: local recording files, the
   // meeting-cache, the Drive appdata copy, and the correction overlay.
   NotesDelete: 'ycal:notesDelete',
@@ -1112,6 +1123,26 @@ export interface NoteSpeaker {
   initials: string;
   role: string | null;
   hue: number;
+  // 記住講者的聲音: what the voice matched. `auto` already supplied `name`
+  // (over Claude's guess); `candidate` is only a "可能是某某？" suggestion and
+  // never fills the name. Absent with the setting off.
+  voice?: NoteSpeakerVoice;
+}
+
+export interface NoteSpeakerVoice {
+  status: 'auto' | 'candidate';
+  name: string;
+  personId: string;
+  score: number;
+  owner?: boolean;
+}
+
+export interface VoicePersonSummary {
+  id: string;
+  name: string;
+  owner: boolean;
+  vectors: number;
+  negatives: number;
 }
 
 // One transcript line. `html` is pre-escaped text with our own markup

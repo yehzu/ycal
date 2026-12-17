@@ -1,0 +1,793 @@
+// 記住講者的聲音 — cross-meeting voiceprints, framework-free like the other
+// suites.
+//
+//   npm run test:voiceprint
+//
+// Its way of being wrong is quiet in both directions: a stranger's voice
+// silently given a colleague's name (and the summary written around it), or
+// a cleared / rejected voiceprint coming back from the other Mac's older
+// copy. And, with the setting off, ANY difference at all from today.
+//
+// Four layers, all on synthetic data — no recording, transcript or name of
+// a real person anywhere:
+//   1. the pure merge + learning rules (@shared/voiceprint) — esbuild
+//      supplies only the `@shared/*` alias;
+//   2. the matcher (tools/recording/voiceprint.py) run by python3 on
+//      synthetic vectors, with the thresholds coming from the TS snapshot;
+//   3. the main-process store (src/main/voiceprintStore.ts) in a throwaway
+//      userData dir, `electron` replaced by a stub that only answers
+//      app.getPath — the off switch writes nothing, the stale-peer cases;
+//   4. the REAL post-meet.sh + diarize.py on synthetic stereo audio with
+//      whisper, claude and the diarization model stubbed as in
+//      tests/speakers, and the speaker embedder replaced by a spectral
+//      stand-in (YCAL_VOICEPRINT_FAKE_EMBED=1) — and, setting off, a
+//      byte-for-byte comparison against the pre-feature scripts from git.
+// Needs ffmpeg + python3 (with numpy) on PATH. Optionally, with
+// VOICEPRINT_TEST_VENV_PY (a python with torch + torchaudio) and
+// VOICEPRINT_TEST_WEIGHTS (campplus_cn_common.bin), the real CAM++ path is
+// checked too: the in-house Kaldi filterbank against torchaudio's.
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const REC = path.join(ROOT, 'tools/recording');
+const POST_SH = path.join(REC, 'post-meet.sh');
+const DIARIZE_PY = path.join(REC, 'diarize.py');
+const VOICEPRINT_PY = path.join(REC, 'voiceprint.py');
+// The last commit before this feature: "off" must equal it byte for byte.
+const PRE_FEATURE = '63486572d9d712ac1f2374ff83a25d58b52154c8';
+
+for (const bin of ['ffmpeg', 'python3']) {
+  if (spawnSync('/bin/sh', ['-c', `command -v ${bin}`]).status !== 0) {
+    console.error(`ERROR: ${bin} not on PATH`);
+    process.exit(1);
+  }
+}
+if (spawnSync('python3', ['-c', 'import numpy']).status !== 0) {
+  console.error('ERROR: python3 has no numpy — the voiceprint suite needs it for its stand-in embedder');
+  process.exit(1);
+}
+
+let pass = 0;
+let fail = 0;
+const check = (name, ok, detail = '') => {
+  if (ok) { pass++; console.log(`ok   ${name}`); }
+  else { fail++; console.error(`FAIL ${name}${detail ? `\n     ${detail}` : ''}`); }
+};
+const read = (p) => { try { return fs.readFileSync(p, 'utf-8'); } catch { return ''; } };
+const src = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf-8');
+
+async function bundle(entry, extraAlias = {}) {
+  const built = await esbuild.build({
+    entryPoints: [path.join(ROOT, entry)],
+    bundle: true, format: 'esm', platform: 'node', write: false,
+    alias: { '@shared': path.join(ROOT, 'src/shared'), ...extraAlias },
+  });
+  return import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'));
+}
+
+const VP = await bundle('src/shared/voiceprint.ts');
+const {
+  VOICE_AUTO_SCORE, VOICE_AUTO_LEAD, VOICE_CANDIDATE_SCORE, VOICE_MIN_SPEECH_S,
+  VOICE_MAX_VECTORS_PER_PERSON, VOICE_MEETING_RETAIN_DAYS, VOICE_THRESHOLDS,
+  emptyKeyed, mergeKeyed, applyKeyedOps, tombstoneGroup, clearKeyed, learnOps, learnOwnerOps,
+  rejectOps, libraryPeople, librarySnapshot, meetingVoicesOps, meetingVoicesOf,
+  pruneMeetingVoicesOps, personIdFor, resolveSpeakerName, speakerIdOf, cosine,
+} = VP;
+
+// ── synthetic vectors ────────────────────────────────────────────────────
+const rng = (seed) => () => {
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const DIM = 192;
+const unit = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
+const randVec = (seed) => { const r = rng(seed); return unit(Array.from({ length: DIM }, () => r() * 2 - 1)); };
+/** A vector with cosine exactly `c` to `base` (orthogonal noise from `seed`). */
+function withCos(base, c, seed) {
+  const n = randVec(seed);
+  const d = n.reduce((s, x, i) => s + x * base[i], 0);
+  const o = unit(n.map((x, i) => x - d * base[i]));
+  return base.map((x, i) => c * x + Math.sqrt(1 - c * c) * o[i]);
+}
+const ALICE = randVec(11);
+const BOB = randVec(22);
+const OWNER = randVec(33);
+
+// The matcher is python; run it on a snapshot built by the TS side.
+function pyMatch(speakers, snapshot, mode = 'remote') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-vp-match-'));
+  fs.writeFileSync(path.join(dir, 's.json'), JSON.stringify(speakers));
+  fs.writeFileSync(path.join(dir, 'l.json'), JSON.stringify(snapshot));
+  const r = spawnSync('python3', [VOICEPRINT_PY, 'match', path.join(dir, 's.json'), path.join(dir, 'l.json'), mode], { encoding: 'utf-8' });
+  fs.rmSync(dir, { recursive: true, force: true });
+  if (r.status !== 0) return { error: r.stderr };
+  return JSON.parse(r.stdout);
+}
+
+const T0 = 1_800_000_000_000;
+const learn = (lib, name, mid, label, v, at) => applyKeyedOps(lib, learnOps(lib, name, mid, label, { v, secs: 30 }, at), at);
+
+// ══ AC4 · thresholds in one place ═══════════════════════════════════════
+check('AC4: thresholds are auto 0.65 / lead 0.20 / candidate 0.50 / min speech 8 s',
+  VOICE_AUTO_SCORE === 0.65 && VOICE_AUTO_LEAD === 0.2 && VOICE_CANDIDATE_SCORE === 0.5 && VOICE_MIN_SPEECH_S === 8);
+check('AC4: the snapshot carries exactly those thresholds to python',
+  JSON.stringify(librarySnapshot(emptyKeyed()).thresholds) === JSON.stringify(VOICE_THRESHOLDS));
+{
+  const py = read(VOICEPRINT_PY);
+  check('AC4: voiceprint.py defines no threshold of its own (only reads the snapshot)',
+    !/0\.65|0\.50?\b(?!\d)|\b8\.0\b/.test(py.replace(/^\s*#.*$/gm, '').replace(/"""[\s\S]*?"""/g, '')));
+  const r = pyMatch({ SPK1: { v: ALICE, secs: 20 } }, { people: [], negatives: [] });
+  check('AC4: the matcher refuses a snapshot without thresholds', !!r.error && /threshold/.test(r.error), JSON.stringify(r));
+  const others = ['src/main', 'src/renderer', 'tools/recording'].flatMap((d) => {
+    const walk = (p) => fs.statSync(p).isDirectory() ? fs.readdirSync(p).flatMap((n) => walk(path.join(p, n))) : [p];
+    return walk(path.join(ROOT, d));
+  }).filter((f) => /\.(ts|tsx|py|sh)$/.test(f) && fs.readFileSync(f, 'utf-8').includes('VOICE_AUTO_SCORE ='));
+  check('AC4: VOICE_AUTO_SCORE is declared nowhere but @shared/voiceprint', others.length === 0, others.join(', '));
+}
+
+// ══ AC1 · learn on rename / 是他, auto-fill later, candidate never fills ══
+{
+  let lib = emptyKeyed();
+  lib = learn(lib, 'Alice Example', 'm1', 'SPK2', ALICE, T0);
+  const people = libraryPeople(lib);
+  check('AC1: a rename learns that meeting\'s vector for the person',
+    people.length === 1 && people[0].name === 'Alice Example' && people[0].vectors[0].meetingId === 'm1'
+    && people[0].vectors[0].speaker === 'SPK2');
+  const snap = librarySnapshot(lib);
+  const m = pyMatch({ SPK1: { v: withCos(ALICE, 0.8, 1), secs: 30 }, SPK2: { v: BOB, secs: 30 } }, snap);
+  check('AC1: a later meeting with the same voice is auto-filled with the name',
+    m.SPK1?.status === 'auto' && m.SPK1?.name === 'Alice Example' && !m.SPK2, JSON.stringify(m));
+  const c = pyMatch({ SPK1: { v: withCos(ALICE, 0.58, 2), secs: 30 } }, snap);
+  check('AC1: a 0.50–0.65 score is only a candidate', c.SPK1?.status === 'candidate', JSON.stringify(c));
+  check('AC1: a candidate never supplies the speaker\'s name (Claude\'s guess, or nothing, stays)',
+    resolveSpeakerName({ voice: c.SPK1, claude: 'Claude Guess' }).name === 'Claude Guess'
+    && resolveSpeakerName({ voice: c.SPK1 }).name === null);
+  const lo = pyMatch({ SPK1: { v: withCos(ALICE, 0.45, 3), secs: 30 } }, snap);
+  check('AC1: below 0.50 nothing is suggested', !lo.SPK1, JSON.stringify(lo));
+  // 是他 is a rename to the suggested name: same learning path.
+  const nv = src('src/renderer/src/components/NotesView.tsx');
+  check('AC1: 是他 renames the speaker to the suggested name (the learning path)',
+    /const confirmVoice = \(spId: string, name: string\): void => renameSpeaker\(spId, name\);/.test(nv)
+    && /onClick=\{\(\) => confirmVoice\(s\.id, v\.name\)\}>是他</.test(nv));
+  check('AC1: a candidate is shown as 可能是…？ with 是他 / 不是他', /可能是 \{v\.name\}？/.test(nv) && />不是他</.test(nv));
+  const idx = src('src/main/index.ts');
+  check('AC1: main learns from every changed speakerNames rename the renderer sends',
+    /if \(op\.field !== 'speakerNames' \|\| !op\.key\) continue;[\s\S]{0,400}if \(next\) learnFromRename\(payload\.eventId, op\.key, next, owner\)/.test(idx));
+  check('AC1: Notes speaker ids match the store\'s (speakerIdOf is notesStore\'s labelId)',
+    /const labelId = speakerIdOf;/.test(src('src/main/notesStore.ts')) && speakerIdOf('SPK1') === 'sp-spk1');
+  // Two Macs learning the same new name create ONE person.
+  const a = learn(emptyKeyed(), 'Alice Example', 'm1', 'SPK2', ALICE, T0);
+  const b = learn(emptyKeyed(), ' alice  example ', 'm2', 'SPK1', withCos(ALICE, 0.9, 4), T0 + 5);
+  const u = libraryPeople(mergeKeyed(a, b));
+  check('AC1: the same name learned on two Macs merges into one person with both vectors',
+    u.length === 1 && u[0].vectors.length === 2, JSON.stringify(u.map((p) => [p.name, p.vectors.length])));
+  // A later rename of the same speaker moves the vector (manual answer wins).
+  let moved = learn(lib, 'Bob Example', 'm1', 'SPK2', ALICE, T0 + 10);
+  const pp = libraryPeople(moved);
+  check('AC1: renaming the same speaker again moves its vector to the new name',
+    pp.find((p) => p.name === 'Alice Example')?.vectors.length !== 1
+    && pp.find((p) => p.name === 'Bob Example')?.vectors.length === 1, JSON.stringify(pp.map((p) => [p.name, p.vectors.length])));
+  moved = null;
+}
+
+// ══ AC4 · lead, one name per meeting ═════════════════════════════════════
+{
+  let lib = emptyKeyed();
+  lib = learn(lib, 'Alice Example', 'm1', 'SPK1', ALICE, T0);
+  // A twin: a person whose print is very close to Alice's.
+  lib = learn(lib, 'Twin Example', 'm1', 'SPK3', withCos(ALICE, 0.95, 9), T0);
+  const m = pyMatch({ SPK1: { v: withCos(ALICE, 0.8, 5), secs: 30 } }, librarySnapshot(lib));
+  check('AC4: a high score without a 0.20 lead over the runner-up is only a candidate',
+    m.SPK1?.status === 'candidate' && m.SPK1.score >= 0.65 && m.SPK1.lead < 0.2, JSON.stringify(m));
+  const lib2 = learn(emptyKeyed(), 'Alice Example', 'm1', 'SPK1', ALICE, T0);
+  const two = pyMatch({
+    SPK1: { v: withCos(ALICE, 0.75, 6), secs: 30 }, SPK2: { v: withCos(ALICE, 0.9, 7), secs: 30 },
+  }, librarySnapshot(lib2));
+  check('AC4: one name per meeting — only the better-scoring speaker gets it',
+    two.SPK2?.name === 'Alice Example' && !two.SPK1, JSON.stringify(two));
+}
+
+// ══ AC3 · 不是他 ═══════════════════════════════════════════════════════
+{
+  let lib = learn(emptyKeyed(), 'Alice Example', 'm1', 'SPK1', ALICE, T0);
+  lib = learn(lib, 'Alice Example', 'm2', 'SPK2', withCos(ALICE, 0.85, 12), T0 + 1);
+  const wrong = withCos(ALICE, 0.72, 13);              // a stranger who scores as Alice
+  const before = pyMatch({ SPK1: { v: wrong, secs: 30 } }, librarySnapshot(lib));
+  check('AC3 (setup): the stranger is suggested as Alice', !!before.SPK1, JSON.stringify(before));
+  // The wrong pairing was also learned (e.g. 是他 pressed by mistake), then 不是他.
+  lib = learn(lib, 'Alice Example', 'm3', 'SPK1', wrong, T0 + 2);
+  const pid = personIdFor('Alice Example');
+  lib = applyKeyedOps(lib, rejectOps(lib, pid, 'm3', 'SPK1', { v: wrong }, T0 + 3), T0 + 3);
+  const alice = libraryPeople(lib).find((p) => p.id === pid);
+  check('AC3: 不是他 records a negative pair', alice.negatives.length === 1 && alice.negatives[0].meetingId === 'm3');
+  check('AC3: …and removes the vector if it had been learned', !alice.vectors.some((v) => v.meetingId === 'm3'));
+  const again = pyMatch({ SPK4: { v: wrong, secs: 30 } }, librarySnapshot(lib));
+  check('AC3: the same voice is never suggested as that person again', !again.SPK4, JSON.stringify(again));
+  const near = pyMatch({ SPK1: { v: withCos(wrong, 0.9, 14), secs: 30 } }, librarySnapshot(lib));
+  check('AC3: nor is that voice from another meeting', !near.SPK1 || near.SPK1.personId !== pid, JSON.stringify(near));
+  const real = pyMatch({ SPK1: { v: withCos(ALICE, 0.8, 15), secs: 30 } }, librarySnapshot(lib));
+  check('AC3: the real person is still recognised', real.SPK1?.personId === pid && real.SPK1.status === 'auto', JSON.stringify(real));
+  const peer = learn(emptyKeyed(), 'Alice Example', 'm3', 'SPK1', wrong, T0 + 2);   // a Mac that never heard the 不是他
+  const merged = libraryPeople(mergeKeyed(peer, lib)).find((p) => p.id === pid);
+  check('AC3: a peer\'s older copy of the learned vector does not come back after 不是他',
+    !merged.vectors.some((v) => v.meetingId === 'm3') && merged.negatives.length === 1);
+}
+
+// ══ AC2 · owner ═══════════════════════════════════════════════════════════
+{
+  let lib = emptyKeyed();
+  for (let i = 0; i < 3; i++) lib = applyKeyedOps(lib, learnOwnerOps(lib, `on${i}`, { v: withCos(OWNER, 0.9, 40 + i), secs: 60 }, T0 + i), T0 + i);
+  lib = learn(lib, 'Alice Example', 'm1', 'SPK1', ALICE, T0);
+  const owner = libraryPeople(lib).find((p) => p.owner);
+  check('AC2: online meetings\' [Me] vectors accumulate into an owner print', owner?.vectors.length === 3);
+  const snap = librarySnapshot(lib);
+  const room = pyMatch({ SPK1: { v: ALICE, secs: 30 }, SPK2: { v: withCos(OWNER, 0.8, 50), secs: 60 } }, snap, 'room');
+  check('AC2: in room mode the owner is recognised', room.SPK2?.owner === true && room.SPK2.status === 'auto', JSON.stringify(room));
+  check('AC2: …and labelled Me (the user\'s own name), over Claude\'s guess',
+    resolveSpeakerName({ voice: room.SPK2, claude: 'Someone', ownerName: 'Test User' }).name === 'Test User'
+    && resolveSpeakerName({ voice: room.SPK2 }).name === 'Me');
+  const remote = pyMatch({ SPK1: { v: withCos(OWNER, 0.8, 51), secs: 30 } }, snap, 'remote');
+  check('AC2: in a remote meeting no system-channel speaker is labelled the owner', !remote.SPK1, JSON.stringify(remote));
+  // Owner speech selection: [Me?] never, system speech (same time or lag-shifted) never.
+  const py = spawnSync('python3', ['-c', `
+import sys, json; sys.path.insert(0, ${JSON.stringify(REC)})
+import voiceprint as V
+me = [(0.0, 10.0), (20.0, 30.0)]
+sys_raw = [(14.0, 17.0)]   # system speech; with a 5 s lag the mic heard it at 9–12
+print(json.dumps(V.owner_spans(me, sys_raw, 0.0, 5.0)))
+`], { encoding: 'utf-8' });
+  const spans = JSON.parse(py.stdout || '[]');
+  check('AC2: owner speech excludes the system→mic bleed lag window (+0.3 s guard)',
+    JSON.stringify(spans) === JSON.stringify([[0, 8.7], [20, 30]]), py.stdout + py.stderr);
+  const dz = read(DIARIZE_PY);
+  check('AC2: only lines labelled exactly Me (never [Me?]) feed the owner print',
+    /if d\.get\("label"\) == "Me" and d\.get\("dur"\):/.test(dz));
+  check('AC2: post-meet.sh passes the bleed lag from speakers.json merge.bleed.lagMs',
+    /get\("bleed"\) or \{\}\)\.get\("lagMs"\)/.test(read(POST_SH)) && /--bleed-lag-ms/.test(read(POST_SH)));
+  check('AC2: short owner pieces are not used (min piece 1 s, total ≥ minSpeechS)',
+    /MIN_PIECE_S = 1\.0/.test(read(VOICEPRINT_PY)) && /if total >= min_speech:/.test(read(VOICEPRINT_PY)));
+  const store = src('src/main/voiceprintStore.ts');
+  check('AC2: only a non-room meeting\'s [Me] vector is learned as the owner',
+    /if \(me && sidecar\.mode !== 'room'\)/.test(store));
+}
+
+// ══ AC6 / AC7 · merge, tombstones, clear, retention ═══════════════════════
+{
+  const lib = learn(learn(emptyKeyed(), 'Alice Example', 'm1', 'SPK1', ALICE, T0), 'Bob Example', 'm1', 'SPK2', BOB, T0);
+  const stale = lib;                                   // the other Mac's copy, from before the clear
+  const cleared = clearKeyed(lib, T0 + 100);
+  const m1 = mergeKeyed(cleared, stale);
+  const m2 = mergeKeyed(stale, cleared);
+  check('AC6: clear-all survives a stale peer (either merge order)',
+    libraryPeople(m1).length === 0 && libraryPeople(m2).length === 0);
+  const after = learn(cleared, 'Carol Example', 'm9', 'SPK1', randVec(77), T0 + 200);
+  check('AC6: something learned after the clear is kept', libraryPeople(mergeKeyed(after, stale)).map((p) => p.name).join() === 'Carol Example');
+  const del = tombstoneGroup(lib, `p:${personIdFor('Alice Example')}`, T0 + 50);
+  const md = libraryPeople(mergeKeyed(stale, del)).map((p) => p.name);
+  check('AC6: deleting one person survives a stale peer; others stay', md.join() === 'Bob Example', md.join());
+  const relearn = learn(del, 'Alice Example', 'm5', 'SPK1', ALICE, T0 + 60);
+  const rl = libraryPeople(mergeKeyed(stale, relearn)).find((p) => p.name === 'Alice Example');
+  check('AC6: a person re-taught after a delete comes back with only the new vector', rl?.vectors.length === 1 && rl.vectors[0].meetingId === 'm5');
+  const ahead = applyKeyedOps(emptyKeyed(), [{ key: 'p:x|name', value: { name: 'X' } }], T0 + 10_000);
+  const clr = clearKeyed(ahead, T0);
+  check('AC6: a clear lands after a peer clock running ahead', libraryPeople(mergeKeyed(ahead, clr)).length === 0);
+  const a = learn(stale, 'Alice Example', 'm2', 'SPK1', withCos(ALICE, 0.9, 1), T0 + 5);
+  const b = learn(stale, 'Bob Example', 'm3', 'SPK2', withCos(BOB, 0.9, 2), T0 + 6);
+  const ab = libraryPeople(mergeKeyed(a, b));
+  check('AC6: concurrent learning on two Macs both survive',
+    ab.find((p) => p.name === 'Alice Example').vectors.length === 2 && ab.find((p) => p.name === 'Bob Example').vectors.length === 2);
+  // ≤ 30 vectors.
+  let big = emptyKeyed();
+  for (let i = 0; i < VOICE_MAX_VECTORS_PER_PERSON + 5; i++) big = learn(big, 'Alice Example', `m${i}`, 'SPK1', withCos(ALICE, 0.9, i), T0 + i);
+  const live = Object.entries(big.entries).filter(([k, e]) => k.includes('|vec:') && e.v !== undefined).length;
+  check('AC7: a person keeps at most 30 vectors (the newest), each with its source meeting',
+    live === 30 && libraryPeople(big)[0].vectors.every((v) => /^m\d+$/.test(v.meetingId))
+    && !libraryPeople(big)[0].vectors.some((v) => v.meetingId === 'm0'));
+  // meeting-voices: per meeting, per speaker vector + seconds; 30-day prune.
+  const side = { version: 1, mode: 'remote', speakers: { SPK1: { v: ALICE, secs: 31.5 }, Me: { v: OWNER, secs: 60 } }, matches: {} };
+  let mv = applyKeyedOps(emptyKeyed(), meetingVoicesOps(emptyKeyed(), 'old', side, T0), T0);
+  mv = applyKeyedOps(mv, meetingVoicesOps(mv, 'new', side, T0 + 29 * 864e5), T0 + 29 * 864e5);
+  const got = meetingVoicesOf(mv, 'new');
+  check('AC7: meeting-voices keeps per-speaker vectors and speech seconds', got?.speakers.SPK1?.secs === 31.5 && got.speakers.Me.v.length === DIM);
+  const now = T0 + (VOICE_MEETING_RETAIN_DAYS + 1) * 864e5;
+  mv = applyKeyedOps(mv, pruneMeetingVoicesOps(mv, now), now);
+  check('AC7: meetings older than 30 days are pruned, newer kept', !meetingVoicesOf(mv, 'old') && !!meetingVoicesOf(mv, 'new'));
+  const re = applyKeyedOps(mv, meetingVoicesOps(mv, 'new', { ...side, speakers: { SPK2: { v: BOB, secs: 9 } } }, now), now);
+  check('AC7: a reprocess replaces the meeting\'s speakers (no stale labels)', Object.keys(meetingVoicesOf(re, 'new').speakers).join() === 'SPK2');
+  const cloud = src('src/main/cloudStore.ts');
+  check('AC7: both files are registered in CLOUD_FILES',
+    /export const CLOUD_FILES = \[[\s\S]*'voiceprints\.json',\s*'meeting-voices\.json',\s*\];/.test(cloud));
+  const drive = src('src/main/driveSync.ts');
+  check('AC6/AC7: Drive pulls of both files merge per key (never a whole-file overwrite)',
+    /if \(f === VOICEPRINTS_FILE \|\| f === MEETING_VOICES_FILE\) \{[\s\S]{0,260}ingestRemoteVoiceprints\(body\) : ingestRemoteMeetingVoices\(body\);[\s\S]{0,120}continue;/.test(drive));
+  const idx = src('src/main/index.ts');
+  check('AC6/AC7: the iCloud watcher merges both files per key',
+    /case 'voiceprints\.json':[\s\S]{0,120}ingestRemoteVoiceprints\(body\)/.test(idx)
+    && /case 'meeting-voices\.json':[\s\S]{0,120}ingestRemoteMeetingVoices\(body\)/.test(idx));
+}
+
+// ══ Review · clock skew and tombstone lifetime ═════════════════════════
+{
+  const SKEW = 10 * 60 * 1000;   // the peer's clock runs 10 minutes ahead
+  const shared = learn(emptyKeyed(), 'Alice Example', 'm1', 'SPK1', ALICE, T0);
+  // Mac B (fast clock) learns something new, offline, BEFORE it hears of A's clear.
+  const macB = learn(shared, 'Bob Example', 'm2', 'SPK2', BOB, T0 + SKEW);
+  const macA = clearKeyed(shared, T0 + 60_000);
+  for (const [n, m] of [['A∪B', mergeKeyed(macA, macB)], ['B∪A', mergeKeyed(macB, macA)]]) {
+    check(`REVIEW-3 (${n}): a +10 min peer's unsynced entries do not survive a clear`, libraryPeople(m).length === 0,
+      JSON.stringify(libraryPeople(m).map((p) => p.name)));
+  }
+  const synced = mergeKeyed(macB, macA);
+  const after = learn(synced, 'Carol Example', 'm3', 'SPK1', randVec(5), T0 + 120_000);
+  check('REVIEW-3: what the peer learns after hearing the clear is kept',
+    libraryPeople(mergeKeyed(after, macB)).map((p) => p.name).join() === 'Carol Example');
+  // Person delete vs a fast-clock peer adding a vector to that person.
+  const pid = personIdFor('Alice Example');
+  const fast = learn(shared, 'Alice Example', 'm4', 'SPK1', withCos(ALICE, 0.9, 3), T0 + SKEW);
+  const del = tombstoneGroup(shared, `p:${pid}`, T0 + 60_000);
+  check('REVIEW-3: a +10 min peer\'s new vector for a deleted person does not resurrect them',
+    !libraryPeople(mergeKeyed(del, fast)).some((p) => p.id === pid) && !libraryPeople(mergeKeyed(fast, del)).some((p) => p.id === pid));
+  const retaught = learn(mergeKeyed(del, fast), 'Alice Example', 'm5', 'SPK1', ALICE, T0 + 120_000);
+  const rp = libraryPeople(mergeKeyed(retaught, fast)).find((p) => p.id === pid);
+  check('REVIEW-3: a person re-taught after the delete holds only the new vector', rp?.vectors.length === 1 && rp.vectors[0].meetingId === 'm5');
+  // Tombstone lifetime: a Mac offline for a year.
+  const neg = applyKeyedOps(shared, rejectOps(shared, pid, 'mz', 'SPK9', { v: BOB }, T0 + 1), T0 + 1);
+  const offline = learn(neg, 'Dan Example', 'm6', 'SPK1', randVec(8), T0 + 2);   // synced, then offline for a year
+  const gone = tombstoneGroup(offline, `p:${personIdFor('Dan Example')}`, T0 + 3);
+  const yearLater = T0 + 365 * 864e5;
+  const m = mergeKeyed(gone, offline, yearLater);
+  check('REVIEW-4: a person deleted a year ago stays deleted when a long-offline Mac returns',
+    !libraryPeople(m).some((p) => p.name === 'Dan Example'));
+  check('REVIEW-4: negatives are kept forever', libraryPeople(m).find((p) => p.id === pid)?.negatives.length === 1);
+  // Re-review 1: generations are per Mac.
+  const oldClear = clearKeyed(shared, T0 + 10);
+  const fresh = learn(emptyKeyed(), 'Erin Example', 'm7', 'SPK1', randVec(9), T0 + 20);   // new Mac, never synced
+  check('RE-1: a fresh Mac keeps what it learned after merging an old clear',
+    libraryPeople(mergeKeyed(fresh, oldClear)).some((p) => p.name === 'Erin Example')
+    && libraryPeople(mergeKeyed(oldClear, fresh)).some((p) => p.name === 'Erin Example'));
+  const forgot = tombstoneGroup(shared, `p:${pid}`, T0 + 30);
+  const relearned = learn(forgot, 'Alice Example', 'm8', 'SPK1', ALICE, T0 + 40);
+  const rel = libraryPeople(mergeKeyed(relearned, forgot)).find((p) => p.id === pid);
+  check('RE-1: relearning after forget keeps the new vectors', rel?.vectors.length === 1 && rel.vectors[0].meetingId === 'm8');
+  const macX = learn(emptyKeyed(), 'Fay Example', 'm9', 'SPK1', randVec(10), T0 + 50);
+  const macY = learn(emptyKeyed(), 'Fay Example', 'm10', 'SPK2', randVec(11), T0 + 51);
+  const syncedXY = mergeKeyed(macX, macY);
+  const fayGone = tombstoneGroup(syncedXY, `p:${personIdFor('Fay Example')}`, T0 + 60);
+  check('RE-1: same person created on two Macs, then forgotten on a synced Mac, is gone from both copies',
+    !libraryPeople(mergeKeyed(fayGone, macX)).some((p) => p.name === 'Fay Example')
+    && !libraryPeople(mergeKeyed(macY, fayGone)).some((p) => p.name === 'Fay Example'));
+  check('REVIEW-4: the GC rule is documented in the README', /VOICE_TOMBSTONE_RETAIN_MS|60 days/.test(read(path.join(ROOT, 'README.md'))));
+}
+
+// ══ AC8 · priority and prompts ════════════════════════════════════════════
+{
+  const auto = { personId: 'p', name: 'Voice Name', score: 0.8, lead: 0.4, status: 'auto' };
+  check('AC8: manual rename beats voiceprint beats Claude',
+    resolveSpeakerName({ manual: 'Manual Name', voice: auto, claude: 'Claude Name' }).name === 'Manual Name'
+    && resolveSpeakerName({ voice: auto, claude: 'Claude Name' }).name === 'Voice Name'
+    && resolveSpeakerName({ claude: 'Claude Name' }).name === 'Claude Name');
+  const nv = src('src/renderer/src/components/NotesView.tsx');
+  check('AC8: Notes applies the manual name over the base (voice/Claude) name',
+    /const nm = names\[s\.id\];\s*return nm \? \{ \.\.\.s, name: nm/.test(nv));
+  const ns = src('src/main/notesStore.ts');
+  check('AC8: notesStore resolves voice over Claude when building speakers',
+    /resolveSpeakerName\(\{ voice: match, claude, ownerName: meName \}\)/.test(ns));
+  // Both prompt templates carry the placeholder, and are otherwise the same.
+  const ts = src('src/shared/recorderPrompt.ts');
+  const tsTmpl = ts.slice(ts.indexOf('DEFAULT_SUMMARY_PROMPT = `') + 26, ts.lastIndexOf('`')).replace(/\\`/g, '`');
+  const sh = read(POST_SH);
+  const marker = "read -r -d '' prompt_template <<'TMPL' || true\n";
+  const shTmpl = sh.slice(sh.indexOf(marker) + marker.length, sh.indexOf('\nTMPL\nfi'));
+  check('AC8: both summary prompts (post-meet.sh, recorderPrompt.ts) carry __VOICES__ on its own line',
+    /\n__VOICES__\n/.test(tsTmpl) && /\n__VOICES__\n/.test(shTmpl));
+  check('AC8: …and the two templates are still identical', tsTmpl.trim() === shTmpl.trim(),
+    `ts ${tsTmpl.length} bytes vs sh ${shTmpl.length} bytes`);
+  // Claude-guessed names are never learned: the only learning call site is
+  // the renderer's overlay-ops handler (the user's own edits).
+  const callers = ['src/main', 'src/shared'].flatMap((d) => fs.readdirSync(path.join(ROOT, d)).map((n) => path.join(d, n)))
+    .filter((f) => f.endsWith('.ts') && /learnFromRename\(/.test(src(f)) && !f.endsWith('voiceprintStore.ts'));
+  check('AC8: learnFromRename is called only from the Notes overlay handler (never from speakerMap)',
+    callers.join() === 'src/main/index.ts', callers.join());
+  check('AC8: notesStore never feeds speakerMap names to the learner', !/learn/i.test(ns.replace(/\/\/.*$/gm, '')));
+}
+
+// ══ AC9 · backfill: manual only, never re-summarises ═════════════════════
+{
+  const mr = src('src/main/meetRecorder.ts');
+  const body = mr.slice(mr.indexOf('async function backfillOneMeeting'));
+  check('AC9: the backfill runs diarize.py only (no post-meet.sh, no claude, no summary)',
+    !/POST_SH|postProcess\(|resummarize|YCAL_SUMMARY/.test(body) && /DIARIZE_PY/.test(body));
+  const callers = ['src/main', 'src/renderer/src'].flatMap((d) => fs.readdirSync(path.join(ROOT, d)).map((n) => path.join(d, n)))
+    .filter((f) => /\.(ts|tsx)$/.test(f) && /startVoiceBackfill\(/.test(src(f)) && !f.endsWith('meetRecorder.ts'));
+  check('AC9: the backfill starts only from the CLI command', callers.join() === 'src/main/cli.ts', callers.join());
+  check('AC9: `ycal voiceprint backfill` exists', /if \(action === 'backfill'\)[\s\S]{0,400}startVoiceBackfill\(\)/.test(src('src/main/cli.ts')));
+}
+
+// ══ Layer 3 · the main-process store in a throwaway userData ═════════════
+{
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-vp-userdata-'));
+  fs.writeFileSync(path.join(userData, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-vp-electron-'));
+  fs.writeFileSync(path.join(stubDir, 'electron.mjs'),
+    `export const app = { getPath: () => ${JSON.stringify(userData)} };\n`);
+  const S = await bundle('src/main/voiceprintStore.ts', { electron: path.join(stubDir, 'electron.mjs') });
+  const settingsPath = path.join(userData, 'settings.json');
+  const setOn = (on) => fs.writeFileSync(settingsPath, JSON.stringify({ ui: { recorderDiarize: { enabled: true, hfToken: null }, ...(on ? { recorderVoiceprint: { enabled: true } } : {}) } }));
+  const vpFiles = () => fs.readdirSync(userData).filter((n) => /voice/.test(n)).sort();
+  const sidecarDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-vp-rec-'));
+  const sidecar = path.join(sidecarDir, 'meeting.voices.json');
+  const writeSidecar = (s) => fs.writeFileSync(sidecar, JSON.stringify(s));
+  const SIDE = { version: 1, mode: 'remote', speakers: { SPK1: { v: ALICE, secs: 40 }, Me: { v: OWNER, secs: 90 } },
+    matches: { SPK1: { personId: 'nx', name: 'Someone', score: 0.58, lead: 0.3, status: 'candidate' } } };
+
+  setOn(false);
+  check('AC5: off — no library snapshot is produced', S.writeLibrarySnapshot() === null);
+  writeSidecar(SIDE);
+  check('AC5: off — nothing is stored from a sidecar', S.ingestVoicesSidecar('m1', sidecar, T0) === null);
+  check('AC5: off — a rename learns nothing', S.learnFromRename('m1', 'sp-spk1', 'Alice Example') === false);
+  check('AC5: off — no voiceprint file is written', vpFiles().length === 0, vpFiles().join());
+  check('AC5: off — voices are not shown in Notes', S.voicesForMeeting('m1') === null);
+  S.clearAllVoiceprints();
+  check('REVIEW-5: off, no files — clear is a no-op and creates no file', vpFiles().length === 0, vpFiles().join());
+  check('REVIEW-5: off, no files — forget is a no-op and creates no file',
+    S.deleteVoicePerson('Alice Example').ok === false && vpFiles().length === 0, vpFiles().join());
+  const peerBody = JSON.stringify(applyKeyedOps(emptyKeyed(), learnOps(emptyKeyed(), 'Alice Example', 'mx', 'SPK1', { v: ALICE }, T0), T0));
+  const relay = S.ingestRemoteVoiceprints(peerBody);
+  S.ingestRemoteMeetingVoices(peerBody);
+  check('REVIEW-5: off, no files — a remote copy is neither stored nor relayed',
+    relay.changed === false && vpFiles().length === 0, vpFiles().join());
+  const s0 = fs.readFileSync(settingsPath, 'utf-8');
+  check('AC5: off — settings.json is untouched', s0 === fs.readFileSync(settingsPath, 'utf-8'));
+
+  setOn(true);
+  writeSidecar(SIDE);
+  const stored = S.ingestVoicesSidecar('m1', sidecar, T0 + 1);
+  check('AC7: on — the sidecar moves into meeting-voices.json and is deleted',
+    stored?.speakers.SPK1?.secs === 40 && !fs.existsSync(sidecar) && vpFiles().join() === 'meeting-voices.json,voiceprints.json', vpFiles().join());
+  check('AC2: on — the online meeting\'s [Me] vector feeds the owner print',
+    S.listVoicePeople().some((p) => p.owner && p.vectors === 1));
+  check('AC1: on — a rename learns the voice', S.learnFromRename('m1', 'sp-spk1', 'Alice Example', 'Test User') === true
+    && S.listVoicePeople().some((p) => p.name === 'Alice Example' && p.vectors === 1));
+  const snapFile = S.writeLibrarySnapshot();
+  const snap = JSON.parse(fs.readFileSync(snapFile, 'utf-8'));
+  fs.unlinkSync(snapFile);
+  check('AC1: on — the snapshot handed to post-meet.sh holds the learned person + owner',
+    snap.people.some((p) => p.name === 'Alice Example') && snap.people.some((p) => p.owner));
+  // 不是他 on the candidate match recorded for SPK1 (pointing at another person).
+  const rj = S.rejectVoiceMatch('m1', 'sp-spk1', null);
+  check('AC3: on — 不是他 drops the shown match', rj.ok && !S.voicesForMeeting('m1').matches.SPK1);
+  check('AC3: on — rejecting the learned person unlearns the vector',
+    S.rejectVoiceMatch('m1', 'sp-spk1', personIdFor('Alice Example')).ok
+    && S.listVoicePeople().find((p) => p.name === 'Alice Example')?.vectors === 0);
+  check('REVIEW-1: a default label ("Speaker 2", "Other speaker") is never learned',
+    S.learnFromRename('m1', 'sp-spk1', 'Speaker 2') === false && S.learnFromRename('m1', 'sp-spk1', 'Other speaker') === false
+    && !S.listVoicePeople().some((p) => /speaker/i.test(p.name)));
+  const ownBefore = S.listVoicePeople().find((p) => p.owner)?.vectors ?? 0;
+  check('RE-3: renaming a room speaker to "Me" feeds the owner print',
+    S.learnFromRename('m1', 'sp-spk1', 'Me') === true && S.listVoicePeople().find((p) => p.owner)?.vectors === ownBefore + 1);
+  S.unlearnRename('m1', 'sp-spk1', 'Me');
+  check('RE-3: …and removing that rename unlearns it from the owner print',
+    S.listVoicePeople().find((p) => p.owner)?.vectors === ownBefore);
+  S.learnFromRename('m1', 'sp-spk1', 'First Pick');
+  const libBefore = read(path.join(userData, 'voiceprints.json'));
+  S.unlearnRename('m1', 'sp-spk1', 'First Pick');
+  S.learnFromRename('m1', 'sp-spk1', 'Second Pick');
+  check('REVIEW-2: changing a manual rename moves the vector: old person has none, new one has it',
+    S.listVoicePeople().find((p) => p.name === 'First Pick')?.vectors === 0
+    && S.listVoicePeople().find((p) => p.name === 'Second Pick')?.vectors === 1);
+  S.ingestRemoteVoiceprints(libBefore);
+  check('REVIEW-2: …and the unlearn syncs (a peer copy still holding it does not restore it)',
+    S.listVoicePeople().find((p) => p.name === 'First Pick')?.vectors === 0);
+  S.unlearnRename('m1', 'sp-spk1', 'Second Pick');
+  check('REVIEW-2: removing a manual rename unlearns its vector',
+    S.listVoicePeople().find((p) => p.name === 'Second Pick')?.vectors === 0);
+  // Summary-only: manual names go in as fixed, ahead of the voice.
+  S.learnFromRename('m1', 'sp-spk1', 'Alice Example');
+  const sumFile = path.join(sidecarDir, 'sum.voices.json');
+  S.writeSummaryVoicesFile('m1', sumFile, { 'sp-spk1': 'Manual Name' });
+  const sum = JSON.parse(read(sumFile) || '{}');
+  check('AC8: a summary-only re-run gets the manual name as fixed (no vectors in the file)',
+    sum.matches?.SPK1?.name === 'Manual Name' && sum.matches.SPK1.status === 'auto' && Object.keys(sum.speakers).length === 0);
+
+  // The stale-peer bug: Mac B still has the old file; Mac A clears.
+  const stalePeer = read(path.join(userData, 'voiceprints.json'));
+  const staleMeetings = read(path.join(userData, 'meeting-voices.json'));
+  S.clearAllVoiceprints();
+  check('AC6: clear empties the library and the meeting vectors',
+    S.listVoicePeople().length === 0 && S.voicesForMeeting('m1') === null);
+  const back = S.ingestRemoteVoiceprints(stalePeer);
+  S.ingestRemoteMeetingVoices(staleMeetings);
+  check('AC6: a stale peer copy arriving after the clear does not write it back',
+    S.listVoicePeople().length === 0 && S.voicesForMeeting('m1') === null && back.changed === true);
+  const disk = JSON.parse(read(path.join(userData, 'voiceprints.json')));
+  check('AC6: the disk keeps the clear marker (so it propagates on the next push)', disk.deadEpochs?.length > 0 && Object.keys(disk.entries).length === 0);
+  // Overwrite the file wholesale with the stale copy, as iCloud would.
+  fs.writeFileSync(path.join(userData, 'voiceprints.json'), stalePeer);
+  check('AC6: even a stale blob replacing the file on disk is merged away on the next read',
+    S.listVoicePeople().length === 0 && JSON.parse(read(path.join(userData, 'voiceprints.json'))).deadEpochs?.length > 0);
+  // Per-person delete.
+  writeSidecar({ ...SIDE, matches: {} });
+  S.ingestVoicesSidecar('m2', sidecar, T0 + 2);
+  S.learnFromRename('m2', 'sp-spk1', 'Alice Example');
+  const beforeDel = read(path.join(userData, 'voiceprints.json'));
+  check('AC6: forget one person', S.deleteVoicePerson('Alice Example').ok && !S.listVoicePeople().some((p) => p.name === 'Alice Example')
+    && S.listVoicePeople().some((p) => p.owner));
+  S.ingestRemoteVoiceprints(beforeDel);
+  check('AC6: …and a stale peer cannot bring that person back', !S.listVoicePeople().some((p) => p.name === 'Alice Example'));
+  check('AC6: forget "me" removes the owner print', S.deleteVoicePerson('me').ok && !S.listVoicePeople().some((p) => p.owner));
+  fs.rmSync(userData, { recursive: true, force: true });
+  fs.rmSync(stubDir, { recursive: true, force: true });
+  fs.rmSync(sidecarDir, { recursive: true, force: true });
+
+  {
+    const nv = src('src/renderer/src/components/NotesView.tsx');
+    check('REVIEW-1: Rename with the name already shown submits nothing',
+      /if \(name\.trim\(\) && name\.trim\(\) !== cur\?\.name\) onRename\(pop\.spId, name\.trim\(\)\);/.test(nv));
+    const idx = src('src/main/index.ts');
+    check('REVIEW-1/2: main learns only a changed name, and unlearns the previous manual one',
+      /if \(prev === next\) continue;[\s\S]{0,200}if \(prev\) unlearnRename\([\s\S]{0,120}if \(next\) learnFromRename\(/.test(idx)
+      && /const prevNames = getNotesOverlayFile\(\)\.notes\[payload\.eventId\]\?\.speakerNames/.test(idx));
+    check('REVIEW-4: only meeting-voices.json is ever compacted',
+      /new KeyedStore\(VOICEPRINTS_FILE\)/.test(src('src/main/voiceprintStore.ts')) && /new KeyedStore\(MEETING_VOICES_FILE, true\)/.test(src('src/main/voiceprintStore.ts')));
+  }
+  const set = src('src/renderer/src/components/SettingsModal.tsx');
+  check('AC5/AC6: Settings has the 記住講者的聲音 switch, a Clear-all button and per-person Forget',
+    /label="記住講者的聲音"/.test(set) && /window\.ycal\.voiceprintClear\(\)/.test(set) && /window\.ycal\.voiceprintDeletePerson\(/.test(set));
+  const cli = src('src/main/cli.ts');
+  check('AC6: CLI `ycal voiceprint clear --yes` and `forget <name>`',
+    /if \(action === 'clear'\)[\s\S]{0,200}clearAllVoiceprints\(\)/.test(cli) && /if \(action === 'forget'\)[\s\S]{0,300}deleteVoicePerson\(who\)/.test(cli));
+  const keys = src('src/main/configKeys.ts');
+  check('AC5: the setting defaults to off', /key: 'recorderVoiceprint\.enabled',\s*type: 'boolean',\s*default: false,/.test(keys));
+  const app = src('src/renderer/src/App.tsx');
+  check('AC5: the renderer never writes the setting until the user touches it',
+    /\.\.\.\(recorderVoiceprint !== undefined \? \{ recorderVoiceprint \} : \{\}\)/.test(app));
+  const mr = src('src/main/meetRecorder.ts');
+  check('AC5: post-meet.sh gets YCAL_VOICEPRINT only when diarization runs AND the setting is on',
+    /if \(envExtras\.YCAL_DIARIZE_ENABLED === '1' && isVoiceprintEnabled\(\)\) \{/.test(mr)
+    && (mr.match(/envExtras\.YCAL_VOICEPRINT = '1'/g) || []).length === 2);
+}
+
+// ══ Layer 4 · the real scripts on synthetic audio ════════════════════════
+const SR = 16000;
+function voice(buf, fromS, toS, { f0, seed, amp = 0.25 }) {
+  const r = rng(seed + Math.round(fromS * 1000));
+  let t = fromS;
+  while (t < toS - 0.12) {
+    const dur = Math.min(0.12 + r() * 0.18, toS - t);
+    const a = amp * (0.35 + 0.65 * r());
+    const n = Math.floor(dur * SR);
+    const start = Math.floor(t * SR);
+    for (let i = 0; i < n && start + i < buf.length; i++) {
+      const env = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n);
+      const x = (start + i) / SR;
+      const s = Math.sin(2 * Math.PI * f0 * x) + 0.5 * Math.sin(2 * Math.PI * 2 * f0 * x)
+        + 0.25 * Math.sin(2 * Math.PI * 3 * f0 * x);
+      buf[start + i] += (a * env * s) / 1.75;
+    }
+    t += dur + 0.03 + r() * 0.08;
+  }
+}
+function noise(buf, amp, seed) { const r = rng(seed); for (let i = 0; i < buf.length; i++) buf[i] += amp * (2 * r() - 1); }
+const track = (s) => new Float32Array(Math.round(s * SR));
+function writeRecording(file, channels) {
+  const n = channels[0].length;
+  const pcm = Buffer.alloc(n * channels.length * 2);
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < channels.length; c++) {
+      pcm.writeInt16LE(Math.round(Math.max(-1, Math.min(1, channels[c][i])) * 32767), (i * channels.length + c) * 2);
+    }
+  }
+  fs.writeFileSync(`${file}.s16`, pcm);
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 's16le', '-ar', String(SR),
+    '-ac', String(channels.length), '-i', `${file}.s16`, '-c:a', 'aac', '-b:a', '128k', file]);
+  fs.unlinkSync(`${file}.s16`);
+  if (r.status !== 0) throw new Error(`ffmpeg failed: ${r.stderr}`);
+}
+const seg = (fromS, toS, text) => ({ offsets: { from: Math.round(fromS * 1000), to: Math.round(toS * 1000) }, text: ` ${text}` });
+
+const WHISPER_STUB = `#!/bin/bash
+base=""; prev=""
+for a in "$@"; do [[ "$prev" == "-of" ]] && base="$a"; prev="$a"; done
+ch="\${base##*.}"
+if [[ -f "$STUB_DIR/$ch.json" ]]; then cp "$STUB_DIR/$ch.json" "$base.json"; else echo '{"transcription":[]}' > "$base.json"; fi
+`;
+const CLAUDE_STUB = `#!/bin/bash
+cat > "$STUB_DIR/prompt.txt"
+echo "stub note"
+`;
+const DIARIZE_STUB = `#!/bin/bash
+exec python3 "$@" --turns "$STUB_DIR/turns.json"
+`;
+
+function runPost({ channels, mic, sys, turns, env = {}, post = POST_SH, diarize = DIARIZE_PY, keep = false }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-vp-post-'));
+  const stub = path.join(dir, 'stub');
+  fs.mkdirSync(stub);
+  const exe = (name, body) => { const p = path.join(stub, name); fs.writeFileSync(p, body, { mode: 0o755 }); return p; };
+  const audio = path.join(dir, 'meeting.m4a');
+  writeRecording(audio, channels);
+  fs.writeFileSync(path.join(stub, 'mic.json'), JSON.stringify({ transcription: mic }));
+  fs.writeFileSync(path.join(stub, 'sys.json'), JSON.stringify({ transcription: sys }));
+  fs.writeFileSync(path.join(stub, 'turns.json'), JSON.stringify(turns));
+  fs.writeFileSync(path.join(dir, 'meeting.context.json'), JSON.stringify({ me: { name: 'Test User', email: 'user@example.com' } }));
+  fs.writeFileSync(path.join(stub, 'model.bin'), 'not a model');
+  const r = spawnSync('/bin/bash', [post, audio, 'Synthetic meeting'], {
+    encoding: 'utf-8',
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('YCAL_'))),
+      STUB_DIR: stub,
+      YCAL_WHISPER_BIN: exe('whisper-cli', WHISPER_STUB),
+      YCAL_CLAUDE_BIN: exe('claude', CLAUDE_STUB),
+      YCAL_WHISPER_MODEL: path.join(stub, 'model.bin'),
+      YCAL_DIARIZE_ENABLED: '1',
+      YCAL_DIARIZE_PY: diarize,
+      YCAL_DIARIZE_VENV_PY: exe('venv-python', DIARIZE_STUB),
+      ...env,
+    },
+  });
+  const files = fs.readdirSync(dir).filter((n) => n !== 'stub').sort();
+  const out = {
+    code: r.status, stderr: r.stderr, files,
+    transcript: read(path.join(dir, 'meeting.transcript.txt')),
+    speakers: read(path.join(dir, 'meeting.speakers.json')),
+    summary: read(path.join(dir, 'meeting.summary.md')),
+    prompt: read(path.join(stub, 'prompt.txt')),
+    voices: (() => { try { return JSON.parse(read(path.join(dir, 'meeting.voices.json'))); } catch { return null; } })(),
+    dir,
+  };
+  if (!keep) fs.rmSync(dir, { recursive: true, force: true });
+  return out;
+}
+
+// A remote meeting: two remote voices on the system channel, the owner on the mic.
+function remoteMeeting(seedShift = 0) {
+  const mic = track(90); const sys = track(90);
+  voice(sys, 5, 30, { f0: 220, seed: 1 + seedShift });
+  voice(sys, 35, 60, { f0: 330, seed: 2 + seedShift });
+  voice(mic, 62, 88, { f0: 140, seed: 3 + seedShift });
+  noise(mic, 0.0005, 4); noise(sys, 0.0005, 5);
+  return {
+    channels: [mic, sys],
+    mic: [seg(62, 75, 'owner speaks'), seg(75, 88, 'owner goes on')],
+    sys: [seg(5, 17, 'first remote'), seg(17, 30, 'first remote more'), seg(35, 47, 'second remote'), seg(47, 60, 'second remote more')],
+    turns: [{ Start: 5, End: 30, Speaker: 0 }, { Start: 35, End: 60, Speaker: 1 }],
+  };
+}
+
+{
+  // AC5: off is byte-identical to the scripts before this feature.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-vp-old-'));
+  const show = (rel) => spawnSync('git', ['-C', ROOT, 'show', `${PRE_FEATURE}:${rel}`], { encoding: 'utf-8', maxBuffer: 1 << 26 });
+  const oldPost = show('tools/recording/post-meet.sh');
+  const oldDiar = show('tools/recording/diarize.py');
+  if (oldPost.status !== 0 || oldDiar.status !== 0) {
+    check('AC5: pre-feature scripts available from git', false, `git show ${PRE_FEATURE} failed (shallow clone? run git fetch --unshallow)`);
+  } else {
+    fs.writeFileSync(path.join(tmp, 'post-meet.sh'), oldPost.stdout, { mode: 0o755 });
+    fs.writeFileSync(path.join(tmp, 'diarize.py'), oldDiar.stdout, { mode: 0o755 });
+    for (const [name, env] of [['setting off', {}], ['setting off, library env left behind', { YCAL_VOICE_LIBRARY: '/nonexistent' }]]) {
+      const m = remoteMeeting();
+      const before = runPost({ ...m, post: path.join(tmp, 'post-meet.sh'), diarize: path.join(tmp, 'diarize.py') });
+      const after = runPost({ ...m, env });
+      const same = ['code', 'transcript', 'speakers', 'summary', 'prompt'].filter((k) => before[k] !== after[k]);
+      check(`AC5 (${name}): transcript, speakers.json, summary and the claude prompt are byte-identical to before`,
+        before.code === 0 && same.length === 0, `differs: ${same.join(', ')} (exit ${before.code}/${after.code})\n${after.stderr.slice(-600)}`);
+      check(`AC5 (${name}): exactly the same files appear (no voices.json)`,
+        before.files.join() === after.files.join() && !after.files.some((f) => /voice/.test(f)), `${before.files} vs ${after.files}`);
+    }
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+{
+  // On: meeting 1 teaches, meeting 2 recognises.
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-vp-lib-'));
+  const libFile = path.join(libDir, 'library.json');
+  const ON = (lib) => { fs.writeFileSync(libFile, JSON.stringify(librarySnapshot(lib))); return { YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: libFile, YCAL_VOICEPRINT_FAKE_EMBED: '1' }; };
+  const m1 = runPost({ ...remoteMeeting(), env: ON(emptyKeyed()) });
+  const v1 = m1.voices;
+  check('pipeline: with the setting on, diarization writes per-speaker vectors (SPK1, SPK2) and the owner\'s [Me]',
+    m1.code === 0 && v1 && ['Me', 'SPK1', 'SPK2'].every((k) => v1.speakers[k]?.v?.length === 192), `${m1.stderr.split('\n').filter((l) => /voiceprint|diarize/.test(l)).join('\n')}`);
+  check('pipeline: speech seconds are recorded per speaker', v1 && v1.speakers.SPK1.secs >= 20 && v1.speakers.Me.secs >= 8, JSON.stringify(v1 && Object.fromEntries(Object.entries(v1.speakers).map(([k, s]) => [k, s.secs]))));
+  check('pipeline: an empty library matches nobody, and the prompt is unchanged',
+    v1 && Object.keys(v1.matches).length === 0 && !/identified by voice/.test(m1.prompt) && !/__VOICES__/.test(m1.prompt));
+  if (v1) {
+    let lib = applyKeyedOps(emptyKeyed(), learnOps(emptyKeyed(), 'Alice Example', 'meet-1', 'SPK1', v1.speakers.SPK1, T0), T0);
+    lib = applyKeyedOps(lib, learnOwnerOps(lib, 'meet-1', v1.speakers.Me, T0), T0);
+    const m2 = runPost({ ...remoteMeeting(100), env: ON(lib) });
+    const v2 = m2.voices;
+    check('AC1 (pipeline): the next meeting with the same voice auto-fills the learned name',
+      v2?.matches?.SPK1?.status === 'auto' && v2.matches.SPK1.name === 'Alice Example', JSON.stringify(v2?.matches));
+    check('AC1 (pipeline): a different voice is not given that name', !v2?.matches?.SPK2, JSON.stringify(v2?.matches));
+    check('AC8 (pipeline): the recognised name reaches the summary prompt as FIXED',
+      /Speakers identified by voice \(FIXED[^\n]*\n- \[SPK1\] — Alice Example\n/.test(m2.prompt), m2.prompt.slice(0, 1500));
+    // Same meeting, custom prompt without the placeholder: block lands in the context.
+    const custom = path.join(libDir, 'custom.txt');
+    fs.writeFileSync(custom, 'Custom template\n__CONTEXT__\nTranscript:\n__TRANSCRIPT__\n');
+    const m3 = runPost({ ...remoteMeeting(100), env: { ...ON(lib), YCAL_SUMMARY_PROMPT: custom } });
+    check('AC8 (pipeline): a custom template without __VOICES__ still gets the fixed names',
+      /- \[SPK1\] — Alice Example/.test(m3.prompt));
+    // Candidate: not in the prompt.
+    const weak = { version: 1, thresholds: VOICE_THRESHOLDS, people: [{ id: 'nw', name: 'Weak Match', owner: false, centroid: withCos(v1.speakers.SPK1.v, 0.55, 3), n: 1 }], negatives: [] };
+    fs.writeFileSync(libFile, JSON.stringify(weak));
+    const m4 = runPost({ ...remoteMeeting(100), env: { YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: libFile, YCAL_VOICEPRINT_FAKE_EMBED: '1' } });
+    check('AC1/AC8 (pipeline): a candidate is recorded but never given to claude as a name',
+      m4.voices?.matches?.SPK1?.status === 'candidate' && !/Weak Match/.test(m4.prompt), JSON.stringify(m4.voices?.matches));
+
+    // Room mode: the owner, learned from the online meeting, is recognised as Me.
+    const mic = track(80); const sys = track(80);
+    voice(mic, 2, 35, { f0: 140, seed: 7 });
+    voice(mic, 40, 76, { f0: 260, seed: 8 });
+    noise(mic, 0.0005, 9);
+    const room = runPost({
+      channels: [mic, sys],
+      mic: [seg(2, 18, 'owner in the room'), seg(18, 35, 'owner more'), seg(40, 58, 'guest talks'), seg(58, 76, 'guest more')],
+      sys: [], turns: [{ Start: 2, End: 35, Speaker: 0 }, { Start: 40, End: 76, Speaker: 1 }],
+      env: ON(lib),
+    });
+    const rv = room.voices;
+    check('AC2 (pipeline): room mode recognises the owner from the online-meeting print',
+      /"mode": "room"/.test(room.speakers) && rv?.matches?.SPK1?.owner === true && rv.matches.SPK1.status === 'auto', JSON.stringify(rv?.matches));
+    check('AC2 (pipeline): room mode has no [Me] vector (nothing to learn as the owner there)', rv && !rv.speakers.Me);
+    check('AC2 (pipeline): the prompt tells claude that speaker is the user',
+      /- \[SPK1\] — the user \("You" above\)/.test(room.prompt));
+
+    // Min speech: a speaker with < 8 s of clean speech gets no vector.
+    const mic5 = track(60); const sys5 = track(60);
+    voice(sys5, 2, 30, { f0: 220, seed: 11 });
+    voice(sys5, 32, 38, { f0: 330, seed: 12 });
+    const short = runPost({
+      channels: [mic5, sys5], mic: [],
+      sys: [seg(2, 30, 'long talker'), seg(32, 38, 'short talker')],
+      turns: [{ Start: 2, End: 30, Speaker: 0 }, { Start: 32, End: 38, Speaker: 1 }],
+      env: ON(emptyKeyed()),
+    });
+    check('AC4 (pipeline): a speaker with under 8 s of speech gets no vector (and so no name)',
+      short.voices?.speakers?.SPK1 && !short.voices.speakers.SPK2, JSON.stringify(short.voices && Object.keys(short.voices.speakers)));
+    // A failing embedder never costs the transcript.
+    const broken = runPost({ ...remoteMeeting(), env: { ...ON(emptyKeyed()), YCAL_VOICEPRINT_FAKE_EMBED: '0', YCAL_VOICEPRINT_WEIGHTS: '/nonexistent/weights.bin' } });
+    const plain = runPost({ ...remoteMeeting() });
+    check('pipeline: a voiceprint failure leaves the transcript exactly as without it',
+      broken.code === 0 && broken.transcript === plain.transcript && !broken.voices, broken.stderr.slice(-400));
+  }
+  fs.rmSync(libDir, { recursive: true, force: true });
+}
+
+// ══ Optional · the real CAM++ front end ══════════════════════════════════
+if (process.env.VOICEPRINT_TEST_VENV_PY && process.env.VOICEPRINT_TEST_WEIGHTS) {
+  const r = spawnSync(process.env.VOICEPRINT_TEST_VENV_PY, ['-I', '-c', `
+import sys, os, json, numpy as np, torch
+sys.path.insert(0, ${JSON.stringify(REC)})
+import voiceprint as V
+os.environ["YCAL_VOICEPRINT_WEIGHTS"] = ${JSON.stringify(process.env.VOICEPRINT_TEST_WEIGHTS)}
+t = np.arange(16000 * 6) / 16000
+x = (0.2 * np.sin(2 * np.pi * 180 * t)).astype(np.float32)
+out = {}
+try:
+    import torchaudio.compliance.kaldi as K
+    a = V.kaldi_fbank(torch.from_numpy(x)); b = K.fbank(torch.from_numpy(x).unsqueeze(0), num_mel_bins=80, sample_frequency=16000, dither=0.0)
+    out["fbank"] = float((a - b).abs().max())
+except ImportError:
+    out["fbank"] = None
+e = V.load_embedder()
+v1, v2 = e(x), e(x)
+out["dim"] = len(v1); out["same"] = V.cosine(v1, v2)
+print(json.dumps(out))
+`], { encoding: 'utf-8' });
+  let o = {};
+  try { o = JSON.parse(r.stdout); } catch { /* */ }
+  check('real CAM++: the in-house Kaldi filterbank matches torchaudio\'s', o.fbank === null || o.fbank < 1e-3, r.stdout + r.stderr.slice(-400));
+  check('real CAM++: pinned weights load and give a deterministic 192-d vector', o.dim === 192 && o.same > 0.9999, r.stdout + r.stderr.slice(-400));
+} else {
+  console.log('skip real CAM++ checks (set VOICEPRINT_TEST_VENV_PY + VOICEPRINT_TEST_WEIGHTS)');
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail === 0 ? 0 : 1);

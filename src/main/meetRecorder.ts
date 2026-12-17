@@ -49,6 +49,12 @@ import {
 import { lookupPerson, loadPeopleText, parsePeople } from './peopleStore';
 import { DEFAULT_SUMMARY_PROMPT } from '@shared/recorderPrompt';
 import {
+  ingestVoicesSidecar, isVoiceprintEnabled, voicesForMeeting, writeLibrarySnapshot,
+  writeSummaryVoicesFile,
+} from './voiceprintStore';
+import { VOICE_MEETING_RETAIN_DAYS } from '@shared/voiceprint';
+import { getNotesOverlayFile } from './notesOverlayStore';
+import {
   type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
   onMeetChange, probeMeetCodeOpen, probeRoomTabs, startMeetDetector, stopMeetDetector,
 } from './meetDetector';
@@ -192,6 +198,11 @@ function ensureHelpersInstalled(): void {
     [scriptSource('record-meet.sh'), RECORD_SH, 'record-meet.sh'],
     [scriptSource('post-meet.sh'), POST_SH, 'post-meet.sh'],
     [scriptSource('diarize.py'), DIARIZE_PY, 'diarize.py'],
+    // 記住講者的聲音: imported by diarize.py only when the setting is on.
+    // CAM++ network definition vendored from 3D-Speaker (Apache-2.0) with
+    // its licence alongside.
+    ...['voiceprint.py', 'campplus_dtdnn.py', 'campplus_layers.py', 'LICENSE.3D-Speaker.txt']
+      .map((n): [string | null, string, string] => [scriptSource(n), path.join(SCRIPT_DIR, n), n]),
   ];
   for (const [src, dst, label] of pairs) {
     if (!src) {
@@ -2651,6 +2662,12 @@ async function postProcess(
   }
   try {
     const scripted = await postProcessQueue.run(async () => {
+      // 記住講者的聲音: the library snapshot handed to post-meet.sh (temp),
+      // and the sidecar it leaves next to the audio. Both only exist when the
+      // setting is on; with it off neither path below runs.
+      let voiceLibraryFile: string | null = null;
+      const voicesSidecar = `${audioFile.replace(/\.m4a$/, '')}.voices.json`;
+      let voiceprintOn = false;
       try {
         if (!background) notify(summaryOnly ? 'yCal · re-summarizing' : 'yCal · transcribing', title);
         // Resolve the effective glossary (global ∪ per-event) for this
@@ -2721,6 +2738,24 @@ async function postProcess(
             diarizeWarning = 'Speaker separation skipped — the diarization environment is missing or outdated. Run “Setup / Upgrade diarize venv” in Settings → Recording, then Reprocess.';
           }
         }
+        if (envExtras.YCAL_DIARIZE_ENABLED === '1' && isVoiceprintEnabled()) {
+          if (summaryOnly) {
+            // No diarization in a summary-only run: rebuild the fixed names
+            // (manual first, then voice) for the prompt from the synced store.
+            const manual = getNotesOverlayFile().notes[eventId]?.speakerNames ?? {};
+            if (writeSummaryVoicesFile(eventId, voicesSidecar, manual)) {
+              envExtras.YCAL_VOICEPRINT = '1';
+              voiceprintOn = true;
+            }
+          } else {
+            voiceLibraryFile = writeLibrarySnapshot();
+            if (voiceLibraryFile) {
+              envExtras.YCAL_VOICEPRINT = '1';
+              envExtras.YCAL_VOICE_LIBRARY = voiceLibraryFile;
+              voiceprintOn = true;
+            }
+          }
+        }
         const postTimeoutMs = postProcessTimeoutMs(audioFile);
         rlog(`postProcess(${eventId}) timeoutMin=${Math.round(postTimeoutMs / 60_000)} summaryOnly=${summaryOnly} audioBytes=${(() => { try { return fs.statSync(audioFile).size; } catch { return 0; } })()}`);
         const stdout = await execScript([POST_SH, audioFile, title], {
@@ -2731,6 +2766,18 @@ async function postProcess(
         return { stdout, envExtras, diarizeWarning };
       } finally {
         if (!background) { try { fs.unlinkSync(postPendingPath(audioFile)); } catch { /* */ } }
+        if (voiceLibraryFile) { try { fs.unlinkSync(voiceLibraryFile); } catch { /* */ } }
+        if (voiceprintOn) {
+          try {
+            // Vectors from diarization are moved into meeting-voices.json
+            // (the sidecar is then deleted) even if the summary step failed
+            // afterwards; a summary-only run's matches-only copy is dropped.
+            if (summaryOnly) fs.rmSync(voicesSidecar, { force: true });
+            else ingestVoicesSidecar(eventId, voicesSidecar, resolveOriginalStartedAt(eventId, audioFile) ?? Date.now());
+          } catch (e) {
+            rlog(`postProcess(${eventId}) voiceprint ingest failed: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
       }
     });
     const { stdout, envExtras } = scripted;
@@ -3592,4 +3639,85 @@ export async function backfillArchive(opts: { dryRun?: boolean; reprocess?: bool
   }
   rlog(`backfillArchive dryRun=${!!opts.dryRun} missing=${report.missing} uploaded=${report.uploaded.length} needsReprocess=${report.needsReprocess.length} queued=${report.reprocessQueued}`);
   return report;
+}
+
+// ── 記住講者的聲音: manual backfill (`ycal voiceprint backfill`) ─────────
+// Existing meetings are never re-summarised. This only computes speaker
+// vectors (and library matches) for local recordings of the last
+// VOICE_MEETING_RETAIN_DAYS days that were diarized but have no stored
+// voices yet: diarization is run again on the same channel (to recover the
+// turns, which post-meet.sh never kept) and the transcript it writes is
+// thrown away. No owner print comes from a backfill — the [Me] segment
+// timing is gone with the run that made it. Runs on the post-process queue,
+// one meeting at a time, in the background; manual only.
+let voiceBackfillState: { queued: number; done: number; failed: number; running: boolean } = {
+  queued: 0, done: 0, failed: 0, running: false,
+};
+
+export function voiceBackfillStatus(): typeof voiceBackfillState {
+  return { ...voiceBackfillState };
+}
+
+export function planVoiceBackfill(now = Date.now()): Array<{ eventId: string; audioFile: string; mode: string }> {
+  const cutoff = now - VOICE_MEETING_RETAIN_DAYS * 24 * 60 * 60 * 1000;
+  const out: Array<{ eventId: string; audioFile: string; mode: string }> = [];
+  for (const r of listRecentRecordings(5000)) {
+    if (!r.eventId || !r.transcriptFile || r.modifiedAt < cutoff) continue;
+    if (voicesForMeeting(r.eventId)) continue;
+    let sp: { mode?: string; diarization?: string } | null = null;
+    try { sp = JSON.parse(fs.readFileSync(r.audioFile.replace(/\.m4a$/, '.speakers.json'), 'utf-8')); } catch { /* none */ }
+    if (sp?.diarization !== 'ok' || (sp.mode !== 'remote' && sp.mode !== 'room')) continue;
+    out.push({ eventId: r.eventId, audioFile: r.audioFile, mode: sp.mode });
+  }
+  return out;
+}
+
+export function startVoiceBackfill(): { ok: boolean; queued: number; error?: string } {
+  if (!isVoiceprintEnabled()) return { ok: false, queued: 0, error: '記住講者的聲音 is off — `ycal config set recorderVoiceprint.enabled true` first' };
+  if (!isDiarizeVenvReady()) return { ok: false, queued: 0, error: 'the diarize venv is not ready — run `ycal recorder setup`' };
+  if (voiceBackfillState.running) return { ok: true, queued: voiceBackfillState.queued };
+  const plan = planVoiceBackfill();
+  voiceBackfillState = { queued: plan.length, done: 0, failed: 0, running: plan.length > 0 };
+  ensureHelpersInstalled();
+  void (async () => {
+    for (const job of plan) {
+      try {
+        await postProcessQueue.run(() => backfillOneMeeting(job));
+        voiceBackfillState.done++;
+      } catch (e) {
+        voiceBackfillState.failed++;
+        rlog(`voiceprint backfill ${job.eventId} failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    voiceBackfillState.running = false;
+  })();
+  return { ok: true, queued: plan.length };
+}
+
+async function backfillOneMeeting(job: { eventId: string; audioFile: string; mode: string }): Promise<void> {
+  const base = job.audioFile.replace(/\.m4a$/, '');
+  let sp: { merge?: { offsetMs?: number; bleed?: { lagMs?: number | null } } } = {};
+  try { sp = JSON.parse(fs.readFileSync(`${base}.speakers.json`, 'utf-8')); } catch { /* defaults */ }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-voice-backfill-'));
+  const library = writeLibrarySnapshot();
+  try {
+    if (!library) throw new Error('voiceprints switched off mid-run');
+    const chan = job.mode === 'room' ? '0' : '1';   // L = mic (the room), R = system
+    const wav = path.join(tmp, 'channel.wav');
+    await execScript(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', job.audioFile,
+      '-af', `pan=mono|c0=c${chan}`, '-ar', '16000', wav], { timeoutMs: 10 * 60_000 });
+    const voices = path.join(tmp, 'voices.json');
+    const offset = job.mode === 'room' ? 0 : Math.max(0, Math.round(Number(sp.merge?.offsetMs) || 0));
+    await execScript([getDiarizeVenvPython(), DIARIZE_PY,
+      '--audio', wav, '--transcript', `${base}.transcript.txt`, '--out', path.join(tmp, 'discarded.txt'),
+      '--sys-offset-ms', String(offset), '--voices-out', voices, '--voice-library', library,
+      '--voice-mode', job.mode], { timeoutMs: postProcessTimeoutMs(job.audioFile) });
+    if (!fs.existsSync(voices)) throw new Error('no voiceprints computed (see recorder.log)');
+    // The sidecar has no [Me] vector here, so no owner print is learned.
+    ingestVoicesSidecar(job.eventId, voices, resolveOriginalStartedAt(job.eventId, job.audioFile));
+    rlog(`voiceprint backfill ${job.eventId}: stored`);
+  } finally {
+    if (library) { try { fs.unlinkSync(library); } catch { /* */ } }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }

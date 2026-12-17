@@ -203,6 +203,9 @@ export function setUiSettings(patch: Partial<UiSettings>): void {
         : (next.recorderDiarize?.hfToken ?? null),
     };
   }
+  if (patch.recorderVoiceprint !== undefined) {
+    next.recorderVoiceprint = { enabled: patch.recorderVoiceprint.enabled === true };
+  }
   s.ui = next;
   write(s);
 }
