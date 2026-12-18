@@ -571,3 +571,13 @@ button.b-dot:hover { transform: scale(1.25); }
    which moves the button out from under the pointer (hover flicker). */
 .b-lgo .tip[data-tip]:hover::after { left: auto; right: 0; transform: none; }
 .b-lgf .tip[data-tip]:hover::after { top: auto; bottom: calc(100% + 6px); }
+
+/* Today's black circle.
+   Month grid: .day-head clips its overflow, so pulling the number left with a
+   negative margin sliced the circle's left edge. Shift the whole head instead.
+   Mini month: the event dot sat on the circle's bottom edge and read as a
+   bump, and did the same on the selected day's ring. Both are already
+   marked, so they drop the dot. */
+.day-head { margin-left: -4px; }
+.day-num { margin-left: 0; }
+.b-mm td.t u, .b-mm td.sel u { display: none; }
