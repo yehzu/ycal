@@ -20,6 +20,9 @@ interface Props {
   loading: boolean;
   online: boolean;
   lastSyncAt: Date | null;
+  // Why the last sync failed (fetch error or per-calendar failures); null
+  // when it succeeded. Drives the red dot + tooltip reason.
+  syncError: string | null;
   accounts: AccountSummary[];
   accountsActive: Record<string, boolean>;
   onPickerOpen: () => void;
@@ -35,7 +38,7 @@ const VIEW_KEY: Record<ViewMode, string> = {
 };
 
 export function TopBar({
-  view, setView, anchor, setAnchor, goToToday, loading, online, lastSyncAt,
+  view, setView, anchor, setAnchor, goToToday, loading, online, lastSyncAt, syncError,
   accounts, accountsActive, onPickerOpen, onOpenSettings, onOpenSearch,
 }: Props) {
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
@@ -51,13 +54,20 @@ export function TopBar({
     else setAnchor(addDays(anchor, dir));
   };
 
+  // Three states: ok (green), syncing (pulse), offline/error (red).
+  const lastTxt = lastSyncAt
+    ? `上次同步 ${pad2(lastSyncAt.getHours())}:${pad2(lastSyncAt.getMinutes())}`
+    : '尚未同步';
+  const syncState: 'ok' | 'syncing' | 'error' = !online || syncError
+    ? 'error'
+    : loading ? 'syncing' : 'ok';
   const syncTip = !online
-    ? '離線：顯示快取資料'
-    : loading
-      ? '同步中…'
-      : lastSyncAt
-        ? `已同步 ${pad2(lastSyncAt.getHours())}:${pad2(lastSyncAt.getMinutes())}`
-        : '已同步';
+    ? `離線，顯示快取資料\n${lastTxt}`
+    : syncError
+      ? `同步失敗：${syncError}\n${lastTxt}`
+      : loading
+        ? `同步中…\n${lastTxt}`
+        : lastSyncAt ? `已同步 ${pad2(lastSyncAt.getHours())}:${pad2(lastSyncAt.getMinutes())}` : '已同步';
   const active = accounts.filter((a) => accountsActive[a.id]);
 
   return (
@@ -112,7 +122,8 @@ export function TopBar({
         </div>
         <div className="b-sp" />
         <span
-          className={'b-sync tip no-drag' + (!online ? ' offline' : loading ? ' syncing' : '')}
+          className={'b-sync tip no-drag ' + syncState}
+          data-state={syncState}
           data-tip={syncTip}
           aria-label={syncTip}
         />

@@ -524,3 +524,24 @@ button.b-dot:hover { transform: scale(1.25); }
 .notes-view--doc-only .nt-btn:hover { background: var(--b-line); color: var(--ink); }
 .notes-view--doc-only em, .notes-view--doc-only i, .notes-view--doc-only [style*="italic"] { font-style: normal; }
 .tv-event .en { word-break: normal; overflow-wrap: anywhere; }
+
+/* sync dot: ok / syncing / error must never look alike */
+.b-sync.ok { background: #7fa98f; }
+.b-sync.syncing { background: #7fa98f; animation: b-pulse 1s ease-in-out infinite; }
+.b-sync.error { background: #c2412d; width: 8px; height: 8px; box-shadow: 0 0 0 3px rgba(194,65,45,.18); animation: none; }
+/* failure banners (visible without hover) */
+.b-banner {
+  display: flex; align-items: center; gap: 12px; padding: 8px 20px;
+  font: 400 12.5px/1.4 var(--b-font); color: #8a2c1d; background: #f8e9e5;
+  border-bottom: 1px solid #efcfc7;
+}
+.b-banner.warn { color: #6e4519; background: #f6ecdc; border-bottom-color: #ead7b8; }
+.b-banner > span:first-child { flex: 1; }
+.b-banner-btn {
+  appearance: none; border: 0; border-radius: 6px; padding: 4px 10px; cursor: pointer;
+  font: 400 12px/1 var(--b-font); background: rgba(255,255,255,.7); color: inherit;
+}
+.b-banner-btn:hover { background: #fff; }
+.b-banner-btn:disabled { opacity: .5; cursor: default; }
+/* single-day all-day items span their column like the prototype's bars */
+.tv-allday-cell .tv-allday-pill { flex: 1 0 100%; text-align: left; }

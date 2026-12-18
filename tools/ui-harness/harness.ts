@@ -28,7 +28,10 @@ async function boot(): Promise<void> {
     (window as unknown as { Date: DateConstructor }).Date = FakeDate as unknown as DateConstructor;
   }
 
+  const syncMode = new URLSearchParams(location.search).get('sync');
   let ui: Json = { theme: 'light', ...data.ui };
+  const weekParam = new URLSearchParams(location.search).get('week');
+  if (weekParam === 'monday' || weekParam === 'sunday') ui = { ...ui, weekStart: weekParam };
   let rhythm: Json = data.rhythm;
   let overlay: Json = { version: 1, notes: {}, updatedAt: 0 };
   const ok = <T extends object>(v: T) => Promise.resolve({ ok: true, ...v });
@@ -37,7 +40,18 @@ async function boot(): Promise<void> {
     isConfigured: () => Promise.resolve(true),
     listAccounts: () => Promise.resolve(data.accounts),
     listCalendars: () => ok({ calendars: data.calendars }),
-    listEvents: () => ok({ events: data.events, failures: [] }),
+    // ?sync=syncing keeps the fetch pending; ?sync=error returns a failure.
+    listEvents: () => {
+      if (syncMode === 'syncing') return new Promise(() => undefined);
+      const failures = syncMode === 'error'
+        ? [{
+          accountId: data.accounts[0]?.id ?? 'a', calendarId: data.calendars[0]?.id ?? null,
+          accountEmail: data.accounts[0]?.email ?? 'account', calendarName: data.calendars[0]?.name ?? null,
+          message: 'HTTP 503 Service Unavailable', transient: false, needsReauth: false,
+        }]
+        : [];
+      return ok({ events: data.events, failures });
+    },
     getUiSettings: () => Promise.resolve(ui),
     setUiSettings: (next: Json) => { ui = { ...ui, ...next }; return Promise.resolve({ ok: true }); },
     getWeatherUrl: () => Promise.resolve(data.weather.length ? 'harness://weather' : null),
