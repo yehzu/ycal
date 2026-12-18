@@ -3,7 +3,7 @@ import type {
   CalendarEvent, LoadBands, LoadWindowSettings, RhythmData, TaskItem, WeatherDay,
 } from '@shared/types';
 import {
-  addDays, fmtDate, formatTime, getISOWeek, pad2, sameYMD,
+  DOW_SHORT, addDays, fmtDate, formatTime, getISOWeek, sameYMD,
 } from '../dates';
 import { Icon } from './Icon';
 import {
@@ -62,7 +62,6 @@ const MIN_HOUR_HEIGHT = 36;
 const FIRST_VISIBLE_HOUR = 7;
 const LAST_VISIBLE_HOUR = 23;
 const HourCtx = createContext(DEFAULT_HOUR_HEIGHT);
-const DOW_ZH = ['日', '一', '二', '三', '四', '五', '六'];
 
 function isOvernightTimed(e: CalendarEvent): boolean {
   if (e.allDay) return false;
@@ -77,7 +76,7 @@ function overnightShim(e: CalendarEvent): CalendarEvent {
   return { ...e, allDay: true, start: `${fmtDate(s)}T00:00:00`, end: `${fmtDate(endDay)}T00:00:00` };
 }
 
-const hhmm = (d: Date): string => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const hhmm = (d: Date): string => formatTime(d);
 const START_HOUR = 0;
 const END_HOUR = 23;
 
@@ -362,7 +361,7 @@ export function TimeView({
                 title={hInfo?.label || ''}
               >
                 <div className="b-r1">
-                  <span className="dow">週{DOW_ZH[d.getDay()]}</span>
+                  <span className="dow">{DOW_SHORT[d.getDay()]}</span>
                   <span className="num">{d.getDate()}</span>
                   {locs.length > 0 && (
                     <span className="tv-loc-chips">
@@ -917,7 +916,7 @@ function RhythmLine({
       className={cls.join(' ')}
       style={{ top: displayY }}
       onPointerDown={onPointerDown}
-      title={(kind === 'wake' ? '起床 ' : '睡覺 ') + formatRhythmTime(displayMin) + ' — 拖動調整這一天'}
+      title={(kind === 'wake' ? 'Wake ' : 'Sleep ') + formatRhythmTime(displayMin) + ' — drag to adjust this day'}
     >
       <span className="tv-rhythm-label">
         <span className="tv-rhythm-glyph"><Icon name={kind === 'wake' ? 'sun' : 'moon'} size={11} /></span>

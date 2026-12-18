@@ -557,3 +557,11 @@ button.b-dot:hover { transform: scale(1.25); }
 .tv-event.short .et { flex: none; }
 /* narrow multi-line events stack in a column: the name must not grow */
 .tv-event.narrow:not(.short):not(.tiny) .en { flex: none; }
+/* English month names are wider than the prototype's: keep the brand
+   segment inside 340px */
+.b-brand { padding-right: 6px; }
+.b-ym { padding: 6px 6px; margin-left: -6px; }
+.b-today { padding: 0 6px; }
+.popover.b-pop .pp-btn { text-transform: none; letter-spacing: normal; }
+.b-brand { padding-left: 72px; }
+.b-nav .b-ico { width: 26px; }

@@ -400,7 +400,7 @@ export function SearchPalette({
             ref={inputRef}
             className="sp-input"
             type="text"
-            placeholder={onPickTask ? 'Search events and todos…' : '搜尋活動…'}
+            placeholder={onPickTask ? 'Search events and todos…' : 'Search events…'}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
@@ -431,7 +431,7 @@ export function SearchPalette({
         </div> : (
           <div className="sp-scopes">
             <span className="sp-hint">
-              <kbd>↑</kbd><kbd>↓</kbd> 移動 · <kbd>↵</kbd> 開啟
+              <kbd>↑</kbd><kbd>↓</kbd> move · <kbd>↵</kbd> open
             </span>
           </div>
         )}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AccountSummary } from '@shared/types';
-import { addDays, addMonths, pad2 } from '../dates';
+import { MONTH_NAMES, MONTH_SHORT, addDays, addMonths, formatTime } from '../dates';
 import { Icon } from './Icon';
 import { avatarBg, initials } from './MacTitleBar';
 import type { ViewMode } from './MainToolbar';
@@ -31,7 +31,7 @@ interface Props {
 }
 
 const VIEW_LABEL: Record<ViewMode, string> = {
-  month: '月', week: '週', day: '日', notes: '紀錄',
+  month: 'month', week: 'week', day: 'day', notes: 'notes',
 };
 const VIEW_KEY: Record<ViewMode, string> = {
   month: 'S', week: 'D', day: 'F', notes: '',
@@ -46,8 +46,8 @@ export function TopBar({
   const [ymOpen, setYmOpen] = useState(false);
 
   const unit = view === 'month' ? 'month' : view === 'day' ? 'day' : 'week';
-  const prevTip = unit === 'month' ? '上個月' : unit === 'day' ? '前一天' : '上一週';
-  const nextTip = unit === 'month' ? '下個月' : unit === 'day' ? '後一天' : '下一週';
+  const prevTip = unit === 'month' ? 'Previous month' : unit === 'day' ? 'Previous day' : 'Previous week';
+  const nextTip = unit === 'month' ? 'Next month' : unit === 'day' ? 'Next day' : 'Next week';
   const step = (dir: -1 | 1) => {
     if (unit === 'month') setAnchor(addMonths(anchor, dir));
     else if (unit === 'week') setAnchor(addDays(anchor, 7 * dir));
@@ -56,18 +56,18 @@ export function TopBar({
 
   // Three states: ok (green), syncing (pulse), offline/error (red).
   const lastTxt = lastSyncAt
-    ? `上次同步 ${pad2(lastSyncAt.getHours())}:${pad2(lastSyncAt.getMinutes())}`
-    : '尚未同步';
+    ? `Last synced ${formatTime(lastSyncAt)}`
+    : 'Not synced yet';
   const syncState: 'ok' | 'syncing' | 'error' = !online || syncError
     ? 'error'
     : loading ? 'syncing' : 'ok';
   const syncTip = !online
-    ? `離線，顯示快取資料\n${lastTxt}`
+    ? `Offline — showing cached data\n${lastTxt}`
     : syncError
-      ? `同步失敗：${syncError}\n${lastTxt}`
+      ? `Sync failed: ${syncError}\n${lastTxt}`
       : loading
-        ? `同步中…\n${lastTxt}`
-        : lastSyncAt ? `已同步 ${pad2(lastSyncAt.getHours())}:${pad2(lastSyncAt.getMinutes())}` : '已同步';
+        ? `Syncing…\n${lastTxt}`
+        : lastSyncAt ? `Synced ${formatTime(lastSyncAt)}` : 'Synced';
   const active = accounts.filter((a) => accountsActive[a.id]);
 
   return (
@@ -79,14 +79,14 @@ export function TopBar({
           aria-haspopup="dialog"
           aria-expanded={ymOpen}
         >
-          {anchor.getFullYear()} 年 {anchor.getMonth() + 1} 月
+          {MONTH_NAMES[anchor.getMonth()]} {anchor.getFullYear()}
           <Icon name="chev" size={13} />
         </button>
         <div className="b-nav no-drag">
           <button className="b-ico tip" data-tip={prevTip + '  ←'} onClick={() => step(-1)} aria-label={prevTip}>
             <Icon name="chev" size={15} />
           </button>
-          <button className="b-today tip" data-tip="今天  T" onClick={goToToday}>今天</button>
+          <button className="b-today tip" data-tip="Today  T" onClick={goToToday}>Today</button>
           <button className="b-ico tip" data-tip={nextTip + '  →'} onClick={() => step(1)} aria-label={nextTip}>
             <Icon name="chev" size={15} />
           </button>
@@ -127,10 +127,10 @@ export function TopBar({
           data-tip={syncTip}
           aria-label={syncTip}
         />
-        <button className="b-ico tip no-drag" data-tip={`搜尋  ${mod}K`} onClick={onOpenSearch} aria-label="搜尋">
+        <button className="b-ico tip no-drag" data-tip={`Search events  ${mod}K`} onClick={onOpenSearch} aria-label="Search events">
           <Icon name="search" />
         </button>
-        <div className="b-avs no-drag" role="button" onClick={onPickerOpen} aria-label="帳號">
+        <div className="b-avs no-drag" role="button" onClick={onPickerOpen} aria-label="Accounts">
           {active.map((a) => (
             <span
               key={a.id}
@@ -141,9 +141,9 @@ export function TopBar({
               {initials(a)}
             </span>
           ))}
-          <span className="b-av add tip" data-tip={accounts.length === 0 ? '登入 Google' : '新增帳號'}>+</span>
+          <span className="b-av add tip" data-tip={accounts.length === 0 ? 'Sign in with Google' : 'Add Google account'}>+</span>
         </div>
-        <button className="b-ico tip no-drag" data-tip={`設定  ${mod},`} onClick={onOpenSettings} aria-label="設定">
+        <button className="b-ico tip no-drag" data-tip={`Settings  ${mod},`} onClick={onOpenSettings} aria-label="Settings">
           <Icon name="gear" />
         </button>
       </div>
@@ -183,15 +183,15 @@ function YearMonthPicker({
 
   const years = [center - 1, center, center + 1];
   return (
-    <div className="b-ymp no-drag" ref={ref} role="dialog" aria-label="選擇年月">
+    <div className="b-ymp no-drag" ref={ref} role="dialog" aria-label="Choose month">
       <div className="b-ymy">
-        <button className="b-ico sm tip" data-tip="前一年" onClick={() => { setCenter(center - 1); setYear(year - 1); }}>
+        <button className="b-ico sm tip" data-tip="Previous year" onClick={() => { setCenter(center - 1); setYear(year - 1); }}>
           <span className="rot90"><Icon name="chev" size={14} /></span>
         </button>
         {years.map((y) => (
           <button key={y} className={y === year ? 'on' : ''} onClick={() => setYear(y)}>{y}</button>
         ))}
-        <button className="b-ico sm tip" data-tip="後一年" onClick={() => { setCenter(center + 1); setYear(year + 1); }}>
+        <button className="b-ico sm tip" data-tip="Next year" onClick={() => { setCenter(center + 1); setYear(year + 1); }}>
           <span className="rot-90"><Icon name="chev" size={14} /></span>
         </button>
       </div>
@@ -200,7 +200,7 @@ function YearMonthPicker({
           const cur = year === anchor.getFullYear() && m === anchor.getMonth();
           return (
             <button key={m} className={cur ? 'on' : ''} onClick={() => onPick(year, m)}>
-              {m + 1} 月
+              {MONTH_SHORT[m]}
             </button>
           );
         })}

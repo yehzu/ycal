@@ -3,7 +3,7 @@ import type {
   AccountSummary, CalendarEvent, CalendarSummary, MeetingNoteSummary,
 } from '@shared/types';
 import {
-  addDays, fmtDate, pad2, sameYMD, startOfMonth, startOfWeek,
+  DOW_NARROW, DOW_SHORT, MONTH_SHORT, addDays, fmtDate, formatTime, sameYMD,
 } from '../dates';
 import { eventTouchesDay } from '../multiday';
 import { calKey } from '../store';
@@ -18,8 +18,6 @@ import { monthGridRows, monthGridStart, startOfWeekOn, weekdayOrder } from '@sha
 // B-redesign left column (340px, every view): mini month → calendar legend →
 // meeting notes. Replaces the old Sidebar (Almanac / Bill of Fare / Calendars).
 
-const DOW_ZH = ['日', '一', '二', '三', '四', '五', '六'];
-export const DOW_ZH_SHORT = DOW_ZH;
 
 interface Props {
   today: Date;
@@ -110,7 +108,7 @@ function BMiniMonth({
   return (
     <table className="b-mm">
       <thead>
-        <tr>{weekdayOrder(weekStart).map((i) => <th key={i}>{DOW_ZH[i]}</th>)}</tr>
+        <tr>{weekdayOrder(weekStart).map((i) => <th key={i}>{DOW_NARROW[i]}</th>)}</tr>
       </thead>
       <tbody>
         {weeks.map((ws) => (
@@ -190,7 +188,7 @@ function Legend(p: Props) {
               })}
             </div>
           ))}
-          <button className="b-ico sm b-lgx tip" data-tip="展開行事曆" onClick={() => setOpen(true)} aria-label="展開行事曆">
+          <button className="b-ico sm b-lgx tip" data-tip="Show calendars" onClick={() => setOpen(true)} aria-label="Show calendars">
             <Icon name="chev" size={14} />
           </button>
         </div>
@@ -213,8 +211,8 @@ function Legend(p: Props) {
                     </button>
                     <button
                       className="b-ico xs tip"
-                      data-tip="顯示方式"
-                      aria-label="顯示方式"
+                      data-tip="Display as"
+                      aria-label="Display as"
                       onClick={(ev) => { ev.stopPropagation(); setMenuFor(menuFor === k ? null : k); }}
                     >⋯</button>
                     {menuFor === k && (
@@ -247,7 +245,7 @@ function Legend(p: Props) {
               calVisible={p.calVisible}
               calRoles={p.calRoles}
             />
-            <button className="b-ico sm tip" data-tip="收合" onClick={() => setOpen(false)} aria-label="收合">
+            <button className="b-ico sm tip" data-tip="Hide calendars" onClick={() => setOpen(false)} aria-label="Hide calendars">
               <span className="rot180"><Icon name="chev" size={14} /></span>
             </button>
           </div>
@@ -265,7 +263,7 @@ function noteColor(hue: number): string {
 function fmtGroupDate(d: string): string {
   const dt = new Date(d + 'T00:00:00');
   if (Number.isNaN(dt.getTime())) return d;
-  return `${dt.getMonth() + 1}/${dt.getDate()}（${DOW_ZH[dt.getDay()]}）`;
+  return `${DOW_SHORT[dt.getDay()]}, ${MONTH_SHORT[dt.getMonth()]} ${dt.getDate()}`;
 }
 
 function RecentNotes({
@@ -282,8 +280,8 @@ function RecentNotes({
     }
     return out;
   }, [notes.summaries]);
-  if (notes.loading && groups.length === 0) return <div className="b-rlist-empty">載入紀錄中…</div>;
-  if (groups.length === 0) return <div className="b-rlist-empty">還沒有會議紀錄。</div>;
+  if (notes.loading && groups.length === 0) return <div className="b-rlist-empty">Loading meetings…</div>;
+  if (groups.length === 0) return <div className="b-rlist-empty">No recorded meetings yet.</div>;
   return (
     <div className="b-rlist">
       {groups.map((g) => (
@@ -300,7 +298,7 @@ function RecentNotes({
               >
                 <i style={{ background: noteColor(n.hue) }} />
                 <span className="ttl">{ov?.title ?? n.title}</span>
-                <time>{st ? `${pad2(st.getHours())}:${pad2(st.getMinutes())}` : ''}</time>
+                <time>{st ? formatTime(st) : ''}</time>
               </button>
             );
           })}
@@ -311,13 +309,10 @@ function RecentNotes({
 }
 
 // ── notes: one meeting (selected event) ────────────────────────────────────
-function hhmm(iso: string): string {
-  const d = new Date(iso);
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-}
+const p2 = (n: number) => String(n).padStart(2, '0');
 function mmss(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
-  return `${pad2(Math.floor(s / 60))}:${pad2(s % 60)}`;
+  return `${p2(Math.floor(s / 60))}:${p2(s % 60)}`;
 }
 
 function EventNotePane({
@@ -347,15 +342,16 @@ function EventNotePane({
   useEffect(() => { setPlaying(false); }, [event.id]);
 
   const d = new Date(event.allDay ? event.start + 'T00:00:00' : event.start);
+  const day = `${DOW_SHORT[d.getDay()]}, ${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`;
   const when = event.allDay
-    ? `${d.getMonth() + 1}/${d.getDate()}（${DOW_ZH[d.getDay()]}）`
-    : `${d.getMonth() + 1}/${d.getDate()}（${DOW_ZH[d.getDay()]}）${hhmm(event.start)} – ${hhmm(event.end)}`;
+    ? day
+    : `${day} · ${formatTime(new Date(event.start))} – ${formatTime(new Date(event.end))}`;
 
   const speakerName = (id: string): string =>
     note?.speakers.find((s) => s.id === id)?.name ?? id;
 
-  // 記住講者的聲音 — same semantics as NoteDoc: 是他 renames to the
-  // suggestion (main learns from the rename); 不是他 records a rejection.
+  // Voiceprints — same semantics as NoteDoc: confirming renames to the
+  // suggestion (main learns from the rename); rejecting records it.
   const confirmVoice = (spId: string, name: string) => {
     if (!summary) return;
     notes.patchOverlay(summary.id, (c) => ({
@@ -398,8 +394,8 @@ function EventNotePane({
             />
             <button
               className="b-ico tip"
-              data-tip={playing ? '暫停' : '播放錄音'}
-              aria-label="播放錄音"
+              data-tip={playing ? 'Pause' : 'Play recording'}
+              aria-label="Play recording"
               onClick={() => {
                 const a = audioRef.current; if (!a) return;
                 if (a.paused) void a.play().catch(() => undefined); else a.pause();
@@ -410,12 +406,12 @@ function EventNotePane({
           </>
         )}
         {event.meetUrl && (
-          <a className="b-ico tip" data-tip="開啟 Meet" href={'https://' + event.meetUrl} target="_blank" rel="noreferrer" aria-label="開啟 Meet">
+          <a className="b-ico tip" data-tip="Join Meet" href={'https://' + event.meetUrl} target="_blank" rel="noreferrer" aria-label="Join Meet">
             <Icon name="video" />
           </a>
         )}
         {summary && (
-          <button className="b-ico tip" data-tip="展開紀錄" onClick={onExpand} aria-label="展開紀錄">
+          <button className="b-ico tip" data-tip="Open in Minutes" onClick={onExpand} aria-label="Open in Minutes">
             <Icon name="expand" />
           </button>
         )}
@@ -435,10 +431,10 @@ function EventNotePane({
                       {v && (
                         <span className="b-vp">
                           <Icon name="wave" size={12} />
-                          <button className="b-ico xs tip" data-tip={`是他（${v.name}）✓`} onClick={() => confirmVoice(g.speakerId, v.name)} aria-label="是他">
+                          <button className="b-ico xs tip" data-tip={`It's ${v.name} ✓`} onClick={() => confirmVoice(g.speakerId, v.name)} aria-label="Confirm speaker">
                             <Icon name="ok" size={12} />
                           </button>
-                          <button className="b-ico xs tip" data-tip="不是他 ✕" onClick={() => rejectVoice(g.speakerId, v.personId, v.name)} aria-label="不是他">
+                          <button className="b-ico xs tip" data-tip="Not them ✕" onClick={() => rejectVoice(g.speakerId, v.personId, v.name)} aria-label="Reject speaker">
                             <Icon name="no" size={12} />
                           </button>
                         </span>
@@ -456,43 +452,43 @@ function EventNotePane({
       <div className="b-nh">
         <div className="b-nmeta"><i style={{ background: event.color }} />{when}</div>
         <div className="b-nt">{note?.title ?? event.title}</div>
-        <button className="b-ico sm b-nclose tip" data-tip="關閉  Esc" onClick={onClose} aria-label="關閉">
+        <button className="b-ico sm b-nclose tip" data-tip="Close  Esc" onClick={onClose} aria-label="Close">
           <Icon name="x" size={13} />
         </button>
         {summary && (
           <div className="b-ntabs">
-            <button className={tab === 'notes' ? 'on' : ''} onClick={() => setTab('notes')}>紀錄</button>
-            <button className={tab === 'transcript' ? 'on' : ''} onClick={() => setTab('transcript')}>逐字稿</button>
+            <button className={tab === 'notes' ? 'on' : ''} onClick={() => setTab('notes')}>Minutes</button>
+            <button className={tab === 'transcript' ? 'on' : ''} onClick={() => setTab('transcript')}>Transcript</button>
           </div>
         )}
       </div>
       <div className="b-nb">
         {!summary ? (
-          <div className="b-nb-empty">這場會議沒有紀錄。</div>
+          <div className="b-nb-empty">No minutes for this meeting.</div>
         ) : !note ? (
-          <div className="b-nb-empty">載入中…</div>
+          <div className="b-nb-empty">Loading the minutes…</div>
         ) : tab === 'notes' ? (
           <>
             {note.summary.length > 0 && (
-              <section><h4>摘要</h4>{note.summary.map((t, i) => <p key={i}>{t}</p>)}</section>
+              <section><h4>Summary</h4>{note.summary.map((t, i) => <p key={i}>{t}</p>)}</section>
             )}
             {note.decisions.length > 0 && (
-              <section><h4>決議</h4><ul>{note.decisions.map((t, i) => <li key={i}>{t}</li>)}</ul></section>
+              <section><h4>Decisions</h4><ul>{note.decisions.map((t, i) => <li key={i}>{t}</li>)}</ul></section>
             )}
             {note.actions.length > 0 && (
               <section>
-                <h4>後續事項</h4>
+                <h4>Action items</h4>
                 <ul>{note.actions.map((a) => (
-                  <li key={a.id} className={a.done ? 'done' : ''}>{a.owner ? `${a.owner}：` : ''}{a.text}</li>
+                  <li key={a.id} className={a.done ? 'done' : ''}>{a.owner ? `${a.owner}: ` : ''}{a.text}</li>
                 ))}</ul>
               </section>
             )}
             {note.summary.length + note.decisions.length + note.actions.length === 0 && (
-              <div className="b-nb-empty">還沒有摘要。</div>
+              <div className="b-nb-empty">No summary yet.</div>
             )}
             {note.segments.length > 0 && (
               <section>
-                <h4>逐字稿</h4>
+                <h4>Transcript</h4>
                 {renderTranscript()}
               </section>
             )}
@@ -500,7 +496,7 @@ function EventNotePane({
         ) : (
           <div className="b-tr">
             {renderTranscript()}
-            {note.segments.length === 0 && <div className="b-nb-empty">沒有逐字稿。</div>}
+            {note.segments.length === 0 && <div className="b-nb-empty">No transcript.</div>}
           </div>
         )}
       </div>

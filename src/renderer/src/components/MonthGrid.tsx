@@ -50,9 +50,6 @@ interface Props {
 
 import { monthGridRows, monthGridStart, weekdayOrder } from '@shared/weekStart';
 
-const DOW_ZH = ['日', '一', '二', '三', '四', '五', '六'];
-const hhmm = (d: Date): string =>
-  `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 const DAY_HEAD_PX = 24;
 const EVT_LINE_PX = 18;
 const MORE_LINE_PX = 16;
@@ -131,7 +128,7 @@ export function MonthGrid({
       <div className="month-dow-header">
         {showWeekNums && <div className="month-wk-h">wk</div>}
         {weekdayOrder(weekStart).map((i) => (
-          <div key={i} className="month-dow">週{DOW_ZH[i]}</div>
+          <div key={i} className="month-dow">{DOW_SHORT[i]}</div>
         ))}
       </div>
       {weeks.map((week) => (
@@ -460,7 +457,7 @@ const Cell = memo(function Cell({
               }}
             >
               {!e.allDay && (
-                <span className="evt-t">{hhmm(new Date(e.start))}</span>
+                <span className="evt-t">{formatTime(new Date(e.start))}</span>
               )}
               <span className="evt-ttl">{e.title}</span>
               <MergeBadge event={e} variant="compact" />

@@ -732,8 +732,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           lastSyncAt={lastSyncAt}
           syncError={store.error
             ?? (store.eventFailures.length > 0
-              ? `${store.eventFailures[0].accountEmail}${store.eventFailures[0].calendarName ? ' · ' + store.eventFailures[0].calendarName : ''}：${store.eventFailures[0].message}`
-                + (store.eventFailures.length > 1 ? `（另 ${store.eventFailures.length - 1} 個）` : '')
+              ? `${store.eventFailures[0].accountEmail}${store.eventFailures[0].calendarName ? ' · ' + store.eventFailures[0].calendarName : ''}: ${store.eventFailures[0].message}`
+                + (store.eventFailures.length > 1 ? ` (+${store.eventFailures.length - 1} more)` : '')
               : null)}
           accounts={store.accounts}
           accountsActive={store.accountsActive}
@@ -1008,10 +1008,10 @@ function SyncFailureBanner({
     ? `${head.accountEmail} · ${head.calendarName}`
     : head.accountEmail;
   const summary = needsReauth
-    ? `${target}：登入已過期，請到 設定 → Accounts 重新連結。`
+    ? `${target} — sign-in expired. Reconnect in Settings → Accounts.`
     : more > 0
-      ? `${target}（另 ${more} 個）同步失敗。`
-      : `${target} 同步失敗。`;
+      ? `${target} (+${more} more) couldn't sync.`
+      : `${target} couldn't sync.`;
   return (
     <div className={'b-banner' + (needsReauth ? ' warn' : ' err')} role="alert">
       <span style={{ flex: 1 }}>{summary}</span>
@@ -1021,7 +1021,7 @@ function SyncFailureBanner({
         onClick={onRetry}
         disabled={busy}
       >
-        {busy ? '重試中…' : '重試'}
+        {busy ? 'Retrying…' : 'Retry'}
       </button>
     </div>
   );

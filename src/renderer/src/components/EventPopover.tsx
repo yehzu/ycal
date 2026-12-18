@@ -141,10 +141,9 @@ export function EventPopover({
   const endD = new Date(event.end);
   const merged = event.mergedFrom && event.mergedFrom.length > 1 ? event.mergedFrom : null;
   const rc = rsvpClass(event);
-  const rLabel = rsvpLabelZh(event.rsvp);
-  const hm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  const whenText = `${startD.getMonth() + 1} 月 ${startD.getDate()} 日（${DOW_ZH[startD.getDay()]}）`
-    + (event.allDay ? '' : `  ${hm(startD)} – ${hm(endD)}`);
+  const rLabel = rsvpLabelEn(event.rsvp);
+  const whenText = `${DOW_LONG[startD.getDay()]}, ${MONTH_NAMES[startD.getMonth()]} ${ordinal(startD.getDate())}`
+    + (event.allDay ? '' : `\n${formatTimeFull(startD)} – ${formatTimeFull(endD)}`);
   const hasNotes = !!pastRec || !!driveArchive || recording?.state === 'done';
   const transcriptReq: TranscriptRequest | null = pastRec?.transcriptFile
     ? { transcriptFile: pastRec.transcriptFile, audioFile: pastRec.audioFile, accountId: event.accountId }
@@ -176,7 +175,7 @@ export function EventPopover({
             <div className={'pp-title' + (rc ? ' ' + rc : '')}>{event.title}</div>
             <div className="b-pw">{whenText}</div>
           </div>
-          <button className="b-ico sm tip" data-tip="關閉  Esc" onClick={onClose} aria-label="關閉">
+          <button className="b-ico sm tip" data-tip="Close  Esc" onClick={onClose} aria-label="Close">
             <Icon name="x" size={13} />
           </button>
         </div>
@@ -198,7 +197,7 @@ export function EventPopover({
                 >
                   {event.meetLabel || 'Google Meet'}
                 </a>
-                {isRecording && <span className="b-recd tip" data-tip="錄音中"><Icon name="rec" size={12} /></span>}
+                {isRecording && <span className="b-recd tip" data-tip="Recording"><Icon name="rec" size={12} /></span>}
               </span>
             </div>
           )}
@@ -223,9 +222,9 @@ export function EventPopover({
               {merged && (
                 <span
                   className="b-also tip"
-                  data-tip={'也在另 ' + (merged.length - 1) + ' 個行事曆：' + merged.slice(1)
+                  data-tip={'Also on ' + merged.slice(1)
                     .map((m) => calendars.find((cc) => cc.id === m.calendarId)?.name ?? m.calendarId)
-                    .join('、')}
+                    .join(', ')}
                 >
                   <Icon name="merge" size={12} />{merged.length - 1}
                 </span>
@@ -241,17 +240,17 @@ export function EventPopover({
         </div>
         <div className="pp-actions b-pa">
           {hasNotes && (
-            <button className="b-ico tip" data-tip="開啟紀錄" onClick={() => onOpenNotes(event.id)} aria-label="開啟紀錄">
+            <button className="b-ico tip" data-tip="View minutes" onClick={() => onOpenNotes(event.id)} aria-label="View minutes">
               <Icon name="doc" />
             </button>
           )}
           {transcriptReq && (
-            <button className="b-ico tip" data-tip="逐字稿" onClick={() => setTranscript(transcriptReq)} aria-label="逐字稿">
+            <button className="b-ico tip" data-tip="Transcript" onClick={() => setTranscript(transcriptReq)} aria-label="Transcript">
               <Icon name="lines" />
             </button>
           )}
           {event.htmlLink && (
-            <button className="b-ico tip" data-tip="在 Google 開啟" onClick={openInGoogle} aria-label="在 Google 開啟">
+            <button className="b-ico tip" data-tip="Open in Google" onClick={openInGoogle} aria-label="Open in Google">
               <Icon name="ext" />
             </button>
           )}
@@ -275,14 +274,10 @@ export function EventPopover({
   );
 }
 
-const DOW_ZH = ['日', '一', '二', '三', '四', '五', '六'];
-function rsvpLabelZh(r: CalendarEvent['rsvp']): string | null {
+function rsvpLabelEn(r: CalendarEvent['rsvp']): string | null {
   switch (r) {
-    case 'accepted': return '已接受';
-    case 'tentative': return '暫定';
-    case 'declined': return '已拒絕';
-    case 'needsAction': return '待回覆';
-    default: return null;
+    case 'accepted': return 'Accepted';
+    default: return rsvpLabel(r);
   }
 }
 
@@ -331,7 +326,7 @@ function RecordingRow({
   onOpenTranscript: (req: TranscriptRequest) => void;
   onOpenNotes: (eventId: string) => void;
 }) {
-  // The "開啟紀錄" button — present whenever this event has an
+  // The "View minutes →" button — present whenever this event has an
   // editorial note to read (a finished local recording or a Drive archive).
   // Opens the Notes view focused on this meeting.
   const minutesBtn = (
@@ -339,9 +334,9 @@ function RecordingRow({
       className="pp-btn pp-btn-strong"
       onClick={() => onOpenNotes(event.id)}
       style={{ padding: '2px 10px', fontSize: 12 }}
-      title="開啟這場會議的紀錄"
+      title="Open the editorial minutes for this meeting"
     >
-      開啟紀錄
+      View minutes →
     </button>
   );
   if (recording) {
@@ -375,7 +370,7 @@ function RecordingRow({
               onClick={() => { void window.ycal.recorderStop(recording.eventId); }}
               style={{ padding: '2px 10px', fontSize: 12 }}
             >
-              停止
+              Stop
             </button>
           </span>
         </div>
@@ -385,7 +380,7 @@ function RecordingRow({
       return (
         <div className="pp-row b-pr2">
           <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
-          <span className="v" style={{ opacity: 0.75 }}>⋯ 轉逐字稿中…</span>
+          <span className="v" style={{ opacity: 0.75 }}>⋯ Transcribing…</span>
         </div>
       );
     }
@@ -393,7 +388,7 @@ function RecordingRow({
       return (
         <div className="pp-row b-pr2">
           <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
-          <span className="v" style={{ opacity: 0.75 }}>↑ 上傳 Drive 中…</span>
+          <span className="v" style={{ opacity: 0.75 }}>↑ Uploading to Drive…</span>
         </div>
       );
     }
@@ -405,7 +400,7 @@ function RecordingRow({
           <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
           <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span title={onDrive ? `On Drive: ${uploaded.join(', ')}` : 'Local only'}>
-              ✓ 完成{onDrive ? ' · Drive ✓' : ''}
+              ✓ Done{onDrive ? ' · Drive ✓' : ''}
             </span>
             {minutesBtn}
           </span>
@@ -422,7 +417,7 @@ function RecordingRow({
       );
     }
     if (recording.state === 'failed') {
-      // Show the error briefly + an unconditional "重試" path so a
+      // Show the error briefly + an unconditional "Try again" path so a
       // botched recording doesn't park itself on the popover for the
       // full 30 min in-memory retention. Also surface the m4a if
       // ffmpeg got far enough to write one before failing — at minimum
@@ -445,7 +440,7 @@ function RecordingRow({
               onClick={() => { void window.ycal.recorderStart(event); }}
               style={{ padding: '2px 10px', fontSize: 12 }}
             >
-              重試
+              Try again
             </button>
             {recording.audioFile && (
               <button
@@ -453,7 +448,7 @@ function RecordingRow({
                 onClick={() => { void window.ycal.recorderOpenFile(recording.audioFile!); }}
                 style={{ padding: '2px 10px', fontSize: 12 }}
               >
-                音檔
+                Audio
               </button>
             )}
           </span>
@@ -473,7 +468,7 @@ function RecordingRow({
         <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
         <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span title={driveArchive ? 'Mirrored to Drive' : driveLoading ? 'Checking Drive…' : 'Local only'}>
-            ✓ 已錄音{driveArchive ? ' · Drive ✓' : driveLoading ? ' · ⋯' : ''}
+            ✓ Recorded{driveArchive ? ' · Drive ✓' : driveLoading ? ' · ⋯' : ''}
           </span>
           {minutesBtn}
         </span>
@@ -506,7 +501,7 @@ function RecordingRow({
     return (
       <div className="pp-row b-pr2">
         <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
-        <span className="v" style={{ opacity: 0.6 }}>⋯ 檢查 Drive 中…</span>
+        <span className="v" style={{ opacity: 0.6 }}>⋯ Checking Drive…</span>
       </div>
     );
   }
@@ -537,11 +532,11 @@ function RecordingRow({
           onClick={() => { void window.ycal.recorderStart(event); }}
           style={{ padding: '2px 12px', fontSize: 12 }}
         >
-          開始錄音
+          Start now
         </button>
         {willAuto && (
           <span style={{ opacity: 0.65, fontSize: 12 }}>
-            （{startTime} 自動錄音）
+            (auto at {startTime})
           </span>
         )}
       </span>
