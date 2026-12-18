@@ -74,14 +74,14 @@ __INTENTS__
 
 /**
  * The default as a user-editable template (Settings → Recording → Reset):
- * without the `__INTENTS__` line, so it never reaches the synced
+ * without the __INTENTS__ line, so it never reaches the synced
  * settings.json — an older post-meet.sh on another Mac would not know the
  * line. post-meet.sh appends the intents block at run time to a custom
  * template that carries the note-JSON sentinel.
  */
 export const DEFAULT_SUMMARY_PROMPT_FOR_SETTINGS = stripIntentsPlaceholder(DEFAULT_SUMMARY_PROMPT);
 
-/** Remove the `__INTENTS__` line from a template about to be saved. */
+/** Remove the __INTENTS__ line from a template about to be saved. */
 export function stripIntentsPlaceholder(t: string): string {
   return t.replace(/^__INTENTS__\n?/m, '');
 }
