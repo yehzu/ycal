@@ -54,6 +54,8 @@ import {
 } from './voiceprintStore';
 import { VOICE_MEETING_RETAIN_DAYS } from '@shared/voiceprint';
 import { getNotesOverlayFile } from './notesOverlayStore';
+import { getIntentState } from './intentsStore';
+import { buildIntentPromptBlock, intentsFromFile } from '@shared/intents';
 import {
   type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
   onMeetChange, probeMeetCodeOpen, probeRoomTabs, startMeetDetector, stopMeetDetector,
@@ -2666,6 +2668,7 @@ async function postProcess(
       // and the sidecar it leaves next to the audio. Both only exist when the
       // setting is on; with it off neither path below runs.
       let voiceLibraryFile: string | null = null;
+      let intentsBlockFile: string | null = null;
       const voicesSidecar = `${audioFile.replace(/\.m4a$/, '')}.voices.json`;
       let voiceprintOn = false;
       try {
@@ -2711,6 +2714,20 @@ async function postProcess(
           envExtras.YCAL_TRANSCRIPT_FILTER = glossaryRuntime.filterFile;
         }
         if (summaryOnly) envExtras.YCAL_SUMMARY_ONLY = '1';
+        // Intents: the user's intent list for the summary to guess from
+        // (same claude call, no extra one). Only when intents exist — with
+        // none, no file and the prompt is unchanged.
+        try {
+          const block = buildIntentPromptBlock(intentsFromFile(getIntentState().intents));
+          if (block) {
+            intentsBlockFile = `${audioFile.replace(/\.m4a$/, '')}.intents.txt`;
+            fs.writeFileSync(intentsBlockFile, block);
+            envExtras.YCAL_INTENTS_BLOCK = intentsBlockFile;
+          }
+        } catch (e) {
+          console.error('[yCal recorder] intents block skipped', e);
+          intentsBlockFile = null;
+        }
         // Hand the user's extra context to post-meet.sh; it's appended to the
         // __CONTEXT__ block fed to claude. Only set when there's content on disk.
         if (fs.existsSync(extraContextFile) && fs.statSync(extraContextFile).size > 0) {
@@ -2767,6 +2784,7 @@ async function postProcess(
       } finally {
         if (!background) { try { fs.unlinkSync(postPendingPath(audioFile)); } catch { /* */ } }
         if (voiceLibraryFile) { try { fs.unlinkSync(voiceLibraryFile); } catch { /* */ } }
+        if (intentsBlockFile) { try { fs.unlinkSync(intentsBlockFile); } catch { /* */ } }
         if (voiceprintOn) {
           try {
             // Vectors from diarization are moved into meeting-voices.json

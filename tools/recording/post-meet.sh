@@ -53,6 +53,12 @@
 #                          (per-speaker vectors + matches) and the summary
 #                          prompt gets the voice-recognised names as fixed.
 #                          Unset: nothing of this runs and no file appears.
+#   YCAL_INTENTS_BLOCK     file with the user's intent list (id — path) and
+#                          the ask for an "intents" field in the JSON; yCal
+#                          writes it only when intents exist. Substituted at
+#                          the __INTENTS__ line (appended to the prompt for a
+#                          custom template without it). Unset/empty: the line
+#                          disappears and the prompt is exactly as before.
 #   YCAL_DIARIZE_REQUESTED set to "1" by yCal whenever diarization is switched
 #                          on, even when the venv is not usable and
 #                          YCAL_DIARIZE_ENABLED is therefore unset — so that
@@ -1306,6 +1312,7 @@ Then output a SINGLE JSON object (no markdown fence, no prose before or after it
   "terms": [{"heard": "…", "suggestion": "… or null", "type": "name|term|org|region|project"}]
 }
 Rules for the JSON: match the language of the note; keep arrays empty rather than inventing content; include "speakerMap" only when the transcript used [SPKn] labels and omit any you couldn't map; the "terms" array is the proper nouns a human should double-check — names, companies, products, acronyms that sound uncertain or were likely mis-transcribed — with "suggestion" being the correct spelling when you're fairly sure (else null). Do NOT put common words in "terms".
+__INTENTS__
 TMPL
 fi
 
@@ -1461,6 +1468,20 @@ PY
   fi
 fi
 
+# Intents: the user's intent list + the ask for "intents" in the JSON, from
+# a block yCal wrote (YCAL_INTENTS_BLOCK). Substituted at __INTENTS__; a
+# custom template without the line gets it appended. No intents → empty
+# block → the line disappears, so the prompt is exactly what it was.
+intents_block_file="$(mktemp -t ycal-intents-block)"
+: > "$intents_block_file"
+if [[ -n "${YCAL_INTENTS_BLOCK:-}" && -s "$YCAL_INTENTS_BLOCK" ]]; then
+  cat "$YCAL_INTENTS_BLOCK" > "$intents_block_file"
+fi
+intents_append=0
+if [[ -s "$intents_block_file" ]] && ! printf '%s' "$prompt_template" | grep -q '^__INTENTS__$'; then
+  intents_append=1
+fi
+
 # Hand-fold the template — simpler than escaping shell-special chars in the
 # transcript through printf/$(…). The transcript can contain back-ticks and $.
 {
@@ -1480,6 +1501,13 @@ fi
         }
         { print }
       ' \
+    | awk -v f="$intents_block_file" '
+        /^__INTENTS__$/ {
+          while ((getline line < f) > 0) print line
+          close(f); next
+        }
+        { print }
+      ' \
     | awk -v f="$transcript" '
         /__TRANSCRIPT__/ {
           while ((getline line < f) > 0) print line
@@ -1487,7 +1515,9 @@ fi
         }
         { print }
       '
+  if [[ "$intents_append" == "1" ]]; then cat "$intents_block_file"; fi
 } > "${base}.summary.prompt.tmp"
+rm -f "$intents_block_file"
 
 echo "[post-meet] summarising via $CLAUDE_BIN → $summary" >&2
 summary_raw="${base}.summary.raw"

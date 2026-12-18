@@ -57,6 +57,8 @@ import {
 } from './taskProviders';
 import { applyTaskOps, getTasksLocal, ingestRemoteOverlay, setTasksLocal } from './tasksStore';
 import { ingestRemoteNotesOverlay, onRemoteNotesOverlay } from './notesOverlayStore';
+import { getIntentState, ingestRemoteIntents, onRemoteIntents, runIntentCommand } from './intentsStore';
+import type { IntentCommand } from '@shared/intents';
 import {
   clearAllVoiceprints, deleteVoicePerson, ingestRemoteMeetingVoices, ingestRemoteVoiceprints,
   learnFromRename, listVoicePeople, rejectVoiceMatch, unlearnRename,
@@ -948,6 +950,11 @@ function registerIpc() {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
   });
+  ipcMain.handle(IPC.IntentsGet, () => getIntentState());
+  ipcMain.handle(IPC.IntentsCommand, (_e, cmd: IntentCommand) => {
+    try { return runIntentCommand(cmd); }
+    catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
+  });
   ipcMain.handle(IPC.VoiceprintList, () => {
     try { return { ok: true as const, people: listVoicePeople() }; }
     catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
@@ -1187,6 +1194,11 @@ function startCloudSync(win: BrowserWindow): void {
     if (win.isDestroyed()) return;
     win.webContents.send(IPC.NotesOverlayChanged, file);
   });
+  // Same for intents: a Drive-pulled merge is announced by the store.
+  onRemoteIntents((state) => {
+    if (win.isDestroyed()) return;
+    win.webContents.send(IPC.IntentsChanged, state);
+  });
   onCloudFileChange((filename, body) => {
     if (win.isDestroyed()) return;
     try {
@@ -1246,6 +1258,13 @@ function startCloudSync(win: BrowserWindow): void {
         case 'meeting-voices.json':
           if (!isParseableJsonObject(body)) return;
           ingestRemoteMeetingVoices(body);
+          break;
+        case 'intents.json':
+        case 'event-intents.json':
+          if (!isParseableJsonObject(body)) return;
+          // Per-entry merge against main's copy; the store announces a
+          // change that moved local content (onRemoteIntents above).
+          ingestRemoteIntents(filename, body);
           break;
         case 'meeting-notes.json': {
           if (!isParseableJsonObject(body)) return;

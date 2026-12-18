@@ -25,6 +25,7 @@
 // That split is deliberate: reprocessing a recording regenerates the base
 // note without ever clobbering the user's corrections.
 
+import { parseIntentGuesses } from '@shared/intents';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
@@ -419,6 +420,7 @@ interface NoteJson {
   speakerMap?: Record<string, string>;
   terms?: Array<{ heard?: string; suggestion?: string | null; type?: string }>;
   modelVer?: string;
+  intents?: unknown;
 }
 
 function parseNoteJson(body: string): NoteJson | null {
@@ -717,6 +719,9 @@ export async function getNote(
     correctedBy: null,
     source,
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
+    ...(noteJson && parseIntentGuesses(noteJson.intents).length
+      ? { intentGuesses: parseIntentGuesses(noteJson.intents) } : {}),
+    ...(summary[0] ? { summaryHead: summary[0] } : {}),
   };
 }
 
@@ -809,6 +814,8 @@ export async function listNotes(): Promise<MeetingNoteSummary[]> {
       hasTranscript: a.has.transcript,
       hasSummary: a.has.summary,
       hue: stableHue(a.eventId),
+      ...(sig.intentGuesses ? { intentGuesses: sig.intentGuesses } : {}),
+      ...(sig.summaryHead ? { summaryHead: sig.summaryHead } : {}),
     });
   }
 
@@ -823,9 +830,14 @@ function rowSignals(
   noteBody: string | null,
   entries: GlossaryEntry[],
   meName: string | null,
-): { speakerInitials: string[]; pendingTermCount: number; status: NoteStatus } {
+): {
+  speakerInitials: string[]; pendingTermCount: number; status: NoteStatus;
+  intentGuesses?: string[]; summaryHead?: string;
+} {
   let speakerInitials: string[] = [];
   let pendingTermCount = 0;
+  let intentGuesses: string[] | undefined;
+  let summaryHead: string | undefined;
   if (transcript) {
     const { labels } = parseTranscript(transcript);
     speakerInitials = buildSpeakers(labels, {}, meName).slice(0, 4).map((s) => s.initials);
@@ -833,10 +845,18 @@ function rowSignals(
   if (noteBody) {
     const nj = parseNoteJson(noteBody);
     pendingTermCount = (nj?.terms || []).filter((t) => (t.heard || '').trim()).length;
+    const g = parseIntentGuesses(nj?.intents);
+    if (g.length) intentGuesses = g;
+    const head = Array.isArray(nj?.summary) ? nj!.summary.find((x) => typeof x === 'string' && x.trim()) : undefined;
+    if (head) summaryHead = head.trim();
   } else if (transcript) {
     pendingTermCount = deriveTermsFromGlossary(transcript, entries).length;
   }
-  return { speakerInitials, pendingTermCount, status: pendingTermCount > 0 ? 'raw' : 'review' };
+  return {
+    speakerInitials, pendingTermCount, status: pendingTermCount > 0 ? 'raw' : 'review',
+    ...(intentGuesses ? { intentGuesses } : {}),
+    ...(summaryHead ? { summaryHead } : {}),
+  };
 }
 
 // A Drive-only row has no local recording, but a note opened here before
@@ -859,7 +879,7 @@ function buildLocalSummary(
   for (const f of [r.transcriptFile, r.summaryFile, noteFile]) {
     try { if (f) updatedAt = Math.max(updatedAt, fs.statSync(f).mtimeMs); } catch { /* absent */ }
   }
-  const { speakerInitials, pendingTermCount, status } = rowSignals(
+  const { speakerInitials, pendingTermCount, status, intentGuesses, summaryHead } = rowSignals(
     readFileSafe(r.transcriptFile),
     readFileSafe(fs.existsSync(noteFile) ? noteFile : null),
     entries,
@@ -882,5 +902,7 @@ function buildLocalSummary(
     hasTranscript: r.hasTranscript,
     hasSummary: r.hasSummary,
     hue: stableHue(r.eventId!),
+    ...(intentGuesses ? { intentGuesses } : {}),
+    ...(summaryHead ? { summaryHead } : {}),
   };
 }

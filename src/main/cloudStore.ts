@@ -300,6 +300,11 @@ export const CLOUD_FILES = [
   // is turned on.
   'voiceprints.json',
   'meeting-voices.json',
+  // Intents (intentsStore): the intent tree and which meeting was for
+  // which intent (+ series rules). Both merged per entry with clocks, like
+  // meeting-notes.json; neither exists until the first intent is created.
+  'intents.json',
+  'event-intents.json',
 ];
 
 // ── Cross-device file watcher ────────────────────────────────────────

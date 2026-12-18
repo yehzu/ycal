@@ -44,6 +44,7 @@ import type {
   UpdateStatus,
   WeatherDay,
 } from '@shared/types';
+import type { IntentCommand, IntentState } from '@shared/intents';
 
 type Result<T> = { ok: true } & T | { ok: false; error: string };
 
@@ -362,6 +363,15 @@ const api = {
   voiceprintReject: (
     payload: { eventId: string; speakerId: string; personId?: string | null },
   ): Promise<Result<object>> => ipcRenderer.invoke(IPC.VoiceprintReject, payload),
+  intentsGet: (): Promise<IntentState> => ipcRenderer.invoke(IPC.IntentsGet),
+  intentsCommand: (cmd: IntentCommand): Promise<
+    { ok: true; state: IntentState; id?: string } | { ok: false; error: string }
+  > => ipcRenderer.invoke(IPC.IntentsCommand, cmd),
+  onIntentsChanged: (handler: (next: IntentState) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: IntentState): void => handler(payload);
+    ipcRenderer.on(IPC.IntentsChanged, listener);
+    return () => ipcRenderer.removeListener(IPC.IntentsChanged, listener);
+  },
   onNotesOverlayChanged: (handler: (next: NotesOverlayFile) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: NotesOverlayFile): void =>
       handler(payload);
