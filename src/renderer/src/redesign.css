@@ -565,3 +565,9 @@ button.b-dot:hover { transform: scale(1.25); }
 .popover.b-pop .pp-btn { text-transform: none; letter-spacing: normal; }
 .b-brand { padding-left: 72px; }
 .b-nav .b-ico { width: 26px; }
+
+/* Tooltips inside the scrolling calendar list must stay inside it: one that
+   hangs below or past the right edge makes the list grow scrollbars on hover,
+   which moves the button out from under the pointer (hover flicker). */
+.b-lgo .tip[data-tip]:hover::after { left: auto; right: 0; transform: none; }
+.b-lgf .tip[data-tip]:hover::after { top: auto; bottom: calc(100% + 6px); }
