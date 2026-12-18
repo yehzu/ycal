@@ -95,6 +95,7 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
   // ── Display ─────────────────────────────────────────────────────────
   uiScalar('theme', 'enum', 'system', 'Colour scheme.', { choices: THEMES }),
   uiScalar('showWeekNums', 'boolean', true, 'Show ISO week numbers.'),
+  uiScalar('weekStart', 'enum', 'sunday', 'First day of the week.', { choices: ['sunday', 'monday'] }),
   uiScalar('showWeather', 'boolean', true, 'Show weather on each date.'),
   uiScalar('units', 'enum', 'F', 'Temperature units.', { choices: ['F', 'C'] }),
   uiScalar('hideReadOnly', 'boolean', false,

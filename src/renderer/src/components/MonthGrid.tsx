@@ -45,7 +45,10 @@ interface Props {
   loadWindow?: LoadWindowSettings;
   loadBands?: LoadBands;
   selectedEventId?: string | null;
+  weekStart?: number;
 }
+
+import { monthGridRows, monthGridStart, weekdayOrder } from '@shared/weekStart';
 
 const DOW_ZH = ['日', '一', '二', '三', '四', '五', '六'];
 const hhmm = (d: Date): string =>
@@ -67,19 +70,17 @@ function fitsForLanes(cellHeight: number, ribbonLanes: number): number {
 export function MonthGrid({
   today, anchor, selected, setSelected, setAnchor, events, calRoles, goToDayView,
   onEventClick, openDayModal, showWeekNums, showWeather, units, weatherDays,
-  tasks, scheduledById, rhythmData, loadWindow, loadBands, selectedEventId = null,
+  tasks, scheduledById, rhythmData, loadWindow, loadBands, selectedEventId = null, weekStart = 0,
 }: Props) {
   const weeks = useMemo(() => {
-    const som = startOfMonth(anchor);
-    const gridStart = startOfWeek(som, 0);
-    // B redesign: 5 rows like the prototype; a month that genuinely spans
-    // six weeks keeps its sixth row so no day disappears.
-    const daysInMonth = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0).getDate();
-    const rows = Math.ceil((som.getDay() + daysInMonth) / 7);
+    // B redesign: as many rows as the month needs (usually 5, like the
+    // prototype); a month spanning six weeks keeps its sixth row.
+    const gridStart = monthGridStart(anchor, weekStart);
+    const rows = monthGridRows(anchor, weekStart);
     return Array.from({ length: rows }, (_, w) =>
       Array.from({ length: 7 }, (_, d) => addDays(gridStart, w * 7 + d)),
     );
-  }, [anchor.getFullYear(), anchor.getMonth()]);
+  }, [anchor.getFullYear(), anchor.getMonth(), weekStart]);
 
   const flatDays = useMemo(() => weeks.flat(), [weeks]);
   const displayEvents = useMemo(
@@ -129,8 +130,8 @@ export function MonthGrid({
     >
       <div className="month-dow-header">
         {showWeekNums && <div className="month-wk-h">wk</div>}
-        {DOW_ZH.map((d) => (
-          <div key={d} className="month-dow">週{d}</div>
+        {weekdayOrder(weekStart).map((i) => (
+          <div key={i} className="month-dow">週{DOW_ZH[i]}</div>
         ))}
       </div>
       {weeks.map((week) => (

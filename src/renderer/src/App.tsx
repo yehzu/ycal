@@ -16,6 +16,7 @@ import type { ViewMode } from './components/MainToolbar';
 import { TopBar } from './components/TopBar';
 import { LeftColumn } from './components/LeftColumn';
 import { useMeetingNotes } from './notes';
+import { type WeekStartPref, monthGridStart, startOfWeekOn, weekStartDay } from '@shared/weekStart';
 import { MonthGrid } from './components/MonthGrid';
 import { TimeView } from './components/TimeView';
 import { EventPopover } from './components/EventPopover';
@@ -105,6 +106,10 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   const [hideDisabledCals, setHideDisabledCals] = useState<boolean>(
     () => initialUi.hideDisabledCals ?? false,
   );
+  const [weekStartPref, setWeekStartPref] = useState<WeekStartPref>(
+    () => (initialUi.weekStart === 'monday' ? 'monday' : 'sunday'),
+  );
+  const weekStart = weekStartDay(weekStartPref);
   const [dayModal, setDayModal] = useState<Date | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mergeCriteria, setMergeCriteria] = useState<MergeCriteria>(() => ({
@@ -270,6 +275,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       }
       if (raw.hideReadOnly !== undefined) setHideReadOnly(raw.hideReadOnly);
       if (raw.hideDisabledCals !== undefined) setHideDisabledCals(raw.hideDisabledCals);
+      if (raw.weekStart !== undefined) setWeekStartPref(raw.weekStart === 'monday' ? 'monday' : 'sunday');
       if (raw.autoRolloverPastTasks !== undefined) setAutoRolloverPastTasks(raw.autoRolloverPastTasks);
       if (raw.autoRecordMeetings !== undefined) setAutoRecordMeetings(raw.autoRecordMeetings);
       if (raw.recordingConfirmBeforeStart !== undefined) {
@@ -392,6 +398,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       units,
       hideReadOnly,
       hideDisabledCals,
+      weekStart: weekStartPref,
       autoRolloverPastTasks,
       autoRecordMeetings,
       recordingConfirmBeforeStart,
@@ -409,7 +416,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     });
   }, [
     store.accountsActive, store.calVisible, calRoles, sectionOrder,
-    mergeCriteria, showWeekNums, showWeather, units, hideReadOnly, hideDisabledCals,
+    mergeCriteria, showWeekNums, showWeather, units, hideReadOnly, hideDisabledCals, weekStartPref,
     autoRolloverPastTasks, autoRecordMeetings, recordingConfirmBeforeStart,
     recordingTrigger, recordingWhisperModel, recordingSummaryPrompt,
     recordingUploadAudio, recordingVoiceProcessing, recorderDiarize, recorderVoiceprint,
@@ -532,7 +539,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       const next = addDays(sel, dx);
       setAnchor((a) => {
         if (view === 'month') {
-          const gridStart = startOfWeek(startOfMonth(a), 0);
+          const gridStart = monthGridStart(a, weekStart);
           const gridEnd = addDays(gridStart, 42);
           if (next.getTime() < gridStart.getTime() || next.getTime() >= gridEnd.getTime()) {
             return next;
@@ -540,7 +547,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           return a;
         }
         if (view === 'week') {
-          const ws = startOfWeek(a, 0);
+          const ws = startOfWeekOn(a, weekStart);
           const we = addDays(ws, 7);
           if (next.getTime() < ws.getTime() || next.getTime() >= we.getTime()) {
             return next;
@@ -551,7 +558,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       });
       return next;
     });
-  }, [view]);
+  }, [view, weekStart]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -706,9 +713,9 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   };
 
   const weekDays = useMemo(() => {
-    const ws = startOfWeek(anchor, 0);
+    const ws = startOfWeekOn(anchor, weekStart);
     return Array.from({ length: 7 }, (_, i) => addDays(ws, i));
-  }, [anchor.getFullYear(), anchor.getMonth(), anchor.getDate()]);
+  }, [anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), weekStart]);
 
 
   return (
@@ -723,6 +730,11 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           loading={store.loading}
           online={store.online}
           lastSyncAt={lastSyncAt}
+          syncError={store.error
+            ?? (store.eventFailures.length > 0
+              ? `${store.eventFailures[0].accountEmail}${store.eventFailures[0].calendarName ? ' · ' + store.eventFailures[0].calendarName : ''}：${store.eventFailures[0].message}`
+                + (store.eventFailures.length > 1 ? `（另 ${store.eventFailures.length - 1} 個）` : '')
+              : null)}
           accounts={store.accounts}
           accountsActive={store.accountsActive}
           onPickerOpen={() => setAcctPickerOpen((o) => !o)}
@@ -734,26 +746,12 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           <ConfigBanner />
         )}
         {signInError && (
-          <div style={{
-            padding: '8px 22px',
-            fontFamily: 'var(--serif-body)',
-            fontSize: 12,
-            color: '#d50000',
-            background: '#f4ede0',
-            borderBottom: '0.5px solid var(--rule)',
-          }}>
+          <div className="b-banner err" role="alert">
             Sign-in error: {signInError}
           </div>
         )}
         {store.error && (
-          <div style={{
-            padding: '8px 22px',
-            fontFamily: 'var(--serif-body)',
-            fontSize: 12,
-            color: '#d50000',
-            background: '#f4ede0',
-            borderBottom: '0.5px solid var(--rule)',
-          }}>
+          <div className="b-banner err" role="alert">
             {store.error}
           </div>
         )}
@@ -784,6 +782,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
             hideDisabledCals={hideDisabledCals}
             setHideDisabledCals={setHideDisabledCals}
             events={visibleEvents}
+            weekStart={weekStart}
             notes={notesStore}
             mode={view === 'notes' ? 'notes' : 'calendar'}
             selectedEvent={selectedEvent}
@@ -823,6 +822,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
                 loadWindow={loadWindow}
                 loadBands={loadBands}
                 selectedEventId={selectedEvent?.id ?? null}
+                weekStart={weekStart}
               />
             ) : (
               <TimeView
@@ -883,6 +883,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           onClose={() => setSettingsOpen(false)}
           showWeekNums={showWeekNums}
           setShowWeekNums={setShowWeekNums}
+          weekStart={weekStartPref}
+          setWeekStart={setWeekStartPref}
           mergeCriteria={mergeCriteria}
           setMergeCriteria={setMergeCriteria}
           theme={theme}
@@ -1006,40 +1008,20 @@ function SyncFailureBanner({
     ? `${head.accountEmail} · ${head.calendarName}`
     : head.accountEmail;
   const summary = needsReauth
-    ? `${target} — sign-in expired. Reconnect in Settings → Accounts.`
+    ? `${target}：登入已過期，請到 設定 → Accounts 重新連結。`
     : more > 0
-      ? `${target} (+${more} more) couldn't sync.`
-      : `${target} couldn't sync.`;
+      ? `${target}（另 ${more} 個）同步失敗。`
+      : `${target} 同步失敗。`;
   return (
-    <div style={{
-      padding: '8px 22px',
-      fontFamily: 'var(--serif-body)',
-      fontSize: 12.5,
-      color: 'var(--ink)',
-      background: needsReauth ? '#f6e7c1' : '#efe6d2',
-      borderBottom: '0.5px solid var(--rule)',
-      display: 'flex',
-      alignItems: 'center',
-      gap: 12,
-    }}>
+    <div className={'b-banner' + (needsReauth ? ' warn' : ' err')} role="alert">
       <span style={{ flex: 1 }}>{summary}</span>
       <button
         type="button"
+        className="b-banner-btn"
         onClick={onRetry}
         disabled={busy}
-        style={{
-          fontFamily: 'var(--serif-body)',
-          fontSize: 12,
-          padding: '3px 10px',
-          background: 'transparent',
-          border: '0.5px solid var(--rule)',
-          borderRadius: 2,
-          color: 'var(--ink)',
-          cursor: busy ? 'default' : 'pointer',
-          opacity: busy ? 0.5 : 1,
-        }}
       >
-        {busy ? 'Retrying…' : 'Retry'}
+        {busy ? '重試中…' : '重試'}
       </button>
     </div>
   );

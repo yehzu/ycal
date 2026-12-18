@@ -28,6 +28,8 @@ interface Props {
   // General
   showWeekNums: boolean;
   setShowWeekNums: (v: boolean) => void;
+  weekStart: 'sunday' | 'monday';
+  setWeekStart: (v: 'sunday' | 'monday') => void;
   mergeCriteria: MergeCriteria;
   setMergeCriteria: (next: MergeCriteria) => void;
   theme: ThemeMode;
@@ -182,6 +184,8 @@ export function SettingsModal(props: Props) {
               <PrefsGeneral
                 showWeekNums={props.showWeekNums}
                 setShowWeekNums={props.setShowWeekNums}
+                weekStart={props.weekStart}
+                setWeekStart={props.setWeekStart}
                 mergeCriteria={props.mergeCriteria}
                 setMergeCriteria={props.setMergeCriteria}
                 theme={props.theme}
@@ -345,11 +349,13 @@ function PrefSwitch({
 }
 
 function PrefsGeneral({
-  showWeekNums, setShowWeekNums, mergeCriteria, setMergeCriteria,
+  showWeekNums, setShowWeekNums, weekStart, setWeekStart, mergeCriteria, setMergeCriteria,
   theme, setTheme,
 }: {
   showWeekNums: boolean;
   setShowWeekNums: (v: boolean) => void;
+  weekStart: 'sunday' | 'monday';
+  setWeekStart: (v: 'sunday' | 'monday') => void;
   mergeCriteria: MergeCriteria;
   setMergeCriteria: (m: MergeCriteria) => void;
   theme: ThemeMode;
@@ -382,6 +388,19 @@ function PrefsGeneral({
         hint="ISO week numbers in the month grid, mini-month, and week / day-view corner."
       >
         <PrefSwitch value={showWeekNums} onChange={setShowWeekNums} />
+      </PrefRow>
+      <PrefRow
+        label="Week starts on"
+        hint="First day of the week in the week view, month grid and mini-month."
+      >
+        <PrefSegmented<'sunday' | 'monday'>
+          value={weekStart}
+          options={[
+            { value: 'sunday', label: 'Sunday' },
+            { value: 'monday', label: 'Monday' },
+          ]}
+          onChange={setWeekStart}
+        />
       </PrefRow>
 
       <h3 className="pref-h">Cross-calendar merge</h3>

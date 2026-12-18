@@ -13,6 +13,7 @@ import { avatarBg, initials } from './MacTitleBar';
 import { CalListPrefsMenu } from './CalListPrefsMenu';
 import { Icon } from './Icon';
 import { effectiveNote } from './NotesView';
+import { monthGridRows, monthGridStart, startOfWeekOn, weekdayOrder } from '@shared/weekStart';
 
 // B-redesign left column (340px, every view): mini month → calendar legend →
 // meeting notes. Replaces the old Sidebar (Almanac / Bill of Fare / Calendars).
@@ -38,6 +39,7 @@ interface Props {
   hideDisabledCals: boolean;
   setHideDisabledCals: (v: boolean) => void;
   events: CalendarEvent[];
+  weekStart: number;
   notes: NotesStore;
   // Lower half content: in the notes view it's the meeting list that drives
   // the document on the right; elsewhere it follows the selected event.
@@ -59,6 +61,7 @@ export function LeftColumn(p: Props) {
           selected={p.selected}
           onPick={(d) => { p.setSelected(d); p.setAnchor(d); }}
           events={p.events}
+          weekStart={p.weekStart}
         />
         <Legend {...p} />
       </div>
@@ -82,19 +85,17 @@ export function LeftColumn(p: Props) {
 
 // ── mini month ─────────────────────────────────────────────────────────────
 function BMiniMonth({
-  today, anchor, selected, onPick, events,
+  today, anchor, selected, onPick, events, weekStart,
 }: {
   today: Date; anchor: Date; selected: Date;
-  onPick: (d: Date) => void; events: CalendarEvent[];
+  onPick: (d: Date) => void; events: CalendarEvent[]; weekStart: number;
 }) {
   // No header and no paging of its own — it follows the toolbar's month.
-  const first = startOfMonth(anchor);
-  const gridStart = startOfWeek(first, 0);
-  const lastDay = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0);
-  const rows = Math.ceil((((first.getDay()) + lastDay.getDate())) / 7);
+  const gridStart = monthGridStart(anchor, weekStart);
+  const rows = monthGridRows(anchor, weekStart);
   const weeks = Array.from({ length: rows }, (_, w) => addDays(gridStart, w * 7));
   // The tinted row is the week the main view is showing.
-  const curWeek = fmtDate(startOfWeek(anchor, 0));
+  const curWeek = fmtDate(startOfWeekOn(anchor, weekStart));
   const has = useMemo(() => {
     const set = new Set<string>();
     const end = addDays(gridStart, rows * 7);
@@ -109,7 +110,7 @@ function BMiniMonth({
   return (
     <table className="b-mm">
       <thead>
-        <tr>{DOW_ZH.map((d) => <th key={d}>{d}</th>)}</tr>
+        <tr>{weekdayOrder(weekStart).map((i) => <th key={i}>{DOW_ZH[i]}</th>)}</tr>
       </thead>
       <tbody>
         {weeks.map((ws) => (
