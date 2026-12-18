@@ -2,7 +2,27 @@
 // the real renderer entry. Writes (settings, overlay edits, rhythm drags)
 // stay in memory for the session; nothing reaches disk or Google.
 
+import { applyIntentCommand, emptyLww, type IntentCommand, type IntentState } from '../../src/shared/intents';
+
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+// Intents: seeded through the real command path so the demo exercises the
+// same validation + per-entry clocks main uses. ?intents=empty starts with
+// none (the 0.8.57 look plus the single "+ Intent" entry).
+function seedIntents(demo: Json, empty: boolean): IntentState {
+  let st: IntentState = { intents: emptyLww(), assign: emptyLww() };
+  if (!demo || empty) return st;
+  let t = demo.createdAt as number;
+  const run = (cmd: IntentCommand): void => {
+    const r = applyIntentCommand(st, cmd, t++);
+    if (r.ok) st = r.state; else console.warn('[harness] intents seed:', cmd, r.error);
+  };
+  for (const i of demo.intents) run({ type: 'create', id: i.id, name: i.name, parent: i.parent, color: i.color });
+  for (const a of demo.assign) {
+    run(a.none ? { type: 'none', eventId: a.eventId } : { type: 'assign', eventId: a.eventId, seriesId: a.seriesId ?? null, ids: a.ids });
+  }
+  return st;
+}
 
 async function boot(): Promise<void> {
   const res = await fetch('/__harness/data.json');
@@ -34,6 +54,8 @@ async function boot(): Promise<void> {
   if (weekParam === 'monday' || weekParam === 'sunday') ui = { ...ui, weekStart: weekParam };
   let rhythm: Json = data.rhythm;
   let overlay: Json = { version: 1, notes: {}, updatedAt: 0 };
+  let intents: IntentState = seedIntents(data.intentsDemo, new URLSearchParams(location.search).get('intents') === 'empty');
+  const intentListeners = new Set<(s: IntentState) => void>();
   const ok = <T extends object>(v: T) => Promise.resolve({ ok: true, ...v });
 
   const impl: Record<string, (...a: Json[]) => unknown> = {
@@ -88,6 +110,15 @@ async function boot(): Promise<void> {
       return Promise.resolve({ ok: true, file: overlay });
     },
     voiceprintReject: () => Promise.resolve({ ok: true }),
+    intentsGet: () => Promise.resolve(intents),
+    intentsCommand: (cmd: IntentCommand) => {
+      const c = cmd.type === 'create' && !cmd.id ? { ...cmd, id: 'int_' + Math.random().toString(36).slice(2, 12) } : cmd;
+      const r = applyIntentCommand(intents, c, Date.now());
+      if (!r.ok) return Promise.resolve(r);
+      intents = r.state;
+      return Promise.resolve({ ok: true, state: intents, ...(c.type === 'create' ? { id: c.id } : {}) });
+    },
+    onIntentsChanged: (fn: (s: IntentState) => void) => { intentListeners.add(fn); return () => intentListeners.delete(fn); },
     glossaryGet: () => Promise.resolve({ version: 1, entries: [], updatedAt: 0 }),
     eventGlossaryGet: () => ok({ glossary: { eventId: '', entries: [] } }),
     cloudGetStorageInfo: () => Promise.resolve({ effective: 'local', preferred: 'local', dir: '(harness)', icloudAvailable: false }),

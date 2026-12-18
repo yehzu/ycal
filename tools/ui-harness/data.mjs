@@ -4,12 +4,15 @@
 // request and is never copied into the repo):
 //   YCAL_HARNESS_DATA=<dir>        a read-only `ycal ... --format json` export:
 //                                  <dir>/{accounts,calendars,events}.json
+//   YCAL_HARNESS_DEMO=intents      a synthetic, fictional dataset for the
+//                                  intents feature (demo-intents.mjs).
 //   YCAL_HARNESS_PROTOTYPE=<file>  the B-redesign prototype HTML; its demo
 //                                  arrays (CALS / EV / AD / MEV / NOTES …) are
 //                                  evaluated to build a matching dataset.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { loadIntentsDemo } from './demo-intents.mjs';
 
 const PALETTE = [
   '#286960', '#986026', '#5f61a1', '#4f8a7c', '#7b8a3e', '#3f6f8f', '#6b7f6a',
@@ -284,7 +287,8 @@ export function loadPrototype(file) {
 }
 
 export function loadHarnessData() {
+  if (process.env.YCAL_HARNESS_DEMO === 'intents') return loadIntentsDemo();
   if (process.env.YCAL_HARNESS_PROTOTYPE) return loadPrototype(process.env.YCAL_HARNESS_PROTOTYPE);
   if (process.env.YCAL_HARNESS_DATA) return loadReal(process.env.YCAL_HARNESS_DATA);
-  throw new Error('Set YCAL_HARNESS_DATA=<export dir> or YCAL_HARNESS_PROTOTYPE=<yCal-B.html>');
+  throw new Error('Set YCAL_HARNESS_DEMO=intents, YCAL_HARNESS_DATA=<export dir> or YCAL_HARNESS_PROTOTYPE=<yCal-B.html>');
 }

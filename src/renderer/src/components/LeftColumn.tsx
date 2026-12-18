@@ -13,6 +13,8 @@ import { avatarBg, initials } from './MacTitleBar';
 import { CalListPrefsMenu } from './CalListPrefsMenu';
 import { Icon } from './Icon';
 import { effectiveNote } from './NotesView';
+import type { IntentsStore } from '../intents';
+import { AddIntentEntry, IntentInbox } from './IntentsUI';
 import { monthGridRows, monthGridStart, startOfWeekOn, weekdayOrder } from '@shared/weekStart';
 
 // B-redesign left column (340px, every view): mini month → calendar legend →
@@ -47,6 +49,11 @@ interface Props {
   notesSelectedId: string | null;
   onPickNote: (id: string) => void;
   onOpenNotes: (eventId: string) => void;
+  // Intents: with intents, the Notes list IS the inbox; without, the list
+  // is unchanged and only the "+ Intent" entry is added.
+  intents?: IntentsStore;
+  // A modal / popover is open: the inbox must not take keys.
+  keysSuspended?: boolean;
 }
 
 export function LeftColumn(p: Props) {
@@ -64,7 +71,19 @@ export function LeftColumn(p: Props) {
         <Legend {...p} />
       </div>
       <div className="b-notes">
-        {p.mode === 'notes' ? (
+        {p.intents && !p.intents.hasIntents && !(p.mode !== 'notes' && p.selectedEvent) && (
+          <AddIntentEntry store={p.intents} />
+        )}
+        {p.intents?.hasIntents && (p.mode === 'notes' || !p.selectedEvent) ? (
+          <IntentInbox
+            store={p.intents}
+            notes={p.notes}
+            selectedNoteId={p.mode === 'notes' ? p.notesSelectedId : null}
+            onOpenNote={p.mode === 'notes' ? p.onPickNote : p.onOpenNotes}
+            suspended={!!p.keysSuspended}
+            now={p.today}
+          />
+        ) : p.mode === 'notes' ? (
           <RecentNotes notes={p.notes} selectedId={p.notesSelectedId} onPick={p.onPickNote} />
         ) : p.selectedEvent ? (
           <EventNotePane
