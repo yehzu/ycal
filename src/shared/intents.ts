@@ -699,6 +699,21 @@ export function guessFromIndex(
   return out;
 }
 
+/**
+ * The 1 / 2 / 3 options of an inbox row: confirmed first, then guesses,
+ * live only, at most 3. NOT stable across a pick (a picked guess becomes
+ * confirmed and moves up) — the inbox freezes this list while a row is
+ * expanded (review: numbering must not jump).
+ */
+export function rowOptions(confirmed: readonly string[], guesses: readonly string[], isLive: (id: string) => boolean): string[] {
+  const out: string[] = [];
+  for (const id of [...confirmed, ...guesses]) {
+    if (!out.includes(id) && isLive(id)) out.push(id);
+    if (out.length >= INTENT_MAX_GUESSES) break;
+  }
+  return out;
+}
+
 /** Note guesses first (claude's order), then local ones; max 3, live only. */
 export function combineGuesses(fromNote: readonly string[], local: readonly string[], intents: readonly Intent[]): string[] {
   const live = new Set(activeIntents(intents).map((i) => i.id));

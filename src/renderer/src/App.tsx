@@ -231,9 +231,12 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     setNotesNoteId(eventId);
     setIntentPage(null);
   }, []);
+  // Opening an intent page closes the popover AND the selected event, so a
+  // single Esc returns (it used to clear the selection first).
   const openIntent = useCallback((id: string) => {
     setIntentPage({ id });
     setPopover(null);
+    setSelectedEvent(null);
   }, []);
   useEffect(() => { setIntentPage(null); }, [view]);
   const wasLoading = useRef(false);
@@ -621,6 +624,11 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       }
       if (popover) {
         if (ev.key === 'Escape') setPopover(null);
+        return;
+      }
+      // An open intent page takes Esc before the selected event does.
+      if (intentPage && ev.key === 'Escape' && !dayModal) {
+        setIntentPage(null);
         return;
       }
       if (selectedEvent && ev.key === 'Escape') {

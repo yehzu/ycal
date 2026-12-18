@@ -40,5 +40,20 @@ check('item 14: a refused command is surfaced (store.error), and Enter / N move 
 check('item 15: the inbox keeps the Notes list\'s loading / error states and note pips',
   /notes\.loading \? 'Loading meetings…'/.test(ui) && /notes\.error &&/.test(ui) && /className="f-pip"/.test(ui));
 
+const css = src('src/renderer/src/intents.css');
+check('live 1: intents.css has no hard-coded white / light-only colours (dark mode)', !/#fff\b|#ffffff|rgba\(38, ?38, ?31/i.test(css));
+check('live 1: tags and the menu mix with theme variables', /var\(--ic\) 22%, var\(--paper\)/.test(css) && /\.f-menu \{[\s\S]{0,200}var\(--paper-2\)/.test(css));
+check('live 2: opening an intent page clears the popover and the selected event',
+  /const openIntent = useCallback\(\(id: string\) => \{\s*setIntentPage\(\{ id \}\);\s*setPopover\(null\);\s*setSelectedEvent\(null\);/.test(app));
+check('live 2: Esc closes the intent page before it clears a selected event',
+  app.indexOf('if (intentPage && ev.key === \'Escape\' && !dayModal)') > 0
+  && app.indexOf('if (intentPage && ev.key === \'Escape\' && !dayModal)') < app.indexOf('if (selectedEvent && ev.key === \'Escape\')'));
+check('live 3: the expanded row\'s 1/2/3 list is frozen while it is open (keys and render)',
+  /frozenOpts\.current = \{ key, opts: optionsFor/.test(ui) && /optsOf\(r\.key, e, a\)\[Number\(k\) - 1\]/.test(ui) && /isOpen \? optsOf\(r\.key/.test(ui));
+check('live 4: the "…" menu closes after one pick (click and Enter)',
+  /onClick=\{\(\) => \{ onToggle\(i\.id\); onClose\(\); \}\}/.test(ui) && /onToggle\(items\[cur\]\.id\); onClose\(\);/.test(ui));
+check('live 5: the month red dot is a flex item at the row end, not an overlay',
+  /\.evt\.f-fresh-ev::after \{[^}]*flex: none; margin-left: auto/.test(css) && !/\.evt\.f-fresh-ev::after[^{]*\{[^}]*position: absolute/.test(css));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

@@ -176,6 +176,14 @@ const CASES = [
       return I.groupUnfiledSeries(rows, t.assign).map((r) => `${r.event.id}x${r.count}`);
     },
     ['s3x3', 'xx1', 'c2x1', 'c1x1']],
+  ['live review 3: rowOptions renumbers after a pick (why the inbox freezes it while expanded)',
+    () => {
+      const live = () => true;
+      const before = I.rowOptions([], ['a', 'b', 'c'], live);
+      const after = I.rowOptions(['b'], ['a', 'b', 'c'], live);
+      return [before, after];
+    },
+    [['a', 'b', 'c'], ['b', 'a', 'c']]],
   ['item 13: focusTime is not an inbox candidate (like OOO / working location)',
     () => I.isInboxCandidate({ id: 'f', title: 'Focus', start: '2026-01-01T09:00:00', end: '2026-01-01T10:00:00', allDay: false, eventType: 'focusTime' }, Date.parse('2026-02-01')),
     false],

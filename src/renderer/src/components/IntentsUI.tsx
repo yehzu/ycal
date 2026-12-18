@@ -10,7 +10,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { CalendarEvent, MeetingNoteSummary, NoteAction } from '@shared/types';
 import {
-  INTENT_BACKFILL_DAYS, INTENT_MAX_DEPTH, ancestorIds, descendantIds,
+  INTENT_BACKFILL_DAYS, INTENT_MAX_DEPTH, ancestorIds, rowOptions, descendantIds,
   flattenIntentTree, intentDepth, isInboxCandidate, isIntentArchived, subtreeHeight,
   type Intent, type ResolvedAssignment,
 } from '@shared/intents';
@@ -132,7 +132,7 @@ export function IntentPicker({
         if (e.key === 'Escape') { e.preventDefault(); onClose(); }
         else if (e.key === 'ArrowDown') { e.preventDefault(); setCur((c) => Math.min(items.length - 1, c + 1)); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); setCur((c) => Math.max(0, c - 1)); }
-        else if (e.key === 'Enter') { e.preventDefault(); if (items[cur]) onToggle(items[cur].id); }
+        else if (e.key === 'Enter') { e.preventDefault(); if (items[cur]) { onToggle(items[cur].id); onClose(); } }
       }}
     >
       <input
@@ -149,7 +149,8 @@ export function IntentPicker({
             className={'f-menu-it' + (n === cur ? ' cur' : '')}
             style={{ paddingLeft: 10 + (i.depth - 1) * 14, ['--ic' as never]: i.color }}
             onMouseEnter={() => setCur(n)}
-            onClick={() => onToggle(i.id)}
+            // One pick closes the menu; reopen "…" to pick another.
+            onClick={() => { onToggle(i.id); onClose(); }}
           >
             <i className="f-sw-dot" />
             <span>{i.name}</span>
@@ -170,12 +171,7 @@ function confirmedIds(a: ResolvedAssignment): string[] {
 
 /** The 1 / 2 / 3 options of a row: confirmed first, then guesses. */
 function optionsFor(store: IntentsStore, e: CalendarEvent, a: ResolvedAssignment): string[] {
-  const out: string[] = [];
-  for (const id of [...confirmedIds(a), ...store.guessesFor(e)]) {
-    if (!out.includes(id) && store.isLive(id)) out.push(id);
-    if (out.length >= 3) break;
-  }
-  return out;
+  return rowOptions(confirmedIds(a), store.guessesFor(e), store.isLive);
 }
 
 // A refused command (unknown intent, file still syncing, …) lands in
@@ -286,6 +282,16 @@ export function IntentInbox({
   const [open, setOpen] = useState<string | null>(null);
   const [pick, setPick] = useState<{ id: string; rect: DOMRect } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // The expanded row's 1/2/3 list, frozen when it opens: a pick turns a
+  // guess into a confirmed id, which would otherwise renumber the options
+  // under the user's fingers. Dropped when the row closes.
+  const frozenOpts = useRef<{ key: string; opts: string[] } | null>(null);
+  useEffect(() => { if (frozenOpts.current && frozenOpts.current.key !== open) frozenOpts.current = null; }, [open]);
+  const optsOf = (key: string, e: CalendarEvent, a: ResolvedAssignment): string[] => {
+    if (open !== key) return optionsFor(store, e, a);
+    if (frozenOpts.current?.key !== key) frozenOpts.current = { key, opts: optionsFor(store, e, a) };
+    return frozenOpts.current.opts;
+  };
   const ctx = useContext(IntentCtx);
   const openIntentFromCtx = (id: string): void => { setFocus(false); ctx?.openIntent(id); };
 
@@ -384,7 +390,7 @@ export function IntentInbox({
       return true;
     }
     if (k === '1' || k === '2' || k === '3') {
-      const id = optionsFor(store, e, a)[Number(k) - 1];
+      const id = optsOf(r.key, e, a)[Number(k) - 1];
       if (id) toggleIntent(store, e, a, id);
       return true;
     }
@@ -453,7 +459,7 @@ export function IntentInbox({
     const start = new Date(v.startMs);
     const label = inLower || sameYMD(start, now) ? formatTime(start) : `${MONTH_SHORT[start.getMonth()]} ${start.getDate()}`;
     const isOpen = open === r.key;
-    const opts = isOpen ? optionsFor(store, e, v.assignment) : [];
+    const opts = isOpen ? optsOf(r.key, e, v.assignment) : [];
     const sel = confirmedIds(v.assignment);
     const ov = v.note ? notes.overlay.notes[v.note.id] : undefined;
     return (
