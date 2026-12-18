@@ -548,3 +548,12 @@ button.b-dot:hover { transform: scale(1.25); }
 /* never split a word; narrow (overlap) columns get one ellipsized line */
 .tv-event .en { word-break: normal; overflow-wrap: normal; }
 .tv-event.narrow .en { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
+/* one-line events (short / tiny / narrow): the name shrinks inside the
+   flex row and ends in an ellipsis instead of hard-clipping */
+.tv-event.short .en, .tv-event.tiny .en, .tv-event.narrow .en {
+  flex: 1 1 auto; min-width: 0; max-width: 100%;
+  display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tv-event.short .et { flex: none; }
+/* narrow multi-line events stack in a column: the name must not grow */
+.tv-event.narrow:not(.short):not(.tiny) .en { flex: none; }
