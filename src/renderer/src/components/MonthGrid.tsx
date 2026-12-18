@@ -44,13 +44,17 @@ interface Props {
   rhythmData?: RhythmData | null;
   loadWindow?: LoadWindowSettings;
   loadBands?: LoadBands;
+  selectedEventId?: string | null;
 }
 
+const DOW_ZH = ['日', '一', '二', '三', '四', '五', '六'];
+const hhmm = (d: Date): string =>
+  `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 const DAY_HEAD_PX = 24;
-const EVT_LINE_PX = 17;
+const EVT_LINE_PX = 18;
 const MORE_LINE_PX = 16;
-const CELL_PADDING_PX = 10;
-const RIBBON_LANE_PX = 18; // 17px row + 1px gap, must match CSS
+const CELL_PADDING_PX = 16;
+const RIBBON_LANE_PX = 20; // 18px row + 2px gap, must match redesign.css
 const EMPTY_EVENTS: CalendarEvent[] = [];
 
 function fitsForLanes(cellHeight: number, ribbonLanes: number): number {
@@ -63,11 +67,16 @@ function fitsForLanes(cellHeight: number, ribbonLanes: number): number {
 export function MonthGrid({
   today, anchor, selected, setSelected, setAnchor, events, calRoles, goToDayView,
   onEventClick, openDayModal, showWeekNums, showWeather, units, weatherDays,
-  tasks, scheduledById, rhythmData, loadWindow, loadBands,
+  tasks, scheduledById, rhythmData, loadWindow, loadBands, selectedEventId = null,
 }: Props) {
   const weeks = useMemo(() => {
-    const gridStart = startOfWeek(startOfMonth(anchor), 0);
-    return Array.from({ length: 6 }, (_, w) =>
+    const som = startOfMonth(anchor);
+    const gridStart = startOfWeek(som, 0);
+    // B redesign: 5 rows like the prototype; a month that genuinely spans
+    // six weeks keeps its sixth row so no day disappears.
+    const daysInMonth = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0).getDate();
+    const rows = Math.ceil((som.getDay() + daysInMonth) / 7);
+    return Array.from({ length: rows }, (_, w) =>
       Array.from({ length: 7 }, (_, d) => addDays(gridStart, w * 7 + d)),
     );
   }, [anchor.getFullYear(), anchor.getMonth()]);
@@ -120,8 +129,8 @@ export function MonthGrid({
     >
       <div className="month-dow-header">
         {showWeekNums && <div className="month-wk-h">wk</div>}
-        {DOW_SHORT.map((d) => (
-          <div key={d} className="month-dow">{d}</div>
+        {DOW_ZH.map((d) => (
+          <div key={d} className="month-dow">週{d}</div>
         ))}
       </div>
       {weeks.map((week) => (
@@ -150,6 +159,7 @@ export function MonthGrid({
           rhythmData={rhythmData}
           loadWindow={loadWindow}
           loadBands={loadBands}
+          selectedEventId={selectedEventId}
         />
       ))}
     </div>
@@ -180,13 +190,14 @@ interface WeekRowProps {
   rhythmData?: RhythmData | null;
   loadWindow?: LoadWindowSettings;
   loadBands?: LoadBands;
+  selectedEventId: string | null;
 }
 
 const WeekRow = memo(function WeekRow({
   week, anchor, today, selected, setSelected, setAnchor, eventsByDay, ribbonEvents,
   calRoles, cellHeight, goToDayView, onEventClick, openDayModal, showWeekNums,
   showWeather, units, weatherDays, allEvents, tasks, scheduledById, rhythmData,
-  loadWindow, loadBands,
+  loadWindow, loadBands, selectedEventId,
 }: WeekRowProps) {
   const ribbons = useMemo(
     () => layoutWeekRibbons(ribbonEvents, week[0]),
@@ -240,6 +251,7 @@ const WeekRow = memo(function WeekRow({
             rhythmData={rhythmData}
             loadWindow={loadWindow}
             loadBands={loadBands}
+            selectedEventId={selectedEventId}
           />
         );
       })}
@@ -318,12 +330,13 @@ interface CellProps {
   rhythmData?: RhythmData | null;
   loadWindow?: LoadWindowSettings;
   loadBands?: LoadBands;
+  selectedEventId: string | null;
 }
 
 const Cell = memo(function Cell({
   day, inMonth, isToday, isSelected, setSelected, dayEvents, calRoles, maxPerCell,
   goToDayView, onEventClick, openDayModal, showWeather, units, weatherDays,
-  allEvents, tasks, scheduledById, rhythmData, loadWindow, loadBands,
+  allEvents, tasks, scheduledById, rhythmData, loadWindow, loadBands, selectedEventId,
 }: CellProps) {
   const isWeekend = day.getDay() === 0 || day.getDay() === 6;
   const hInfo = dayHolidayInfo(day, dayEvents, calRoles);
@@ -394,11 +407,7 @@ const Cell = memo(function Cell({
     >
       <div className="day-head">
         <div className="day-num">{day.getDate()}</div>
-        {showWeather && (
-          <WeatherChip date={day} days={weatherDays} units={units} variant="compact" />
-        )}
         <div className="day-meta">
-          {day.getDate() === 1 && <span>{MONTH_SHORT[day.getMonth()]}</span>}
           {uniqHolidays.map((he) => (
             <span
               key={he.id}
@@ -427,8 +436,10 @@ const Cell = memo(function Cell({
             </span>
           ))}
         </div>
+        {showWeather && (
+          <WeatherChip date={day} days={weatherDays} units={units} variant="compact" />
+        )}
       </div>
-      <DayLoadGauge load={dayLoad} variant="compact" />
       <div className="day-events">
         {shown.map((e) => {
           const cn = ['evt'];
@@ -436,6 +447,7 @@ const Cell = memo(function Cell({
           if (isTeamOooEvent(e, calRoles)) cn.push('team-ooo-event');
           const rc = rsvpClass(e);
           if (rc) cn.push(rc);
+          if (e.id === selectedEventId) cn.push('sel');
           return (
             <button
               key={e.id}
@@ -447,9 +459,7 @@ const Cell = memo(function Cell({
               }}
             >
               {!e.allDay && (
-                <span className="evt-t">
-                  {formatTime(new Date(e.start))}
-                </span>
+                <span className="evt-t">{hhmm(new Date(e.start))}</span>
               )}
               <span className="evt-ttl">{e.title}</span>
               <MergeBadge event={e} variant="compact" />
@@ -464,10 +474,11 @@ const Cell = memo(function Cell({
               openDayModal(day);
             }}
           >
-            + {hidden} more…
+            +{hidden}
           </button>
         )}
       </div>
+      <DayLoadGauge load={dayLoad} variant="compact" />
     </div>
   );
 });
