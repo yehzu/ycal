@@ -112,6 +112,23 @@ const CASES = [
       return I.resolveAssignment(t.assign, 'r_2', 'R');
     },
     { state: 'filed', ids: ['sdlc'], via: 'series' }],
+  ['item 2: series is A; changing one instance to B keeps the rule A and the other instances A',
+    () => {
+      let t = run(tree, { type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['sdlc'] }, 3000);
+      t = run(t, { type: 'assign', eventId: 'r_2', seriesId: 'R', ids: ['personal'] }, 3100);
+      return [I.seriesRule(t.assign, 'R'), I.resolveAssignment(t.assign, 'r_1', 'R').ids,
+        I.resolveAssignment(t.assign, 'r_2', 'R').ids, I.resolveAssignment(t.assign, 'r_9', 'R')];
+    },
+    [['sdlc'], ['sdlc'], ['personal'], { state: 'filed', ids: ['sdlc'], via: 'series' }]],
+  ['item 2: the first confirmation on a rule-less series still writes the series rule',
+    () => {
+      const t = run(tree, { type: 'assign', eventId: 'r_5', seriesId: 'NEW', ids: ['work'] }, 3000);
+      return [I.seriesRule(tree.assign, 'NEW'), I.seriesRule(t.assign, 'NEW'), I.resolveAssignment(t.assign, 'r_6', 'NEW').via];
+    },
+    [null, ['work'], 'series']],
+  ['item 2: an empty assignment on a rule-less series writes no rule',
+    () => I.seriesRule(run(tree, { type: 'assign', eventId: 'r_5', seriesId: 'NEW', ids: [] }, 3000).assign, 'NEW'),
+    null],
   ['a per-instance override wins over the series rule (incl. none and un-filed)',
     () => {
       let t = run(tree, { type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['sdlc'] }, 3000);
@@ -151,6 +168,21 @@ const CASES = [
       return [r.unfiled.map((x) => x.event.id), r.filed.map((x) => x.event.id)];
     },
     [['b', 'a'], ['nope', 'filed']]],
+  ['item 7: unfiled instances of a rule-less series become one row (newest, ×N); a series with a rule is not grouped',
+    () => {
+      const ev = (id, end, sid) => ({ event: { id, recurringEventId: sid, title: id, start: '', end: '', allDay: false }, end });
+      const rows = [ev('s3', 3, 'S'), ev('x', 2.5), ev('s2', 2, 'S'), ev('c2', 1.5, 'C'), ev('s1', 1, 'S'), ev('c1', 1, 'C')];
+      const t = run(tree, { type: 'assign', eventId: 'c0', seriesId: 'C', ids: ['work'] }, 3000);
+      return I.groupUnfiledSeries(rows, t.assign).map((r) => `${r.event.id}x${r.count}`);
+    },
+    ['s3x3', 'xx1', 'c2x1', 'c1x1']],
+  ['item 13: focusTime is not an inbox candidate (like OOO / working location)',
+    () => I.isInboxCandidate({ id: 'f', title: 'Focus', start: '2026-01-01T09:00:00', end: '2026-01-01T10:00:00', allDay: false, eventType: 'focusTime' }, Date.parse('2026-02-01')),
+    false],
+  ['item 11: an intent name carrying a prompt placeholder is refused',
+    () => [tryRun(tree, { type: 'create', id: 'p', name: 'x __TRANSCRIPT__ y', parent: null }, 2000).ok,
+      tryRun(tree, { type: 'rename', id: 'work', name: '__INTENTS__' }, 2000).ok],
+    [false, false]],
   ['red dot: unfiled and ended within 3h only',
     () => [I.isFreshUnfiled(0, { state: 'unfiled' }, I.INTENT_FRESH_MS - 1),
       I.isFreshUnfiled(0, { state: 'unfiled' }, I.INTENT_FRESH_MS + 1),

@@ -60,7 +60,7 @@ import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
 } from './meetingArchive';
 import { getNote, listNotes } from './notesStore';
-import { getIntentState } from './intentsStore';
+import { peekIntentState } from './intentsStore';
 import {
   flattenIntentTree, intentPath, intentsFromFile, isIntentArchived, resolveAssignment,
 } from '@shared/intents';
@@ -1878,7 +1878,8 @@ async function cmdVoiceprint(args: ParsedArgs, io: CliIo): Promise<number> {
 // agenda's events (same filtering as `events`). Never writes either file.
 async function cmdIntents(args: ParsedArgs, io: CliIo): Promise<number> {
   const format = getFormat(args);
-  const state = getIntentState();
+  // Read-only: never writes the recovered union back (unlike the GUI path).
+  const state = peekIntentState();
   const all = intentsFromFile(state.intents);
   const includeArchived = !!args.flags['include-archived'];
   const shown = includeArchived ? all : all.filter((i) => !isIntentArchived(all, i.id));

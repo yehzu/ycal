@@ -9,6 +9,13 @@
 //      against it and writes the recovered union back, so a sync channel
 //      replacing the file with a staler blob can't revert anything.
 //
+// Two guards beyond the notes overlay's:
+//   - a file that is on disk but unreadable (iCloud's 0-byte placeholder,
+//     a half-written body) while this process holds no authoritative copy
+//     yet BLOCKS writes: a command is refused with an error instead of
+//     committing a file that holds only the new entry over the real one;
+//   - `peekIntentState` is a read that never writes (the CLI uses it).
+//
 // Neither file exists until the user creates the first intent; with no
 // file, the whole feature is invisible. Nothing here talks to Google.
 
@@ -18,21 +25,38 @@ import {
 } from '@shared/intents';
 import { readJsonStrict, writeJson } from './cloudStore';
 
+const CORRUPT_ERROR = 'intents are still syncing (the file on disk is unreadable right now) — try again in a moment';
+
 class LwwStore {
   private authoritative: LwwFile | null = null;
   constructor(readonly filename: string) {}
 
-  private reconcileDisk(): LwwFile {
+  /** Disk ∪ memory, without writing. `blocked`: unreadable disk, nothing in memory. */
+  peek(): { file: LwwFile; blocked: boolean; diskBehind: boolean; diskExists: boolean } {
     const res = readJsonStrict<LwwFile>(this.filename);
-    if (res.status === 'corrupt') return this.authoritative ?? emptyLww();
+    if (res.status === 'corrupt') {
+      return { file: this.authoritative ?? emptyLww(), blocked: !this.authoritative, diskBehind: false, diskExists: true };
+    }
     const disk = res.data ? normalizeLww(res.data) : emptyLww();
     const merged = mergeLww(this.authoritative ?? disk, disk);
-    this.authoritative = merged;
-    if (res.data && lwwSignature(merged) !== lwwSignature(disk)) writeJson(this.filename, merged);
-    return merged;
+    return {
+      file: merged,
+      blocked: false,
+      diskBehind: !!res.data && lwwSignature(merged) !== lwwSignature(disk),
+      diskExists: res.status === 'ok',
+    };
   }
 
-  get(): LwwFile { return this.reconcileDisk(); }
+  private reconcileDisk(): { file: LwwFile; blocked: boolean } {
+    const p = this.peek();
+    if (p.blocked) return p;
+    this.authoritative = p.file;
+    if (p.diskBehind) writeJson(this.filename, p.file);
+    return p;
+  }
+
+  get(): LwwFile { return this.reconcileDisk().file; }
+  isBlocked(): boolean { return this.reconcileDisk().blocked; }
 
   commit(next: LwwFile): void {
     this.authoritative = next;
@@ -43,21 +67,32 @@ class LwwStore {
   }
 
   ingestRemote(body: string): { file: LwwFile; changed: boolean; movedLocal: boolean } {
-    const base = this.reconcileDisk();
+    // What this process showed before the remote arrived. The iCloud
+    // watcher calls in AFTER the new body is already on disk, so comparing
+    // against a fresh reconcile would always say "nothing moved".
+    const before = this.authoritative;
     let remote: LwwFile;
     try {
       const parsed = JSON.parse(body) as unknown;
-      if (!parsed || typeof parsed !== 'object') return { file: base, changed: false, movedLocal: false };
+      if (!parsed || typeof parsed !== 'object') {
+        return { file: this.authoritative ?? emptyLww(), changed: false, movedLocal: false };
+      }
       remote = normalizeLww(parsed);
     } catch {
-      return { file: base, changed: false, movedLocal: false };
+      return { file: this.authoritative ?? emptyLww(), changed: false, movedLocal: false };
     }
+    const p = this.peek();
+    const base = p.blocked ? (before ?? emptyLww()) : p.file;
     const merged = mergeLww(base, remote);
-    const movedLocal = lwwSignature(merged) !== lwwSignature(base);
-    if (movedLocal) { this.authoritative = merged; writeJson(this.filename, merged); }
-    else this.authoritative = merged;
+    this.authoritative = merged;
+    const diskSig = p.blocked ? null : lwwSignature(p.file);
+    if (p.blocked || diskSig !== lwwSignature(merged) || p.diskBehind) writeJson(this.filename, merged);
+    const movedLocal = lwwSignature(merged) !== lwwSignature(before ?? emptyLww());
     return { file: merged, changed: movedLocal || lwwSignature(merged) !== lwwSignature(remote), movedLocal };
   }
+
+  /** Tests: forget the in-memory copy (a cold start). */
+  reset(): void { this.authoritative = null; }
 }
 
 const intentsFile = new LwwStore(INTENTS_FILE);
@@ -70,6 +105,11 @@ export function getIntentState(): IntentState {
   return { intents: intentsFile.get(), assign: assignFile.get() };
 }
 
+/** Read without ever writing to disk (the CLI's path). */
+export function peekIntentState(): IntentState {
+  return { intents: intentsFile.peek().file, assign: assignFile.peek().file };
+}
+
 function announce(s: IntentState): void {
   for (const fn of listeners) {
     try { fn(s); } catch (e) { console.error('[yCal intents] listener failed', e); }
@@ -80,6 +120,9 @@ function announce(s: IntentState): void {
 export function runIntentCommand(
   cmd: IntentCommand,
 ): { ok: true; state: IntentState; id?: string } | { ok: false; error: string } {
+  // Unreadable file + nothing in memory: refuse rather than commit a file
+  // holding only this command's entries over the real one.
+  if (intentsFile.isBlocked() || assignFile.isBlocked()) return { ok: false, error: CORRUPT_ERROR };
   const base = getIntentState();
   const c: IntentCommand = cmd.type === 'create' && !cmd.id ? { ...cmd, id: newIntentId() } : cmd;
   const r = applyIntentCommand(base, c, Date.now());
@@ -92,7 +135,8 @@ export function runIntentCommand(
 /**
  * Fold a remote body (Drive pull, or the iCloud watcher's re-read) in and
  * write the union back. `changed` = the caller should push the union back.
- * Listeners hear about it when the local content moved.
+ * Listeners (→ IntentsChanged) hear about it whenever what this process
+ * holds moved — on BOTH paths.
  */
 export function ingestRemoteIntents(filename: string, body: string): { file: LwwFile; changed: boolean } {
   const store = filename === INTENTS_FILE ? intentsFile : assignFile;
@@ -117,4 +161,10 @@ export function seedIntentsIfAbsent(seed: IntentState): boolean {
 export function onRemoteIntents(fn: (s: IntentState) => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+/** Tests only: simulate a cold start. */
+export function __resetIntentsStoreForTests(): void {
+  intentsFile.reset();
+  assignFile.reset();
 }

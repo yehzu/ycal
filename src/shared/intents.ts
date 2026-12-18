@@ -305,6 +305,12 @@ export function resolveAssignment(
   return { state: 'unfiled' };
 }
 
+/** The series rule's intent ids, or null when the series has none. */
+export function seriesRule(raw: unknown, seriesId: string): string[] | null {
+  const ids = readIds(val(asLww(raw), skey(seriesId)));
+  return ids && ids.length ? ids : null;
+}
+
 /** Backfill marker: events ending after this also enter the inbox. */
 export function inboxFromMarker(raw: unknown): number | null {
   const v = val(normalizeLww(raw), INBOX_FROM_KEY);
@@ -341,6 +347,9 @@ export type IntentCommandResult =
 
 const MAX_NAME = 80;
 const cleanName = (s: unknown): string => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
+// A name is substituted into the summary prompt; a template placeholder in
+// it (e.g. __TRANSCRIPT__) would be expanded by post-meet.sh.
+const PLACEHOLDER_RE = /__[A-Z][A-Z0-9_]*__/;
 const isColor = (s: unknown): s is string => typeof s === 'string' && /^#[0-9a-fA-F]{6}$/.test(s);
 
 /** The ops a command turns into, validated against the current state. */
@@ -357,6 +366,7 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
       if (byId.has(cmd.id)) return err('an intent with this id already exists');
       if (!name) return err('name is required');
       if (name.length > MAX_NAME) return err(`name is longer than ${MAX_NAME} characters`);
+      if (PLACEHOLDER_RE.test(name)) return err('name cannot contain a __PLACEHOLDER__');
       if (cmd.parent) {
         if (!byId.has(cmd.parent)) return err('parent not found');
         if (isIntentArchived(intents, cmd.parent)) return err('parent is archived');
@@ -379,6 +389,7 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
       if (!byId.has(cmd.id)) return err('intent not found');
       if (!name) return err('name is required');
       if (name.length > MAX_NAME) return err(`name is longer than ${MAX_NAME} characters`);
+      if (PLACEHOLDER_RE.test(name)) return err('name cannot contain a __PLACEHOLDER__');
       return done([{ key: ikey(cmd.id, 'name'), value: name }]);
     }
     case 'move': {
@@ -416,8 +427,12 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
       const unknown = ids.filter((x) => !byId.has(x));
       if (unknown.length) return err(`unknown intent: ${unknown.join(', ')}`);
       const ops: LwwOp[] = [{ key: ekey(cmd.eventId), value: { ids } }];
-      // Series rule: confirming one instance files the others (solid).
-      if (cmd.seriesId && ids.length) ops.push({ key: skey(cmd.seriesId), value: { ids } });
+      // Series rule: the FIRST confirmation of a series files the other
+      // instances (solid). Once the series has a rule, editing one instance
+      // writes only that instance — it must never re-file the whole series.
+      if (cmd.seriesId && ids.length && seriesRule(state.assign, cmd.seriesId) === null) {
+        ops.push({ key: skey(cmd.seriesId), value: { ids } });
+      }
       return done([], ops);
     }
     case 'none':
@@ -468,23 +483,22 @@ export interface InboxEvent {
   start: string;
   end: string;
   allDay: boolean;
-  status?: string;
   eventType?: string | null;
   rsvp?: string | null;
   attendees?: Array<{ email?: string | null }>;
 }
 
-const NON_MEETING_TYPES = new Set(['workingLocation', 'outOfOffice', 'birthday']);
+const NON_MEETING_TYPES = new Set(['workingLocation', 'outOfOffice', 'focusTime', 'birthday']);
 
 /**
- * Could this event ever be an inbox row? Ended, timed, not declined, not
- * cancelled, not a working-location / OOO / birthday item. (Holiday and
+ * Could this event ever be an inbox row? Ended, timed, not declined, not a
+ * working-location / OOO / focus-time / birthday item. (Cancelled events
+ * never reach here: the calendar fetch drops them.) (Holiday and
  * hidden calendars are filtered by the caller, which knows the roles.)
  */
 export function isInboxCandidate(e: InboxEvent, now: number): boolean {
   if (e.allDay) return false;
   if (e.rsvp === 'declined') return false;
-  if (e.status === 'cancelled') return false;
   if (e.eventType && NON_MEETING_TYPES.has(e.eventType)) return false;
   const end = Date.parse(e.end);
   return Number.isFinite(end) && end <= now;
@@ -517,6 +531,32 @@ export function buildInbox<E extends InboxEvent>(
   unfiled.sort((a, b) => b.endMs - a.endMs);
   filed.sort((a, b) => b.startMs - a.startMs);
   return { unfiled, filed };
+}
+
+/**
+ * Item 7: unfiled instances of a recurring series that has no rule yet are
+ * shown as ONE row — the most recent instance, with `count` instances in
+ * all. Confirming it writes the series rule (first confirmation), which
+ * files the others. Rows keep their order (newest end first).
+ */
+export function groupUnfiledSeries<R extends { event: InboxEvent }>(
+  rows: readonly R[], assignRaw: unknown,
+): Array<R & { count: number }> {
+  const out: Array<R & { count: number }> = [];
+  const bySeries = new Map<string, R & { count: number }>();
+  for (const r of rows) {
+    const sid = r.event.recurringEventId;
+    if (sid && seriesRule(assignRaw, sid) === null) {
+      const g = bySeries.get(sid);
+      if (g) { g.count++; continue; }
+      const row = { ...r, count: 1 };
+      bySeries.set(sid, row);
+      out.push(row);
+    } else {
+      out.push({ ...r, count: 1 });
+    }
+  }
+  return out;
 }
 
 /** Red dot: ended within INTENT_FRESH_MS and still unfiled. */
