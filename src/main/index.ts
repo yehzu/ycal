@@ -57,7 +57,8 @@ import {
 } from './taskProviders';
 import { applyTaskOps, getTasksLocal, ingestRemoteOverlay, setTasksLocal } from './tasksStore';
 import { ingestRemoteNotesOverlay, onRemoteNotesOverlay } from './notesOverlayStore';
-import { getIntentState, ingestRemoteIntents, onRemoteIntents, runIntentCommand } from './intentsStore';
+import { getIntentState, ingestRemoteIntents, onRemoteIntents, runIntentCommand, seedIntentsIfAbsent } from './intentsStore';
+import { demoIntentSeed, demoUi, isDemoMode } from './demoData';
 import type { IntentCommand } from '@shared/intents';
 import {
   clearAllVoiceprints, deleteVoicePerson, ingestRemoteMeetingVoices, ingestRemoteVoiceprints,
@@ -1085,6 +1086,22 @@ if (isCliInvocation(process.argv)) {
       }
     });
 
+    // Dev-only demo data: seed the isolated userData once (intents unless
+    // YCAL_DEMO_EMPTY, plus calendar visibility / roles), and keep every
+    // network- or device-touching subsystem off below.
+    const demo = isDemoMode();
+    if (demo) {
+      console.error('[yCal] DEMO DATA MODE — fictional data, no Google / Drive / recorder');
+      try {
+        const seed = demoIntentSeed();
+        if (seed) seedIntentsIfAbsent(seed);
+        if (Object.keys(getUiSettings().accountsActive ?? {}).length === 0) {
+          const ui = demoUi();
+          setUiSettings({ accountsActive: ui.accountsActive, calVisible: ui.calVisible, calRoles: ui.calRoles as Parameters<typeof setUiSettings>[0]['calRoles'] });
+        }
+      } catch (e) { console.error('[yCal] demo seed failed', e); }
+    }
+
     if (!isConfigured()) {
       dialog.showMessageBoxSync({
         type: 'warning',
@@ -1098,10 +1115,10 @@ if (isCliInvocation(process.argv)) {
     }
 
     const win = createWindow();
-    setupAutoUpdater(win);
+    if (!demo) setupAutoUpdater(win);
     startCliServer();
     startTray(win);
-    startMeetRecorder(win);
+    if (!demo) startMeetRecorder(win);
     bindRecorderSetup(win);
     // First run of the installed app registers it as a login item, once.
     // After that only the Settings switch does. /Applications builds only.
@@ -1138,6 +1155,7 @@ if (isCliInvocation(process.argv)) {
       try { startCloudSync(win); } catch (e) {
         console.error('[yCal] cloud sync setup failed', e);
       }
+      if (demo) return;
       try { startDriveSync(win); } catch (e) {
         console.error('[yCal] drive sync setup failed', e);
       }
@@ -1147,6 +1165,7 @@ if (isCliInvocation(process.argv)) {
     });
 
     app.on('browser-window-focus', () => {
+      if (demo) return;
       scheduleAppleCalendarAutoSync(500);
     });
 

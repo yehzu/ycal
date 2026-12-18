@@ -101,6 +101,18 @@ export function ingestRemoteIntents(filename: string, body: string): { file: Lww
   return { file: r.file, changed: r.changed };
 }
 
+/**
+ * Dev-only demo mode: write a seed when NEITHER file exists yet (a fresh
+ * isolated userData). Never overwrites anything.
+ */
+export function seedIntentsIfAbsent(seed: IntentState): boolean {
+  if (readJsonStrict(INTENTS_FILE).status !== 'missing') return false;
+  if (readJsonStrict(EVENT_INTENTS_FILE).status !== 'missing') return false;
+  intentsFile.commit(seed.intents);
+  assignFile.commit(seed.assign);
+  return true;
+}
+
 /** Subscribe to changes that arrived from another Mac. */
 export function onRemoteIntents(fn: (s: IntentState) => void): () => void {
   listeners.add(fn);

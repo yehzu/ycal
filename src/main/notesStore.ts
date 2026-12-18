@@ -25,6 +25,7 @@
 // That split is deliberate: reprocessing a recording regenerates the base
 // note without ever clobbering the user's corrections.
 
+import { demoNote, demoNotes, isDemoMode } from './demoData';
 import { parseIntentGuesses } from '@shared/intents';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -584,6 +585,12 @@ export async function deleteNote(
 export async function getNote(
   eventId: string, accountIdHint?: string | null,
 ): Promise<MeetingNote> {
+  // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
+  if (isDemoMode()) {
+    const n = demoNote(eventId);
+    if (!n) throw new Error('no note for this event');
+    return n;
+  }
   let src = localSourcesFor(eventId);
   let accountId = accountIdHint ?? src?.accountId ?? null;
 
@@ -762,11 +769,15 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
 // "Notes page hangs for seconds before anything shows" — the Drive list was
 // blocking the whole list behind a multi-account network round-trip.
 export function listNotesLocal(): MeetingNoteSummary[] {
+  // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
+  if (isDemoMode()) return demoNotes();
   return [...buildLocalNotes().values()].sort(sortByStart);
 }
 
 // Full list: local ∪ Drive archives, deduped by eventId. Awaits the network.
 export async function listNotes(): Promise<MeetingNoteSummary[]> {
+  // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
+  if (isDemoMode()) return demoNotes();
   const byEvent = buildLocalNotes();
 
   // Drive archives (cross-Mac). Fill gaps + enrich titles. Network —

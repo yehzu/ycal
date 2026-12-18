@@ -3,25 +3,14 @@
 // stay in memory for the session; nothing reaches disk or Google.
 
 import { applyIntentCommand, emptyLww, type IntentCommand, type IntentState } from '../../src/shared/intents';
+import { seedDemoIntents } from '../../src/shared/demoData';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-// Intents: seeded through the real command path so the demo exercises the
-// same validation + per-entry clocks main uses. ?intents=empty starts with
-// none (the 0.8.57 look plus the single "+ Intent" entry).
+// Intents: seeded through the real command path (@shared/demoData, shared
+// with main's YCAL_DEMO_DATA mode). ?intents=empty starts with none.
 function seedIntents(demo: Json, empty: boolean): IntentState {
-  let st: IntentState = { intents: emptyLww(), assign: emptyLww() };
-  if (!demo || empty) return st;
-  let t = demo.createdAt as number;
-  const run = (cmd: IntentCommand): void => {
-    const r = applyIntentCommand(st, cmd, t++);
-    if (r.ok) st = r.state; else console.warn('[harness] intents seed:', cmd, r.error);
-  };
-  for (const i of demo.intents) run({ type: 'create', id: i.id, name: i.name, parent: i.parent, color: i.color });
-  for (const a of demo.assign) {
-    run(a.none ? { type: 'none', eventId: a.eventId } : { type: 'assign', eventId: a.eventId, seriesId: a.seriesId ?? null, ids: a.ids });
-  }
-  return st;
+  return empty ? { intents: emptyLww(), assign: emptyLww() } : seedDemoIntents(demo);
 }
 
 async function boot(): Promise<void> {

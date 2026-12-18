@@ -492,6 +492,15 @@ A small tree (≤ 3 levels, one colour each) plus a per-event assignment. **With
 - **Guesses**: recorded meetings — the summary prompt's `__INTENTS__` line (both templates; filled from `YCAL_INTENTS_BLOCK`, removed when no intents so the prompt is byte-identical) asks for `"intents": [{"id"}]` in note.json → `MeetingNoteSummary.intentGuesses`. No recording — `heuristicGuesses` (series, title, attendee overlap, name words). Order only, never percentages.
 - **CLI**: `ycal intents [--from --to] [--include-archived]`, read-only.
 - **Demo / UI check without Electron**: `YCAL_HARNESS_DEMO=intents npx vite --config tools/ui-harness/vite.config.mjs` (fictional data, `?intents=empty` for the zero-intent look).
+- **Demo in the real Electron app (no Google sign-in)**: `YCAL_DEMO_DATA=1` on an UNPACKAGED build (`app.isPackaged` → ignored; `@shared/demoData#demoDataActive`, tripwired by `test:intents`). Main serves accounts / calendars / events / notes from the same `tools/ui-harness/demo-intents.mjs` dataset (`src/main/demoData.ts`), shifted so its pinned now (2026-12-18 17:05) becomes the real now — the red dot, Unfiled rows and Backfill all show whenever it runs; clock times move, relative timings don't. No Google, OAuth, Drive sync, Apple mirror, recorder or updater. First launch seeds `intents.json` / `event-intents.json` + calendar visibility/roles into the isolated userData when absent; `YCAL_DEMO_EMPTY=1` skips the intents seed (empty state). Writes go through the real stores.
+  ```bash
+  npm run build
+  rm -rf /tmp/ycdemo && mkdir -p "/tmp/ycdemo/Library/Application Support/ycal"
+  HOME=/tmp/ycdemo YCAL_DEMO_DATA=1 ./node_modules/.bin/electron . \
+    "--user-data-dir=/tmp/ycdemo/Library/Application Support/ycal" --remote-debugging-port=9355
+  # CLI against it (bin/ycal is CJS; --no-launch + bogus app path so it can never open /Applications):
+  cp bin/ycal /tmp/ycdemo/ycal.cjs && HOME=/tmp/ycdemo YCAL_NO_LAUNCH=1 YCAL_APP_PATH=/nonexistent node /tmp/ycdemo/ycal.cjs intents --format json
+  ```
 
 ## Drag-and-drop bug to remember
 
