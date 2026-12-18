@@ -24,12 +24,14 @@ interface Props {
   events: CalendarEvent[];
   calendars: CalendarSummary[];
   // Hydrated task list (with scheduledAt + done already merged).
-  tasks: TaskItem[];
+  // Optional since the B redesign hid Tasks: omitted → events-only search,
+  // no scope switcher.
+  tasks?: TaskItem[];
   today: Date;
   // Pick handlers — caller decides what to do (jump to date + open
   // popover; open task sheet; etc.). Palette closes itself before calling.
   onPickEvent: (event: CalendarEvent) => void;
-  onPickTask: (taskId: string) => void;
+  onPickTask?: (taskId: string) => void;
 }
 
 // ── Scoring helpers ─────────────────────────────────────────────────────
@@ -225,8 +227,10 @@ interface Item {
   task?: TaskItem;
 }
 
+const NO_TASKS: TaskItem[] = [];
+
 export function SearchPalette({
-  open, onClose, events, calendars, tasks, today,
+  open, onClose, events, calendars, tasks = NO_TASKS, today,
   onPickEvent, onPickTask,
 }: Props): React.ReactElement | null {
   const [query, setQuery] = useState('');
@@ -348,7 +352,7 @@ export function SearchPalette({
     const it = items[idx];
     if (!it) return;
     if (it.kind === 'event' && it.event) onPickEvent(it.event);
-    else if (it.kind === 'task' && it.task) onPickTask(it.task.id);
+    else if (it.kind === 'task' && it.task) onPickTask?.(it.task.id);
     onClose();
   };
 
@@ -367,6 +371,7 @@ export function SearchPalette({
       commit(activeIdx);
     } else if (ev.key === 'Tab') {
       ev.preventDefault();
+      if (!onPickTask) return;
       const order: Scope[] = ['all', 'events', 'todos'];
       const cur = order.indexOf(scope);
       const next = (cur + (ev.shiftKey ? -1 : 1) + order.length) % order.length;
@@ -395,7 +400,7 @@ export function SearchPalette({
             ref={inputRef}
             className="sp-input"
             type="text"
-            placeholder="Search events and todos…"
+            placeholder={onPickTask ? 'Search events and todos…' : 'Search events…'}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
@@ -405,7 +410,7 @@ export function SearchPalette({
           <kbd className="sp-kbd sp-kbd-esc" onClick={onClose}>esc</kbd>
         </div>
 
-        <div className="sp-scopes">
+        {onPickTask ? <div className="sp-scopes">
           {([
             { id: 'all',    label: 'All',    n: eventCount + taskCount },
             { id: 'events', label: 'Events', n: eventCount },
@@ -423,7 +428,13 @@ export function SearchPalette({
           <span className="sp-hint">
             <kbd>↑</kbd><kbd>↓</kbd> move · <kbd>↵</kbd> open · <kbd>tab</kbd> scope
           </span>
-        </div>
+        </div> : (
+          <div className="sp-scopes">
+            <span className="sp-hint">
+              <kbd>↑</kbd><kbd>↓</kbd> move · <kbd>↵</kbd> open
+            </span>
+          </div>
+        )}
 
         <div className="sp-list" ref={listRef}>
           {items.length === 0 && !showEmpty && (

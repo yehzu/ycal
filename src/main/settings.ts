@@ -158,6 +158,7 @@ export function setUiSettings(patch: Partial<UiSettings>): void {
   if (patch.units !== undefined) next.units = patch.units;
   if (patch.hideReadOnly !== undefined) next.hideReadOnly = patch.hideReadOnly;
   if (patch.hideDisabledCals !== undefined) next.hideDisabledCals = patch.hideDisabledCals;
+  if (patch.weekStart !== undefined) next.weekStart = patch.weekStart === 'monday' ? 'monday' : 'sunday';
   if (patch.autoRolloverPastTasks !== undefined) {
     next.autoRolloverPastTasks = patch.autoRolloverPastTasks;
   }

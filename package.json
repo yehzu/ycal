@@ -22,6 +22,7 @@
     "ycal": "electron . --cli",
     "release": "sh scripts/release.sh",
     "test:targets": "node tests/targets/check.mjs",
+    "test:week-start": "node tests/week-start/check.mjs",
     "test:presence": "node tests/presence/check.mjs",
     "test:room-mode": "node tests/room-mode/check.mjs",
     "test:back-to-back": "node tests/back-to-back/check.mjs",

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   CalendarEvent, LoadBands, LoadWindowSettings, RhythmData, TaskItem, WeatherDay,
 } from '@shared/types';
 import {
   DOW_SHORT, addDays, fmtDate, formatTime, getISOWeek, sameYMD,
 } from '../dates';
+import { Icon } from './Icon';
 import {
   compareEventsByStart, eventTouchesDay, isEventStartDay, isMultiDayAllDay,
   layoutRangeRibbons,
@@ -23,7 +24,7 @@ import { useDragSource, useDragTarget } from '../dragController';
 import { resolveRhythm, formatRhythmTime, snap15 } from '../rhythm';
 import { formatDur } from './TasksPanel';
 import { renderInlineCode } from '../inlineCode';
-import { DayLoadGauge, DayLoadReadout } from './DayLoad';
+import { DayLoadGauge } from './DayLoad';
 import { computeDayLoad } from '../dayLoad';
 
 interface Props {
@@ -49,9 +50,33 @@ interface Props {
   // Window for the day-load calculation (defaults to active hours).
   loadWindow?: LoadWindowSettings;
   loadBands?: LoadBands;
+  // B redesign: the event whose notes the left column shows gets an outline.
+  selectedEventId?: string | null;
 }
 
-const HOUR_HEIGHT = 56;
+// Hour height is no longer fixed: the grid sizes each hour so 07:00–23:00
+// fills the visible body (B redesign, ≈50px at a normal window height).
+// Earlier hours still exist above and scroll into view.
+const DEFAULT_HOUR_HEIGHT = 50;
+const MIN_HOUR_HEIGHT = 36;
+const FIRST_VISIBLE_HOUR = 7;
+const LAST_VISIBLE_HOUR = 23;
+const HourCtx = createContext(DEFAULT_HOUR_HEIGHT);
+
+function isOvernightTimed(e: CalendarEvent): boolean {
+  if (e.allDay) return false;
+  const s = new Date(e.start);
+  const nextMidnight = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 1);
+  return new Date(e.end).getTime() > nextMidnight.getTime();
+}
+function overnightShim(e: CalendarEvent): CalendarEvent {
+  const s = new Date(e.start);
+  const en = new Date(e.end);
+  const endDay = new Date(en.getFullYear(), en.getMonth(), en.getDate() + 1);
+  return { ...e, allDay: true, start: `${fmtDate(s)}T00:00:00`, end: `${fmtDate(endDay)}T00:00:00` };
+}
+
+const hhmm = (d: Date): string => formatTime(d);
 const START_HOUR = 0;
 const END_HOUR = 23;
 
@@ -135,22 +160,43 @@ export function TimeView({
   showWeather, units, weatherDays,
   tasks, scheduledById, onScheduleTask, onToggleTaskDone, onOpenTask,
   rhythmData, onSetRhythmOverride, onClearRhythmOverride,
-  loadWindow, loadBands,
+  loadWindow, loadBands, selectedEventId = null,
 }: Props) {
-  const hours = Array.from({ length: END_HOUR - START_HOUR + 1 }, (_, i) => i + START_HOUR);
-  const colTemplate = `60px repeat(${days.length}, minmax(0, 1fr))`;
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [HOUR_HEIGHT, setHourHeight] = useState(DEFAULT_HOUR_HEIGHT);
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const compute = () => {
+      const h = el.clientHeight;
+      if (h <= 0) return;
+      const next = Math.max(
+        MIN_HOUR_HEIGHT,
+        Math.floor((h - 12) / (LAST_VISIBLE_HOUR - FIRST_VISIBLE_HOUR)),
+      );
+      setHourHeight((prev) => (prev === next ? prev : next));
+    };
+    compute();
+    const ro = new ResizeObserver(compute);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const detailed = days.length === 1;
+  const hours = Array.from({ length: END_HOUR - START_HOUR + 1 }, (_, i) => i + START_HOUR);
+  const colTemplate = `52px repeat(${days.length}, minmax(0, 1fr))`;
 
   useEffect(() => {
     if (!bodyRef.current) return;
+    // Land on 07:00 so 07–23 fills the body; if it's earlier than that on a
+    // day in view, start an hour before now instead.
     const showsToday = days.some((d) => sameYMD(d, today));
-    const baseMin = showsToday
-      ? today.getHours() * 60 + today.getMinutes() - 90
-      : 6 * 60;
-    const targetMin = Math.max(0, Math.min(baseMin, (END_HOUR - START_HOUR) * 60));
-    bodyRef.current.scrollTop = (targetMin / 60) * HOUR_HEIGHT;
+    const nowMin = today.getHours() * 60 + today.getMinutes();
+    const baseMin = showsToday && nowMin < FIRST_VISIBLE_HOUR * 60
+      ? Math.max(0, nowMin - 60)
+      : FIRST_VISIBLE_HOUR * 60;
+    bodyRef.current.scrollTop = (baseMin / 60) * HOUR_HEIGHT - 10;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [days[0]?.getTime(), days.length]);
+  }, [days[0]?.getTime(), days.length, HOUR_HEIGHT]);
 
   const nowMinutes = today.getHours() * 60 + today.getMinutes();
   const nowOffset = ((nowMinutes / 60) - START_HOUR) * HOUR_HEIGHT;
@@ -173,14 +219,25 @@ export function TimeView({
     return m;
   }, [days, displayEvents, calRoles]);
 
+  // B redesign: a timed event that runs past midnight is drawn once, as a
+  // dashed bar in the all-day row carrying its start–end times, instead of
+  // a piece in every column it touches. It rides the ribbon layout as a
+  // date-span shim; `overnightById` maps the shim back to the real event.
+  const overnightById = useMemo(() => {
+    const m = new Map<string, CalendarEvent>();
+    for (const e of displayEvents) if (isOvernightTimed(e)) m.set(e.id, e);
+    return m;
+  }, [displayEvents]);
   const ribbons = useMemo<RibbonPlacement[]>(
     () => (days.length === 0
       ? []
       : layoutRangeRibbons(
-        displayEvents.filter((e) => !isLocationChip(e) || isTeamOooEvent(e, calRoles)),
+        displayEvents
+          .filter((e) => !isLocationChip(e) || isTeamOooEvent(e, calRoles))
+          .map((e) => (overnightById.has(e.id) ? overnightShim(e) : e)),
         days[0], days.length,
       )),
-    [days, displayEvents, calRoles],
+    [days, displayEvents, calRoles, overnightById],
   );
   const ribbonLanes = ribbons.length === 0
     ? 0
@@ -191,6 +248,7 @@ export function TimeView({
     for (const d of days) m[fmtDate(d)] = [];
     for (const e of displayEvents) {
       if (e.allDay) continue;
+      if (overnightById.has(e.id)) continue;
       // Drop every location-flagged event from the column-packed event
       // list — workingLocation goes to the date chips. Team OOO has already
       // been normalized into the all-day flow above.
@@ -203,7 +261,7 @@ export function TimeView({
       m[dayKey].sort(compareEventsByStart);
     }
     return m;
-  }, [days, displayEvents, calRoles]);
+  }, [days, displayEvents, calRoles, overnightById]);
 
   // Timed personal OOO events surface as a full-width, hatched background
   // band behind regular events. Team OOO entries have already been normalized
@@ -260,7 +318,8 @@ export function TimeView({
   }, [days, tasks, scheduledById]);
 
   return (
-    <div className="time-view">
+    <HourCtx.Provider value={HOUR_HEIGHT}>
+    <div className={'time-view' + (detailed ? ' tv-day' : ' tv-week')}>
       <div className="tv-header">
         <div style={{ display: 'grid', gridTemplateColumns: colTemplate }}>
           <div className="tv-corner">
@@ -301,18 +360,25 @@ export function TimeView({
                 style={hInfo?.color ? ({ ['--h-color' as never]: hInfo.color }) : undefined}
                 title={hInfo?.label || ''}
               >
-                <div className="dow">{DOW_SHORT[d.getDay()]}</div>
-                <div className="num">{d.getDate()}</div>
-                {showWeather && (
-                  <div className="tv-weather-row">
-                    <WeatherChip
-                      date={d}
-                      days={weatherDays}
-                      units={units}
-                      variant="header"
-                    />
-                  </div>
-                )}
+                <div className="b-r1">
+                  <span className="dow">{DOW_SHORT[d.getDay()]}</span>
+                  <span className="num">{d.getDate()}</span>
+                  {locs.length > 0 && (
+                    <span className="tv-loc-chips">
+                      {locs.map((le) => (
+                        <button
+                          key={le.id}
+                          className="location-icon-chip tv-loc tip"
+                          style={{ ['--cal' as never]: le.color }}
+                          data-tip={locLabelOf(le)}
+                          onClick={(ev) => onEventClick(le, ev.currentTarget)}
+                        >
+                          <LocationIcon kind={locKindOf(le)} title={locLabelOf(le)} />
+                        </button>
+                      ))}
+                    </span>
+                  )}
+                </div>
                 {hInfo && hInfo.kind !== 'weekend' && (
                   <div
                     className="tv-h-label"
@@ -321,23 +387,7 @@ export function TimeView({
                     {hInfo.label}
                   </div>
                 )}
-                {locs.length > 0 && (
-                  <div className="tv-loc-chips">
-                    {locs.map((le) => (
-                      <button
-                        key={le.id}
-                        className="location-icon-chip tv-loc"
-                        style={{ ['--cal' as never]: le.color }}
-                        title={locLabelOf(le)}
-                        onClick={(ev) => onEventClick(le, ev.currentTarget)}
-                      >
-                        <LocationIcon kind={locKindOf(le)} title={locLabelOf(le)} />
-                      </button>
-                    ))}
-                  </div>
-                )}
                 <DayLoadGauge load={dayLoad} variant="head" />
-                <DayLoadReadout load={dayLoad} />
               </div>
             );
           })}
@@ -350,7 +400,7 @@ export function TimeView({
             ['--ribbon-lanes' as never]: String(ribbonLanes),
           }}
         >
-          <div className="tv-allday-gutter">all day</div>
+          <div className="tv-allday-gutter" />
           {days.map((d) => {
             const seen = new Set<string>();
             const dayAll = (allDayByDay[fmtDate(d)] ?? []).filter((e) => {
@@ -389,7 +439,8 @@ export function TimeView({
               style={{ gridTemplateColumns: colTemplate }}
             >
               {ribbons.map((r) => {
-                const e = r.event;
+                const real = overnightById.get(r.event.id);
+                const e = real ?? r.event;
                 const holiday = isHolidayEvent(e, calRoles);
                 const teamOoo = isTeamOooEvent(e, calRoles);
                 const cn = ['ribbon'];
@@ -397,6 +448,7 @@ export function TimeView({
                 if (r.clippedRight) cn.push('clip-r');
                 if (holiday) cn.push('holiday-ribbon');
                 if (teamOoo) cn.push('team-ooo-ribbon');
+                if (real) cn.push('overnight');
                 const rc = rsvpClass(e);
                 if (rc) cn.push(rc);
                 return (
@@ -414,6 +466,11 @@ export function TimeView({
                     {r.clippedLeft && <span className="ribbon-arrow">‹</span>}
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {e.title}
+                      {real && (
+                        <small className="ribbon-sub">
+                          {hhmm(new Date(real.start))} – {hhmm(new Date(real.end))}
+                        </small>
+                      )}
                       <MergeBadge event={e} variant="compact" />
                     </span>
                     {r.clippedRight && (
@@ -437,11 +494,14 @@ export function TimeView({
           }}
         >
           <div className="tv-gutter">
+            {days.some((d) => sameYMD(d, today)) && (
+              <span className="b-nowl" style={{ top: nowOffset }}>{hhmm(today)}</span>
+            )}
             {hours.map((h) => (
               <div key={h} style={{ height: HOUR_HEIGHT, position: 'relative' }}>
-                <span className="tv-hour-label" style={{ top: 0 }}>
-                  {formatTime(new Date(2000, 0, 1, h, 0))}
-                </span>
+                {h > 0 && (
+                  <span className="tv-hour-label" style={{ top: 0 }}>{formatTime(new Date(2000, 0, 1, h, 0))}</span>
+                )}
               </div>
             ))}
           </div>
@@ -465,6 +525,8 @@ export function TimeView({
                 ooos={oooByDay[fmtDate(d)] ?? []}
                 onEventClick={onEventClick}
                 nowOffset={nowOffset}
+                detailed={detailed}
+                selectedEventId={selectedEventId}
                 tasks={dayTasks}
                 onScheduleTask={onScheduleTask}
                 onToggleTaskDone={onToggleTaskDone}
@@ -478,6 +540,7 @@ export function TimeView({
         </div>
       </div>
     </div>
+    </HourCtx.Provider>
   );
 }
 
@@ -492,6 +555,8 @@ interface DayColumnProps {
   ooos: CalendarEvent[];
   onEventClick: (e: CalendarEvent, anchor: HTMLElement) => void;
   nowOffset: number;
+  detailed: boolean;
+  selectedEventId: string | null;
   tasks: Array<{ task: TaskItem; start: string }>;
   onScheduleTask?: (taskId: string, date: string, start: string) => void;
   onToggleTaskDone?: (taskId: string) => void;
@@ -503,9 +568,10 @@ interface DayColumnProps {
 
 function DayColumn({
   day, isToday, isWeekend, isOOO, hInfo, calRoles, events, ooos, onEventClick, nowOffset,
-  tasks, onScheduleTask, onToggleTaskDone, onOpenTask,
+  detailed, selectedEventId, tasks, onScheduleTask, onToggleTaskDone, onOpenTask,
   rhythmData, onSetRhythmOverride, onClearRhythmOverride,
 }: DayColumnProps) {
+  const HOUR_HEIGHT = useContext(HourCtx);
   const colRef = useRef<HTMLDivElement | null>(null);
   const dateStr = fmtDate(day);
   const laid = layoutBlocks(events, tasks, day);
@@ -585,7 +651,7 @@ function DayColumn({
             onClick={(ev) => onEventClick(e, ev.currentTarget)}
             title={e.title}
           >
-            <span className="tv-ooo-label">OOO</span>
+            <span className="tv-ooo-label">{e.title || 'OOO'}<small>{hhmm(new Date(e.start))}</small></span>
           </button>
         );
       })}
@@ -617,10 +683,23 @@ function DayColumn({
         const startsHere = isEventStartDay(e, day);
         const cn = ['tv-event'];
         if (isTeamOooEvent(e, calRoles)) cn.push('team-ooo-event');
+        // ≤30 min → one line, name only (a 15-min meeting still shows its
+        // name). `tiny` is kept for <15 min so the old hook stays.
         if (dur < 15) cn.push('tiny');
-        else if (dur <= 30) cn.push('short');
+        if (dur <= 30) cn.push('short');
         const rc = rsvpClass(e);
         if (rc) cn.push(rc);
+        if (e.id === selectedEventId) cn.push('sel');
+        // Sharing the column with an overlap → too narrow for two lines of
+        // whole words: one line, ellipsis, never split a word. The native
+        // tooltip carries the full title.
+        if (cols > 1) cn.push('narrow');
+        // Crop priority: name (≤2 lines) → start time (≥1h only; day view
+        // shows start–end) → location. CSS clips from the bottom, so the
+        // order of these spans IS the priority.
+        const showTime = startsHere && (detailed || (!cn.includes('short') && dur >= 60));
+        const locText = e.location?.trim() || '';
+        const showLoc = !cn.includes('short') && (locText !== '' || !!e.meetUrl);
         return (
           <button
             key={'e:' + e.id}
@@ -633,22 +712,34 @@ function DayColumn({
               width: `calc(${widthPct}% - 2px)`,
             }}
             onClick={(ev) => onEventClick(e, ev.currentTarget)}
+            title={e.title}
           >
-            {startsHere && (
-              <span className="et">
-                {formatTime(new Date(e.start))}
-                {cols === 1 && dur > 30
-                  ? `–${formatTime(new Date(e.end))}`
-                  : ''}
-              </span>
-            )}
             <span className="en">
               {e.title}
               <MergeBadge event={e} variant="compact" />
             </span>
+            {showTime && (
+              <span className="et">
+                {hhmm(new Date(e.start))}
+                {detailed ? ` – ${hhmm(new Date(e.end))}` : ''}
+              </span>
+            )}
+            {showLoc && (
+              <span className="el">
+                {e.meetUrl && <Icon name="video" size={11} />}
+                {locText && <span className="el-t">{locText}</span>}
+              </span>
+            )}
           </button>
         );
       })}
+
+      {/* Rest hours (before wake / after sleep) get a faint wash. */}
+      <div className="b-rest" style={{ top: 0, height: Math.max(0, wakeY) }} />
+      <div
+        className="b-rest"
+        style={{ top: sleepY, height: Math.max(0, (END_HOUR - START_HOUR + 1) * HOUR_HEIGHT - sleepY) }}
+      />
 
       {isToday
         && nowOffset > 0
@@ -695,6 +786,7 @@ function ScheduledTaskChip({
   onToggleDone?: (id: string) => void;
   onOpen?: (id: string) => void;
 }) {
+  const HOUR_HEIGHT = useContext(HourCtx);
   const [h, m] = start.split(':').map((n) => parseInt(n, 10) || 0);
   const sMin = h * 60 + m;
   const dur = task.dur || 30;
@@ -773,6 +865,7 @@ interface RhythmLineProps {
 function RhythmLine({
   kind, y, min, overridden, dateStr, onChange, onReset,
 }: RhythmLineProps) {
+  const HOUR_HEIGHT = useContext(HourCtx);
   const [active, setActive] = useState(false);
   const [hover, setHover] = useState(min);
 
@@ -823,11 +916,11 @@ function RhythmLine({
       className={cls.join(' ')}
       style={{ top: displayY }}
       onPointerDown={onPointerDown}
-      title={kind === 'wake' ? 'Wake — drag to adjust this day' : 'Sleep — drag to adjust this day'}
+      title={(kind === 'wake' ? 'Wake ' : 'Sleep ') + formatRhythmTime(displayMin) + ' — drag to adjust this day'}
     >
       <span className="tv-rhythm-label">
-        <span className="tv-rhythm-glyph">{kind === 'wake' ? '☀' : '☾'}</span>
-        {kind} · {formatRhythmTime(displayMin)}
+        <span className="tv-rhythm-glyph"><Icon name={kind === 'wake' ? 'sun' : 'moon'} size={11} /></span>
+        {active && <span className="tv-rhythm-time">{formatRhythmTime(displayMin)}</span>}
         {overridden && onReset && (
           <button
             type="button"

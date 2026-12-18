@@ -10,6 +10,7 @@ import { DescriptionHTML } from './DescriptionHTML';
 import { MergeBadge } from './MergeBadge';
 import { PopoverAttendees } from './PopoverAttendees';
 import { TranscriptSheet } from './TranscriptSheet';
+import { Icon } from './Icon';
 
 interface TranscriptRequest {
   transcriptFile: string | null;
@@ -115,26 +116,41 @@ export function EventPopover({
     const a = anchorRect;
     const p = ref.current.getBoundingClientRect();
     const margin = 12;
-    // macOS traffic-light buttons sit near the top-left of the window;
-    // keep the popover clear of them when it lands at the top edge.
-    const topMin = 36;
-    let left = a.left + a.width / 2 - p.width / 2;
-    let top = a.bottom + 8;
-    left = Math.max(margin, Math.min(window.innerWidth - p.width - margin, left));
+    const topMin = 60; // below the 52px toolbar
+    // B redesign: open beside the event — right side first, left side when
+    // it doesn't fit; fall back to below/above for very wide anchors.
+    let left: number;
+    let top = a.top;
+    if (a.right + 8 + p.width <= window.innerWidth - margin) {
+      left = a.right + 8;
+    } else if (a.left - 8 - p.width >= margin) {
+      left = a.left - 8 - p.width;
+    } else {
+      left = Math.max(margin, Math.min(window.innerWidth - p.width - margin, a.left + a.width / 2 - p.width / 2));
+      top = a.bottom + 8;
+    }
     if (top + p.height > window.innerHeight - margin) {
-      top = Math.max(topMin, a.top - p.height - 8);
+      top = window.innerHeight - margin - p.height;
     }
     top = Math.max(topMin, top);
     setPos({ top, left });
   }, [anchorRect]);
 
   const cal = calendars.find((c) => c.id === event.calendarId);
-  const acct = accounts.find((a) => a.id === event.accountId);
-  const startD = new Date(event.start);
+  const startD = new Date(event.allDay ? event.start + 'T00:00:00' : event.start);
   const endD = new Date(event.end);
   const merged = event.mergedFrom && event.mergedFrom.length > 1 ? event.mergedFrom : null;
   const rc = rsvpClass(event);
-  const rLabel = rsvpLabel(event.rsvp);
+  const rLabel = rsvpLabelEn(event.rsvp);
+  const whenText = `${DOW_LONG[startD.getDay()]}, ${MONTH_NAMES[startD.getMonth()]} ${ordinal(startD.getDate())}`
+    + (event.allDay ? '' : `\n${formatTimeFull(startD)} – ${formatTimeFull(endD)}`);
+  const hasNotes = !!pastRec || !!driveArchive || recording?.state === 'done';
+  const transcriptReq: TranscriptRequest | null = pastRec?.transcriptFile
+    ? { transcriptFile: pastRec.transcriptFile, audioFile: pastRec.audioFile, accountId: event.accountId }
+    : driveArchive?.hasTranscript
+      ? { transcriptFile: null, audioFile: null, accountId: driveArchive.accountId }
+      : null;
+  const isRecording = recording?.state === 'recording';
 
   const openInGoogle = () => {
     if (event.htmlLink) {
@@ -149,147 +165,100 @@ export function EventPopover({
     <>
       <div className="popover-backdrop" onClick={onClose} />
       <div
-        className="popover"
+        className="popover b-pop"
         ref={ref}
         style={{ top: pos.top, left: pos.left, ['--cal' as never]: event.color }}
       >
-        <button className="pp-close" onClick={onClose}>✕</button>
+        <div className="b-ph">
+          <i style={{ background: event.color }} />
+          <div className="b-ph-t">
+            <div className={'pp-title' + (rc ? ' ' + rc : '')}>{event.title}</div>
+            <div className="b-pw">{whenText}</div>
+          </div>
+          <button className="b-ico sm tip" data-tip="Close  Esc" onClick={onClose} aria-label="Close">
+            <Icon name="x" size={13} />
+          </button>
+        </div>
         <div className="pp-scroll">
-        <div className="pp-cal">{cal ? cal.name : 'Event'}</div>
-        <div className={'pp-title' + (rc ? ' ' + rc : '')}>
-          {event.title}
-          <MergeBadge event={event} />
-        </div>
-        {rc && rLabel && (
-          <div className="pp-rsvp">
-            <span className={'pp-rsvp-pill ' + rc}>{rLabel}</span>
-          </div>
-        )}
-        <hr className="pp-rule" />
-        <div className="pp-row">
-          <span className="k">When</span>
-          <span className="v">
-            {DOW_LONG[startD.getDay()]}, {MONTH_NAMES[startD.getMonth()]}{' '}
-            {ordinal(startD.getDate())}
-            {!event.allDay && (
-              <span className="mono" style={{ display: 'block', marginTop: 4 }}>
-                {formatTimeFull(startD)} – {formatTimeFull(endD)}
+        <div className="b-prs">
+          {event.location && (
+            <div className="b-pr2"><span className="pi"><Icon name="pin" size={14} /></span>
+              <span className="b-loc">{event.location}</span></div>
+          )}
+          {event.meetUrl && (
+            <div className="b-pr2"><span className="pi"><Icon name="video" size={14} /></span>
+              <span>
+                <a
+                  className="pp-meet b-meet"
+                  href={'https://' + event.meetUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(ev) => ev.stopPropagation()}
+                >
+                  {event.meetLabel || 'Google Meet'}
+                </a>
+                {isRecording && <span className="b-recd tip" data-tip="Recording"><Icon name="rec" size={12} /></span>}
               </span>
-            )}
-            {event.allDay && (
-              <span
-                style={{
-                  display: 'block',
-                  fontStyle: 'italic',
-                  color: 'var(--ink-mute)',
-                  marginTop: 2,
-                }}
-              >
-                All day
-              </span>
-            )}
-          </span>
-        </div>
-        {event.location && (
-          <div className="pp-row">
-            <span className="k">Where</span>
-            <span className="v" style={{ fontStyle: 'italic' }}>{event.location}</span>
-          </div>
-        )}
-        {event.meetUrl && (
-          <div className="pp-row">
-            <span className="k">Video</span>
-            <span className="v">
-              <a
-                className="pp-meet"
-                href={'https://' + event.meetUrl}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(ev) => ev.stopPropagation()}
-              >
-                <span className="pp-meet-ico" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="14" height="14">
-                    <path
-                      fill="#00897b"
-                      d="M2 6.5A1.5 1.5 0 0 1 3.5 5h11A1.5 1.5 0 0 1 16 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 2 17.5v-11Z"
-                    />
-                    <path
-                      fill="#fbbc04"
-                      d="M16 9.5 21.2 6.4a.5.5 0 0 1 .8.4v10.4a.5.5 0 0 1-.8.4L16 14.5v-5Z"
-                    />
-                  </svg>
+            </div>
+          )}
+          <RecordingRow
+            event={event}
+            recording={recording}
+            pastRec={pastRec}
+            driveArchive={driveArchive}
+            driveLoading={driveLoading}
+            autoRecord={autoRecord}
+            onOpenTranscript={setTranscript}
+            onOpenNotes={onOpenNotes}
+          />
+          {event.attendees && event.attendees.length > 0 && (
+            <div className="b-pr2 b-ppl"><span className="pi"><Icon name="ppl" size={14} /></span>
+              <div style={{ minWidth: 0, flex: 1 }}><PopoverAttendees attendees={event.attendees} /></div>
+            </div>
+          )}
+          <div className="b-pr2"><span className="pi"><Icon name="cal" size={14} /></span>
+            <span>
+              {cal ? cal.name : '—'}
+              {merged && (
+                <span
+                  className="b-also tip"
+                  data-tip={'Also on ' + merged.slice(1)
+                    .map((m) => calendars.find((cc) => cc.id === m.calendarId)?.name ?? m.calendarId)
+                    .join(', ')}
+                >
+                  <Icon name="merge" size={12} />{merged.length - 1}
                 </span>
-                <span className="pp-meet-text">
-                  Join with {event.meetLabel || 'Google Meet'}
-                </span>
-                <span className="pp-meet-url">{event.meetUrl}</span>
-              </a>
+              )}
             </span>
           </div>
-        )}
-        <RecordingRow
-          event={event}
-          recording={recording}
-          pastRec={pastRec}
-          driveArchive={driveArchive}
-          driveLoading={driveLoading}
-          autoRecord={autoRecord}
-          onOpenTranscript={setTranscript}
-          onOpenNotes={onOpenNotes}
-        />
-        {event.attendees && event.attendees.length > 0 && (
-          <PopoverAttendees attendees={event.attendees} />
-        )}
-        {event.description && (
-          <div className="pp-row">
-            <span className="k">Notes</span>
-            <span className="v" style={{ minWidth: 0 }}>
-              <DescriptionHTML html={event.description} />
-            </span>
-          </div>
-        )}
-        {acct && (
-          <div className="pp-row">
-            <span className="k">Account</span>
-            <span className="v pp-acct">
-              <span className="av" style={{ background: avatarBg(acct.id) }}>
-                {initials(acct)}
-              </span>
-              {acct.email}
-            </span>
-          </div>
-        )}
-        {merged && (
-          <div className="pp-row">
-            <span className="k">Also on</span>
-            <span className="v pp-merged">
-              {/* Skip the first source — it's the canonical event already
-                  shown above as the calendar/account. The "Also on" list
-                  surfaces every other calendar this event lives in. */}
-              {merged.slice(1).map((m) => {
-                const c = calendars.find((cc) => cc.id === m.calendarId);
-                const a = accounts.find((aa) => aa.id === m.accountId);
-                return (
-                  <span key={m.id} className="pp-merged-row">
-                    <span className="pp-merged-dot" style={{ background: m.color }} />
-                    <span className="pp-merged-name">{c ? c.name : m.calendarId}</span>
-                    {a && <span className="pp-merged-acct">· {a.email}</span>}
-                  </span>
-                );
-              })}
-            </span>
-          </div>
-        )}
+          {event.description && (
+            <div className="b-pr2"><span className="pi"><Icon name="note" size={14} /></span>
+              <span style={{ minWidth: 0, flex: 1 }}><DescriptionHTML html={event.description} /></span>
+            </div>
+          )}
         </div>
-        <div className="pp-actions">
-          {event.htmlLink && (
-            <button className="pp-btn primary" onClick={openInGoogle}>
-              Open in Google
+        </div>
+        <div className="pp-actions b-pa">
+          {hasNotes && (
+            <button className="b-ico tip" data-tip="View minutes" onClick={() => onOpenNotes(event.id)} aria-label="View minutes">
+              <Icon name="doc" />
             </button>
           )}
-          <button className="pp-btn" onClick={onClose} style={{ marginLeft: 'auto' }}>
-            Close
-          </button>
+          {transcriptReq && (
+            <button className="b-ico tip" data-tip="Transcript" onClick={() => setTranscript(transcriptReq)} aria-label="Transcript">
+              <Icon name="lines" />
+            </button>
+          )}
+          {event.htmlLink && (
+            <button className="b-ico tip" data-tip="Open in Google" onClick={openInGoogle} aria-label="Open in Google">
+              <Icon name="ext" />
+            </button>
+          )}
+          {rLabel && (
+            // RSVP is display-only: yCal's Google scope is read-only, so the
+            // prototype's reply dropdown can't write back (see PR notes).
+            <span className={'b-rsvp ' + (rc ?? 'rsvp-accepted')}>{rLabel}</span>
+          )}
         </div>
       </div>
       {transcript && (
@@ -303,6 +272,13 @@ export function EventPopover({
       )}
     </>
   );
+}
+
+function rsvpLabelEn(r: CalendarEvent['rsvp']): string | null {
+  switch (r) {
+    case 'accepted': return 'Accepted';
+    default: return rsvpLabel(r);
+  }
 }
 
 // Open a Drive-stored meeting artifact by id + kind. Downloads to the
@@ -374,8 +350,8 @@ function RecordingRow({
       // mid-meeting (wake the Mac, disable Low Power Mode, switch mic).
       const silent = (recording.silentSeconds ?? 0) >= 60;
       return (
-        <div className="pp-row">
-          <span className="k">Recording</span>
+        <div className="pp-row b-pr2">
+          <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
           <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span
               style={{
@@ -402,16 +378,16 @@ function RecordingRow({
     }
     if (recording.state === 'processing') {
       return (
-        <div className="pp-row">
-          <span className="k">Recording</span>
+        <div className="pp-row b-pr2">
+          <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
           <span className="v" style={{ opacity: 0.75 }}>⋯ Transcribing…</span>
         </div>
       );
     }
     if (recording.state === 'uploading') {
       return (
-        <div className="pp-row">
-          <span className="k">Recording</span>
+        <div className="pp-row b-pr2">
+          <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
           <span className="v" style={{ opacity: 0.75 }}>↑ Uploading to Drive…</span>
         </div>
       );
@@ -420,8 +396,8 @@ function RecordingRow({
       const uploaded = recording.uploadedKinds ?? [];
       const onDrive = uploaded.length > 0;
       return (
-        <div className="pp-row">
-          <span className="k">Recording</span>
+        <div className="pp-row b-pr2">
+          <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
           <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span title={onDrive ? `On Drive: ${uploaded.join(', ')}` : 'Local only'}>
               ✓ Done{onDrive ? ' · Drive ✓' : ''}
@@ -447,8 +423,8 @@ function RecordingRow({
       // ffmpeg got far enough to write one before failing — at minimum
       // the audio is salvageable even when transcription died.
       return (
-        <div className="pp-row">
-          <span className="k">Recording</span>
+        <div className="pp-row b-pr2">
+          <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
           <span
             className="v"
             style={{
@@ -488,8 +464,8 @@ function RecordingRow({
   if (pastRec) {
     const driveAcct = driveArchive?.accountId ?? event.accountId ?? null;
     return (
-      <div className="pp-row">
-        <span className="k">Recording</span>
+      <div className="pp-row b-pr2">
+        <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
         <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span title={driveArchive ? 'Mirrored to Drive' : driveLoading ? 'Checking Drive…' : 'Local only'}>
             ✓ Recorded{driveArchive ? ' · Drive ✓' : driveLoading ? ' · ⋯' : ''}
@@ -507,8 +483,8 @@ function RecordingRow({
   if (driveArchive && (driveArchive.hasSummary || driveArchive.hasTranscript || driveArchive.hasAudio)) {
     const acct = driveArchive.accountId;
     return (
-      <div className="pp-row">
-        <span className="k">Recording</span>
+      <div className="pp-row b-pr2">
+        <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
         <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span title="Pulled from another Mac via Drive">✓ Drive</span>
           {minutesBtn}
@@ -523,8 +499,8 @@ function RecordingRow({
   // the Drive list takes to come back.
   if (driveLoading && event.meetUrl && !event.allDay && Date.parse(event.end) <= Date.now()) {
     return (
-      <div className="pp-row">
-        <span className="k">Recording</span>
+      <div className="pp-row b-pr2">
+        <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
         <span className="v" style={{ opacity: 0.6 }}>⋯ Checking Drive…</span>
       </div>
     );
@@ -548,8 +524,8 @@ function RecordingRow({
     hour: 'numeric', minute: '2-digit',
   });
   return (
-    <div className="pp-row">
-      <span className="k">Recording</span>
+    <div className="pp-row b-pr2">
+      <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
       <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <button
           className="pp-btn"

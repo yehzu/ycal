@@ -10,19 +10,19 @@ import { addDays, addMonths, startOfMonth, startOfWeek } from './dates';
 import { useStore } from './store';
 import { useTasks } from './tasks';
 import type { CalRole, CalRoles } from './calRoles';
-import { MacTitleBar } from './components/MacTitleBar';
 import { AccountPicker } from './components/AccountPicker';
-import { Sidebar, type SidebarSectionKey } from './components/Sidebar';
-import { MainToolbar, type ViewMode } from './components/MainToolbar';
+import type { SidebarSectionKey } from './components/Sidebar';
+import type { ViewMode } from './components/MainToolbar';
+import { TopBar } from './components/TopBar';
+import { LeftColumn } from './components/LeftColumn';
+import { useMeetingNotes } from './notes';
+import { type WeekStartPref, monthGridStart, startOfWeekOn, weekStartDay } from '@shared/weekStart';
 import { MonthGrid } from './components/MonthGrid';
 import { TimeView } from './components/TimeView';
-import { DayDetailPanel } from './components/DayDetailPanel';
 import { EventPopover } from './components/EventPopover';
 import { DayEventsModal } from './components/DayEventsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { UpdateOverlay } from './components/UpdateOverlay';
-import { TasksPanel, TasksEdgeTab } from './components/TasksPanel';
-import { TaskSheet } from './components/TaskSheet';
 import { SearchPalette } from './components/SearchPalette';
 import { NotesView } from './components/NotesView';
 import { isFullyReadOnlyEvent, presentForVisibleCalendars } from './calRoles';
@@ -106,6 +106,10 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   const [hideDisabledCals, setHideDisabledCals] = useState<boolean>(
     () => initialUi.hideDisabledCals ?? false,
   );
+  const [weekStartPref, setWeekStartPref] = useState<WeekStartPref>(
+    () => (initialUi.weekStart === 'monday' ? 'monday' : 'sunday'),
+  );
+  const weekStart = weekStartDay(weekStartPref);
   const [dayModal, setDayModal] = useState<Date | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mergeCriteria, setMergeCriteria] = useState<MergeCriteria>(() => ({
@@ -197,19 +201,17 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   const store = useStore(anchor, initialUi, mergeCriteria);
   const tasks = useTasks(today, autoRolloverPastTasks);
 
-  // ── Tasks panel + sheet state ─────────────────────────────────────
-  const [tasksOpenWeek, setTasksOpenWeek] = useState(true);
-  const [tasksOpenDay, setTasksOpenDay] = useState(false);
-  const tasksOpen = view === 'day' ? tasksOpenDay : tasksOpenWeek;
-  const setTasksOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
-    if (view === 'day') {
-      setTasksOpenDay((prev) => typeof next === 'function' ? next(prev) : next);
-    } else {
-      setTasksOpenWeek((prev) => typeof next === 'function' ? next(prev) : next);
-    }
-  }, [view]);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  // Tasks: the B redesign removes every Tasks surface from the UI (rail,
+  // sheet, timeline chips, search scope, Settings tab). The useTasks hook
+  // above keeps running so the provider sync / overlay logic is untouched
+  // until the owner decides whether to delete the subsystem.
   const [searchOpen, setSearchOpen] = useState(false);
+  // Meeting notes store, shared by the left column and the notes view.
+  const notesStore = useMeetingNotes();
+  // The event whose notes the left column shows (set by clicking an event).
+  const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
+  // Last completed sync, for the toolbar's sync-dot tooltip.
+  const [lastSyncAt, setLastSyncAt] = useState<Date | null>(null);
   // Notes view — which meeting's minutes are open.
   const [notesNoteId, setNotesNoteId] = useState<string | null>(null);
   const openNotesFor = useCallback((eventId: string) => {
@@ -217,16 +219,11 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     setView('notes');
     setPopover(null);
   }, []);
-  const selectedTask = useMemo(
-    () => tasks.tasks.find((t) => t.id === selectedTaskId) ?? null,
-    [tasks.tasks, selectedTaskId],
-  );
-  const selectedSubtasks = useMemo(
-    () => (selectedTask
-      ? tasks.tasks.filter((t) => t.parentId === selectedTask.id)
-      : []),
-    [tasks.tasks, selectedTask],
-  );
+  const wasLoading = useRef(false);
+  useEffect(() => {
+    if (wasLoading.current && !store.loading) setLastSyncAt(new Date());
+    wasLoading.current = store.loading;
+  }, [store.loading]);
 
   // ── Day rhythm + cloud storage state ──────────────────────────────
   const [rhythmData, setRhythmData] = useState<RhythmData | null>(null);
@@ -278,6 +275,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       }
       if (raw.hideReadOnly !== undefined) setHideReadOnly(raw.hideReadOnly);
       if (raw.hideDisabledCals !== undefined) setHideDisabledCals(raw.hideDisabledCals);
+      if (raw.weekStart !== undefined) setWeekStartPref(raw.weekStart === 'monday' ? 'monday' : 'sunday');
       if (raw.autoRolloverPastTasks !== undefined) setAutoRolloverPastTasks(raw.autoRolloverPastTasks);
       if (raw.autoRecordMeetings !== undefined) setAutoRecordMeetings(raw.autoRecordMeetings);
       if (raw.recordingConfirmBeforeStart !== undefined) {
@@ -400,6 +398,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       units,
       hideReadOnly,
       hideDisabledCals,
+      weekStart: weekStartPref,
       autoRolloverPastTasks,
       autoRecordMeetings,
       recordingConfirmBeforeStart,
@@ -417,7 +416,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     });
   }, [
     store.accountsActive, store.calVisible, calRoles, sectionOrder,
-    mergeCriteria, showWeekNums, showWeather, units, hideReadOnly, hideDisabledCals,
+    mergeCriteria, showWeekNums, showWeather, units, hideReadOnly, hideDisabledCals, weekStartPref,
     autoRolloverPastTasks, autoRecordMeetings, recordingConfirmBeforeStart,
     recordingTrigger, recordingWhisperModel, recordingSummaryPrompt,
     recordingUploadAudio, recordingVoiceProcessing, recorderDiarize, recorderVoiceprint,
@@ -540,7 +539,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       const next = addDays(sel, dx);
       setAnchor((a) => {
         if (view === 'month') {
-          const gridStart = startOfWeek(startOfMonth(a), 0);
+          const gridStart = monthGridStart(a, weekStart);
           const gridEnd = addDays(gridStart, 42);
           if (next.getTime() < gridStart.getTime() || next.getTime() >= gridEnd.getTime()) {
             return next;
@@ -548,7 +547,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           return a;
         }
         if (view === 'week') {
-          const ws = startOfWeek(a, 0);
+          const ws = startOfWeekOn(a, weekStart);
           const we = addDays(ws, 7);
           if (next.getTime() < ws.getTime() || next.getTime() >= we.getTime()) {
             return next;
@@ -559,7 +558,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       });
       return next;
     });
-  }, [view]);
+  }, [view, weekStart]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -592,6 +591,10 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       }
       if (popover) {
         if (ev.key === 'Escape') setPopover(null);
+        return;
+      }
+      if (selectedEvent && ev.key === 'Escape') {
+        setSelectedEvent(null);
         return;
       }
       if (dayModal) {
@@ -641,14 +644,6 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
         setView('day');
       } else if (k === 't') {
         goToToday();
-      } else if (ev.key === 'T') {
-        // Capital T (Shift+T) toggles the tasks rail. We branch on raw key
-        // here because the lower-cased `k` collapses Shift+T into "t" and
-        // would steal the "go to today" binding above.
-        if (view === 'week' || view === 'day') {
-          ev.preventDefault();
-          setTasksOpen((o) => !o);
-        }
       } else if (k === 'w') {
         ev.preventDefault();
         setHideReadOnly((v) => !v);
@@ -661,7 +656,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, popover, dayModal, settingsOpen, searchOpen, selected, goToToday, moveSelection, setTasksOpen]);
+  }, [view, popover, dayModal, settingsOpen, searchOpen, selected, selectedEvent, goToToday, moveSelection]);
 
   // Mouse buttons 3 (XBUTTON1 / Back) and 4 (XBUTTON2 / Forward) navigate
   // the per-app history stack. Suppress on mousedown too — Electron would
@@ -688,6 +683,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   // first). A rect is positionally stable; an HTMLElement is not.
   const onEventClick = useCallback((event: CalendarEvent, anchorEl: HTMLElement) => {
     setPopover({ event, rect: anchorEl.getBoundingClientRect() });
+    // Location chips (working location / OOO markers) aren't meetings.
+    if (!event.workingLocation) setSelectedEvent(event);
   }, []);
 
   // Picking an event from the search palette doesn't have a real DOM
@@ -716,46 +713,45 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   };
 
   const weekDays = useMemo(() => {
-    const ws = startOfWeek(anchor, 0);
+    const ws = startOfWeekOn(anchor, weekStart);
     return Array.from({ length: 7 }, (_, i) => addDays(ws, i));
-  }, [anchor.getFullYear(), anchor.getMonth(), anchor.getDate()]);
+  }, [anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), weekStart]);
 
-  const activeCount = Object.values(store.accountsActive).filter(Boolean).length;
 
   return (
     <div className="desktop">
       <div className="mac-window">
-        <MacTitleBar
-          today={today}
+        <TopBar
+          view={view}
+          setView={setView}
+          anchor={anchor}
+          setAnchor={setAnchor}
+          goToToday={goToToday}
+          loading={store.loading}
+          online={store.online}
+          lastSyncAt={lastSyncAt}
+          syncError={store.error
+            ?? (store.eventFailures.length > 0
+              ? `${store.eventFailures[0].accountEmail}${store.eventFailures[0].calendarName ? ' · ' + store.eventFailures[0].calendarName : ''}: ${store.eventFailures[0].message}`
+                + (store.eventFailures.length > 1 ? ` (+${store.eventFailures.length - 1} more)` : '')
+              : null)}
           accounts={store.accounts}
           accountsActive={store.accountsActive}
           onPickerOpen={() => setAcctPickerOpen((o) => !o)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSearch={() => setSearchOpen(true)}
         />
 
         {store.configured === false && (
           <ConfigBanner />
         )}
         {signInError && (
-          <div style={{
-            padding: '8px 22px',
-            fontFamily: 'var(--serif-body)',
-            fontSize: 12,
-            color: '#d50000',
-            background: '#f4ede0',
-            borderBottom: '0.5px solid var(--rule)',
-          }}>
+          <div className="b-banner err" role="alert">
             Sign-in error: {signInError}
           </div>
         )}
         {store.error && (
-          <div style={{
-            padding: '8px 22px',
-            fontFamily: 'var(--serif-body)',
-            fontSize: 12,
-            color: '#d50000',
-            background: '#f4ede0',
-            borderBottom: '0.5px solid var(--rule)',
-          }}>
+          <div className="b-banner err" role="alert">
             {store.error}
           </div>
         )}
@@ -767,8 +763,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           />
         )}
 
-        <div className={'app' + (view === 'notes' ? ' app--notes' : '')}>
-          {view !== 'notes' && <Sidebar
+        <div className="app b-body">
+          <LeftColumn
             today={today}
             anchor={anchor}
             selected={selected}
@@ -781,33 +777,31 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
             toggleCal={store.toggleCal}
             calRoles={calRoles}
             setCalRole={setCalRole}
-            sectionOrder={sectionOrder}
-            setSectionOrder={setSectionOrder}
-            events={visibleEvents}
             hideReadOnly={hideReadOnly}
             setHideReadOnly={setHideReadOnly}
             hideDisabledCals={hideDisabledCals}
             setHideDisabledCals={setHideDisabledCals}
-            showWeekNums={showWeekNums}
-          />}
+            events={visibleEvents}
+            weekStart={weekStart}
+            notes={notesStore}
+            mode={view === 'notes' ? 'notes' : 'calendar'}
+            selectedEvent={selectedEvent}
+            onClearEvent={() => setSelectedEvent(null)}
+            notesSelectedId={notesNoteId}
+            onPickNote={setNotesNoteId}
+            onOpenNotes={openNotesFor}
+          />
 
           <main className="main">
-            <MainToolbar
-              view={view}
-              setView={setView}
-              anchor={anchor}
-              setAnchor={setAnchor}
-              goToToday={goToToday}
-              loading={store.loading}
-              online={store.online}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onOpenSearch={() => setSearchOpen(true)}
-            />
-
             {store.accounts.length === 0 ? (
               <EmptyState onSignIn={handleSignIn} configured={store.configured ?? true} />
             ) : view === 'notes' ? (
-              <NotesView selectedId={notesNoteId} onSelectId={setNotesNoteId} />
+              <NotesView
+                selectedId={notesNoteId}
+                onSelectId={setNotesNoteId}
+                store={notesStore}
+                hideList
+              />
             ) : view === 'month' ? (
               <MonthGrid
                 today={today}
@@ -824,125 +818,33 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
                 showWeather={showWeather}
                 units={units}
                 weatherDays={store.weatherDays}
-                tasks={tasks.tasks}
-                scheduledById={tasks.scheduledById}
                 rhythmData={rhythmData}
                 loadWindow={loadWindow}
                 loadBands={loadBands}
+                selectedEventId={selectedEvent?.id ?? null}
+                weekStart={weekStart}
               />
-            ) : view === 'week' ? (
-              <div className="tv-with-tasks">
-                <TimeView
-                  today={today}
-                  days={weekDays}
-                  events={visibleEvents}
-                  calRoles={calRoles}
-                  onEventClick={onEventClick}
-                  showWeekNums={showWeekNums}
-                  showWeather={showWeather}
-                  units={units}
-                  weatherDays={store.weatherDays}
-                  tasks={tasks.tasks}
-                  scheduledById={tasks.scheduledById}
-                  onScheduleTask={tasks.scheduleTask}
-                  onToggleTaskDone={tasks.toggleDone}
-                  onOpenTask={setSelectedTaskId}
-                  rhythmData={rhythmData}
-                  onSetRhythmOverride={(d, p) => void setRhythmOverride(d, p)}
-                  onClearRhythmOverride={(d) => void clearRhythmOverride(d)}
-                  loadWindow={loadWindow}
-                  loadBands={loadBands}
-                />
-                <TasksPanel
-                  open={tasksOpen}
-                  today={today}
-                  tasks={tasks.inboxTasks}
-                  projectOrder={tasks.projectOrder}
-                  projectColor={tasks.projectColor}
-                  projects={tasks.projects}
-                  doneTodayCount={tasks.doneTodayIds.size}
-                  carryoverIds={tasks.carryoverIds}
-                  onClose={() => setTasksOpen(false)}
-                  onUnschedule={(id) => void tasks.unscheduleTask(id)}
-                  onToggleDone={(id) => void tasks.toggleDone(id)}
-                  onOpenTask={setSelectedTaskId}
-                  apiKeySet={!!tasks.provider?.hasCredentials}
-                  providerId={tasks.provider?.id ?? null}
-                  loading={tasks.loading}
-                  errorMessage={tasks.error}
-                />
-                {!tasksOpen && <TasksEdgeTab onOpen={() => setTasksOpen(true)} />}
-              </div>
             ) : (
-              <div className="day-view-layout">
-                <TimeView
-                  today={today}
-                  days={[anchor]}
-                  events={visibleEvents}
-                  calRoles={calRoles}
-                  onEventClick={onEventClick}
-                  showWeekNums={showWeekNums}
-                  showWeather={showWeather}
-                  units={units}
-                  weatherDays={store.weatherDays}
-                  tasks={tasks.tasks}
-                  scheduledById={tasks.scheduledById}
-                  onScheduleTask={tasks.scheduleTask}
-                  onToggleTaskDone={tasks.toggleDone}
-                  onOpenTask={setSelectedTaskId}
-                  rhythmData={rhythmData}
-                  onSetRhythmOverride={(d, p) => void setRhythmOverride(d, p)}
-                  onClearRhythmOverride={(d) => void clearRhythmOverride(d)}
-                  loadWindow={loadWindow}
-                  loadBands={loadBands}
-                />
-                <DayDetailPanel
-                  date={anchor}
-                  events={visibleEvents}
-                  accounts={store.accounts}
-                  calendars={store.calendars}
-                  calRoles={calRoles}
-                  onEventClick={onEventClick}
-                  tasks={tasks.tasks}
-                  scheduledById={tasks.scheduledById}
-                  rhythmData={rhythmData}
-                  loadWindow={loadWindow}
-                  loadBands={loadBands}
-                />
-                <TasksPanel
-                  open={tasksOpen}
-                  today={today}
-                  tasks={tasks.inboxTasks}
-                  projectOrder={tasks.projectOrder}
-                  projectColor={tasks.projectColor}
-                  projects={tasks.projects}
-                  doneTodayCount={tasks.doneTodayIds.size}
-                  carryoverIds={tasks.carryoverIds}
-                  onClose={() => setTasksOpen(false)}
-                  onUnschedule={(id) => void tasks.unscheduleTask(id)}
-                  onToggleDone={(id) => void tasks.toggleDone(id)}
-                  onOpenTask={setSelectedTaskId}
-                  apiKeySet={!!tasks.provider?.hasCredentials}
-                  providerId={tasks.provider?.id ?? null}
-                  loading={tasks.loading}
-                  errorMessage={tasks.error}
-                />
-                {!tasksOpen && <TasksEdgeTab onOpen={() => setTasksOpen(true)} />}
-              </div>
+              <TimeView
+                today={today}
+                days={view === 'week' ? weekDays : [anchor]}
+                events={visibleEvents}
+                calRoles={calRoles}
+                onEventClick={onEventClick}
+                showWeekNums={showWeekNums}
+                showWeather={showWeather}
+                units={units}
+                weatherDays={store.weatherDays}
+                rhythmData={rhythmData}
+                onSetRhythmOverride={(d, p) => void setRhythmOverride(d, p)}
+                onClearRhythmOverride={(d) => void clearRhythmOverride(d)}
+                loadWindow={loadWindow}
+                loadBands={loadBands}
+                selectedEventId={selectedEvent?.id ?? null}
+              />
             )}
           </main>
         </div>
-
-        <footer className="app-foot">
-          <span>
-            <span className="sync-dot" />
-            {activeCount} of {store.accounts.length}{' '}
-            {store.accounts.length === 1 ? 'account' : 'accounts'} ·{' '}
-            {store.events.length} events visible
-            {store.loading ? ' · syncing…' : ''}
-          </span>
-          <span>{today.toDateString()}</span>
-        </footer>
 
         <AccountPicker
           open={acctPickerOpen}
@@ -972,10 +874,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
         onClose={() => setSearchOpen(false)}
         events={visibleEvents}
         calendars={store.calendars}
-        tasks={tasks.tasks}
         today={today}
         onPickEvent={onPickSearchEvent}
-        onPickTask={(id) => setSelectedTaskId(id)}
       />
 
       {settingsOpen && (
@@ -983,6 +883,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           onClose={() => setSettingsOpen(false)}
           showWeekNums={showWeekNums}
           setShowWeekNums={setShowWeekNums}
+          weekStart={weekStartPref}
+          setWeekStart={setWeekStartPref}
           mergeCriteria={mergeCriteria}
           setMergeCriteria={setMergeCriteria}
           theme={theme}
@@ -1044,20 +946,6 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           setDriveSyncAccount={setDriveSyncAccount}
           driveSyncPushNow={driveSyncPushNow}
           driveSyncPullNow={driveSyncPullNow}
-        />
-      )}
-
-      {selectedTask && (
-        <TaskSheet
-          task={selectedTask}
-          today={today}
-          projColor={tasks.projectColor[selectedTask.project] ?? '#5b7a8e'}
-          isDone={selectedTask.done}
-          subtasks={selectedSubtasks}
-          onClose={() => setSelectedTaskId(null)}
-          onAddComment={tasks.addComment}
-          onToggleDone={(id) => void tasks.toggleDone(id)}
-          onOpenTask={setSelectedTaskId}
         />
       )}
 
@@ -1125,33 +1013,13 @@ function SyncFailureBanner({
       ? `${target} (+${more} more) couldn't sync.`
       : `${target} couldn't sync.`;
   return (
-    <div style={{
-      padding: '8px 22px',
-      fontFamily: 'var(--serif-body)',
-      fontSize: 12.5,
-      color: 'var(--ink)',
-      background: needsReauth ? '#f6e7c1' : '#efe6d2',
-      borderBottom: '0.5px solid var(--rule)',
-      display: 'flex',
-      alignItems: 'center',
-      gap: 12,
-    }}>
+    <div className={'b-banner' + (needsReauth ? ' warn' : ' err')} role="alert">
       <span style={{ flex: 1 }}>{summary}</span>
       <button
         type="button"
+        className="b-banner-btn"
         onClick={onRetry}
         disabled={busy}
-        style={{
-          fontFamily: 'var(--serif-body)',
-          fontSize: 12,
-          padding: '3px 10px',
-          background: 'transparent',
-          border: '0.5px solid var(--rule)',
-          borderRadius: 2,
-          color: 'var(--ink)',
-          cursor: busy ? 'default' : 'pointer',
-          opacity: busy ? 0.5 : 1,
-        }}
       >
         {busy ? 'Retrying…' : 'Retry'}
       </button>

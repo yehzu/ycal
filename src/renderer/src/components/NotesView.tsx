@@ -21,7 +21,7 @@ import type {
 import {
   DOW_LONG, MONTH_NAMES, MONTH_SHORT, formatTime, ordinal,
 } from '../dates';
-import { useMeetingNotes } from '../notes';
+import type { NotesStore } from '../notes';
 import { useGlossary, type GlossaryStore } from '../glossary';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
@@ -199,7 +199,7 @@ function pickArr<T>(over: T[] | undefined, base: T[]): T[] {
   return over && over.length ? over : base;
 }
 
-function effectiveNote(base: MeetingNote, ov: NoteOverlay | undefined): EffNote {
+export function effectiveNote(base: MeetingNote, ov: NoteOverlay | undefined): EffNote {
   const e = ov ?? {};
   const names = e.speakerNames ?? {};
   const speakers = base.speakers.map((s) => {
@@ -293,9 +293,17 @@ function Editable({
 
 // ── top-level view ───────────────────────────────────────────────────────
 export function NotesView({
-  selectedId, onSelectId,
-}: { selectedId: string | null; onSelectId: (id: string | null) => void }) {
-  const store = useMeetingNotes();
+  selectedId, onSelectId, store: extStore, hideList = false,
+}: {
+  selectedId: string | null;
+  onSelectId: (id: string | null) => void;
+  // B redesign: App owns one notes store shared by the left-column list and
+  // this document; `hideList` drops the built-in list because the left
+  // column renders it instead.
+  store: NotesStore;
+  hideList?: boolean;
+}) {
+  const store = extStore;
   const glossary = useGlossary();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'open' | 'corrected'>('all');
@@ -396,8 +404,8 @@ export function NotesView({
   }, [deleteStore]);
 
   return (
-    <div className="notes-view" data-screen-label="Meeting Notes">
-      <NotesList
+    <div className={'notes-view' + (hideList ? ' notes-view--doc-only' : '')} data-screen-label="Meeting Notes">
+      {!hideList && <NotesList
         summaries={filtered}
         overlay={store.overlay}
         recById={recById}
@@ -407,7 +415,7 @@ export function NotesView({
         selectedId={selectedId} onSelect={onSelectId}
         onDelete={handleDelete}
         loading={store.loading}
-      />
+      />}
       {base ? (
         <NoteDoc
           key={base.id}
