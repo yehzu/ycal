@@ -33,7 +33,7 @@
     "test:summary-retry": "node tests/summary-retry/check.mjs",
     "test:launch": "node tests/launch/check.mjs",
     "test:voiceprint": "node tests/voiceprint/check.mjs",
-    "test:intents": "node tests/intents/check.mjs && node tests/intents/store.mjs && node tests/intents/prompt.mjs && node tests/intents/demo-gate.mjs"
+    "test:intents": "node tests/intents/check.mjs && node tests/intents/store.mjs && node tests/intents/prompt.mjs && node tests/intents/ui-tripwires.mjs && node tests/intents/demo-gate.mjs"
   },
   "bin": {
     "ycal": "bin/ycal"

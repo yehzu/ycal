@@ -27,7 +27,7 @@ import { SearchPalette } from './components/SearchPalette';
 import { NotesView } from './components/NotesView';
 import { useIntents } from './intents';
 import { stripIntentsPlaceholder } from '@shared/recorderPrompt';
-import { IntentCtx, IntentPage } from './components/IntentsUI';
+import { FreshCtx, IntentCtx, IntentPage } from './components/IntentsUI';
 import { isFullyReadOnlyEvent, presentForVisibleCalendars } from './calRoles';
 
 const DEFAULT_SECTION_ORDER: SidebarSectionKey[] = [
@@ -754,6 +754,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
 
   return (
     <IntentCtx.Provider value={intentUi}>
+    <FreshCtx.Provider value={intents.freshIds}>
     <div className="desktop">
       <div className="mac-window">
         <TopBar
@@ -1022,6 +1023,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
 
       <UpdateOverlay />
     </div>
+    </FreshCtx.Provider>
     </IntentCtx.Provider>
   );
 }

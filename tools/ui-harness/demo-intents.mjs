@@ -62,6 +62,7 @@ export function loadIntentsDemo() {
   E(16, 10, 0, 11, 0, 'Team adoption office hours', 'work', { id: 'office_hours', ppl: 8 });
   E(16, 14, 0, 15, 0, '1:1 with Mei', 'oneone', { id: 'oneone_mei', ppl: 1 });
   E(17, 15, 0, 16, 0, 'GoNexus demo prep', 'work', { id: 'gx_demo' });
+  E(17, 8, 0, 9, 0, 'Focus block', 'work', { id: 'focus', eventType: 'focusTime', ppl: 0, attendees: [] }); // not an inbox row
   E(17, 13, 0, 13, 30, 'Declined vendor pitch', 'work', { id: 'declined', rsvp: 'declined' });
   E(18, 11, 0, 12, 0, 'Weekly update to CEO', 'work', { id: 'ceo_18', recurringEventId: 'ceo', ppl: 2 });
   E(18, 16, 0, 16, 45, 'Rhapsody rollout review', 'work', { id: 'rhapsody' });       // just ended → red dot

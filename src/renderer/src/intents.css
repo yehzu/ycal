@@ -145,3 +145,10 @@
 .pi-foot { display: flex; align-items: center; gap: 14px; }
 .pi-show { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-soft); }
 .pi-err { color: var(--b-now); font-size: 12px; margin: 6px 0; }
+
+/* review: note pip (item 15), series count (item 7), refused command (item 14) */
+.f-pip { display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-right: 6px; vertical-align: 1px; }
+.f-count { font-size: 10.5px; color: var(--ink-mute); padding-left: 3px; white-space: nowrap; }
+.f-err { margin: 2px 20px 6px; font-size: 11.5px; color: var(--b-now); display: flex; gap: 8px; align-items: baseline; }
+.f-pi .f-err { margin: 0; flex-basis: 100%; }
+.c-older { margin-top: 10px; }

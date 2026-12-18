@@ -626,38 +626,75 @@ export function heuristicGuesses(
   history: readonly GuessHistoryItem[],
   intents: readonly Intent[],
 ): string[] {
-  const live = new Set(activeIntents(intents).map((i) => i.id));
+  return guessFromIndex(buildGuessIndex(history, intents), target);
+}
+
+/**
+ * The history pre-indexed (review item 5): series / title / attendee maps
+ * and the live intents' name words, built once per history change, so a
+ * guess costs O(the target's attendees' history), not O(all history).
+ */
+export interface GuessIndex {
+  live: Set<string>;
+  bySeries: Map<string, string[][]>;
+  byTitle: Map<string, string[][]>;
+  byAttendee: Map<string, number[]>;
+  attendeeSets: Array<{ size: number; ids: string[] }>;
+  nameWords: Array<{ id: string; words: string[] }>;
+}
+
+export function buildGuessIndex(history: readonly GuessHistoryItem[], intents: readonly Intent[]): GuessIndex {
+  const act = activeIntents(intents);
+  const idx: GuessIndex = {
+    live: new Set(act.map((i) => i.id)),
+    bySeries: new Map(), byTitle: new Map(), byAttendee: new Map(), attendeeSets: [],
+    nameWords: act.map((i) => ({ id: i.id, words: nameWords(i.name) })).filter((x) => x.words.length),
+  };
+  const push = <K>(m: Map<K, string[][]>, k: K, ids: string[]): void => {
+    const l = m.get(k); if (l) l.push(ids); else m.set(k, [ids]);
+  };
+  for (const h of history) {
+    if (h.recurringEventId) push(idx.bySeries, h.recurringEventId, h.ids);
+    const t = normTitle(h.title);
+    if (t) push(idx.byTitle, t, h.ids);
+    const theirs = new Set((h.attendees ?? []).map((a) => a.toLowerCase()));
+    if (theirs.size) {
+      const n = idx.attendeeSets.push({ size: theirs.size, ids: h.ids }) - 1;
+      for (const a of theirs) { const l = idx.byAttendee.get(a); if (l) l.push(n); else idx.byAttendee.set(a, [n]); }
+    }
+  }
+  return idx;
+}
+
+export function guessFromIndex(
+  idx: GuessIndex, target: { title: string; recurringEventId?: string; attendees?: string[] },
+): string[] {
   const out: string[] = [];
   const add = (ids: readonly string[]): void => {
     for (const id of ids) {
       if (out.length >= INTENT_MAX_GUESSES) return;
-      if (live.has(id) && !out.includes(id)) out.push(id);
+      if (idx.live.has(id) && !out.includes(id)) out.push(id);
     }
   };
-  if (target.recurringEventId) {
-    for (const h of history) if (h.recurringEventId === target.recurringEventId) add(h.ids);
-  }
+  if (target.recurringEventId) for (const ids of idx.bySeries.get(target.recurringEventId) ?? []) add(ids);
   const t = normTitle(target.title);
-  if (t) for (const h of history) if (normTitle(h.title) === t) add(h.ids);
+  if (t) for (const ids of idx.byTitle.get(t) ?? []) add(ids);
   const mine = new Set((target.attendees ?? []).map((a) => a.toLowerCase()));
   if (mine.size) {
-    const scored: Array<{ s: number; ids: string[] }> = [];
-    for (const h of history) {
-      const theirs = new Set((h.attendees ?? []).map((a) => a.toLowerCase()));
-      if (!theirs.size) continue;
-      let inter = 0;
-      for (const a of mine) if (theirs.has(a)) inter++;
-      const s = inter / (mine.size + theirs.size - inter);
-      if (s >= 0.5) scored.push({ s, ids: h.ids });
+    const inter = new Map<number, number>();
+    for (const a of mine) for (const n of idx.byAttendee.get(a) ?? []) inter.set(n, (inter.get(n) ?? 0) + 1);
+    const scored: Array<{ s: number; n: number }> = [];
+    for (const [n, k] of inter) {
+      const s = k / (mine.size + idx.attendeeSets[n].size - k);
+      if (s >= 0.5) scored.push({ s, n });
     }
-    scored.sort((a, b) => b.s - a.s);
-    for (const x of scored) add(x.ids);
+    scored.sort((a, b) => b.s - a.s || a.n - b.n);
+    for (const x of scored) add(idx.attendeeSets[x.n].ids);
   }
   const tl = target.title.toLowerCase();
   const tokens = new Set(nameWords(target.title));
-  for (const i of activeIntents(intents)) {
-    const words = nameWords(i.name);
-    if (words.length && words.some((w) => tokens.has(w) || (/[\u3400-\u9fff]/.test(w) && tl.includes(w)))) add([i.id]);
+  for (const { id, words } of idx.nameWords) {
+    if (words.some((w) => tokens.has(w) || (/[\u3400-\u9fff]/.test(w) && tl.includes(w)))) add([id]);
   }
   return out;
 }

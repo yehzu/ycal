@@ -14,7 +14,7 @@ import {
   flattenIntentTree, intentDepth, isInboxCandidate, isIntentArchived, subtreeHeight,
   type Intent, type ResolvedAssignment,
 } from '@shared/intents';
-import type { IntentRowView, IntentsStore } from '../intents';
+import { INTENT_WINDOW_DAYS, type IntentRowView, type IntentsStore } from '../intents';
 import type { NotesStore } from '../notes';
 import { DOW_SHORT, MONTH_SHORT, formatTime, sameYMD } from '../dates';
 import { effectiveNote } from './NotesView';
@@ -26,12 +26,20 @@ export interface IntentUi {
   openIntent: (id: string) => void;
 }
 export const IntentCtx = createContext<IntentUi | null>(null);
+/**
+ * Just the red-dot ids, in their own context (review item 6): the calendar
+ * grid's memoized cells read only this, so they re-render when a dot
+ * changes — never because the intents store object did. With no intents
+ * it is the same empty Set forever.
+ */
+export const FreshCtx = createContext<ReadonlySet<string>>(new Set());
 export const useIntentUi = (): IntentUi | null => {
   const c = useContext(IntentCtx);
   return c && c.store.hasIntents ? c : null;
 };
 
 const DAY = 24 * 60 * 60 * 1000;
+const noteColor = (hue: number): string => `hsl(${hue} 32% 42%)`;   // as LeftColumn's RecentNotes
 
 // ── tags ───────────────────────────────────────────────────────────────────
 
@@ -90,8 +98,8 @@ export function EventIntentDecor({ event }: { event: CalendarEvent }) {
 
 /** Red-dot class for a just-ended, still-unfiled event ('' otherwise). */
 export function useFreshClass(): (id: string) => string {
-  const ui = useIntentUi();
-  return useCallback((id: string) => (ui && ui.store.freshIds.has(id) ? ' f-fresh-ev' : ''), [ui]);
+  const fresh = useContext(FreshCtx);
+  return useCallback((id: string) => (fresh.has(id) ? ' f-fresh-ev' : ''), [fresh]);
 }
 
 // ── picker ("…") ───────────────────────────────────────────────────────────
@@ -170,6 +178,8 @@ function optionsFor(store: IntentsStore, e: CalendarEvent, a: ResolvedAssignment
   return out;
 }
 
+// A refused command (unknown intent, file still syncing, …) lands in
+// store.error, which the inbox and the popover show (review item 14).
 function toggleIntent(store: IntentsStore, e: Pick<CalendarEvent, 'id' | 'recurringEventId'>, a: ResolvedAssignment, id: string): void {
   const cur = confirmedIds(a);
   const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
@@ -197,6 +207,7 @@ export function PopoverIntents({ event }: { event: CalendarEvent }) {
         >Accept</button>
       )}
       <button className="f-lnk" title="Choose intents" onClick={(e) => setPick(e.currentTarget.getBoundingClientRect())}>…</button>
+      {store.error && <span className="f-err" role="alert">Couldn’t file: {store.error}</span>}
       {pick && (
         <IntentPicker
           store={store}
@@ -285,8 +296,12 @@ export function IntentInbox({
     const items: Array<{ at: number; row: Row }> = store.filed.map((v) => ({ at: v.startMs, row: { kind: 'event', key: 'e:' + v.event.id, view: v } }));
     for (const n of notes.summaries) {
       if (seen.has(n.eventId)) continue;
+      const at = n.startedAt ?? Date.parse(n.date + 'T00:00:00');
+      // Same 60-day horizon as the filed rows (review item 5); older notes
+      // stay reachable from the Notes view and the intent pages.
+      if (!(at >= store.windowStart)) continue;
       seen.add(n.eventId);
-      items.push({ at: n.startedAt ?? Date.parse(n.date + 'T00:00:00'), row: { kind: 'note', key: 'n:' + n.eventId, note: n } });
+      items.push({ at, row: { kind: 'note', key: 'n:' + n.eventId, note: n } });
     }
     items.sort((a, b) => b.at - a.at);
     const groups: Array<{ label: string; rows: Row[] }> = [];
@@ -296,7 +311,7 @@ export function IntentInbox({
       if (last && last.label === label) last.rows.push(it.row); else groups.push({ label, rows: [it.row] });
     }
     return groups;
-  }, [store.unfiled, store.filed, notes.summaries, now]);
+  }, [store.unfiled, store.filed, store.windowStart, notes.summaries, now]);
 
   const unfiledRows: Row[] = useMemo(
     () => store.unfiled.map((v) => ({ kind: 'event' as const, key: 'e:' + v.event.id, view: v })),
@@ -354,17 +369,18 @@ export function IntentInbox({
       if (a.state === 'unfiled') {
         const g = store.guessesFor(e)[0];
         if (!g) { setOpen(r.key); return true; }
-        void store.run({ type: 'assign', eventId: e.id, seriesId: e.recurringEventId ?? null, ids: [g] });
-        setCur(nextUnfiledAfter(r.key));
-        setOpen(null);
+        const next = nextUnfiledAfter(r.key);
+        void store.run({ type: 'assign', eventId: e.id, seriesId: e.recurringEventId ?? null, ids: [g] })
+          .then((res) => { if (res.ok) { setCur(next); setOpen(null); } });
         return true;
       }
       if (r.view.note) onOpenNote(e.id);
       return true;
     }
     if (k === 'n') {
-      void store.run({ type: 'none', eventId: e.id });
-      if (a.state === 'unfiled') { setCur(nextUnfiledAfter(r.key)); setOpen(null); }
+      const next = nextUnfiledAfter(r.key);
+      void store.run({ type: 'none', eventId: e.id })
+        .then((res) => { if (res.ok && a.state === 'unfiled') { setCur(next); setOpen(null); } });
       return true;
     }
     if (k === '1' || k === '2' || k === '3') {
@@ -422,7 +438,9 @@ export function IntentInbox({
           onMouseDown={() => takeFocus(r.key)}
         >
           <time>{st ? formatTime(st) : ''}</time>
-          <button className="f-ttl" onClick={() => onOpenNote(n.eventId)}>{ov?.title ?? n.title}</button>
+          <button className="f-ttl" onClick={() => onOpenNote(n.eventId)}>
+            <i className="f-pip" style={{ background: noteColor(n.hue) }} />{ov?.title ?? n.title}
+          </button>
           <span className="f-tags">
             {a.state !== 'unfiled' && <TagsFor store={store} assignment={a} guesses={[]} onOpen={openIntentFromCtx} />}
           </span>
@@ -449,10 +467,16 @@ export function IntentInbox({
           className="f-ttl"
           title={e.title}
           onClick={() => { if (v.note) onOpenNote(e.id); }}
-        >{ov?.title ?? e.title}</button>
+        >
+          {/* The 0.8.57 list's per-note colour pip (review item 15). */}
+          {v.note && <i className="f-pip" style={{ background: noteColor(v.note.hue) }} />}
+          {ov?.title ?? e.title}
+        </button>
         <span className="f-tags">
           {/* Unfiled rows show the guess Enter would accept (dashed); Space shows the rest. */}
           <TagsFor store={store} assignment={v.assignment} guesses={v.guesses.slice(0, 1)} onOpen={openIntentFromCtx} />
+          {/* A rule-less series folded into one row (review item 7). */}
+          {v.count > 1 && <span className="f-count" title={`${v.count} unfiled meetings in this series — filing this one files the series`}>×{v.count}</span>}
         </span>
         {isOpen && (
           <div className="f-det">
@@ -498,6 +522,12 @@ export function IntentInbox({
           >Backfill {INTENT_BACKFILL_DAYS} days</button>
         )}
       </div>
+      {store.error && (
+        <div className="f-err" role="alert">
+          Couldn’t file: {store.error}
+          <button className="f-lnk" onClick={store.clearError}>Dismiss</button>
+        </div>
+      )}
       {unfiledRows.map((r) => renderRow(r, false))}
       {lower.map((g) => (
         <div key={g.label}>
@@ -505,7 +535,10 @@ export function IntentInbox({
           {g.rows.map((r) => renderRow(r, true))}
         </div>
       ))}
-      {flat.length === 0 && <div className="b-rlist-empty">Nothing to file yet.</div>}
+      {notes.error && <div className="b-rlist-empty">Notes: {notes.error}</div>}
+      {flat.length === 0 && (
+        <div className="b-rlist-empty">{notes.loading ? 'Loading meetings…' : 'Nothing to file yet.'}</div>
+      )}
       {pick && pickRow && pickRow.kind === 'event' && (
         <IntentPicker
           store={store}
@@ -538,11 +571,13 @@ export function IntentPage({
   const ui = useContext(IntentCtx);
   const intent = store.byId.get(intentId);
   const scope = useMemo(() => new Set([intentId, ...descendantIds(store.intents, intentId)]), [store.intents, intentId]);
-  const matching = useMemo(() => store.events.filter((e) => {
+  // The 60-day window plus whatever "Show older" has loaded (review item 5).
+  const { events: winEvents, olderEvents, resolve } = store;
+  const matching = useMemo(() => [...winEvents, ...olderEvents].filter((e) => {
     if (e.allDay) return false;
-    const a = store.resolve(e);
+    const a = resolve(e);
     return a.state === 'filed' && a.ids.some((id) => scope.has(id));
-  }), [store, scope]);
+  }), [winEvents, olderEvents, resolve, scope]);
   const nowMs = now.getTime();
   const past = useMemo(() => matching.filter((e) => Date.parse(e.start) < nowMs)
     .sort((a, b) => Date.parse(b.start) - Date.parse(a.start)), [matching, nowMs]);
@@ -550,13 +585,39 @@ export function IntentPage({
     .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0] ?? null, [matching, nowMs]);
   const notesById = useMemo(() => new Map(notes.summaries.map((n) => [n.eventId, n])), [notes.summaries]);
 
-  // Decisions / To do come from the full notes: fetch them lazily.
+  // Decisions / To do come from the full notes: fetch each one ONCE per
+  // page (review item 8) — keyed on the set of note ids, never on the notes
+  // store object (a new object every render), and a failed fetch is not
+  // retried on every render.
+  const { bases, ensureNote } = notes;
+  const overlayNotes = notes.overlay.notes;
+  const pastNotes = useMemo(
+    () => past.map((e) => notesById.get(e.id)).filter(Boolean) as MeetingNoteSummary[],
+    [past, notesById],
+  );
+  const pastNoteKey = pastNotes.map((n) => n.id).join('|');
+  const tried = useRef(new Set<string>());
   useEffect(() => {
+    for (const n of pastNotes) {
+      if (bases[n.id] || tried.current.has(n.id)) continue;
+      tried.current.add(n.id);
+      void ensureNote(n.id, n.accountId);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pastNoteKey]);
+  const { decisions, todos } = useMemo(() => {
+    const decisions: Array<{ text: string; e: CalendarEvent }> = [];
+    const todos: Array<{ a: NoteAction; e: CalendarEvent; noteId: string; all: NoteAction[] }> = [];
     for (const e of past) {
       const n = notesById.get(e.id);
-      if (n && !notes.bases[n.id]) void notes.ensureNote(n.id, n.accountId);
+      const base = n ? bases[n.id] : undefined;
+      if (!n || !base) continue;
+      const eff = effectiveNote(base, overlayNotes[n.id]);
+      for (const d of eff.decisions) decisions.push({ text: d, e });
+      for (const a of eff.actions) todos.push({ a, e, noteId: n.id, all: eff.actions });
     }
-  }, [past, notesById, notes]);
+    return { decisions, todos };
+  }, [past, notesById, bases, overlayNotes]);
 
   if (!intent) {
     return (
@@ -569,16 +630,6 @@ export function IntentPage({
   const crumb = ancestorIds(store.intents, intent.id).map((id) => store.byId.get(id)?.name).filter(Boolean).join(' › ');
   const hours = past.reduce((s, e) => s + minutes(e), 0) / 60;
   const kids = store.intents.filter((i) => i.parent === intent.id && !i.archived);
-  const decisions: Array<{ text: string; e: CalendarEvent }> = [];
-  const todos: Array<{ a: NoteAction; e: CalendarEvent; noteId: string; all: NoteAction[] }> = [];
-  for (const e of past) {
-    const n = notesById.get(e.id);
-    const base = n ? notes.bases[n.id] : undefined;
-    if (!n || !base) continue;
-    const eff = effectiveNote(base, notes.overlay.notes[n.id]);
-    for (const d of eff.decisions) decisions.push({ text: d, e });
-    for (const a of eff.actions) todos.push({ a, e, noteId: n.id, all: eff.actions });
-  }
   const md = (iso: string): string => { const d = new Date(iso); return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`; };
   const toggleTodo = (t: (typeof todos)[number]): void => {
     notes.patchOverlay(t.noteId, (c) => ({
@@ -600,7 +651,7 @@ export function IntentPage({
         <div className="c-grid">
           <div>
             <h4>Timeline</h4>
-            {past.length === 0 && <p className="mute">Nothing filed here yet.</p>}
+            {past.length === 0 && <p className="mute">Nothing filed here in the last {INTENT_WINDOW_DAYS} days.</p>}
             {past.map((e) => {
               const n = notesById.get(e.id);
               const a = store.resolve(e);
@@ -626,6 +677,9 @@ export function IntentPage({
                 </div>
               );
             })}
+            <button className="f-lnk c-older" onClick={store.loadOlder}>
+              Show older (before {md(new Date(store.olderFrom ?? store.windowStart).toISOString())})
+            </button>
           </div>
           <aside>
             <h4>Next</h4>
