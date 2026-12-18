@@ -8,7 +8,7 @@
 //                                  arrays (CALS / EV / AD / MEV / NOTES …) are
 //                                  evaluated to build a matching dataset.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const PALETTE = [
@@ -77,12 +77,57 @@ export function loadReal(dir) {
     };
   });
   const accountsActive = Object.fromEntries(accounts.map((a) => [a.id, true]));
+  const { notes, noteBodies } = loadRealNotes(join(dir, 'notes'));
   return {
     now: null,
     accounts, calendars, events,
     ui: { accountsActive, calVisible, calRoles, showWeather: true, units: 'C', showWeekNums: false },
-    rhythm: baseRhythm, weather: [], notes: [], noteBodies: {},
+    rhythm: baseRhythm, weather: [], notes, noteBodies,
   };
+}
+
+// Real notes: <dir>/notes/<eventId>.json, each the output of the read-only
+// `ycal note <id> --include-transcript --format json`.
+// YCAL_HARNESS_FAKE_VOICE=1 adds one voiceprint *candidate* to the first
+// named speaker so the 是他／不是他 controls can be shown — simulated, since
+// a library with no learned people never produces one.
+const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function loadRealNotes(dir) {
+  const notes = [];
+  const noteBodies = {};
+  if (!existsSync(dir)) return { notes, noteBodies };
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+    const n = JSON.parse(readFileSync(join(dir, f), 'utf8'));
+    const started = Date.parse(n.startedAt);
+    const speakers = (n.speakers ?? []).map((sp, k) => ({
+      id: sp.label, label: sp.label, name: sp.name, initials: String(sp.name).slice(0, 1),
+      role: sp.role ?? null, hue: (140 + k * 47) % 360,
+    }));
+    const byName = new Map(speakers.map((sp) => [sp.name, sp.id]));
+    const segments = (n.transcript ?? []).map((g, k) => ({
+      id: `g${k}`, speakerId: byName.get(g.speaker) ?? g.speaker, t: g.t, html: esc(g.text),
+    }));
+    if (process.env.YCAL_HARNESS_FAKE_VOICE === '1') {
+      const sp = speakers.find((x) => /^SPK/.test(x.id));
+      if (sp) sp.voice = { status: 'candidate', name: sp.name, personId: 'p-fake', score: 0.58 };
+    }
+    const sum = {
+      id: n.eventId, eventId: n.eventId, accountId: n.accountId, title: n.title, date: n.date,
+      startedAt: started, durationSec: (n.durationMinutes ?? 0) * 60, status: 'review',
+      speakerInitials: speakers.slice(0, 4).map((x) => x.initials), pendingTermCount: 0, stale: false,
+      hasAudio: false, hasTranscript: !!n.has?.transcript, hasSummary: !!n.has?.summary,
+      hue: 160, updatedAt: started,
+    };
+    notes.push(sum);
+    noteBodies[n.eventId] = {
+      ...sum, audioFile: null, summary: n.summary ?? [], decisions: n.decisions ?? [],
+      actions: (n.actions ?? []).map((a, k) => ({ id: `a${k}`, text: a.text, owner: a.owner ?? null, done: !!a.done })),
+      openQuestions: n.openQuestions ?? [], followups: n.followups ?? [], speakers, segments, terms: [],
+      transcribedAt: started, noteAt: started, modelVer: null, correctedBy: null,
+      source: n.source ?? 'note-json', peaks: [],
+    };
+  }
+  return { notes, noteBodies };
 }
 
 // ── prototype demo ─────────────────────────────────────────────────────────
