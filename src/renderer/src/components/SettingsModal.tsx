@@ -100,7 +100,8 @@ interface Props {
 
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'general', label: 'General' },
-  { id: 'tasks', label: 'Tasks' },
+  // Tasks tab hidden by the B redesign (Tasks removed from the UI); the
+  // TasksTab code below is kept until the subsystem's fate is decided.
   { id: 'rhythm', label: 'Day rhythm' },
   { id: 'sync', label: 'Sync' },
   { id: 'recording', label: 'Recording' },
