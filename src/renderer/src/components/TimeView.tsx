@@ -691,6 +691,10 @@ function DayColumn({
         const rc = rsvpClass(e);
         if (rc) cn.push(rc);
         if (e.id === selectedEventId) cn.push('sel');
+        // Sharing the column with an overlap → too narrow for two lines of
+        // whole words: one line, ellipsis, never split a word. The native
+        // tooltip carries the full title.
+        if (cols > 1) cn.push('narrow');
         // Crop priority: name (≤2 lines) → start time (≥1h only; day view
         // shows start–end) → location. CSS clips from the bottom, so the
         // order of these spans IS the priority.
@@ -709,6 +713,7 @@ function DayColumn({
               width: `calc(${widthPct}% - 2px)`,
             }}
             onClick={(ev) => onEventClick(e, ev.currentTarget)}
+            title={e.title}
           >
             <span className="en">
               {e.title}

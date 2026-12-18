@@ -545,3 +545,6 @@ button.b-dot:hover { transform: scale(1.25); }
 .b-banner-btn:disabled { opacity: .5; cursor: default; }
 /* single-day all-day items span their column like the prototype's bars */
 .tv-allday-cell .tv-allday-pill { flex: 1 0 100%; text-align: left; }
+/* never split a word; narrow (overlap) columns get one ellipsized line */
+.tv-event .en { word-break: normal; overflow-wrap: normal; }
+.tv-event.narrow .en { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
