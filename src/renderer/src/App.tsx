@@ -26,6 +26,7 @@ import { UpdateOverlay } from './components/UpdateOverlay';
 import { SearchPalette } from './components/SearchPalette';
 import { NotesView } from './components/NotesView';
 import { useIntents } from './intents';
+import { stripIntentsPlaceholder } from '@shared/recorderPrompt';
 import { IntentCtx, IntentPage } from './components/IntentsUI';
 import { isFullyReadOnlyEvent, presentForVisibleCalendars } from './calRoles';
 
@@ -432,7 +433,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       recordingConfirmBeforeStart,
       recordingTrigger,
       recordingWhisperModel,
-      recordingSummaryPrompt: recordingSummaryPrompt || undefined,
+      // Never persist the runtime-only __INTENTS__ line (review item 10).
+      recordingSummaryPrompt: stripIntentsPlaceholder(recordingSummaryPrompt) || undefined,
       recordingUploadAudio,
       recordingVoiceProcessing,
       recorderDiarize,

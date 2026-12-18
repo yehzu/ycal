@@ -1478,7 +1478,10 @@ if [[ -n "${YCAL_INTENTS_BLOCK:-}" && -s "$YCAL_INTENTS_BLOCK" ]]; then
   cat "$YCAL_INTENTS_BLOCK" > "$intents_block_file"
 fi
 intents_append=0
-if [[ -s "$intents_block_file" ]] && ! printf '%s' "$prompt_template" | grep -q '^__INTENTS__$'; then
+# Appended only to a custom template that asks for the note JSON — the
+# block's instruction is about that JSON, and means nothing without it.
+if [[ -s "$intents_block_file" ]] && ! printf '%s' "$prompt_template" | grep -q '^__INTENTS__$' \
+   && printf '%s' "$prompt_template" | grep -qF '===YCAL-NOTE-JSON==='; then
   intents_append=1
 fi
 

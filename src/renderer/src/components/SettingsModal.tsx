@@ -11,7 +11,7 @@ import type {
   VoicePersonSummary,
 } from '@shared/types';
 import { useGlossary } from '../glossary';
-import { DEFAULT_SUMMARY_PROMPT } from '@shared/recorderPrompt';
+import { DEFAULT_SUMMARY_PROMPT_FOR_SETTINGS } from '@shared/recorderPrompt';
 import { WHISPER_MODELS } from '@shared/whisperModels';
 import { DEFAULT_LOAD_BANDS } from '@shared/types';
 import { ACTIVE_MEET_IDLE_THRESHOLD_SECS } from '@shared/activeMeetPresence';
@@ -2547,7 +2547,7 @@ function PrefsRecording({
         <button
           type="button"
           className="pref-button"
-          onClick={() => setSummaryPrompt(DEFAULT_SUMMARY_PROMPT)}
+          onClick={() => setSummaryPrompt(DEFAULT_SUMMARY_PROMPT_FOR_SETTINGS)}
           style={{
             padding: '4px 12px',
             borderRadius: 6,

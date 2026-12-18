@@ -71,3 +71,17 @@ Then output a SINGLE JSON object (no markdown fence, no prose before or after it
 Rules for the JSON: match the language of the note; keep arrays empty rather than inventing content; include "speakerMap" only when the transcript used [SPKn] labels and omit any you couldn't map; the "terms" array is the proper nouns a human should double-check — names, companies, products, acronyms that sound uncertain or were likely mis-transcribed — with "suggestion" being the correct spelling when you're fairly sure (else null). Do NOT put common words in "terms".
 __INTENTS__
 `;
+
+/**
+ * The default as a user-editable template (Settings → Recording → Reset):
+ * without the `__INTENTS__` line, so it never reaches the synced
+ * settings.json — an older post-meet.sh on another Mac would not know the
+ * line. post-meet.sh appends the intents block at run time to a custom
+ * template that carries the note-JSON sentinel.
+ */
+export const DEFAULT_SUMMARY_PROMPT_FOR_SETTINGS = stripIntentsPlaceholder(DEFAULT_SUMMARY_PROMPT);
+
+/** Remove the `__INTENTS__` line from a template about to be saved. */
+export function stripIntentsPlaceholder(t: string): string {
+  return t.replace(/^__INTENTS__\n?/m, '');
+}
