@@ -500,7 +500,7 @@ export function TimeView({
             {hours.map((h) => (
               <div key={h} style={{ height: HOUR_HEIGHT, position: 'relative' }}>
                 {h > 0 && (
-                  <span className="tv-hour-label" style={{ top: 0 }}>{h}</span>
+                  <span className="tv-hour-label" style={{ top: 0 }}>{formatTime(new Date(2000, 0, 1, h, 0))}</span>
                 )}
               </div>
             ))}
