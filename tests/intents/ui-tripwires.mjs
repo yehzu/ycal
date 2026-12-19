@@ -86,8 +86,9 @@ check('draft: Discard asks for confirmation', /openDialog\(`Discard \$\{n\} pend
 check('draft: × removes the change and every later one that depends on it', /DRAFT = DRAFT\.filter\(\(_, i\) => !drop\.has\(i\)\)/.test(map) && /li\.classList\.toggle\('doomed'/.test(map));
 check('draft: back-and-forth edits cancel (same node + kind replaced, no-op vs applied dropped)', /function normalize\(list: Body\[\]\)/.test(map) && /if \(!noop\) out\.push\(last\)/.test(map));
 
-check('history: the past view is replayOps up to the op, with that moment\'s alias, read-only',
-  /const stateAt = \(idx: number, t = Infinity\): St => toSt\(replayOps\(data\.sorted, idx\), data, t\)/.test(map)
+check('history: the past view walks the current files back (historyAt), with that moment\'s alias + assignments, read-only',
+  /const h = historyAt\(data\.intents, data\.assign, data\.entries, idx\);\s*return toSt\(stateFromLww\(h\.intents\), \{ \.\.\.data, assign: h\.assign \}, t\);/.test(map)
+  && !/replayOps/.test(map)
   && /const isPast = \(\): boolean => !!VIEW;/.test(map)
   && /if \(isPast\(\)\) \{ toast\(RO_MSG\); return; \}\s*if \(APPLYING !== null\) return;\s*if \(DRAFT\.length\)/.test(map));
 check('history: the draft is kept but hidden while viewing the past',
@@ -97,8 +98,11 @@ check('history: N / ← / → only act while viewing the past (or ← to enter i
 check('history: undone ops stay as faded markers', /opacity="\$\{rvd \? 0\.3 : 1\}"/.test(map));
 
 check('history notice: the exact English line, shown only while viewing the past',
-  map.includes("HISTORY_NOTICE = 'Counts: last ~60 days only — older periods read low'")
+  map.includes("HISTORY_NOTICE = 'Edits from older builds or unsynced Macs may be missing · counts ~60 days'")
   && /\$\{VIEW \? `<span class="hnote"[^`]*\$\{esc\(HISTORY_NOTICE\)\}<\/span>` : ''\}/.test(map));
+check('undo: the toast carries main\'s notice (keys kept because they were edited since)',
+  /toast\(r\.notice \? `\$\{okMsg\} · \$\{r\.notice\}` : okMsg\)/.test(map)
+  && /void send\(\(\) => host\.undo\(target\), 'Undid the last applied step'/.test(map));
 check('fork carry: a ruled series is ONE entry labelled "Entire series (N occurrences)", keyed s|<series>',
   /const series = a\.via === 'series' && !!e\.rec;/.test(map) && /series \? `s\|\$\{e\.rec\}` : `e\|\$\{e\.id\}`/.test(map)
   && /Entire series \(\$\{c\.n\} occurrence/.test(map));

@@ -1,10 +1,10 @@
-// `ycal intents` across the op-log upgrade (@shared/intentsReport, which
-// cmdIntents prints) and the merge alias in event resolution.
-//   - the JSON output for a fixture with no merges is identical before the
-//     upgrade (0.8.58: raw LWW, no alias), on the read-only path before the
-//     first GUI sync (virtual snapshot), and after the upgrade;
-//   - a merged intent's events count for its target, past views use the
-//     alias of their time, and event-intents.json is never rewritten.
+// `ycal intents` (@shared/intentsReport, which cmdIntents prints) and the
+// merge alias in event resolution.
+//   - the JSON output for a fixture with no merges is identical to 0.8.58's
+//     (raw LWW, no alias) on the read-only path and after the GUI reads;
+//   - a merged intent's events count for its target, past views (history
+//     walked back) use the alias of their time, and event-intents.json is
+//     never rewritten.
 //
 //   part of: npm run test:intents
 import * as fs from 'node:fs';
@@ -47,13 +47,13 @@ const assignBody = disk.get('event-intents.json');
 for (const arch of [false, true]) {
   const before = report(legacy, arch);
   const peekVirtual = report(S.peekIntentState(), arch);
-  T.check(`CLI JSON identical: 0.8.58 vs read-only path before the upgrade (include-archived=${arch})`, before === peekVirtual);
+  T.check(`CLI JSON identical: 0.8.58 vs read-only path (include-archived=${arch})`, before === peekVirtual);
 }
-T.check('read-only path wrote nothing (no op dir yet)', !S.cloud.dirs.get('intent-ops')?.size);
+T.check('read-only path wrote nothing (no history dir)', !S.cloud.dirs.get('intent-ops')?.size);
 S.getIntentState();
-T.check('upgrade happened (snapshot op written)', S.cloud.dirs.get('intent-ops')?.size === 1);
+T.check('a GUI read writes no history either (nothing happened)', !S.cloud.dirs.get('intent-ops')?.size);
 for (const arch of [false, true]) {
-  T.check(`CLI JSON identical: before vs after the upgrade (include-archived=${arch})`,
+  T.check(`CLI JSON identical: 0.8.58 vs after the GUI read (include-archived=${arch})`,
     report(legacy, arch) === report(S.peekIntentState(), arch) && report(legacy, arch) === report(S.getIntentState(), arch));
 }
 
@@ -77,12 +77,12 @@ T.check('buildInbox: alias applied', inbox.filed.find((r) => r.event.id === 'r_1
 const g2 = S.applyIntentGroup([{ kind: 'create', node: 'home', name: 'Home', parent: null, color: '#5f8a55', order: 1, createdAt: 1 }, { kind: 'merge', node: 'work', into: 'home' }]);
 const chain = S.peekIntentState();
 T.check('merge chain: Tooling → Work → Home', g2.ok && I.resolveAssignment(chain.assign, 'r_1', 'R', chain.alias).ids[0] === 'home');
+const O = await loadShared('src/shared/intentOps.ts');
 const h = S.getIntentHistory();
-const firstMerge = h.ops.findIndex((o) => o.kind === 'group');
-const past = S.getIntentHistory(firstMerge);
-T.check('past view: the alias of that time (Tooling → Work, not Home)', I.resolveAssignment(chain.assign, 'r_1', 'R', past.alias).ids[0] === 'work');
-const before = S.getIntentHistory(firstMerge - 1);
-T.check('past view before any merge: filed where it was filed', I.resolveAssignment(chain.assign, 'r_1', 'R', before.alias).ids[0] === 'tools');
+const firstMerge = h.entries.findIndex((o) => o.kind === 'group');
+const aliasAt = (idx) => O.aliasFromLww(O.historyAt(h.intents, h.assign, h.entries, idx).intents);
+T.check('past view: the alias of that time (Tooling → Work, not Home)', I.resolveAssignment(chain.assign, 'r_1', 'R', aliasAt(firstMerge)).ids[0] === 'work');
+T.check('past view before any merge: filed where it was filed', I.resolveAssignment(chain.assign, 'r_1', 'R', aliasAt(firstMerge - 1)).ids[0] === 'tools');
 T.check('event-intents.json still NOT rewritten after the chain', disk.get('event-intents.json') === assignBody);
 
 const cli = fs.readFileSync(path.join(ROOT, 'src/main/cli.ts'), 'utf8');

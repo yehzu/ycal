@@ -26,12 +26,15 @@ const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 
 function opFile(env) {
   const dir = path.join(env.userData, 'intent-ops');
-  const dev = readJson(path.join(env.userData, 'device.json')).deviceId;
+  const dj = path.join(env.userData, 'device.json');
+  const dev = (fs.existsSync(dj) && readJson(dj).deviceId) || 'none';
   const f = path.join(dir, `${dev}.json`);
   assertSafe(f, env.root, 'op file');
   return f;
 }
-const diskOps = (env) => readJson(opFile(env)).ops;
+/** This device's history entries (intent-ops/<deviceId>.json), [] before the first one. */
+const diskOps = (env) => { const f = opFile(env); return fs.existsSync(f) ? readJson(f).entries : []; };
+const carryOf = (e) => (e.changes || []).filter((c) => c.f === 'a');
 const diskAssign = (env) => readJson(path.join(env.userData, 'event-intents.json')).entries;
 const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
 /** LWW intents.json → { id: { name, parent, archived, ... } } */
@@ -144,10 +147,10 @@ async function mainRun() {
     await p.click('.imap [data-b="apply"]'); await sleep(800); await idle();
     const ops1 = diskOps(env);
     const last = ops1[ops1.length - 1];
-    check('2 Apply: exactly one new op in intent-ops/<deviceId>.json, kind group of 4', ops1.length === ops0 + 1 && last.kind === 'group' && last.ops.length === 4, `${ops0}→${ops1.length} ${last.kind} ${(last.ops || []).map((o) => o.kind)}`);
+    check('2 Apply: exactly one new history entry in intent-ops/<deviceId>.json, a group of 4', ops1.length === ops0 + 1 && last.kind === 'group' && last.ops.length === 4, `${ops0}→${ops1.length} ${last.kind} ${(last.ops || []).map((o) => o.kind)}`);
     const t1 = diskTree(env);
     const forkId = Object.keys(t1).find((k) => t1[k].name === 'Eval harness');
-    check('2 intents.json write-back: CEO under Asurada, Eval harness under GoNexus, Family before Body',
+    check('2 intents.json (LWW) written: CEO under Asurada, Eval harness under GoNexus, Family before Body',
       t1.ceo.parent === 'asurada' && forkId && t1[forkId].parent === 'gonexus' && t1.family.order < t1.body.order, JSON.stringify({ ceo: t1.ceo.parent, fork: forkId && t1[forkId].parent }));
     check('2 merged source archived, NAME unchanged', t1['sdlc-adopt'].archived === true && t1['sdlc-adopt'].name === 'Team adoption', JSON.stringify(t1['sdlc-adopt']));
     const lv = await live();
@@ -159,11 +162,11 @@ async function mainRun() {
     await key('z', ['Meta']); await sleep(500);
     let ops = diskOps(env);
     let t = diskTree(env);
-    check('3 ⌘Z empty draft: undo op appended, group reverted', ops.length === ops0 + 2 && ops[ops.length - 1].kind === 'undo' && t.ceo.parent === 'work' && !t['sdlc-adopt'].archived, `${ops.length} ${ops[ops.length - 1].kind} ceo=${t.ceo.parent}`);
+    check('3 ⌘Z empty draft: undo entry appended, group reverted in intents.json', ops.length === ops0 + 2 && ops[ops.length - 1].kind === 'undo' && t.ceo.parent === 'work' && !t['sdlc-adopt'].archived, `${ops.length} ${ops[ops.length - 1].kind} ceo=${t.ceo.parent}`);
     await shot('10-undo');
     await key('z', ['Meta', 'Shift']); await sleep(500);
     ops = diskOps(env); t = diskTree(env);
-    check('3 ⇧⌘Z redo: op appended, group back', ops.length === ops0 + 3 && t.ceo.parent === 'asurada' && t['sdlc-adopt'].archived, `${ops.length} ${ops[ops.length - 1].kind}`);
+    check('3 ⇧⌘Z redo: redo entry appended, group back', ops.length === ops0 + 3 && ops[ops.length - 1].kind === 'redo' && t.ceo.parent === 'asurada' && t['sdlc-adopt'].archived, `${ops.length} ${ops[ops.length - 1].kind}`);
 
     // 3b fork carrying 3 meetings → Apply → ⌘Z round trip
     await fit();
@@ -189,8 +192,8 @@ async function mainRun() {
     const gC = diskOps(env)[diskOps(env).length - 1];
     const aC = diskAssign(env);
     const forkC = gC.ops && gC.ops[0] && gC.ops[0].node;
-    check('3b Apply: one group op with carry of 3 (prev recorded)', diskOps(env).length === nC + 1 && gC.kind === 'group' && gC.carry && gC.carry.length === 3
-      && carryKeys.every((k) => canon(gC.carry.find((c) => c.key === k).prev) === canon(preA[k].v)), JSON.stringify(gC.carry).slice(0, 160));
+    check('3b Apply: one history entry recording the 3 carried assignments (prev + next)', diskOps(env).length === nC + 1 && gC.kind === 'group' && carryOf(gC).length === 3
+      && carryKeys.every((k) => canon(carryOf(gC).find((c) => c.key === k).prev) === canon(preA[k].v)), JSON.stringify(carryOf(gC)).slice(0, 160));
     check('3b Apply: the 3 assignments now name the fork (gx_sync keeps GoNexus)',
       aC['e|blocker'].v.ids.join() === forkC && aC['e|hiring'].v.ids.join() === forkC && aC['e|gx_sync'].v.ids.includes('gonexus') && aC['e|gx_sync'].v.ids.includes(forkC),
       canon(carryKeys.map((k) => aC[k].v)));
@@ -200,6 +203,28 @@ async function mainRun() {
     const aU = diskAssign(env);
     check('3b ⌘Z: the 3 assignments are back exactly as before', carryKeys.every((k) => canon(aU[k].v) === canon(preA[k].v)) && diskOps(env)[diskOps(env).length - 1].kind === 'undo',
       canon(carryKeys.map((k) => aU[k].v)));
+    // 3c undo after a later edit: the edited meeting is kept and the toast says so
+    await fit();
+    const g3 = await rect('asurada'); const h3 = { x: g3.x + g3.w, y: g3.y + g3.h / 2 };
+    await p.hover('.imap .nd[data-id="asurada"]'); await sleep(200);
+    await drag(h3, [{ x: h3.x + 200, y: h3.y + 90 }], 60);
+    await p.keyboard.type('Hiring loop');
+    await key('ArrowUp');
+    await key('Enter'); await sleep(300);
+    await p.click('.imap [data-b="apply"]'); await sleep(900); await idle();
+    const g3e = diskOps(env)[diskOps(env).length - 1];
+    const k3 = carryOf(g3e)[0] && carryOf(g3e)[0].key;
+    const ev3 = k3 && k3.slice(2);
+    const later = await ev((id) => window.ycal.intentsCommand({ type: 'assign', eventId: id, seriesId: null, ids: ['family'] }), ev3);
+    await sleep(300);
+    await p.click('.imap .cv', { offset: { x: 20, y: 20 } });
+    await key('z', ['Meta']); await sleep(500);
+    const toast3 = await ev(() => __imap.toast());
+    const a3 = diskAssign(env);
+    await shot('08e-undo-kept');
+    check('3c ⌘Z after a later edit: that meeting is kept (still Family) and the toast says so',
+      carryOf(g3e).length === 1 && later && later.ok && canon(a3[k3].v) === canon({ ids: ['family'] }) && /Undid the last applied step · 1 meeting kept — changed again since/.test(toast3 || ''),
+      `key=${k3} now=${canon(a3[k3] && a3[k3].v)} toast=${toast3}`);
     // series label: forking from CEO (its meetings come from an s| rule)
     await fit();
     const gs = await rect('ceo'); const hs = { x: gs.x + gs.w, y: gs.y + gs.h / 2 };
@@ -221,7 +246,8 @@ async function mainRun() {
     if (renamed) { await ev(() => { const i = document.querySelector('.pi-name-in:focus') || document.querySelector('.pi-row .pi-name-in'); i.focus(); i.select(); }); await p.keyboard.type('Family & home'); await p.keyboard.press('Enter'); await sleep(600); }
     await shot('11-settings-rename');
     ops = diskOps(env); t = diskTree(env);
-    check('4 Settings → Intents rename: applied immediately, exactly one op', hasTab && renamed && ops.length === nS + 1 && ops[ops.length - 1].kind === 'rename' && t.family.name === 'Family & home', `tab=${hasTab} ${nS}→${ops.length} ${ops[ops.length - 1].kind} ${t.family.name}`);
+    const lastS = ops[ops.length - 1] || {};
+    check('4 Settings → Intents rename: applied immediately, exactly one history entry', hasTab && renamed && ops.length === nS + 1 && lastS.kind === 'command' && lastS.ops && lastS.ops[0].kind === 'rename' && t.family.name === 'Family & home', `tab=${hasTab} ${nS}→${ops.length} ${lastS.kind} ${t.family.name}`);
     await p.keyboard.press('Escape'); await sleep(400);
 
     // 5 history scrub
@@ -234,7 +260,7 @@ async function mainRun() {
     const pastTree = await ev(() => __imap.view());
     await shot('12-history');
     const hn = await ev(() => __imap.historyNotice());
-    check('5 history notice: one line about loaded meetings while viewing the past', hn === 'Counts: last ~60 days only — older periods read low', String(hn));
+    check('5 history notice: one line about what history can miss + the ~60-day counts, while viewing the past', hn === 'Edits from older builds or unsynced Macs may be missing · counts ~60 days', String(hn));
     check('5 scrub to earliest marker: read-only banner, past tree = after the Apply, before the Settings rename', hist && /read-only/.test(hdr) && pastTree.family.name === 'Family' && pastTree.ceo.parent === 'asurada', hdr.split('\n').slice(0, 2).join(' | ') + ` marker=${first.seq}/${first.kind} of ${mk.map((m) => m.seq + m.kind).join(',')} family=${pastTree.family && pastTree.family.name}`);
     await p.click('.imap .cv', { offset: { x: 20, y: 20 } }).catch(() => {});
     await key('n');
@@ -289,7 +315,7 @@ async function upgradeRun(fromEnv) {
   const legacyI = fs.readdirSync(ud).find((n) => /^intents\.backup-.+\.json$/.test(n));
   const legacyE = fs.readdirSync(ud).find((n) => /^event-intents\.backup-.+\.json$/.test(n));
   const seed = { 'intents.json': fs.readFileSync(path.join(ud, legacyI), 'utf8'), 'event-intents.json': fs.readFileSync(path.join(ud, legacyE), 'utf8') };
-  check('6 legacy fixture is 0.8.58 format (no x| markers, no op log)', !/"x\|/.test(seed['intents.json']));
+  check('6 legacy fixture is 0.8.58 format (no x| markers, no mergedInto)', !/"x\|/.test(seed['intents.json']) && !/mergedInto/.test(seed['intents.json']));
   const env = prepare(ROOT_UP, { seed });
   const app = await launch(env);
   try {
@@ -301,7 +327,8 @@ async function upgradeRun(fromEnv) {
     check('6 upgrade: one intents.backup-*.json + one event-intents.backup-*.json in userData', bi.length === 1 && be.length === 1, names.filter((n) => /backup/.test(n)).join(','));
     check('6 upgrade: backups are byte-identical to the legacy files', fs.readFileSync(path.join(env.userData, bi[0]), 'utf8') === seed['intents.json'] && fs.readFileSync(path.join(env.userData, be[0]), 'utf8') === seed['event-intents.json']);
     const ops = diskOps(env);
-    check('6 upgrade: exactly one snapshot op', ops.length === 1 && ops[0].kind === 'snapshot', ops.map((o) => o.kind).join(','));
+    check('6 upgrade: no history written, intents.json + event-intents.json untouched (byte-identical)', ops.length === 0
+      && fs.readFileSync(path.join(env.userData, 'intents.json'), 'utf8') === seed['intents.json'] && fs.readFileSync(path.join(env.userData, 'event-intents.json'), 'utf8') === seed['event-intents.json'], ops.map((o) => o.kind).join(','));
   } finally {
     try { await app.browser.disconnect(); } catch { /* */ }
     await app.kill();

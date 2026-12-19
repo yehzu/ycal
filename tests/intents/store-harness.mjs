@@ -55,16 +55,22 @@ export function listDirFiles(d) { return [...dirOf(d).entries()].filter(([, b]) 
 `;
 
 let n = 0;
-export async function loadStore(device = 'dev-aaaaaaaa') {
+/**
+ * `opts.entry` / `opts.shared`: bundle another copy of the store (e.g. the
+ * 0.8.58 sources extracted with `git show`) against the same stub.
+ */
+export async function loadStore(device = 'dev-aaaaaaaa', opts = {}) {
+  const entry = opts.entry ?? path.join(ROOT, 'src/main/intentsStore.ts');
+  const shared = opts.shared ?? path.join(ROOT, 'src/shared');
   const built = await esbuild.build({
     stdin: {
-      contents: `export * from ${JSON.stringify(path.join(ROOT, 'src/main/intentsStore.ts'))};
+      contents: `export * from ${JSON.stringify(entry)};
                  export * as cloud from 'stub-cloud';
                  export const __instance = ${++n};`,
       resolveDir: ROOT, loader: 'ts',
     },
     bundle: true, format: 'esm', platform: 'node', write: false,
-    alias: { '@shared': path.join(ROOT, 'src/shared') },
+    alias: { '@shared': shared },
     plugins: [{
       name: 'stub-cloud',
       setup(b) {

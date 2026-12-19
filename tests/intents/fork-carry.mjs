@@ -1,9 +1,9 @@
 // Fork "bring meetings" (carry) through src/main/intentsStore.ts, against
-// the stubbed cloudStore (store-harness.mjs). The group op records every
-// carried key's previous value; Apply writes the new assignments once on the
-// applying device; ⌘Z / ⇧⌘Z restore them on the device doing the undo /
-// redo, only where the key still holds what the other side wrote; a peer
-// replaying the ops never writes event-intents.json.
+// the stubbed cloudStore (store-harness.mjs). Apply writes the new
+// assignments as plain event-intents.json entries and its ONE history entry
+// records every carried key's {prev, next}; ⌘Z / ⇧⌘Z restore them only where
+// the key still holds what the other direction left; a peer receiving the
+// history file never writes event-intents.json.
 //
 //   part of: npm run test:intents
 import { checker, loadShared, loadStore } from './store-harness.mjs';
@@ -40,7 +40,8 @@ const B = await mac('dev-bbbb');
 const assignOf = (m) => JSON.parse(m.disk.get('event-intents.json'));
 const val = (m, key) => assignOf(m).entries[key]?.v;
 const same = (a, b) => I.stableJson(a ?? null) === I.stableJson(b ?? null);
-const lastOp = (m) => { const f = O.parseOpFile(m.dirs.get('intent-ops')?.get(`${m.name}.json`)); return f.ops[f.ops.length - 1]; };
+const lastOp = (m) => { const f = O.parseHistoryFile(m.dirs.get('intent-ops')?.get(`${m.name}.json`)); return f.entries[f.entries.length - 1]; };
+const carryOf = (e) => e.changes.filter((c) => c.f === 'a');
 const fork = (node, parent, name) => ({ kind: 'fork', node, name, parent, color: '#3f6fb5', order: clock, createdAt: clock });
 const copyOps = (from, to) => {
   if (!to.dirs.has('intent-ops')) to.dirs.set('intent-ops', new Map());
@@ -57,8 +58,9 @@ tick();
 let r = A.S.applyIntentGroup([fork('evals', 'sdlc', 'Evals')], ['e1', 'e2', 'e3'].map((e) => ({ key: `e|${e}`, from: 'sdlc', to: 'evals' })));
 T.check('apply: fork + carry of 3 accepted', r.ok, r.error);
 let g = lastOp(A);
-T.check('apply: ONE group op, carry records key + prev + next for the 3 meetings',
-  g.kind === 'group' && g.carry.length === 3 && same(g.carry.find((c) => c.key === 'e|e1').prev, before.e1) && same(g.carry.find((c) => c.key === 'e|e2').prev, before.e2), g.carry);
+T.check('apply: ONE history entry; it records key + prev + next for the 3 meetings',
+  g.kind === 'group' && carryOf(g).length === 3 && same(carryOf(g).find((c) => c.key === 'e|e1').prev, before.e1) && same(carryOf(g).find((c) => c.key === 'e|e2').prev, before.e2)
+  && same(carryOf(g).find((c) => c.key === 'e|e1').next, { ids: ['evals'] }), carryOf(g));
 T.check('apply: the 3 assignments moved to the fork (others kept: e2 keeps Home)',
   same(val(A, 'e|e1'), { ids: ['evals'] }) && same(val(A, 'e|e2'), { ids: ['evals', 'home'] }) && same(val(A, 'e|e3'), { ids: ['evals'] }));
 T.check('apply: only the carried keys were written (e4, the series rule untouched)', same(val(A, 'e|e4'), before.e4) && same(val(A, 's|ser1'), before.s));
@@ -78,8 +80,8 @@ r = A.S.undoIntentOp();
 T.check('undo again (undo of the redo): back exactly as before', r.ok && same(val(A, 'e|e1'), before.e1) && same(val(A, 'e|e3'), before.e3));
 tick();
 const again = assignOf(A);
-const rep = O.carryRestore(again, g.carry, 'undo');
-T.check('idempotent: restoring an already-restored carry writes nothing, reports nothing', rep.writes.length === 0 && rep.kept.length === 0, rep);
+const rep = O.revertEntry(A.S.getIntentState().intents, again, carryOf(g), 'undo', clock);
+T.check('idempotent: restoring an already-restored carry writes nothing, reports nothing', rep.applied.length === 0 && rep.kept.length === 0, rep);
 tick(); A.S.redoIntentOp();
 
 // 3 series: a meeting governed by s|ser1 moves as the whole series rule
@@ -103,15 +105,16 @@ tick();
 r = A.S.undoIntentOp();
 T.check('later edit: undo leaves the user’s later edit (e4 → Home)', r.ok && same(val(A, 'e|e4'), { ids: ['home'] }), val(A, 'e|e4'));
 T.check('later edit: the untouched key (series) is restored', same(val(A, 's|ser1'), before.s));
-T.check('later edit: the toast reports the kept meeting', r.ok && /1 meeting restored · 1 kept/.test(r.notice ?? ''), r.notice);
+T.check('later edit: the toast reports the kept meeting', r.ok && r.notice === '1 meeting kept — changed again since', r.notice);
 
-// 5 the other device replays everything and writes no assignment
-const bAssign = B.disk.get('event-intents.json');
+// 5 the other device receives the history and writes nothing from it
+const bAssign = B.disk.get('event-intents.json'), bIntents = B.disk.get('intents.json');
 B.S.cloud.resetWrites();
 copyOps(A, B);
-const st = B.S.getIntentState();
-T.check('other device: replays the tree (forks visible)', I.intentsFromFile(st.intents).some((i) => i.id === 'evals' && i.parent === 'sdlc'));
-T.check('other device: event-intents.json byte-identical after replaying apply/undo/redo ops', B.disk.get('event-intents.json') === bAssign);
+B.S.getIntentState();
+T.check('other device: history arriving changes neither LWW file (state travels only through them)',
+  B.disk.get('event-intents.json') === bAssign && B.disk.get('intents.json') === bIntents);
+T.check('other device: its timeline lists A\'s entries', B.S.getIntentHistory().entries.some((e) => e.id.startsWith('dev-aaaa:')));
 
 // 6 refusals
 tick();
@@ -121,8 +124,7 @@ r = A.S.applyIntentGroup([fork('x2', 'sdlc', 'X')], [{ key: 'e|e4', from: 'sdlc'
 T.check('refused: a meeting no longer filed under the parent (nothing written)', !r.ok && same(val(A, 'e|e4'), { ids: ['home'] }));
 r = A.S.applyIntentGroup([fork('x3', 'sdlc', 'X')], [{ key: 'i|work|name', from: 'sdlc', to: 'x3' }]);
 T.check('refused: a non-assignment key', !r.ok);
-T.check('shape: isIntentOpBody accepts a group with carry, rejects a bad carry key',
-  O.isIntentOpBody({ kind: 'group', ops: [], carry: [{ key: 'e|a', prev: null, next: { ids: ['b'] } }] })
-  && !O.isIntentOpBody({ kind: 'group', ops: [], carry: [{ key: 'x|a' }] }));
+T.check('shape: isIntentOpBody accepts a draft op, rejects nested groups and undo',
+  O.isIntentOpBody(fork('z', 'sdlc', 'Z')) && !O.isIntentOpBody({ kind: 'group', ops: [] }) && !O.isIntentOpBody({ kind: 'undo', target: 'x' }));
 
 T.done();

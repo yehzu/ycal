@@ -80,15 +80,10 @@ for (const [file, cmd] of [
   const a = JSON.parse(disk.get('event-intents.json'));
   check('item 3: after the real content arrives, the write keeps it (union, not replace)',
     r.ok && I.resolveAssignment(a, 'old').state === 'none' && I.resolveAssignment(a, 'e1').state === 'none');
-  // Even with an authoritative copy in memory, an unreadable file is never
-  // overwritten (PR #18 review: the real bytes may still be coming down) —
-  // the command is refused and goes through once the file reads again.
-  const saved = disk.get('event-intents.json');
+  // With an authoritative copy in memory, a later placeholder does not block
+  // (0.8.58's rule, kept: the write path is 0.8.58's).
   disk.set('event-intents.json', '');
-  S.cloud.resetWrites();
-  check('item 3: with an in-memory copy, an unreadable file still blocks (no overwrite)', S.runIntentCommand({ type: 'none', eventId: 'e2' }).ok === false && disk.get('event-intents.json') === '' && S.cloud.writes === 0);
-  disk.set('event-intents.json', saved);
-  check('item 3: readable again → the command goes through', S.runIntentCommand({ type: 'none', eventId: 'e2' }).ok === true);
+  check('item 3: with an in-memory copy, a transient placeholder does not block', S.runIntentCommand({ type: 'none', eventId: 'e2' }).ok === true);
   check('item 3: … and the rewritten file still holds every earlier entry',
     ['old', 'e1', 'e2'].every((id) => I.resolveAssignment(JSON.parse(disk.get('event-intents.json')), id).state === 'none'));
 }
