@@ -156,3 +156,14 @@
 .imap .dpanel .dx:hover { background: var(--imap-line2); color: var(--imap-ink); }
 .imap .dpanel li.doomed .dt, .imap .dpanel li.doomed .dt b { text-decoration: line-through; color: var(--imap-mg); }
 .imap .dpanel .df { padding: 6px 12px 8px; border-top: 1px solid var(--imap-line2); font-size: 10.5px; color: var(--ink-faint); }
+/* history timeline */
+.imap .sc { position: relative; border-top: 1px solid var(--imap-line); background: var(--imap-panel); user-select: none; -webkit-user-select: none; }
+.imap .sc > svg { position: absolute; left: 0; top: 0; height: 184px; overflow: visible; font-family: var(--sf-font); }
+.imap .sch { position: absolute; left: 22px; top: 10px; font-size: 11px; color: var(--ink-mute); display: flex; gap: 16px; align-items: center; z-index: 2; pointer-events: none; }
+.imap .sch b { color: var(--imap-ink); font-weight: 600; font-size: 12px; }
+.imap .sch .lg { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-soft); }
+.imap .sch .hint { color: var(--ink-faint); }
+.imap .sch .dnote { color: var(--imap-df); }
+.imap .mk { cursor: pointer; }
+.imap .tip2 { position: absolute; background: var(--imap-ink); color: var(--imap-on-ink); border-radius: 6px; padding: 6px 9px; font-size: 11.5px; line-height: 1.45; white-space: nowrap; z-index: 40; pointer-events: none; display: none; }
+.imap .tip2 .m { opacity: .65; }

@@ -19,6 +19,11 @@
 // change (empty draft → IntentsUndo), ⇧⌘Z re-stages it (→ IntentsRedo).
 // Back-and-forth edits cancel out (A moved X→Y then back to X = no change).
 //
+// History: a timeline under the canvas with one marker per op (faded when
+// undone), weekly filed-meeting bars, and a playhead. Scrubbing or clicking
+// a marker shows the tree as it was then — replayOps up to that op, with
+// that moment's merge alias — read-only; the draft is kept but hidden.
+//
 // Keys are handled on the root element only (the tab must have focus) and
 // never when an input is focused; consumed keys stop propagating so App's
 // window shortcuts don't see them.
@@ -92,6 +97,12 @@ const ROOT = '__root';
 const MERGE_DWELL = 420;   // ms the pointer must rest on a node before a merge arms
 const ROW = 44, GROUP_GAP = 16, GAP = 96, PENDING_ROW = 60;
 const MAX_NAME = 80;
+const DAY = 864e5;
+const fmtDate = (t: number) => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const fmtShort = (t: number) => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const fmtTime = (t: number) => new Date(t).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+/** Timeline glyph per op kind; kinds without one get no marker. */
+const MARK: Record<string, string> = { fork: 'fork', merge: 'merge', move: 'rebase', archive: 'end', create: 'new', rename: 'rename', group: 'group' };
 const esc = (s: unknown): string => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
 
 // ── replay → view state ───────────────────────────────────────────────────
@@ -197,10 +208,16 @@ const SKELETON = `
   </div>
   <div class="zoom"><button class="btn" data-z="fit">Fit</button><button class="btn" data-z="out">−</button><button class="btn" data-z="pct">100%</button><button class="btn" data-z="in">+</button></div>
   <div class="toast"></div>
+</div>
+<div class="sc">
+  <div class="sch"></div>
+  <svg class="tl"></svg>
+  <div class="tip2"></div>
 </div>`;
 
 export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapData): MapHandle {
   root.innerHTML = SKELETON;
+  root.classList.add('with-tl');
   const q = <T extends Element = HTMLElement>(sel: string): T => root.querySelector(sel) as T;
   const sh = q('.sh'), cv = q('.cv'), world = q('.world');
   const edgesSvg = q<SVGSVGElement>('.edges'), overlay = q<SVGSVGElement>('.overlay');
@@ -225,6 +242,8 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   let DRAFT_IDS = new Set<string>();
   let APPLYING: number | null = null;  // op-log length when an Apply was sent; draft kept until the log grows
   let DIALOG: HTMLElement | null = null;
+  let VIEW: { idx: number; x: number; seq: number | null; t: number } | null = null;   // null = now
+  let VIEW_ST: St | null = null;
   const VP = { tx: 40, ty: 40, s: 1 };
   let L: Layout | null = null;
   const CUR = new Map<string, Pos>();
@@ -260,8 +279,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     DRAFT_IDS = new Set(DRAFT.flatMap(opTouches));
     if (SEL && !LIVE.nodes.get(SEL)) SEL = null;
   };
-  const viewState = (): St => LIVE;
-  const isPast = (): boolean => false;
+  const viewState = (): St => (VIEW && VIEW_ST ? VIEW_ST : LIVE);
+  const isPast = (): boolean => !!VIEW;
+  const viewOp = (): IntentOp | null => (VIEW && VIEW.seq != null ? data.sorted[VIEW.seq] ?? null : null);
+  /** The tree as it was after op `idx`, with that moment's alias and meetings ended by `t`. */
+  const stateAt = (idx: number, t = Infinity): St => toSt(replayOps(data.sorted, idx), data, t);
 
   // ── items + layout ─────────────────────────────────────────────────────
   function buildItems(st: St): Item[] {
@@ -291,7 +313,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     for (const o of ghostSource()) { if (o.kind === 'merge') out.set(o.node, { kind: 'merge', into: o.into }); else if (o.kind === 'archive') out.set(o.node, { kind: 'end' }); }
     return out;
   }
-  function ghostSource(): Body[] { return DRAFT; }
+  function ghostSource(): Body[] {
+    if (!VIEW) return DRAFT;
+    const v = viewOp();
+    return v ? (v.kind === 'group' ? v.ops : [v]) : [];
+  }
   const metaText = (it: Item): string => {
     if (it.ghost && it.mergedInto) return '→ merged';
     if (it.ghost) return 'archived';
@@ -332,7 +358,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     } else e.innerHTML = `<i class="sw"></i><span class="n">${esc(it.name)}</span><span class="mt">${esc(metaText(it))}</span><i class="hd" title="Drag to empty space to fork"></i>`;
   }
   function extraNodeClasses(it: Item): string[] {
-    return !isPast() && !it.pending && DRAFT_IDS.has(it.id) ? ['drafted'] : [];
+    const out: string[] = [];
+    const v = viewOp();
+    if (v && !it.ghost && (v.kind === 'merge' ? v.into === it.id : opTouches(v).includes(it.id))) out.push('hl');
+    if (!isPast() && !it.pending && DRAFT_IDS.has(it.id)) out.push('drafted');
+    return out;
   }
   const measureCtx = document.createElement('canvas').getContext('2d');
   function sizeInput(inp: HTMLInputElement): void {
@@ -416,7 +446,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       if (inp && document.activeElement !== inp) { inp.focus(); if (!EDIT.pending) inp.select(); }
     }
   }
-  function renderExtras(): void { renderDraft(); }
+  function renderExtras(): void { renderDraft(); renderTimeline(); }
   function tweenTo(ms: number): void {
     const from = new Map([...CUR].map(([k, v]) => [k, { ...v }]));
     const t0 = performance.now();
@@ -925,6 +955,14 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
 
   // ── header ─────────────────────────────────────────────────────────────
   function renderHeader(): void {
+    if (VIEW) {
+      const op = viewOp(), d = op && VIEW.seq != null ? describe(op, VIEW.seq) : null;
+      const t = op ? op.t : VIEW.t;
+      const dn = DRAFT.length ? `<span class="m dnote">${DRAFT.length} pending change${DRAFT.length === 1 ? '' : 's'} kept · hidden while viewing the past</span>` : '';
+      sh.innerHTML = `<h2>Intents</h2><span class="ro"><i></i>Viewing ${fmtDate(t)} · read-only</span>${d ? `<span class="cap">${d.title}${d.sub ? ' · ' + d.sub : ''}</span>` : ''}${dn}<div class="sp"></div>
+        <button class="btn ${SHOW_ARCH ? 'on' : ''}" data-b="arch">Show archived</button><button class="btn pri" data-b="now">Back to now <span class="kbd">N</span></button>`;
+      return;
+    }
     const st = LIVE, all = [...st.nodes.values()], act = all.filter((x) => !effArchived(st, x.id)).length;
     const sel = SEL ? LIVE.nodes.get(SEL) : undefined;
     const selLive = !!sel && !effArchived(LIVE, sel.id);
@@ -959,6 +997,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       case 'new': startPending('create', null); break;
       case 'undo': undo(); break;
       case 'apply': applyDraft(); break;
+      case 'now': backToNow(); break;
       case 'discard': discardDraft(); break;
       case 'archive': archive(SEL); break;
       case 'unarchive': unarchive(SEL); break;
@@ -966,6 +1005,175 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       case 'arch': SHOW_ARCH = !SHOW_ARCH; if (!SHOW_ARCH && SEL && effArchived(LIVE, SEL)) SEL = null; render(); break;
     }
   }
+
+  // ── describing ops (tooltips / captions) ───────────────────────────────
+  function describe(op: IntentOp, i: number): { title: string; sub: string; plain: string; lines?: string[] } {
+    const b = stateAt(i - 1), a = stateAt(i);
+    const nb = (id: string | null) => esc(nameIn(b, id));
+    switch (op.kind) {
+      case 'fork': return { title: `<b>${esc(op.name)}</b> forked`, sub: `from ${nb(op.parent)}`, plain: `“${op.name}” forked` };
+      case 'create': return { title: `<b>${esc(op.name)}</b> created`, sub: op.parent ? `under ${nb(op.parent)}` : 'top level', plain: `Created “${op.name}”` };
+      case 'merge': return { title: `<b>${nb(op.node)}</b> merged`, sub: `into ${nb(op.into)}`, plain: `“${nameIn(b, op.node)}” merged into “${nameIn(b, op.into)}”` };
+      case 'move': return { title: `<b>${nb(op.node)}</b> rebased`, sub: `${nb(b.nodes.get(op.node)?.parent ?? null)} → ${esc(nameIn(a, op.parent))}`, plain: `“${nameIn(b, op.node)}” moved` };
+      case 'archive': return { title: `<b>${nb(op.node)}</b> ended`, sub: 'archived', plain: `“${nameIn(b, op.node)}” archived` };
+      case 'rename': return { title: `<b>${esc(op.name)}</b> renamed`, sub: `was “${nb(op.node)}”`, plain: `“${nameIn(b, op.node)}” renamed to “${op.name}”` };
+      case 'snapshot': return { title: '<b>Start</b>', sub: 'snapshot of the existing intents', plain: 'Snapshot' };
+      case 'group': {
+        const lines = op.ops.map((o, k) => {
+          const st = k ? toSt(replayOps([...data.sorted.slice(0, i), { kind: 'group', ops: op.ops.slice(0, k), id: '~h:0', t: op.t } as IntentOp]), data) : b;
+          return opDesc(st, o).plain;
+        });
+        const n = lines.length, sfx = n === 1 ? '' : 's';
+        return { title: `<b>Applied ${n} change${sfx}</b>`, sub: esc(lines.slice(0, 2).join(' · ')) + (n > 2 ? ` · +${n - 2} more` : ''), plain: `Applied ${n} change${sfx}`, lines };
+      }
+    }
+    return { title: esc(op.kind), sub: '', plain: op.kind };
+  }
+
+  // ── timeline ───────────────────────────────────────────────────────────
+  const sc = q('.sc'), tlSvg = q<SVGSVGElement>('.tl'), sch = q('.sch'), tip = q('.tip2');
+  const AX = 46, HB = 96, TR = 122;
+  const GLYPH: Record<string, (x: number, c: string, op: IntentOp) => string> = {
+    fork: (x, c) => `<path d="M${x - 4} ${TR + 8}V${TR - 8}M${x - 4} ${TR}C${x - 4} ${TR - 4} ${x + 4} ${TR - 3} ${x + 4} ${TR - 8}" stroke="${c}" stroke-width="2" fill="none"/>`,
+    merge: (x, c) => `<path d="M${x + 4} ${TR + 8}V${TR - 8}M${x + 4} ${TR}C${x + 4} ${TR + 4} ${x - 4} ${TR + 3} ${x - 4} ${TR + 8}" stroke="${c}" stroke-width="2" fill="none"/>`,
+    rebase: (x, c) => `<rect x="${x - 4.5}" y="${TR - 4.5}" width="9" height="9" transform="rotate(45 ${x} ${TR})" fill="var(--imap-panel)" stroke="${c}" stroke-width="2"/>`,
+    end: (x, c) => `<path d="M${x} ${TR - 8}V${TR + 8}" stroke="${c}" stroke-width="2.4"/>`,
+    new: (x, c) => `<circle cx="${x}" cy="${TR}" r="4.5" fill="var(--imap-panel)" stroke="${c}" stroke-width="2"/>`,
+    rename: (x, c) => `<text x="${x}" y="${TR + 3.5}" font-size="10" font-weight="700" text-anchor="middle" fill="${c}">Aa</text>`,
+    group: (x, c, op) => { const n = op.kind === 'group' ? op.ops.length : 0; return `<circle cx="${x}" cy="${TR}" r="7" fill="${c}"/><text x="${x}" y="${TR + 3.5}" font-size="${n > 9 ? 8 : 10}" font-weight="700" text-anchor="middle" fill="var(--imap-panel)">${n}</text>`; },
+  };
+  const opColor = (op: IntentOp): string => {
+    if (op.kind === 'group') return 'var(--ink-soft)';
+    const id = 'node' in op ? (op as { node: string }).node : null;
+    return (id && BASE.nodes.get(id)?.color) || ('color' in op ? (op as { color: string }).color : '') || 'var(--ink-soft)';
+  };
+  let TL: { X: (t: number) => number; Xinv: (x: number) => number; nowX: number; X1m: number; todayStart: number; t0: number;
+    markers: Array<{ seq: number; kind: string; x: number; op: IntentOp }> } | null = null;
+  function renderTimeline(): void {
+    const ops = data.sorted, W = sc.clientWidth;
+    if (!W) return;
+    tlSvg.setAttribute('width', String(W));
+    const now = Math.max(Date.now(), ops.length ? ops[ops.length - 1].t : 0);
+    const d0 = new Date(Math.min(ops.length ? ops[0].t : now, now - 30 * DAY)); d0.setHours(0, 0, 0, 0); d0.setDate(1);
+    const D0 = d0.getTime();
+    const td = new Date(now); td.setHours(0, 0, 0, 0); const todayStart = Math.max(td.getTime(), D0 + DAY);
+    const todayOps = ops.filter((o) => MARK[o.kind] && o.t >= todayStart);
+    const X0 = 40, X1 = W - 56, TW = Math.min((X1 - X0) * 0.4, Math.max(64, todayOps.length * 22 + 26)), X1m = X1 - TW;
+    const X = (t: number) => (t < todayStart ? X0 + (t - D0) / (todayStart - D0) * (X1m - X0) : X1m + 6 + (t - todayStart) / Math.max(1, now - todayStart) * (TW - 12));
+    const Xinv = (x: number) => D0 + (x - X0) / (X1m - X0) * (todayStart - D0);
+    const nowX = X1;
+    let s = `<rect x="${X1m}" y="${AX + 6}" width="${TW}" height="${TR + 30 - AX - 6}" fill="var(--imap-mg)" fill-opacity=".04"/><line x1="${X1m}" x2="${X1m}" y1="${AX + 6}" y2="${TR + 30}" stroke="var(--imap-line)"/><text x="${X1m + 5}" y="${AX + 2}" font-size="11" fill="var(--ink-mute)">Today${todayOps.length ? ' · ' + todayOps.length : ''}</text>`;
+    s += `<line x1="${X0}" x2="${X1 + 30}" y1="${TR}" y2="${TR}" stroke="var(--imap-line)" stroke-width="2"/>`;
+    for (let d = new Date(D0); d.getTime() < todayStart - 10 * DAY; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
+      const x = X(d.getTime());
+      s += `<line x1="${x}" x2="${x}" y1="${AX + 6}" y2="${TR + 30}" stroke="var(--imap-line2)"/><text x="${x + 5}" y="${AX + 2}" font-size="11" fill="var(--ink-mute)">${d.toLocaleDateString('en-US', { month: 'short' })}</text>`;
+    }
+    // weekly filed meetings (weeks start Sunday), from the loaded events
+    const wk = new Map<number, number>(); let mx = 1;
+    for (const e of data.events) {
+      if (e.end > now || e.start < D0) continue;
+      if (resolveAssignment(data.assign, e.id, e.rec, BASE.alias).state !== 'filed') continue;
+      const w = new Date(e.start); w.setHours(0, 0, 0, 0); w.setDate(w.getDate() - w.getDay());
+      const k = w.getTime(), v = (wk.get(k) || 0) + 1; wk.set(k, v); mx = Math.max(mx, v);
+    }
+    for (const [k, v] of wk) {
+      const h = 6 + v / mx * 28, bx = X(Math.max(D0, k)) + 3, bw = Math.min(X(k + 7 * DAY) - X(Math.max(D0, k)) - 6, X1m - 3 - bx);
+      if (bw > 2) s += `<rect class="wkbar" x="${bx}" y="${HB - h}" width="${bw}" height="${h}" rx="2" fill="var(--imap-line)"/>`;
+    }
+    const ms: Array<{ seq: number; kind: string; x: number; op: IntentOp }> = [];
+    ops.forEach((o, i) => { if (MARK[o.kind]) ms.push({ seq: i, kind: MARK[o.kind], x: X(o.t), op: o }); });
+    const tms = ms.filter((m) => m.op.t >= todayStart);           // today: one slot each, newest at Now
+    tms.forEach((m, k) => (m.x = X1 - 14 - (tms.length - 1 - k) * 22));
+    const old = ms.filter((m) => m.op.t < todayStart); let prev = X1m - 4;
+    for (let k = old.length - 1; k >= 0; k--) { old[k].x = Math.min(old[k].x, prev - 21); prev = old[k].x; }
+    const reverted = replayOps(ops).reverted;
+    const playX = VIEW ? VIEW.x : nowX;
+    if (VIEW) s += `<rect x="${playX}" y="${AX + 6}" width="${Math.max(0, nowX - playX)}" height="${TR + 30 - AX - 6}" fill="var(--imap-ink)" fill-opacity=".04"/>`;
+    s += `<line x1="${nowX}" x2="${nowX}" y1="${AX + 8}" y2="${TR + 18}" stroke="var(--imap-mg)" stroke-width="1.2"/><text x="${nowX + 6}" y="${AX + 2}" font-size="10.5" fill="var(--imap-mg)" font-weight="600">Now</text>`;
+    if (ops.length) s += `<path d="M${X(ops[0].t)} ${TR - 6}V${TR + 6}" stroke="var(--ink-faint)" stroke-width="2"/>`;
+    for (const m of ms) {
+      const sel = VIEW && VIEW.seq === m.seq, rvd = reverted.has(m.op.id);
+      s += `<g class="mk" data-seq="${m.seq}" data-kind="${m.kind}" opacity="${rvd ? 0.3 : 1}"><rect x="${m.x - 10}" y="${TR - 13}" width="20" height="26" rx="5" fill="var(--imap-panel)" ${sel ? 'stroke="var(--imap-ink)" stroke-width="1.4"' : rvd ? 'stroke="var(--ink-faint)" stroke-dasharray="2 2"' : ''}/>${GLYPH[m.kind](m.x, opColor(m.op), m.op)}</g>`;
+    }
+    if (VIEW) {
+      const label = fmtShort(viewOp() ? viewOp()!.t : VIEW.t);
+      s += `<line x1="${playX}" x2="${playX}" y1="${AX + 8}" y2="${TR + 32}" stroke="var(--imap-ink)" stroke-width="1.6"/><g class="ph" style="cursor:ew-resize"><rect x="${playX - 26}" y="${TR + 30}" width="52" height="20" rx="10" fill="var(--imap-ink)"/><text x="${playX}" y="${TR + 44}" font-size="11" fill="var(--imap-on-ink)" text-anchor="middle" font-weight="600">${label}</text></g>`;
+    } else {
+      s += `<g class="ph" style="cursor:ew-resize"><rect x="${nowX - 22}" y="${TR + 30}" width="44" height="20" rx="10" fill="var(--imap-node)" stroke="var(--imap-mg)"/><text x="${nowX}" y="${TR + 44}" font-size="11" fill="var(--imap-mg)" text-anchor="middle" font-weight="600">◂ Now</text></g>`;
+    }
+    tlSvg.innerHTML = s;
+    TL = { X, Xinv, nowX, X1m, todayStart, t0: ops.length ? ops[0].t : now, markers: ms };
+    const lg = (svg: string, label: string) => `<span class="lg"><svg width="16" height="14" viewBox="0 0 16 14">${svg}</svg>${label}</span>`;
+    sch.innerHTML = `<b>History</b>
+      ${lg('<path d="M3 12V2M3 7C3 4 11 6 11 2" stroke="currentColor" stroke-width="1.6" fill="none"/>', 'fork')}
+      ${lg('<path d="M11 12V2M11 7C11 10 3 8 3 12" stroke="currentColor" stroke-width="1.6" fill="none"/>', 'merge')}
+      ${lg('<rect x="3.5" y="3.5" width="7" height="7" transform="rotate(45 7 7)" fill="none" stroke="currentColor" stroke-width="1.6"/>', 'rebase')}
+      ${lg('<circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/>', 'new')}
+      ${lg('<text x="8" y="11" font-size="9.5" font-weight="700" text-anchor="middle" fill="currentColor">Aa</text>', 'rename')}
+      ${lg('<path d="M7 2v10" stroke="currentColor" stroke-width="2"/>', 'end')}
+      ${lg('<circle cx="7" cy="7" r="5.5" fill="currentColor"/>', 'applied')}
+      <span class="hint">${VIEW ? '← → step · N back to now' : 'drag the playhead or click a marker to see that day'} · ${ops.length} ops in log${DRAFT.length ? ` · <span class="dnote">${DRAFT.length} pending, not in history yet</span>` : ''}</span>`;
+  }
+  function viewAtX(x: number, snap = true): void {
+    if (!TL || !data.sorted.length) return;
+    if (snap) {
+      let best: { d: number; m: { seq: number } } | null = null;
+      for (const m of TL.markers) { const d = Math.abs(m.x - x); if (d <= 8 && (!best || d < best.d)) best = { d, m }; }
+      if (best) { viewAtMarker(best.m.seq); return; }
+    }
+    if (x >= TL.nowX - 5) { backToNow(); return; }
+    x = Math.max(TL.X(TL.t0), x);
+    const ops = data.sorted;
+    if (x >= TL.X1m) {     // inside the zoomed "Today" strip: after the last marker left of the playhead
+      const left = TL.markers.filter((m) => m.op.t >= TL!.todayStart && m.x <= x).pop();
+      let idx = left ? left.seq : -1;
+      if (idx < 0) ops.forEach((o, i) => { if (o.t < TL!.todayStart) idx = i; });
+      setView({ idx, x, seq: null, t: idx >= 0 ? ops[idx].t : TL.todayStart });
+      return;
+    }
+    const t = TL.Xinv(x); let idx = 0;
+    for (let i = 0; i < ops.length; i++) if (ops[i].t <= t) idx = i;
+    setView({ idx, x, seq: null, t });
+  }
+  function viewAtMarker(seq: number): void {
+    const m = TL?.markers.find((r) => r.seq === seq); if (!m) return;
+    setView({ idx: seq, x: m.x, seq, t: data.sorted[seq].t });
+  }
+  function setView(v: { idx: number; x: number; seq: number | null; t: number }): void {
+    if (EDIT) cancelEdit(); if (BUBBLE) closeBubble(); closeDialog(); closePalette();
+    VIEW = v; VIEW_ST = stateAt(v.idx, v.t); SEL = null; render(true);
+  }
+  function backToNow(): void { if (!VIEW) return; VIEW = null; VIEW_ST = null; render(true); }
+  function stepMarker(dir: number): void {
+    if (!TL) return; const ms = TL.markers;
+    if (!VIEW) { if (dir < 0 && ms.length) viewAtMarker(ms[ms.length - 1].seq); return; }
+    let k = VIEW.seq != null ? ms.findIndex((m) => m.seq === VIEW!.seq) : ms.findIndex((m) => m.x > VIEW!.x) - (dir > 0 ? 1 : 0);
+    if (k < 0 && VIEW.seq == null) k = dir > 0 ? -1 : ms.length;
+    const n = k + dir; if (n >= ms.length) { backToNow(); return; } if (n < 0) return; viewAtMarker(ms[n].seq);
+  }
+  let scrub = false;
+  const xOf = (e: MouseEvent) => e.clientX - tlSvg.getBoundingClientRect().left;
+  tlSvg.addEventListener('mousedown', (e) => {
+    if (EDIT) commitEdit();
+    root.focus({ preventScroll: true });
+    const mk = (e.target as Element).closest('.mk') as SVGGElement | null;
+    if (mk) { viewAtMarker(Number(mk.dataset.seq)); e.preventDefault(); return; }
+    scrub = true; viewAtX(xOf(e)); e.preventDefault();
+  });
+  const onScrubMove = (e: MouseEvent) => { if (scrub) viewAtX(xOf(e)); };
+  const onScrubUp = () => { scrub = false; };
+  window.addEventListener('mousemove', onScrubMove);
+  window.addEventListener('mouseup', onScrubUp);
+  tlSvg.addEventListener('mousemove', (e) => {
+    const mk = (e.target as Element).closest('.mk') as SVGGElement | null;
+    if (!mk || scrub || !TL) { tip.style.display = 'none'; return; }
+    const seq = Number(mk.dataset.seq), op = data.sorted[seq], d = describe(op, seq), m = TL.markers.find((r) => r.seq === seq)!;
+    const undone = replayOps(data.sorted).reverted.has(op.id);
+    tip.innerHTML = `${fmtShort(op.t)} ${fmtTime(op.t)} · ${d.title}${undone ? ' <span class="m">(undone)</span>' : ''}<br><span class="m">${d.lines ? d.lines.map(esc).join('<br>') : d.sub}</span>`;
+    tip.style.display = 'block';
+    const w = tip.offsetWidth; tip.style.left = Math.min(tlSvg.clientWidth - w - 8, Math.max(8, m.x - 20)) + 'px'; tip.style.top = (TR - 62 - (d.lines ? (d.lines.length - 1) * 16 : 0)) + 'px';
+  });
+  tlSvg.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
 
   // ── keyboard (root only) ───────────────────────────────────────────────
   const onKey = (e: KeyboardEvent): void => {
@@ -982,6 +1190,13 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'z') { if (e.shiftKey) redo(); else undo(); return true; }
     if (mod || e.altKey) return false;
+    if (VIEW) {
+      if (e.key === 'n' || e.key === 'N' || e.key === 'Escape') { backToNow(); return true; }
+      if (e.key === 'ArrowLeft') { stepMarker(-1); return true; }
+      if (e.key === 'ArrowRight') { stepMarker(1); return true; }
+      return false;
+    }
+    if (e.key === 'ArrowLeft' && !SEL) { stepMarker(-1); return true; }
     if (PALETTE && e.key === 'Escape') { closePalette(); return true; }
     if (e.key === 'Enter' && SEL && !effArchived(LIVE, SEL)) { startRename(SEL); return true; }
     if ((e.key === 'Backspace' || e.key === 'Delete') && SEL && !effArchived(LIVE, SEL)) { archive(SEL); return true; }
@@ -1011,6 +1226,12 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       panel: () => (dpanel.classList.contains('on') ? { count: Number(dpanel.querySelector('.dc')?.textContent || 0), rows: [...dpanel.querySelectorAll('li')].map((li) => (li.querySelector('.dt') as HTMLElement).innerText), deps: [...dpanel.querySelectorAll('li')].map((li) => (li.querySelector('.dd') as HTMLElement | null)?.innerText || '') } : null),
       xRect: (k: number) => { const x = dpanel.querySelector(`.dx[data-k="${k}"]`) as HTMLElement | null; const r = x?.getBoundingClientRect(); return r && { x: r.left + r.width / 2, y: r.top + r.height / 2, title: x!.title }; },
       dialog: () => DIALOG && DIALOG.innerText,
+      viewInfo: () => VIEW && { ...VIEW },
+      header: () => sh.innerText,
+      markers: () => { const r = tlSvg.getBoundingClientRect(); return (TL?.markers ?? []).map((m) => ({ seq: m.seq, kind: m.kind, x: m.x + r.left, y: TR + r.top, t: m.op.t })); },
+      timeline: () => { const r = tlSvg.getBoundingClientRect(); return { left: r.left, trackY: TR + r.top, nowX: (TL?.nowX ?? 0) + r.left }; },
+      xForTime: (t: number) => (TL ? TL.X(t) : 0) + tlSvg.getBoundingClientRect().left,
+      wkbars: () => tlSvg.querySelectorAll('.wkbar').length,
       idByName: (n: string) => [...LIVE.nodes.values()].find((x) => x.name === n && !x.archived)?.id,
       busy: () => !!(ANIM || DRAG || BUSY),
       nodeRect: (id: string) => { const r = els.get(id)?.getBoundingClientRect(); return r && { x: r.left, y: r.top, w: r.width, h: r.height }; },
@@ -1032,12 +1253,17 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     update(d: MapData) {
       data = d;
       if (APPLYING !== null && d.sorted.length > APPLYING) { APPLYING = null; DRAFT = []; DREDO = []; }
-      recompute(); render();
+      recompute();
+      if (VIEW) VIEW_ST = stateAt(VIEW.idx, VIEW.t);
+      render();
     },
     destroy() {
       destroyed = true;
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('mousemove', onScrubMove);
+      window.removeEventListener('mouseup', onScrubUp);
+      root.classList.remove('with-tl');
       root.removeEventListener('keydown', onKey);
       ro.disconnect();
       if (ANIM) cancelAnimationFrame(ANIM);
