@@ -481,7 +481,7 @@ export function rebuildCloudWatcher(): void {
 
 // ── Synced directories (variable file names, one file per device) ─────
 //
-// First user: `intent-ops/` — an append-only op log per device. Each device
+// First user: `intent-ops/` — an append-only intent history per device. Each device
 // writes ONLY `<dir>/<ownDeviceId>.json` and reads every peer's file. File
 // keys inside this module are `<dir>/<name>` (so they share `lastSeen` and
 // writeAtomic with CLOUD_FILES without ever colliding with a plain name).

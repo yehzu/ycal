@@ -1,37 +1,47 @@
-// intentsStore — the intent TREE lives in an op log (`intent-ops/<deviceId>.json`,
-// one append-only file per device, pure model in @shared/intentOps); the
-// assignments live in event-intents.json as before. intents.json is kept as
-// a MATERIALIZED snapshot of the replay in the 0.8.58 format so older peers
-// keep working, and edits those peers make to it come back in as `import`
-// ops (only when the value differs from the replay and is not another new
-// device's marked write-back).
+// intentsStore — intents.json (the tree) and event-intents.json (which
+// meeting was for what), both cloudStore-routed and Drive-synced, both
+// merged PER ENTRY with clocks — the three parts of CLAUDE.md invariant #11,
+// with the pure merge in @shared/intents:
+//   1. every key carries a clock; an unassign leaves a clock with no value;
+//   2. MAIN is the only stamper: the renderer and the CLI send
+//      IntentCommands, validated here against the authoritative copy;
+//   3. an in-memory authoritative copy per file: every read merges disk
+//      against it and writes the recovered union back, so a sync channel
+//      replacing the file with a staler blob can't revert anything.
 //
-// Both LWW files keep CLAUDE.md invariant #11's three parts (per-entry
-// clocks, main is the only stamper, an in-memory authoritative copy whose
-// union is written back), plus:
-//   - an unreadable file at cold start (no in-memory copy yet) — or an
-//     unreadable OWN op file — BLOCKS writes instead of overwriting it;
-//   - `peekIntentState` never writes (the CLI uses it): the first-upgrade
-//     snapshot and any imports are replayed virtually there;
+// The two LWW files ARE the current state, written exactly as 0.8.58 writes
+// them (the only new key is `i|<id>|mergedInto`). On top of that:
+//   - history: every Apply, Settings tree command, undo and redo appends ONE
+//     entry ({key, prev, next} per changed key) to this device's own
+//     `intent-ops/<deviceId>.json` (@shared/intentOps). Best effort and
+//     never in the way: a missing, evicted, corrupt or wild-clocked history
+//     file changes nothing about the state and refuses no write;
 //   - first upgrade: intents.json / event-intents.json are copied ONCE to
-//     userData (never synced) as `<name>.backup-<version>.json` before the
-//     op log writes anything;
-//   - no file is ever created for a user with zero intents.
-// Nothing here talks to Google.
+//     userData (never synced) as `<name>.backup-<version>.json`.
+//
+// Guards kept from 0.8.58:
+//   - a file that is on disk but unreadable (iCloud's 0-byte placeholder,
+//     a half-written body) while this process holds no authoritative copy
+//     yet BLOCKS writes: a command is refused with an error instead of
+//     committing a file that holds only the new entry over the real one;
+//   - `peekIntentState` is a read that never writes (the CLI uses it).
+//
+// Neither file exists until the user creates the first intent; with no
+// file, the whole feature is invisible. Nothing here talks to Google.
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  EVENT_INTENTS_FILE, INTENTS_FILE, applyIntentCommand, applyLwwOps, emptyLww, intentCommandOps, lwwSignature, mergeLww,
-  newIntentId, normalizeLww, type IntentCommand, type IntentState, type LwwFile, type LwwOp,
+  EVENT_INTENTS_FILE, INTENTS_FILE, applyIntentCommand, applyLwwOps, emptyLww, lwwSignature, mergeLww,
+  newIntentId, normalizeLww, type IntentCommand, type IntentState, type LwwFile,
 } from '@shared/intents';
 import {
-  INTENT_OPS_DIR, LOCAL_AHEAD_MS, REMOTE_FUTURE_MS, bodySkips, carryItems, carryRestore, undoBase, importOpsFromLww, isIntentOpBody, nextHlc, nextSeq, opsMaxT,
-  parseOpFile, parseOpId, redoTarget, replayIntents, replayOps, serializeOpFile, snapshotOpFromLww, stampT,
-  undoTarget, unionOps, writeBackLww, type CarryItem, type CarryRequest, type IntentHistory, type IntentOp, type IntentOpBody, type ReplayState,
+  INTENT_OPS_DIR, aliasFromLww, carryItems, commandBody, diffChanges, isIntentOpBody, keptNotice, nextEntrySeq,
+  parseEntryId, parseHistoryFile, revertEntry, revertibleChanges, serializeHistoryFile, touchedKeys, translateGroup,
+  undoStacks, unionEntries, type CarryRequest, type HistoryChange, type HistoryEntry, type IntentHistory, type IntentOpBody,
 } from '@shared/intentOps';
 import {
-  dirPlaceholders, getOwnDirSeqHigh, listDirFiles, ownDirFileName, peekOwnDirFileName, raiseOwnDirSeqHigh, readJsonStrict,
+  getOwnDirSeqHigh, listDirFiles, ownDirFileName, peekOwnDirFileName, raiseOwnDirSeqHigh, readJsonStrict,
   readOwnDirFileStrict, writeJson, writeOwnDirFile,
 } from './cloudStore';
 
@@ -41,16 +51,11 @@ class LwwStore {
   private authoritative: LwwFile | null = null;
   constructor(readonly filename: string) {}
 
-  /**
-   * Disk ∪ memory, without writing. `blocked`: the file is on disk but
-   * unreadable right now (mid-sync, or an evicted `.icloud` placeholder) —
-   * nothing is written to it then, even with an in-memory copy, because the
-   * real bytes may still come back down and an overwrite would race them.
-   */
+  /** Disk ∪ memory, without writing. `blocked`: unreadable disk, nothing in memory. */
   peek(): { file: LwwFile; blocked: boolean; diskBehind: boolean; diskExists: boolean } {
     const res = readJsonStrict<LwwFile>(this.filename);
     if (res.status === 'corrupt') {
-      return { file: this.authoritative ?? emptyLww(), blocked: true, diskBehind: false, diskExists: true };
+      return { file: this.authoritative ?? emptyLww(), blocked: !this.authoritative, diskBehind: false, diskExists: true };
     }
     const disk = res.data ? normalizeLww(res.data) : emptyLww();
     const merged = mergeLww(this.authoritative ?? disk, disk);
@@ -75,7 +80,6 @@ class LwwStore {
 
   commit(next: LwwFile): void {
     this.authoritative = next;
-    if (readJsonStrict(this.filename).status === 'corrupt') return; // unreadable / evicted: never overwrite
     // Never create the file for nothing (a zero-intent Mac stays clean);
     // writeJson itself skips a body equal to what is on disk.
     if (Object.keys(next.entries).length === 0 && readJsonStrict(this.filename).status === 'missing') return;
@@ -101,7 +105,8 @@ class LwwStore {
     const base = p.blocked ? (before ?? emptyLww()) : p.file;
     const merged = mergeLww(base, remote);
     this.authoritative = merged;
-    if (!p.blocked && (lwwSignature(p.file) !== lwwSignature(merged) || p.diskBehind)) writeJson(this.filename, merged);
+    const diskSig = p.blocked ? null : lwwSignature(p.file);
+    if (p.blocked || diskSig !== lwwSignature(merged) || p.diskBehind) writeJson(this.filename, merged);
     const movedLocal = lwwSignature(merged) !== lwwSignature(before ?? emptyLww());
     return { file: merged, changed: movedLocal || lwwSignature(merged) !== lwwSignature(remote), movedLocal };
   }
@@ -116,7 +121,7 @@ const listeners = new Set<(s: IntentState) => void>();
 
 export { INTENTS_FILE, EVENT_INTENTS_FILE };
 
-// ── configuration (index.ts; tests) ───────────────────────────────────────
+// ── upgrade backup ────────────────────────────────────────────────────────
 
 let backupDir: string | null = null;
 let appVersion = '0';
@@ -130,191 +135,40 @@ export function configureIntentsStore(opts: { backupDir: string; appVersion: str
 const backupName = (file: string): string => file.replace(/\.json$/, `.backup-${appVersion}.json`);
 
 /**
- * First upgrade: copy both LWW files into userData BEFORE the op log writes
- * anything. Once ever (any `intents.backup-*.json` present = done). Returns
- * false when a file is unreadable right now (try again; don't write yet).
+ * First run of this version: copy both LWW files into userData before
+ * anything writes them. Once ever (any `intents.backup-*.json` = done). A
+ * file unreadable right now leaves it NOT done (retried next time); it
+ * never blocks a write.
  */
-function ensureUpgradeBackup(): boolean {
-  if (!backupDir) return true;
-  let names: string[] = [];
-  try { names = fs.readdirSync(backupDir); } catch { /* missing dir → create below */ }
-  if (names.some((n) => /^intents\.backup-.+\.json$/.test(n))) return true;
-  const reads = [EVENT_INTENTS_FILE, INTENTS_FILE].map((f) => ({ f, r: readJsonStrict<unknown>(f) }));
-  if (reads.every((x) => x.r.status === 'missing')) return true; // zero-intent user: nothing to keep
-  if (reads.some((x) => x.r.status === 'corrupt')) return false;
-  fs.mkdirSync(backupDir, { recursive: true });
-  // intents.json's backup last: its presence is the "done" marker.
-  for (const { f, r } of reads) {
-    fs.writeFileSync(path.join(backupDir, backupName(f)), JSON.stringify(r.data ?? null, null, 2));
-  }
-  return true;
-}
-
-// ── the op log ────────────────────────────────────────────────────────────
-
-interface Computed {
-  sorted: IntentOp[];
-  st: ReplayState;
-  /** Derived ops not yet in any file (first-upgrade snapshot, imports). */
-  derived: IntentOp[];
-  /** intents.json as the replay says it should be — the pure projection (UI, CLI, Settings). */
-  materialized: LwwFile;
-  /** What to write to intents.json (null = nothing), honouring the "another device knows more" rule. */
-  writeBack: LwwFile | null;
-  seenT: number;
-  /** The raw LWW file the replay ran over. */
-  lww: LwwFile;
-}
-
-// Every op this process has ever read, by id. Grows monotonically: a file
-// that is evicted, mid-sync or briefly replaced by an older copy can never
-// make the replay (or the intents.json write-back) forget ops it has seen.
-const seenOps = new Map<string, IntentOp>();
-// key → clock of this process's own intents.json write-backs.
-const ownWriteBacks = new Map<string, number>();
-const warnedFuture = new Set<string>();
-
-function remember(ops: readonly IntentOp[], now: number): void {
-  for (const op of ops) {
-    if (seenOps.has(op.id)) continue;
-    // A peer op stamped far past now (a Mac with a wrong clock) is ignored
-    // and logged until real time catches up; derived snapshot / import ops
-    // are bounded through their LWW clocks instead.
-    if (op.t > now + REMOTE_FUTURE_MS && typeof parseOpId(op.id).seq === 'number') {
-      if (!warnedFuture.has(op.id)) { warnedFuture.add(op.id); console.warn(`[yCal intents] ignoring op ${op.id}: t is ${Math.round((op.t - now) / 3600_000)} h in the future`); }
-      continue;
-    }
-    seenOps.set(op.id, op);
+function ensureUpgradeBackup(): void {
+  if (!backupDir) return;
+  try {
+    let names: string[] = [];
+    try { names = fs.readdirSync(backupDir); } catch { /* missing dir → create below */ }
+    if (names.some((n) => /^intents\.backup-.+\.json$/.test(n))) return;
+    const reads = [EVENT_INTENTS_FILE, INTENTS_FILE].map((f) => ({ f, r: readJsonStrict<unknown>(f) }));
+    if (reads.every((x) => x.r.status === 'missing')) return; // zero-intent user: nothing to keep
+    if (reads.some((x) => x.r.status === 'corrupt')) return;
+    fs.mkdirSync(backupDir, { recursive: true });
+    // intents.json's backup last: its presence is the "done" marker.
+    for (const { f, r } of reads) fs.writeFileSync(path.join(backupDir, backupName(f)), JSON.stringify(r.data ?? null, null, 2));
+  } catch (e) {
+    console.error('[yCal intents] upgrade backup failed', e);
   }
 }
 
-/**
- * Every readable op file ∪ every op seen before. `complete` is false while a
- * PEER's file is on disk but unreadable (evicted / mid-sync) and none of its
- * ops are in memory yet — a cold start that can't see a peer's ops must not
- * write a tree that lacks them.
- */
-function readAllOps(now: number): { ops: IntentOp[]; complete: boolean } {
-  for (const f of listDirFiles(INTENT_OPS_DIR)) remember(parseOpFile(f.body)?.ops ?? [], now);
-  const own = peekOwnDirFileName();
-  const devices = new Set<string>();
-  for (const op of seenOps.values()) devices.add(parseOpId(op.id).device);
-  const unseen = dirPlaceholders(INTENT_OPS_DIR).filter((n) => n !== own && !devices.has(n.replace(/\.json$/, '')));
-  return { ops: [...seenOps.values()], complete: unseen.length === 0 };
-}
+// ── state ─────────────────────────────────────────────────────────────────
 
-/** Pure-ish: replay files + derived ops over an LWW file. No writes. */
-function compute(lww: LwwFile, ops: IntentOp[], now: number): Computed {
-  const maxClock = now + REMOTE_FUTURE_MS;
-  let sorted = unionOps([ops]);
-  const derived: IntentOp[] = [];
-  // First upgrade — only when no device has an op log yet. A Mac upgrading
-  // after another one already has (synced) ops; its LWW diffs, if any,
-  // become imports below.
-  if (sorted.length === 0) {
-    const snap = snapshotOpFromLww(lww, maxClock);
-    if (snap) { derived.push(snap); sorted = unionOps([[snap]]); }
-  }
-  let st = replayOps(sorted);
-  const known = new Set(sorted.map((o) => o.id));
-  const imports = importOpsFromLww(lww, st, maxClock).filter((o) => !known.has(o.id));
-  if (imports.length) {
-    derived.push(...imports);
-    sorted = unionOps([sorted, imports]);
-    st = replayOps(sorted);
-  }
-  const seenT = opsMaxT(sorted);
-  const writeBack = writeBackLww(lww, st, { seenT, own: ownWriteBacks });
-  const materialized = writeBackLww(lww, st, { seenT, force: true }) ?? lww;
-  return { sorted, st, derived, materialized, writeBack, seenT, lww };
-}
-
-/**
- * Own op file → its ops, or 'blocked' (never write it). Blocked when the
- * device id exists but the file is evicted, unreadable, or missing after
- * this device has written ops (device.json's seq high-water mark), or when
- * it is OLDER than what this device wrote (max seq below the mark): a file
- * iCloud is still bringing back must never be rewritten from scratch.
- */
-function readOwnOps(): IntentOp[] | 'blocked' {
-  const r = readOwnDirFileStrict(INTENT_OPS_DIR);
-  if (r.status === 'none') return [];
-  const device = peekOwnDirFileName()!.replace(/\.json$/, '');
-  const high = getOwnDirSeqHigh(INTENT_OPS_DIR);
-  const mineSeen = [...seenOps.values()].filter((o) => parseOpId(o.id).device === device);
-  if (r.status === 'missing') return high === 0 && mineSeen.length === 0 ? [] : 'blocked';
-  if (r.status !== 'ok') return 'blocked';
-  const f = parseOpFile(r.body);
-  if (!f) return 'blocked';
-  remember(f.ops, Date.now());
-  const maxSeq = nextSeq([...f.ops, ...mineSeen], device) - 1;
-  if (maxSeq < high) return 'blocked';
-  return f.ops;
-}
-
-/** Append to this device's file: file ∪ every own op seen ∪ new. Never drops one. */
-function appendOwnOps(ops: readonly IntentOp[]): void {
-  if (!ops.length) return;
-  const own = readOwnOps();
-  if (own === 'blocked') throw new Error(CORRUPT_ERROR);
-  const device = ownDirFileName().replace(/\.json$/, '');
-  const mineSeen = [...seenOps.values()].filter((o) => parseOpId(o.id).device === device);
-  const next = unionOps([own, mineSeen, ops]);
-  writeOwnDirFile(INTENT_OPS_DIR, serializeOpFile({ version: 1, device, ops: next }));
-  remember(ops, Date.now());
-  raiseOwnDirSeqHigh(INTENT_OPS_DIR, nextSeq(next, device) - 1);
-}
-
-function currentDevice(): string {
-  return ownDirFileName().replace(/\.json$/, '');
-}
-
-function isBlocked(): boolean {
-  if (intentsFile.isBlocked() || assignFile.isBlocked()) return true;
-  if (readOwnOps() === 'blocked') return true;
-  return !readAllOps(Date.now()).complete;
-}
-
-let lastAlias: Record<string, string> = {};
-
-function commitWriteBack(wb: LwwFile, before: LwwFile): void {
-  for (const [k, e] of Object.entries(wb.entries)) {
-    if (k.startsWith('x|') || before.entries[k]?.c === e.c) continue;
-    ownWriteBacks.set(k, e.c);
-  }
-  intentsFile.commit(wb);
-}
-
-/**
- * GUI path: back up (once), replay, persist derived ops to this device's
- * file and the materialized snapshot to intents.json. Refuses to write
- * anything while a file is unreadable (own, a peer's, or either LWW file).
- */
-function sync(): { state: IntentState; c: Computed } {
-  // The backup comes first: even reconciling the LWW copy can write.
-  const backedUp = ensureUpgradeBackup();
-  const now = Date.now();
-  const lww = intentsFile.get();
-  const all = readAllOps(now);
-  const c = compute(lww, all.ops, now);
-  lastAlias = c.st.alias;
-  const canWrite = backedUp && all.complete && !isBlocked();
-  if (canWrite) {
-    if (c.derived.length) appendOwnOps(c.derived);
-    if (c.writeBack) commitWriteBack(c.writeBack, lww);
-  }
-  return { state: { intents: c.materialized, assign: assignFile.get(), alias: c.st.alias }, c };
-}
+const withAlias = (s: { intents: LwwFile; assign: LwwFile }): IntentState => ({ ...s, alias: aliasFromLww(s.intents) });
 
 export function getIntentState(): IntentState {
-  return sync().state;
+  ensureUpgradeBackup();
+  return withAlias({ intents: intentsFile.get(), assign: assignFile.get() });
 }
 
 /** Read without ever writing to disk (the CLI's path). */
 export function peekIntentState(): IntentState {
-  const now = Date.now();
-  const c = compute(intentsFile.peek().file, readAllOps(now).ops, now);
-  return { intents: c.materialized, assign: assignFile.peek().file, alias: c.st.alias };
+  return withAlias({ intents: intentsFile.peek().file, assign: assignFile.peek().file });
 }
 
 function announce(s: IntentState): void {
@@ -323,212 +177,197 @@ function announce(s: IntentState): void {
   }
 }
 
+// ── history (best effort) ─────────────────────────────────────────────────
+
+// Own entries this process wrote or read: a file that is evicted or briefly
+// replaced by an older copy can't make this device forget its own history.
+const ownSeen = new Map<string, HistoryEntry>();
+// Own entries not yet on disk (the own file was unreadable when recorded).
+let ownPending: HistoryEntry[] = [];
+
+function device(): string | null {
+  return peekOwnDirFileName()?.replace(/\.json$/, '') ?? null;
+}
+
+function readAllEntries(): HistoryEntry[] {
+  const lists: HistoryEntry[][] = [[...ownSeen.values()]];
+  try {
+    for (const f of listDirFiles(INTENT_OPS_DIR)) {
+      const h = parseHistoryFile(f.body);
+      if (h) lists.push(h.entries);
+    }
+  } catch (e) { console.error('[yCal intents] history read failed', e); }
+  const all = unionEntries(lists);
+  const me = device();
+  if (me) for (const e of all) if (parseEntryId(e.id).device === me) ownSeen.set(e.id, e);
+  return all;
+}
+
+/** Append one entry to this device's file. Never throws; an unreadable own file defers the write. */
+function record(entry: Omit<HistoryEntry, 'id' | 't'>): void {
+  // A command that changed nothing is not history; an Apply / undo / redo
+  // always gets its entry (the tab waits for the history to grow).
+  if (!entry.changes.length && entry.kind === 'command') return;
+  try {
+    const dev = ownDirFileName().replace(/\.json$/, '');
+    const all = readAllEntries();
+    const seq = Math.max(nextEntrySeq(all, dev), getOwnDirSeqHigh(INTENT_OPS_DIR) + 1);
+    const full: HistoryEntry = { ...entry, id: `${dev}:${seq}`, t: Date.now() };
+    ownSeen.set(full.id, full);
+    ownPending.push(full);
+    raiseOwnDirSeqHigh(INTENT_OPS_DIR, seq);
+    flushOwn();
+  } catch (e) {
+    console.error('[yCal intents] history not recorded', e);
+  }
+}
+
+function flushOwn(): void {
+  if (!ownPending.length) return;
+  const r = readOwnDirFileStrict(INTENT_OPS_DIR);
+  if (r.status === 'placeholder' || r.status === 'unreadable') return; // iCloud may still bring it back: never overwrite
+  const disk = r.status === 'ok' ? parseHistoryFile(r.body) : null;
+  if (r.status === 'ok' && !disk) return; // not ours to rewrite (corrupt / unknown format)
+  const dev = ownDirFileName().replace(/\.json$/, '');
+  const mine = [...ownSeen.values()].filter((e) => parseEntryId(e.id).device === dev);
+  const entries = unionEntries([disk?.entries ?? [], mine, ownPending]);
+  writeOwnDirFile(INTENT_OPS_DIR, serializeHistoryFile({ version: 2, device: dev, entries }));
+  ownPending = [];
+}
+
+// ── commands ──────────────────────────────────────────────────────────────
+
 type Result = { ok: true; state: IntentState; id?: string; notice?: string } | { ok: false; error: string };
 
-/**
- * Append authored op bodies as ops, then replay + write back. Seq continues
- * past everything seen AND device.json's high-water mark (never reused); t
- * is per key (stampT): past the clocks of what these ops touch, not past the
- * newest clock anywhere.
- */
-function appendAuthored(bodies: IntentOpBody[], c: Computed): { state: IntentState; ids: string[] } {
-  const device = currentDevice();
-  const own = readOwnOps();
-  if (own === 'blocked') throw new Error(CORRUPT_ERROR);
-  let seq = Math.max(nextSeq([...c.sorted, ...own], device), getOwnDirSeqHigh(INTENT_OPS_DIR) + 1);
-  const now = Date.now();
-  const mine = c.sorted.filter((o) => parseOpId(o.id).device === device);
-  const ownLastT = Math.min(opsMaxT(mine), now + LOCAL_AHEAD_MS);
-  let t = stampT(c.sorted, c.st, c.lww, bodies, now, ownLastT);
-  if (t > now + LOCAL_AHEAD_MS) console.warn(`[yCal intents] stamping ${Math.round((t - now) / 60_000)} min past now (a key was set with a clock ahead of this Mac's)`);
-  const ops: IntentOp[] = bodies.map((b) => ({ ...b, id: `${device}:${seq++}`, t: t++ } as IntentOp));
-  appendOwnOps([...c.derived, ...ops]);
-  return { state: sync().state, ids: ops.map((o) => o.id) };
-}
+const TREE_COMMANDS = new Set(['create', 'rename', 'move', 'color', 'archive', 'reorder']);
 
-const fieldOf = (ops: LwwOp[], f: string): unknown => ops.find((o) => o.key.endsWith(`|${f}`))?.value;
-
-/** The op one Settings-style tree command becomes (validated already). */
-function commandBody(cmd: IntentCommand, ops: LwwOp[]): IntentOpBody | null {
-  switch (cmd.type) {
-    case 'create':
-      return {
-        kind: 'create', node: cmd.id, name: String(fieldOf(ops, 'name')), parent: (fieldOf(ops, 'parent') as string | null) ?? null,
-        color: String(fieldOf(ops, 'color')), order: Number(fieldOf(ops, 'order')), createdAt: Number(fieldOf(ops, 'createdAt')),
-      };
-    case 'rename': return { kind: 'rename', node: cmd.id, name: String(fieldOf(ops, 'name')) };
-    case 'move': return { kind: 'move', node: cmd.id, parent: (fieldOf(ops, 'parent') as string | null) ?? null, order: Number(fieldOf(ops, 'order')) };
-    case 'color': return { kind: 'color', node: cmd.id, color: cmd.color };
-    case 'archive': return { kind: cmd.archived ? 'archive' : 'unarchive', node: cmd.id };
-    case 'reorder': return { kind: 'reorder', node: cmd.id, order: cmd.order };
-    default: return null;
-  }
-}
-
-/**
- * One IntentCommand (renderer Settings UI, inbox, CLI). Tree commands become
- * ONE op each, applied immediately; assignment commands stay per-entry LWW
- * writes to event-intents.json exactly as before. `create` gets its id here
- * when absent.
- */
+/** Validate + stamp one command. `create` gets its id here when absent. */
 export function runIntentCommand(cmd: IntentCommand): Result {
-  if (isBlocked()) return { ok: false, error: CORRUPT_ERROR };
-  const { state: base, c } = sync();
-  const cc: IntentCommand = cmd.type === 'create' && !cmd.id ? { ...cmd, id: newIntentId() } : cmd;
-  const now = Date.now();
-  if (cc.type === 'assign' || cc.type === 'none' || cc.type === 'clear' || cc.type === 'backfill') {
-    const r = applyIntentCommand(base, cc, now);
-    if (!r.ok) return r;
-    assignFile.commit(r.state.assign);
-    return { ok: true, state: { ...base, assign: r.state.assign } };
+  // Unreadable file + nothing in memory: refuse rather than commit a file
+  // holding only this command's entries over the real one.
+  if (intentsFile.isBlocked() || assignFile.isBlocked()) return { ok: false, error: CORRUPT_ERROR };
+  ensureUpgradeBackup();
+  const base: IntentState = { intents: intentsFile.get(), assign: assignFile.get() };
+  const c: IntentCommand = cmd.type === 'create' && !cmd.id ? { ...cmd, id: newIntentId() } : cmd;
+  const r = applyIntentCommand(base, c, Date.now());
+  if (!r.ok) return r;
+  intentsFile.commit(r.state.intents);
+  assignFile.commit(r.state.assign);
+  if (TREE_COMMANDS.has(c.type)) {
+    const body = commandBody(c, r.state.intents);
+    record({ kind: 'command', ...(body ? { ops: [body] } : {}), changes: diffChanges('i', base.intents, r.state.intents, touchedKeys(base.intents, r.state.intents)) });
   }
-  const v = intentCommandOps(base, cc, now);
-  if (!v.ok) return v;
-  const body = commandBody(cc, v.intentOps);
-  if (!body) return { ok: false, error: 'unknown command' };
-  const { state } = appendAuthored([body], c);
-  return { ok: true, state, ...(cc.type === 'create' ? { id: cc.id } : {}) };
+  return { ok: true, state: withAlias(r.state), ...(c.type === 'create' ? { id: c.id } : {}) };
 }
 
-const GROUPABLE = new Set(['create', 'fork', 'rename', 'move', 'merge', 'archive', 'unarchive', 'color', 'reorder']);
-
 /**
- * A batch (the mind map's Apply) as ONE `group` op — refused whole if any
- * part would be skipped. `carry` (fork "bring meetings"): each request must
- * move a meeting from a fork's parent to that fork; the previous / written
- * values are recorded IN the group op (`carry`), then written to
- * event-intents.json once, here (replay on any device never writes them).
+ * The intents tab's Apply: the draft becomes ordinary LWW writes, in order,
+ * refused whole if any part is invalid. `carry` (fork "bring meetings"):
+ * each request moves a meeting from a fork's parent to that fork — a plain
+ * event-intents.json write. One history entry records every changed key.
  */
 export function applyIntentGroup(bodies: unknown, carry?: unknown): Result {
   if (!Array.isArray(bodies) || bodies.length === 0) return { ok: false, error: 'nothing to apply' };
-  if (!bodies.every((b) => isIntentOpBody(b) && GROUPABLE.has((b as IntentOpBody).kind))) return { ok: false, error: 'invalid op in batch' };
+  if (!bodies.every(isIntentOpBody)) return { ok: false, error: 'invalid op in batch' };
   if (carry !== undefined && carry !== null && !Array.isArray(carry)) return { ok: false, error: 'invalid meetings to bring' };
-  if (isBlocked()) return { ok: false, error: CORRUPT_ERROR };
-  const { c } = sync();
+  if (intentsFile.isBlocked() || assignFile.isBlocked()) return { ok: false, error: CORRUPT_ERROR };
+  ensureUpgradeBackup();
+  const ops = bodies as IntentOpBody[];
   const reqs = (carry ?? []) as CarryRequest[];
   const forks = new Map<string, string | null>();
-  for (const b of bodies as IntentOpBody[]) if (b.kind === 'fork') forks.set(b.node, b.parent);
+  for (const b of ops) if (b.kind === 'fork') forks.set(b.node, b.parent);
   for (const r of reqs) {
     if (!r || typeof r !== 'object' || !forks.has(r.to) || forks.get(r.to) !== r.from) return { ok: false, error: 'meetings can only be brought from a fork’s parent' };
   }
-  let items: CarryItem[] = [];
+  const before = { intents: intentsFile.get(), assign: assignFile.get() };
+  const now = Date.now();
+  const tx = translateGroup(before.intents, ops, now);
+  if (!tx.ok) return tx;
+  let assign = before.assign;
   if (reqs.length) {
-    const ci = carryItems(assignFile.get(), reqs, c.st.alias);
+    const ci = carryItems(before.assign, reqs, aliasFromLww(before.intents));
     if (!ci.ok) return ci;
-    items = ci.items;
+    assign = applyLwwOps(before.assign, ci.items.map((i) => ({ key: i.key, value: i.next })), now);
   }
-  const group: IntentOpBody = { kind: 'group', ops: bodies as IntentOpBody[], ...(items.length ? { carry: items } : {}) };
-  const skips = bodySkips(c.sorted, group, nextHlc(c.seenT, Date.now()));
-  if (skips.length) return { ok: false, error: `cannot apply: ${skips.map((s) => `#${(s.sub ?? 0) + 1} ${s.kind} (${s.reason})`).join(', ')}` };
-  const { state, ids } = appendAuthored([group], c);
-  if (!items.length) return { ok: true, state, id: ids[0] };
-  const assign = applyLwwOps(assignFile.get(), items.map((i) => ({ key: i.key, value: i.next })), Date.now());
-  assignFile.commit(assign);
-  return { ok: true, state: { ...state, assign }, id: ids[0] };
+  intentsFile.commit(tx.intents);
+  if (assign !== before.assign) assignFile.commit(assign);
+  const changes: HistoryChange[] = [
+    ...diffChanges('i', before.intents, tx.intents, touchedKeys(before.intents, tx.intents)),
+    ...diffChanges('a', before.assign, assign, touchedKeys(before.assign, assign)),
+  ];
+  record({ kind: 'group', ops, changes });
+  const id = [...ownSeen.values()].filter((e) => e.kind === 'group').sort((a, b) => parseEntryId(b.id).seq - parseEntryId(a.id).seq)[0]?.id;
+  return { ok: true, state: withAlias({ intents: tx.intents, assign }), ...(id ? { id } : {}) };
+}
+
+function revert(target: string, dir: 'undo' | 'redo', all: HistoryEntry[]): Result {
+  const entry = all.find((e) => e.id === target);
+  if (!entry) return { ok: false, error: dir === 'undo' ? 'nothing to undo' : 'nothing to redo' };
+  if (intentsFile.isBlocked() || assignFile.isBlocked()) return { ok: false, error: CORRUPT_ERROR };
+  ensureUpgradeBackup();
+  const r = revertEntry(intentsFile.get(), assignFile.get(), revertibleChanges(entry), dir, Date.now());
+  intentsFile.commit(r.intents);
+  assignFile.commit(r.assign);
+  record({ kind: dir, target, changes: r.applied, ...(r.kept.length ? { kept: r.kept.length } : {}) });
+  const notice = keptNotice(r.kept);
+  return { ok: true, state: withAlias({ intents: r.intents, assign: r.assign }), ...(notice ? { notice } : {}) };
 }
 
 /**
- * After an undo / redo op `undoId` was appended: if the chain ends at a group
- * with carry, restore its assignments on THIS device — back to prev when the
- * group is now reverted, forward to next when it is effective again — only
- * where the key still holds what the other side wrote.
- */
-function settleCarry(state: IntentState, undoId: string): Result {
-  const sorted = unionOps([readAllOps(Date.now()).ops]);
-  const base = undoBase(sorted, undoId);
-  if (!base) return { ok: true, state };
-  const rp = replayOps(sorted);
-  const dir = rp.reverted.has(base.id) ? 'undo' : 'redo';
-  // A redone step whose parts no longer apply (a cycle / a missing node
-  // since) is skipped by the replay: say so rather than look like a no-op.
-  const sk = dir === 'redo' ? rp.skipped.filter((x) => x.id === base.id).length : 0;
-  const skipNote = sk ? `${sk} change${sk === 1 ? '' : 's'} in it no longer appl${sk === 1 ? 'ies' : 'y'} (skipped)` : undefined;
-  if (base.kind !== 'group' || !base.carry?.length) return { ok: true, state, ...(skipNote ? { notice: skipNote } : {}) };
-  const r = carryRestore(assignFile.get(), base.carry, dir);
-  let assign = state.assign;
-  if (r.writes.length) {
-    assign = applyLwwOps(assignFile.get(), r.writes, Date.now());
-    assignFile.commit(assign);
-  }
-  const moved = r.writes.length;
-  const keptNote = r.kept.length
-    ? `${moved} meeting${moved === 1 ? '' : 's'} restored · ${r.kept.length} kept as you edited ${r.kept.length === 1 ? 'it' : 'them'} later`
-    : undefined;
-  const notice = [keptNote, skipNote].filter(Boolean).join(' · ') || undefined;
-  return { ok: true, state: { ...state, assign }, ...(notice ? { notice } : {}) };
-}
-
-function appendUndo(target: string, c: Computed): Result {
-  const { state, ids } = appendAuthored([{ kind: 'undo', target }], c);
-  return settleCarry(state, ids[0]);
-}
-
-/**
- * ⌘Z: revert THIS device's newest effective op (a whole group), or a given
- * op id. The upgrade snapshot and older builds' edits (import) are never
- * undoable — refused even when asked for by id.
+ * ⌘Z on an empty draft: revert THIS device's newest Apply / command. With
+ * `target` (the intents tab passes a group it applied) it must be that
+ * newest one. Keys edited since are kept and counted in `notice`.
  */
 export function undoIntentOp(target?: unknown): Result {
   if (target !== undefined && target !== null && typeof target !== 'string') return { ok: false, error: 'nothing to undo' };
-  if (isBlocked()) return { ok: false, error: CORRUPT_ERROR };
-  const { c } = sync();
-  const id = target ?? undoTarget(c.sorted, currentDevice());
-  const op = id ? c.sorted.find((o) => o.id === id) : undefined;
-  if (!id || !op) return { ok: false, error: 'nothing to undo' };
-  if (op.kind === 'snapshot' || op.kind === 'import') return { ok: false, error: 'the upgrade snapshot and edits made by an older yCal can’t be undone' };
-  if (replayOps(c.sorted).reverted.has(id)) return { ok: false, error: 'already undone' };
-  return appendUndo(id, c);
+  const me = device();
+  if (!me) return { ok: false, error: 'nothing to undo' };
+  const all = readAllEntries();
+  const top = undoStacks(all, me).done.at(-1);
+  if (!top || (target && target !== top)) return { ok: false, error: 'nothing to undo' };
+  return revert(top, 'undo', all);
 }
 
-/** ⇧⌘Z: cancel THIS device's newest undo (when no own edit followed it). */
+/** ⇧⌘Z: re-apply THIS device's newest undone step (when no own edit followed). */
 export function redoIntentOp(): Result {
-  if (isBlocked()) return { ok: false, error: CORRUPT_ERROR };
-  const { c } = sync();
-  const id = redoTarget(c.sorted, currentDevice());
-  if (!id) return { ok: false, error: 'nothing to redo' };
-  return appendUndo(id, c);
+  const me = device();
+  if (!me) return { ok: false, error: 'nothing to redo' };
+  const all = readAllEntries();
+  const top = undoStacks(all, me).redo.at(-1);
+  if (!top) return { ok: false, error: 'nothing to redo' };
+  return revert(top, 'redo', all);
 }
 
-/** The op list and the replay at an index (default: now). Never writes. */
-export function getIntentHistory(index?: number): IntentHistory {
-  const now = Date.now();
-  const c = compute(intentsFile.peek().file, readAllOps(now).ops, now);
-  const device = peekOwnDirFileName()?.replace(/\.json$/, '') ?? '';
-  const all = replayOps(c.sorted);
-  const skipped = new Set(all.skipped.map((s) => s.id));
-  const idx = typeof index === 'number' && Number.isFinite(index) ? Math.max(-1, Math.min(c.sorted.length - 1, Math.floor(index))) : c.sorted.length - 1;
-  const at = idx === c.sorted.length - 1 ? all : replayOps(c.sorted, idx);
+/** History entries + the current files they walk back from. Never writes. */
+export function getIntentHistory(): IntentHistory {
+  const entries = readAllEntries();
+  const me = device();
+  const st = me ? undoStacks(entries, me) : { done: [], redo: [] };
   return {
-    ops: c.sorted.map((op) => ({ id: op.id, t: op.t, kind: op.kind, device: parseOpId(op.id).device, reverted: all.reverted.has(op.id), skipped: skipped.has(op.id), op })),
-    index: idx,
-    intents: replayIntents(at),
-    alias: at.alias,
-    canUndo: !!device && undoTarget(c.sorted, device) !== null,
-    canRedo: !!device && redoTarget(c.sorted, device) !== null,
+    entries,
+    intents: intentsFile.peek().file,
+    assign: assignFile.peek().file,
+    canUndo: st.done.length > 0,
+    canRedo: st.redo.length > 0,
   };
 }
 
 /**
- * Fold a remote LWW body (Drive pull, or the iCloud watcher's re-read) in
- * and write the union back; intents.json then goes through the op-log sync
- * (an older peer's edit → import op). `changed` = push the union back.
+ * Fold a remote body (Drive pull, or the iCloud watcher's re-read) in and
+ * write the union back. `changed` = the caller should push the union back.
+ * Listeners (→ IntentsChanged) hear about it whenever what this process
+ * holds moved — on BOTH paths.
  */
 export function ingestRemoteIntents(filename: string, body: string): { file: LwwFile; changed: boolean } {
   const store = filename === INTENTS_FILE ? intentsFile : assignFile;
   const r = store.ingestRemote(body);
-  if (filename === INTENTS_FILE) {
-    const beforeAlias = JSON.stringify(lastAlias);
-    const { state, c } = sync();
-    const moved = r.movedLocal || c.derived.length > 0 || JSON.stringify(state.alias) !== beforeAlias;
-    if (moved) announce(state);
-    return { file: state.intents, changed: r.changed || !!c.writeBack };
-  }
   if (r.movedLocal) announce(getIntentState());
   return { file: r.file, changed: r.changed };
 }
 
-/** A peer's op file changed (iCloud poll or Drive pull): replay and tell the renderer. */
+/** A peer's history file arrived: the timeline should re-read (the state itself is unchanged). */
 export function ingestRemoteIntentOps(): void {
+  try { flushOwn(); } catch (e) { console.error('[yCal intents] history flush failed', e); }
   announce(getIntentState());
 }
 
@@ -554,7 +393,6 @@ export function onRemoteIntents(fn: (s: IntentState) => void): () => void {
 export function __resetIntentsStoreForTests(): void {
   intentsFile.reset();
   assignFile.reset();
-  lastAlias = {};
-  seenOps.clear();
-  ownWriteBacks.clear();
+  ownSeen.clear();
+  ownPending = [];
 }

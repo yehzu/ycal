@@ -372,8 +372,8 @@ const api = {
   intentsApplyGroup: (ops: IntentOpBody[], carry?: CarryRequest[]): Promise<IntentResult> => ipcRenderer.invoke(IPC.IntentsApplyGroup, ops, carry),
   intentsUndo: (target?: string): Promise<IntentResult> => ipcRenderer.invoke(IPC.IntentsUndo, target),
   intentsRedo: (): Promise<IntentResult> => ipcRenderer.invoke(IPC.IntentsRedo),
-  intentsHistory: (index?: number): Promise<{ ok: true; history: IntentHistory } | { ok: false; error: string }> =>
-    ipcRenderer.invoke(IPC.IntentsHistory, index),
+  intentsHistory: (): Promise<{ ok: true; history: IntentHistory } | { ok: false; error: string }> =>
+    ipcRenderer.invoke(IPC.IntentsHistory),
   onIntentsChanged: (handler: (next: IntentState) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: IntentState): void => handler(payload);
     ipcRenderer.on(IPC.IntentsChanged, listener);

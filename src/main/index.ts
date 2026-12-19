@@ -954,7 +954,7 @@ function registerIpc() {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
   });
-  // First op-log upgrade backs intents.json / event-intents.json up here
+  // First run of this version backs intents.json / event-intents.json up here
   // (userData — never synced), once, tagged with this version.
   configureIntentsStore({ backupDir: app.getPath('userData'), appVersion: app.getVersion() });
   const intentErr = (e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) });
@@ -971,8 +971,8 @@ function registerIpc() {
   ipcMain.handle(IPC.IntentsRedo, () => {
     try { return redoIntentOp(); } catch (e) { return intentErr(e); }
   });
-  ipcMain.handle(IPC.IntentsHistory, (_e, index?: number) => {
-    try { return { ok: true as const, history: getIntentHistory(index) }; } catch (e) { return intentErr(e); }
+  ipcMain.handle(IPC.IntentsHistory, () => {
+    try { return { ok: true as const, history: getIntentHistory() }; } catch (e) { return intentErr(e); }
   });
   ipcMain.handle(IPC.VoiceprintList, () => {
     try { return { ok: true as const, people: listVoicePeople() }; }
@@ -1236,8 +1236,8 @@ function startCloudSync(win: BrowserWindow): void {
     if (win.isDestroyed()) return;
     win.webContents.send(IPC.IntentsChanged, state);
   });
-  // A peer's intent op file arrived (iCloud poll or Drive pull): replay;
-  // the store announces through onRemoteIntents above.
+  // A peer's intent history file arrived (iCloud poll or Drive pull): the
+  // timeline re-reads; the store announces through onRemoteIntents above.
   onCloudDirChange((dir) => {
     if (dir !== 'intent-ops') return;
     try { ingestRemoteIntentOps(); } catch (e) { console.error('[yCal intents] op replay failed', e); }

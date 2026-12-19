@@ -282,7 +282,7 @@ function readIds(v: unknown): string[] | null {
   return [...new Set(ids.filter((x): x is string => typeof x === 'string' && !!x))];
 }
 
-/** Merge aliases (op log): merged id → the id it was merged into. */
+/** Merge aliases (`i|<id>|mergedInto` keys): merged id → the id it was merged into. */
 export type IntentAlias = Readonly<Record<string, string>>;
 
 /** Resolve an id through the alias map (chains, cycle-safe). */
@@ -366,7 +366,7 @@ export type IntentCommand =
 export interface IntentState {
   intents: LwwFile;
   assign: LwwFile;
-  /** Merge aliases from the op log (merged id → target); readers resolve chains. */
+  /** Merge aliases from intents.json's mergedInto keys (merged id → target); readers resolve chains. */
   alias?: Record<string, string>;
 }
 

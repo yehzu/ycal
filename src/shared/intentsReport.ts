@@ -1,8 +1,8 @@
 // The tree `ycal intents` prints, as a pure function (the CLI supplies the
 // state, the fetched events and which of them have a note). Assignments go
-// through the op log's merge alias, so a merged intent's events count for
+// through the merge alias (mergedInto keys), so a merged intent's events count for
 // its target; event-intents.json is never rewritten. Output shape is the
-// CLI's JSON contract — tested byte-for-byte across the op-log upgrade by
+// CLI's JSON contract — tested by
 // tests/intents/cli-report.mjs.
 
 import {

@@ -1894,7 +1894,7 @@ async function cmdIntents(args: ParsedArgs, io: CliIo): Promise<number> {
   if (events.length > 0) {
     try { noteIds = new Set((await listNotes()).map((n) => n.eventId)); } catch { /* offline: hasNote false */ }
   }
-  // Merged intents' events count for the target (op-log alias).
+  // Merged intents' events count for the target (merge alias).
   const tree = buildIntentsReport(state, events, noteIds, includeArchived);
   emit(
     {
