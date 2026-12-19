@@ -25,6 +25,7 @@ import {
 } from './cloudStore';
 import { ingestRemoteOverlay } from './tasksStore';
 import { ingestRemoteNotesOverlay, NOTES_OVERLAY_FILE } from './notesOverlayStore';
+import { EVENT_INTENTS_FILE, INTENTS_FILE, ingestRemoteIntents } from './intentsStore';
 import {
   ingestRemoteMeetingVoices, ingestRemoteVoiceprints, MEETING_VOICES_FILE, VOICEPRINTS_FILE,
 } from './voiceprintStore';
@@ -201,6 +202,13 @@ async function pullAll(): Promise<void> {
       if (f === VOICEPRINTS_FILE || f === MEETING_VOICES_FILE) {
         const { file: merged, changed } = f === VOICEPRINTS_FILE
           ? ingestRemoteVoiceprints(body) : ingestRemoteMeetingVoices(body);
+        if (changed) schedulePush(f, JSON.stringify(merged, null, 2));
+        continue;
+      }
+      // Intents: the same per-entry merge (intentsStore) — a peer's older
+      // snapshot cannot revert a filing, rename or archive made here.
+      if (f === INTENTS_FILE || f === EVENT_INTENTS_FILE) {
+        const { file: merged, changed } = ingestRemoteIntents(f, body);
         if (changed) schedulePush(f, JSON.stringify(merged, null, 2));
         continue;
       }

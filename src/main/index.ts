@@ -57,6 +57,9 @@ import {
 } from './taskProviders';
 import { applyTaskOps, getTasksLocal, ingestRemoteOverlay, setTasksLocal } from './tasksStore';
 import { ingestRemoteNotesOverlay, onRemoteNotesOverlay } from './notesOverlayStore';
+import { getIntentState, ingestRemoteIntents, onRemoteIntents, runIntentCommand, seedIntentsIfAbsent } from './intentsStore';
+import { demoIntentSeed, demoUi, isDemoMode } from './demoData';
+import type { IntentCommand } from '@shared/intents';
 import {
   clearAllVoiceprints, deleteVoicePerson, ingestRemoteMeetingVoices, ingestRemoteVoiceprints,
   learnFromRename, listVoicePeople, rejectVoiceMatch, unlearnRename,
@@ -948,6 +951,11 @@ function registerIpc() {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
   });
+  ipcMain.handle(IPC.IntentsGet, () => getIntentState());
+  ipcMain.handle(IPC.IntentsCommand, (_e, cmd: IntentCommand) => {
+    try { return runIntentCommand(cmd); }
+    catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
+  });
   ipcMain.handle(IPC.VoiceprintList, () => {
     try { return { ok: true as const, people: listVoicePeople() }; }
     catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
@@ -1078,6 +1086,22 @@ if (isCliInvocation(process.argv)) {
       }
     });
 
+    // Dev-only demo data: seed the isolated userData once (intents unless
+    // YCAL_DEMO_EMPTY, plus calendar visibility / roles), and keep every
+    // network- or device-touching subsystem off below.
+    const demo = isDemoMode();
+    if (demo) {
+      console.error('[yCal] DEMO DATA MODE — fictional data, no Google / Drive / recorder');
+      try {
+        const seed = demoIntentSeed();
+        if (seed) seedIntentsIfAbsent(seed);
+        if (Object.keys(getUiSettings().accountsActive ?? {}).length === 0) {
+          const ui = demoUi();
+          setUiSettings({ accountsActive: ui.accountsActive, calVisible: ui.calVisible, calRoles: ui.calRoles as Parameters<typeof setUiSettings>[0]['calRoles'] });
+        }
+      } catch (e) { console.error('[yCal] demo seed failed', e); }
+    }
+
     if (!isConfigured()) {
       dialog.showMessageBoxSync({
         type: 'warning',
@@ -1091,10 +1115,10 @@ if (isCliInvocation(process.argv)) {
     }
 
     const win = createWindow();
-    setupAutoUpdater(win);
+    if (!demo) setupAutoUpdater(win);
     startCliServer();
     startTray(win);
-    startMeetRecorder(win);
+    if (!demo) startMeetRecorder(win);
     bindRecorderSetup(win);
     // First run of the installed app registers it as a login item, once.
     // After that only the Settings switch does. /Applications builds only.
@@ -1131,6 +1155,7 @@ if (isCliInvocation(process.argv)) {
       try { startCloudSync(win); } catch (e) {
         console.error('[yCal] cloud sync setup failed', e);
       }
+      if (demo) return;
       try { startDriveSync(win); } catch (e) {
         console.error('[yCal] drive sync setup failed', e);
       }
@@ -1140,6 +1165,7 @@ if (isCliInvocation(process.argv)) {
     });
 
     app.on('browser-window-focus', () => {
+      if (demo) return;
       scheduleAppleCalendarAutoSync(500);
     });
 
@@ -1186,6 +1212,11 @@ function startCloudSync(win: BrowserWindow): void {
   onRemoteNotesOverlay((file) => {
     if (win.isDestroyed()) return;
     win.webContents.send(IPC.NotesOverlayChanged, file);
+  });
+  // Same for intents: a Drive-pulled merge is announced by the store.
+  onRemoteIntents((state) => {
+    if (win.isDestroyed()) return;
+    win.webContents.send(IPC.IntentsChanged, state);
   });
   onCloudFileChange((filename, body) => {
     if (win.isDestroyed()) return;
@@ -1246,6 +1277,13 @@ function startCloudSync(win: BrowserWindow): void {
         case 'meeting-voices.json':
           if (!isParseableJsonObject(body)) return;
           ingestRemoteMeetingVoices(body);
+          break;
+        case 'intents.json':
+        case 'event-intents.json':
+          if (!isParseableJsonObject(body)) return;
+          // Per-entry merge against main's copy; the store announces a
+          // change that moved local content (onRemoteIntents above).
+          ingestRemoteIntents(filename, body);
           break;
         case 'meeting-notes.json': {
           if (!isParseableJsonObject(body)) return;

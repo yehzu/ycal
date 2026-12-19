@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { demoAccounts, demoCalendars, demoEvents, isDemoMode } from './demoData';
 import * as path from 'node:path';
 import { promises as fsp, readFileSync } from 'node:fs';
 import { google, calendar_v3 } from 'googleapis';
@@ -165,6 +166,8 @@ function cal(accountId: string): calendar_v3.Calendar {
 // invited) → the one in the organizer's domain. null when no account can
 // see the event, or every lookup failed.
 export async function findEventAccount(eventId: string): Promise<string | null> {
+  // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
+  if (isDemoMode()) return demoAccounts()[0]?.id ?? null;
   const hits: Array<{ accountId: string; email: string; organizer: string }> = [];
   for (const acc of listAccounts()) {
     try {
@@ -215,6 +218,8 @@ export async function fetchColors(): Promise<GoogleColors> {
 }
 
 export function listAccountSummaries(): AccountSummary[] {
+  // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
+  if (isDemoMode()) return demoAccounts();
   return listAccounts().map((a) => ({
     id: a.id,
     email: a.email,
@@ -224,6 +229,8 @@ export function listAccountSummaries(): AccountSummary[] {
 }
 
 export async function listAllCalendars(): Promise<CalendarSummary[]> {
+  // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
+  if (isDemoMode()) return demoCalendars();
   const cached = calendarCache;
   if (cached && Date.now() - cached.at < CALENDAR_CACHE_TTL_MS) {
     return cached.data;
@@ -411,6 +418,8 @@ function isoFromGoogleDate(g: calendar_v3.Schema$EventDateTime | undefined): {
 }
 
 export async function listEvents(req: ListEventsRequest): Promise<ListEventsResult> {
+  // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
+  if (isDemoMode()) return { events: demoEvents(req), failures: [] };
   // Build the set of (accountId, calendarId) we need to query.
   const calendars = await listAllCalendars();
   const filterIds = req.calendarIds && req.calendarIds.length > 0

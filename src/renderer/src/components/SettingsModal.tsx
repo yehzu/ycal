@@ -1,3 +1,5 @@
+import type { IntentsStore } from '../intents';
+import { IntentsSettings } from './IntentsUI';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AccountSummary, AppleCalendarAutoStatus, AppleCalendarStatus,
@@ -9,7 +11,7 @@ import type {
   VoicePersonSummary,
 } from '@shared/types';
 import { useGlossary } from '../glossary';
-import { DEFAULT_SUMMARY_PROMPT } from '@shared/recorderPrompt';
+import { DEFAULT_SUMMARY_PROMPT_FOR_SETTINGS } from '@shared/recorderPrompt';
 import { WHISPER_MODELS } from '@shared/whisperModels';
 import { DEFAULT_LOAD_BANDS } from '@shared/types';
 import { ACTIVE_MEET_IDLE_THRESHOLD_SECS } from '@shared/activeMeetPresence';
@@ -21,7 +23,7 @@ import { formatRhythmTime, resolveDefault } from '../rhythm';
 
 type TabId =
   | 'general' | 'tasks' | 'rhythm' | 'sync'
-  | 'weather' | 'accounts' | 'recording' | 'shortcuts' | 'updates';
+  | 'weather' | 'accounts' | 'recording' | 'shortcuts' | 'updates' | 'intents';
 
 interface Props {
   onClose: () => void;
@@ -98,6 +100,9 @@ interface Props {
   setDriveSyncAccount: (accountId: string | null) => Promise<void>;
   driveSyncPushNow: () => Promise<void>;
   driveSyncPullNow: () => Promise<void>;
+  // Intents: the tab exists only once an intent does (before that, the one
+  // create entry is "+ Intent" in the Notes list).
+  intents?: IntentsStore;
 }
 
 const TABS: Array<{ id: TabId; label: string }> = [
@@ -123,6 +128,7 @@ const TAB_TITLES: Record<TabId, string> = {
   accounts: 'Accounts',
   shortcuts: 'Shortcuts',
   updates: 'Updates',
+  intents: 'Intents',
 };
 
 export function SettingsModal(props: Props) {
@@ -163,7 +169,9 @@ export function SettingsModal(props: Props) {
         </div>
         <div className="prefs-body">
           <nav className="prefs-tabs" aria-label="Settings categories">
-            {TABS.map((t) => (
+            {(props.intents?.hasIntents
+              ? [...TABS.slice(0, 4), { id: 'intents' as TabId, label: 'Intents' }, ...TABS.slice(4)]
+              : TABS).map((t) => (
               <button
                 key={t.id}
                 className={'prefs-tab' + (tab === t.id ? ' active' : '')}
@@ -276,6 +284,7 @@ export function SettingsModal(props: Props) {
             )}
             {tab === 'shortcuts' && <PrefsShortcuts />}
             {tab === 'updates' && <PrefsUpdates />}
+            {tab === 'intents' && props.intents && <IntentsSettings store={props.intents} />}
           </div>
         </div>
       </div>
@@ -2538,7 +2547,7 @@ function PrefsRecording({
         <button
           type="button"
           className="pref-button"
-          onClick={() => setSummaryPrompt(DEFAULT_SUMMARY_PROMPT)}
+          onClick={() => setSummaryPrompt(DEFAULT_SUMMARY_PROMPT_FOR_SETTINGS)}
           style={{
             padding: '4px 12px',
             borderRadius: 6,

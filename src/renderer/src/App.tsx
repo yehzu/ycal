@@ -25,6 +25,9 @@ import { SettingsModal } from './components/SettingsModal';
 import { UpdateOverlay } from './components/UpdateOverlay';
 import { SearchPalette } from './components/SearchPalette';
 import { NotesView } from './components/NotesView';
+import { useIntents } from './intents';
+import { stripIntentsPlaceholder } from '@shared/recorderPrompt';
+import { FreshCtx, IntentCtx, IntentPage } from './components/IntentsUI';
 import { isFullyReadOnlyEvent, presentForVisibleCalendars } from './calRoles';
 
 const DEFAULT_SECTION_ORDER: SidebarSectionKey[] = [
@@ -214,11 +217,28 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   const [lastSyncAt, setLastSyncAt] = useState<Date | null>(null);
   // Notes view — which meeting's minutes are open.
   const [notesNoteId, setNotesNoteId] = useState<string | null>(null);
+  // Intent page: replaces the main area; `back` is the view to return to
+  // (the toolbar keeps showing it). Closed by Esc, the back link, or any
+  // view switch.
+  const [intentPage, setIntentPage] = useState<{ id: string } | null>(null);
   const openNotesFor = useCallback((eventId: string) => {
     setNotesNoteId(eventId);
     setView('notes');
     setPopover(null);
+    setIntentPage(null);
   }, []);
+  const pickNote = useCallback((eventId: string) => {
+    setNotesNoteId(eventId);
+    setIntentPage(null);
+  }, []);
+  // Opening an intent page closes the popover AND the selected event, so a
+  // single Esc returns (it used to clear the selection first).
+  const openIntent = useCallback((id: string) => {
+    setIntentPage({ id });
+    setPopover(null);
+    setSelectedEvent(null);
+  }, []);
+  useEffect(() => { setIntentPage(null); }, [view]);
   const wasLoading = useRef(false);
   useEffect(() => {
     if (wasLoading.current && !store.loading) setLastSyncAt(new Date());
@@ -382,6 +402,18 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     return out;
   }, [store.events, hideReadOnly, calRoles]);
 
+  const intents = useIntents({
+    calendarEvents: visibleEvents,
+    calendars: store.calendars,
+    accountsActive: store.accountsActive,
+    calVisible: store.calVisible,
+    calRoles,
+    mergeCriteria,
+    notes: notesStore.summaries,
+    now: today,
+  });
+  const intentUi = useMemo(() => ({ store: intents, openIntent }), [intents, openIntent]);
+
   // Persist the four UI slices on change. Skip the initial render so we
   // don't redundantly write the just-loaded values back to disk.
   const firstSave = useRef(true);
@@ -404,7 +436,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       recordingConfirmBeforeStart,
       recordingTrigger,
       recordingWhisperModel,
-      recordingSummaryPrompt: recordingSummaryPrompt || undefined,
+      // Never persist the runtime-only __INTENTS__ line (review item 10).
+      recordingSummaryPrompt: stripIntentsPlaceholder(recordingSummaryPrompt) || undefined,
       recordingUploadAudio,
       recordingVoiceProcessing,
       recorderDiarize,
@@ -593,12 +626,21 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
         if (ev.key === 'Escape') setPopover(null);
         return;
       }
+      // An open intent page takes Esc before the selected event does.
+      if (intentPage && ev.key === 'Escape' && !dayModal) {
+        setIntentPage(null);
+        return;
+      }
       if (selectedEvent && ev.key === 'Escape') {
         setSelectedEvent(null);
         return;
       }
       if (dayModal) {
         if (ev.key === 'Escape') setDayModal(null);
+        return;
+      }
+      if (intentPage && ev.key === 'Escape') {
+        setIntentPage(null);
         return;
       }
       const stepAnchor = (dir: -1 | 1) => {
@@ -656,7 +698,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, popover, dayModal, settingsOpen, searchOpen, selected, selectedEvent, goToToday, moveSelection]);
+  }, [view, popover, dayModal, settingsOpen, searchOpen, selected, selectedEvent, goToToday, moveSelection, intentPage]);
 
   // Mouse buttons 3 (XBUTTON1 / Back) and 4 (XBUTTON2 / Forward) navigate
   // the per-app history stack. Suppress on mousedown too — Electron would
@@ -719,11 +761,13 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
 
 
   return (
+    <IntentCtx.Provider value={intentUi}>
+    <FreshCtx.Provider value={intents.freshIds}>
     <div className="desktop">
       <div className="mac-window">
         <TopBar
           view={view}
-          setView={setView}
+          setView={(v) => { setIntentPage(null); setView(v); }}
           anchor={anchor}
           setAnchor={setAnchor}
           goToToday={goToToday}
@@ -788,13 +832,26 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
             selectedEvent={selectedEvent}
             onClearEvent={() => setSelectedEvent(null)}
             notesSelectedId={notesNoteId}
-            onPickNote={setNotesNoteId}
+            onPickNote={pickNote}
             onOpenNotes={openNotesFor}
+            intents={intents}
+            keysSuspended={!!popover || settingsOpen || searchOpen || !!dayModal}
           />
 
           <main className="main">
             {store.accounts.length === 0 ? (
               <EmptyState onSignIn={handleSignIn} configured={store.configured ?? true} />
+            ) : intentPage ? (
+              <IntentPage
+                store={intents}
+                notes={notesStore}
+                intentId={intentPage.id}
+                backLabel={({ month: 'Month', week: 'Week', day: 'Day', notes: 'Notes' } as Record<string, string>)[view] ?? 'Back'}
+                onBack={() => setIntentPage(null)}
+                onOpenNote={openNotesFor}
+                onOpenEvent={(e, el) => setPopover({ event: e, rect: el.getBoundingClientRect() })}
+                now={today}
+              />
             ) : view === 'notes' ? (
               <NotesView
                 selectedId={notesNoteId}
@@ -946,6 +1003,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           setDriveSyncAccount={setDriveSyncAccount}
           driveSyncPushNow={driveSyncPushNow}
           driveSyncPullNow={driveSyncPullNow}
+          intents={intents}
         />
       )}
 
@@ -973,6 +1031,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
 
       <UpdateOverlay />
     </div>
+    </FreshCtx.Provider>
+    </IntentCtx.Provider>
   );
 }
 

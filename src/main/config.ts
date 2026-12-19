@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { isDemoMode } from './demoData';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -51,5 +52,7 @@ export function loadOAuthConfig(): OAuthConfig | null {
 }
 
 export function isConfigured(): boolean {
+  // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
+  if (isDemoMode()) return true;
   return loadOAuthConfig() !== null;
 }

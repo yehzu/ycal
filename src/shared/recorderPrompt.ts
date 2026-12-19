@@ -10,6 +10,11 @@
 // `__VOICES__` (its own line) is where post-meet.sh puts the speakers
 // recognised by voice (記住講者的聲音) as fixed names. With the setting off
 // the line is removed, so the prompt claude sees is unchanged.
+//
+// `__INTENTS__` (its own line, last) is where post-meet.sh puts the user's
+// intent list and the ask for an `"intents": [{"id": …}]` field in the JSON
+// (YCAL_INTENTS_BLOCK, built by @shared/intents#buildIntentPromptBlock).
+// With no intents the line is removed — same rule as __VOICES__.
 
 export const DEFAULT_SUMMARY_PROMPT = `You are an executive assistant turning a raw meeting transcript into a concise note for the participant who recorded it.
 
@@ -64,4 +69,19 @@ Then output a SINGLE JSON object (no markdown fence, no prose before or after it
   "terms": [{"heard": "…", "suggestion": "… or null", "type": "name|term|org|region|project"}]
 }
 Rules for the JSON: match the language of the note; keep arrays empty rather than inventing content; include "speakerMap" only when the transcript used [SPKn] labels and omit any you couldn't map; the "terms" array is the proper nouns a human should double-check — names, companies, products, acronyms that sound uncertain or were likely mis-transcribed — with "suggestion" being the correct spelling when you're fairly sure (else null). Do NOT put common words in "terms".
+__INTENTS__
 `;
+
+/**
+ * The default as a user-editable template (Settings → Recording → Reset):
+ * without the __INTENTS__ line, so it never reaches the synced
+ * settings.json — an older post-meet.sh on another Mac would not know the
+ * line. post-meet.sh appends the intents block at run time to a custom
+ * template that carries the note-JSON sentinel.
+ */
+export const DEFAULT_SUMMARY_PROMPT_FOR_SETTINGS = stripIntentsPlaceholder(DEFAULT_SUMMARY_PROMPT);
+
+/** Remove the __INTENTS__ line from a template about to be saved. */
+export function stripIntentsPlaceholder(t: string): string {
+  return t.replace(/^__INTENTS__\n?/m, '');
+}

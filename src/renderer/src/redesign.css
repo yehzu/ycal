@@ -581,3 +581,16 @@ button.b-dot:hover { transform: scale(1.25); }
 .day-head { margin-left: -4px; }
 .day-num { margin-left: 0; }
 .b-mm td.t u, .b-mm td.sel u { display: none; }
+
+/* ── dark: undo the light-only literals above ─────────────────────────────
+   The B redesign hard-codes #fff for raised surfaces and for text on an
+   ink fill. In dark --ink is the light colour, so those pairs collapse to
+   light-on-light. These rules are scoped to dark only; light is untouched. */
+[data-theme="dark"] .b-seg button.on { background: var(--paper); }
+[data-theme="dark"] .b-mm td.t span,
+[data-theme="dark"] .b-mm td.t:hover span,
+[data-theme="dark"] .month-cell.today .day-num,
+[data-theme="dark"] .b-ymp button.on,
+[data-theme="dark"] .b-ymp button.on:hover { color: var(--paper); }
+[data-theme="dark"] .b-ymp,
+[data-theme="dark"] .popover.b-pop { background: var(--paper-2); }

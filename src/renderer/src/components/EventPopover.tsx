@@ -1,3 +1,4 @@
+import { PopoverIntents } from './IntentsUI';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   CalendarEvent, CalendarSummary, AccountSummary, MeetingArchiveSummary,
@@ -201,6 +202,7 @@ export function EventPopover({
               </span>
             </div>
           )}
+          <PopoverIntents event={event} />
           <RecordingRow
             event={event}
             recording={recording}

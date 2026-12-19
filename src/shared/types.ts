@@ -1027,6 +1027,11 @@ export const IPC = {
   // Permanently delete one meeting note: local recording files, the
   // meeting-cache, the Drive appdata copy, and the correction overlay.
   NotesDelete: 'ycal:notesDelete',
+  // Intents (src/main/intentsStore.ts): read both files, run one command
+  // (main validates + stamps), and the push when another Mac changed them.
+  IntentsGet: 'ycal:intentsGet',
+  IntentsCommand: 'ycal:intentsCommand',
+  IntentsChanged: 'ycal:intentsChanged',   // main → renderer push
 } as const;
 
 // Lightweight wire shape for the renderer / CLI to know which artifacts
@@ -1199,6 +1204,12 @@ export interface MeetingNoteSummary {
   // summary / note.json, or the Drive archive. The renderer refetches a
   // cached full note when this moves (another Mac reprocessed it).
   updatedAt?: number | null;
+  // Intents: the summary's guesses (note.json `intents`, ≤ 3 ids in
+  // claude's order, unvalidated — the renderer drops unknown / archived
+  // ones) and the note's first summary point, for the inbox / intent page.
+  // Absent when note.json is absent or carries none.
+  intentGuesses?: string[];
+  summaryHead?: string;
 }
 
 // The full structured note for one meeting (base, pre-overlay).

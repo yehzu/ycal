@@ -60,6 +60,10 @@ import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
 } from './meetingArchive';
 import { getNote, listNotes } from './notesStore';
+import { peekIntentState } from './intentsStore';
+import {
+  flattenIntentTree, intentPath, intentsFromFile, isIntentArchived, resolveAssignment,
+} from '@shared/intents';
 import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
   type BackfillReport,
@@ -1870,6 +1874,69 @@ async function cmdVoiceprint(args: ParsedArgs, io: CliIo): Promise<number> {
   throw new CliError(`unknown voiceprint action "${action}". ${VOICEPRINT_USAGE}`);
 }
 
+// Read-only view of intents.json + event-intents.json joined with the
+// agenda's events (same filtering as `events`). Never writes either file.
+async function cmdIntents(args: ParsedArgs, io: CliIo): Promise<number> {
+  const format = getFormat(args);
+  // Read-only: never writes the recovered union back (unlike the GUI path).
+  const state = peekIntentState();
+  const all = intentsFromFile(state.intents);
+  const includeArchived = !!args.flags['include-archived'];
+  const shown = includeArchived ? all : all.filter((i) => !isIntentArchived(all, i.id));
+  const now = new Date();
+  const opts = readQueryOptions(args, { from: startOfDay(addDays(now, -30)), to: endOfDay(addDays(now, 30)) });
+  let events: PublicEvent[] = [];
+  let failures: ReturnType<typeof shapeFailure>[] = [];
+  if (shown.length > 0) {
+    ensureConfigured();
+    ensureAccounts();
+    ({ events, failures } = await fetchShapedEvents(opts));
+    reportFailures(failures, io);
+  }
+  let noteIds = new Set<string>();
+  if (events.length > 0) {
+    try { noteIds = new Set((await listNotes()).map((n) => n.eventId)); } catch { /* offline: hasNote false */ }
+  }
+  const byIntent = new Map<string, Array<{ id: string; title: string; start: string; end: string; hasNote: boolean; via: 'event' | 'series' }>>();
+  for (const ev of events) {
+    const a = resolveAssignment(state.assign, ev.id, ev.recurringEventId);
+    if (a.state !== 'filed') continue;
+    for (const id of a.ids) {
+      const list = byIntent.get(id) ?? [];
+      list.push({ id: ev.id, title: ev.title, start: ev.start, end: ev.end, hasNote: noteIds.has(ev.id), via: a.via });
+      byIntent.set(id, list);
+    }
+  }
+  const tree = flattenIntentTree(shown).map((i) => ({
+    id: i.id,
+    name: i.name,
+    path: intentPath(all, i.id),
+    parent: i.parent,
+    depth: i.depth,
+    color: i.color,
+    archived: isIntentArchived(all, i.id),
+    createdAt: new Date(i.createdAt).toISOString(),
+    events: byIntent.get(i.id) ?? [],
+  }));
+  emit(
+    {
+      command: 'intents',
+      params: { from: opts.range.from.toISOString(), to: opts.range.to.toISOString(), includeArchived },
+      count: tree.length,
+      partial: failures.length > 0,
+      failures,
+      intents: tree,
+    },
+    format,
+    () => tree.length === 0 ? '(no intents)' : tree.map((i) =>
+      `${'  '.repeat(i.depth - 1)}${i.name}${i.archived ? ' (archived)' : ''} — ${i.events.length} event(s)`
+      + i.events.map((e) => `\n${'  '.repeat(i.depth)}  ${e.start.slice(0, 16).replace('T', ' ')}  ${e.title}${e.hasNote ? '  [note]' : ''}`).join(''),
+    ).join('\n'),
+    io,
+  );
+  return 0;
+}
+
 function renderBackfill(r: BackfillReport, dryRun: boolean): string {
   const verb = dryRun ? 'would upload' : 'queued for upload (see recorder.log)';
   const lines = [
@@ -1951,6 +2018,12 @@ COMMANDS
   recorder status           Recording-pipeline readiness: ffmpeg, whisper-cli,
                             model, coreaudio-tap, scripts, diarize venv (and
                             its transformers commit vs the pinned one).
+  intents                   Read-only: the intent tree, each intent with the
+                            events filed under it (directly, or through a
+                            recurring series' rule): id, title, start/end,
+                            hasNote. Default range -30d → +30d.
+                            Flags: --from <when>, --to <when>,
+                                   --include-archived
   voiceprint list           記住講者的聲音: who the voiceprint library knows.
   voiceprint clear --yes    Delete every voiceprint (library + per-meeting
                             vectors) on all your Macs (synced tombstone).
@@ -2220,6 +2293,8 @@ export async function runCli(
         return await cmdRecorder(args, io);
       case 'voiceprint':
         return await cmdVoiceprint(args, io);
+      case 'intents':
+        return await cmdIntents(args, io);
       default:
         io.err.write(`ycal: unknown command "${args.command}"\n\n`);
         io.err.write(helpText(version));

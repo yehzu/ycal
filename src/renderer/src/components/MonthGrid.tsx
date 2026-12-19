@@ -1,3 +1,4 @@
+import { useFreshClass } from './IntentsUI';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CalendarEvent, LoadBands, LoadWindowSettings, RhythmData, TaskItem, WeatherDay,
@@ -336,6 +337,7 @@ const Cell = memo(function Cell({
   goToDayView, onEventClick, openDayModal, showWeather, units, weatherDays,
   allEvents, tasks, scheduledById, rhythmData, loadWindow, loadBands, selectedEventId,
 }: CellProps) {
+  const freshClass = useFreshClass();
   const isWeekend = day.getDay() === 0 || day.getDay() === 6;
   const hInfo = dayHolidayInfo(day, dayEvents, calRoles);
   const isOOO = dayEvents.some((e) =>
@@ -446,6 +448,8 @@ const Cell = memo(function Cell({
           const rc = rsvpClass(e);
           if (rc) cn.push(rc);
           if (e.id === selectedEventId) cn.push('sel');
+          const fc = freshClass(e.id);
+          if (fc) cn.push(fc.trim());
           return (
             <button
               key={e.id}

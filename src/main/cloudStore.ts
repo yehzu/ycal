@@ -294,6 +294,11 @@ export const CLOUD_FILES = [
   // base note is rebuilt from the recording archive; only the corrections
   // travel here so they survive a reprocess and follow the user across Macs.
   'meeting-notes.json',
+  // Intents (intentsStore): the intent tree and which meeting was for
+  // which intent (+ series rules). Both merged per entry with clocks, like
+  // meeting-notes.json; neither exists until the first intent is created.
+  'intents.json',
+  'event-intents.json',
   // 記住講者的聲音 (voiceprintStore): the voiceprint library and the last
   // 30 days of per-meeting speaker vectors. Both merged per key with
   // tombstones, like meeting-notes.json; neither exists until the setting

@@ -1,3 +1,4 @@
+import { EventIntentDecor, useFreshClass } from './IntentsUI';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   CalendarEvent, LoadBands, LoadWindowSettings, RhythmData, TaskItem, WeatherDay,
@@ -572,6 +573,7 @@ function DayColumn({
   rhythmData, onSetRhythmOverride, onClearRhythmOverride,
 }: DayColumnProps) {
   const HOUR_HEIGHT = useContext(HourCtx);
+  const freshClass = useFreshClass();
   const colRef = useRef<HTMLDivElement | null>(null);
   const dateStr = fmtDate(day);
   const laid = layoutBlocks(events, tasks, day);
@@ -694,6 +696,9 @@ function DayColumn({
         // whole words: one line, ellipsis, never split a word. The native
         // tooltip carries the full title.
         if (cols > 1) cn.push('narrow');
+        // Intents: red dot on a just-ended, still-unfiled meeting ('' off).
+        const fc = freshClass(e.id);
+        if (fc) cn.push(fc.trim());
         // Crop priority: name (≤2 lines) → start time (≥1h only; day view
         // shows start–end) → location. CSS clips from the bottom, so the
         // order of these spans IS the priority.
@@ -718,6 +723,7 @@ function DayColumn({
               {e.title}
               <MergeBadge event={e} variant="compact" />
             </span>
+            {!cn.includes('short') && <EventIntentDecor event={e} />}
             {showTime && (
               <span className="et">
                 {hhmm(new Date(e.start))}
