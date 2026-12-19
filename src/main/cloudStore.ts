@@ -24,18 +24,27 @@
 // Adding a new file: register the filename in `CLOUD_FILES`, then read /
 // write through `readJson` / `writeJson` (or `readText` / `writeText` for
 // non-JSON payloads).
+//
+// Synced DIRECTORIES (`CLOUD_DIRS`) hold variable file names — one file per
+// device, `<dir>/<deviceId>.json`. Each device writes ONLY its own file
+// (`writeOwnDirFile`) and reads every peer's (`listDirFiles`). They get the
+// same routing, toggle move, startup migration and watcher as CLOUD_FILES,
+// but through their own handler sets (`onCloudDirChange` / `onCloudDirWrite`)
+// so existing file subscribers never see a directory entry. The directory
+// is created only by the first write — a user with nothing to write sees
+// no new folder.
 
 import { app } from 'electron';
 import {
-  accessSync, constants, existsSync, mkdirSync, readFileSync,
+  accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync,
   renameSync, unlinkSync, unwatchFile, watchFile,
   writeFileSync,
 } from 'node:fs';
-import { readFile as readFileAsync } from 'node:fs/promises';
+import { readdir as readdirAsync, readFile as readFileAsync, stat as statAsync } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { CloudStorage, CloudStorageInfo } from '@shared/types';
-import { getCloudStoragePref, setCloudStoragePref } from './device';
+import { getCloudStoragePref, getDeviceId, peekDeviceId, setCloudStoragePref } from './device';
 
 const ICLOUD_ROOT = path.join(
   os.homedir(), 'Library/Mobile Documents/com~apple~CloudDocs',
@@ -106,6 +115,7 @@ export function setStorage(
         console.error('[yCal] cloud move failed for', name, e);
       }
     }
+    copyDirsAcross(before.dir, after.dir, false);
     // The active dir just moved — repoint the watcher so we observe
     // changes at the new location instead of the old one.
     rebuildCloudWatcher();
@@ -175,7 +185,10 @@ function sleepSync(ms: number): void {
   Atomics.wait(_waitBuf, 0, 0, ms);
 }
 
-function writeAtomic(filename: string, body: string): void {
+function writeAtomic(
+  filename: string, body: string,
+  notify: (body: string) => void = (b) => notifyFileWrite(filename, b),
+): void {
   // Content-dedupe: if the new body matches what we last saw on disk,
   // there's nothing to write. This is the primary loop-breaker for the
   // remote-update path — renderer receives v2 → applies → auto-save
@@ -196,11 +209,7 @@ function writeAtomic(filename: string, body: string): void {
       // by the line above. The watcher continues to be the right hook
       // for REMOTE iCloud-delivered changes; this hook is for LOCAL
       // ones (drag-to-schedule, settings toggle, etc.).
-      for (const h of writeHandlers) {
-        try { h(filename, body); } catch (e) {
-          console.error('[yCal] cloud file write handler error', e);
-        }
-      }
+      notify(body);
       return;
     } catch (e) {
       lastErr = e;
@@ -216,6 +225,14 @@ function writeAtomic(filename: string, body: string): void {
       lastErr instanceof Error ? lastErr.message : String(lastErr)
     }`,
   );
+}
+
+function notifyFileWrite(filename: string, body: string): void {
+  for (const h of writeHandlers) {
+    try { h(filename, body); } catch (e) {
+      console.error('[yCal] cloud file write handler error', e);
+    }
+  }
 }
 
 export function writeJson<T>(filename: string, data: T): void {
@@ -276,6 +293,7 @@ export function migrateMissingToCloud(): void {
       console.error('[yCal] startup cloud migration failed for', name, e);
     }
   }
+  copyDirsAcross(app.getPath('userData'), ICLOUD_DIR, true);
 }
 
 // List of filenames that follow the user across devices via the storage
@@ -389,6 +407,8 @@ function detachWatcher(): void {
     try { unwatchFile(path.join(watchedDir, name), cb); } catch { /* ignore */ }
   }
   watcherCallbacks.clear();
+  if (dirPollTimer) clearInterval(dirPollTimer);
+  dirPollTimer = null;
   watchedDir = null;
 }
 
@@ -410,6 +430,11 @@ function attachWatcher(): void {
       console.error('[yCal] failed to watch', name, e);
     }
   }
+  // Synced directories: fs.watchFile can't watch a set of names we don't
+  // know yet, so poll readdir + stat on the same 1.5s cadence instead.
+  // A missing directory is simply "no peers yet" (readdir fails quietly).
+  dirPollTimer = setInterval(() => { void pollCloudDirs(); }, 1500);
+  dirPollTimer.unref?.();
 }
 
 export function startCloudWatcher(): void {
@@ -439,5 +464,204 @@ export function rebuildCloudWatcher(): void {
   // "changed" event when the new dir's contents are different (so the
   // renderer picks up the post-toggle state).
   lastSeen.clear();
+  dirStats.clear();
   attachWatcher();
+}
+
+// ── Synced directories (variable file names, one file per device) ─────
+//
+// First user: `intent-ops/` — an append-only op log per device. Each device
+// writes ONLY `<dir>/<ownDeviceId>.json` and reads every peer's file. File
+// keys inside this module are `<dir>/<name>` (so they share `lastSeen` and
+// writeAtomic with CLOUD_FILES without ever colliding with a plain name).
+
+export const CLOUD_DIRS = ['intent-ops'] as const;
+export type CloudDir = typeof CLOUD_DIRS[number];
+
+export interface DirFile { name: string; body: string }
+type CloudDirHandler = (dir: CloudDir, name: string, body: string) => void;
+const dirChangeHandlers = new Set<CloudDirHandler>();
+const dirWriteHandlers = new Set<CloudDirHandler>();
+
+// Per-entry stat fingerprint (`mtimeMs:size`) from the last poll, so a
+// poll only reads files whose stat moved. Body equality vs lastSeen is
+// still the real gate — the fingerprint is just to avoid re-reading.
+const dirStats = new Map<string, string>();
+let dirPollTimer: ReturnType<typeof setInterval> | null = null;
+
+const dirKey = (dir: string, name: string): string => `${dir}/${name}`;
+
+// A peer file name we accept: `<id>.json`, no hidden / iCloud-evicted
+// placeholders (`.<name>.icloud`), no writeAtomic tmp siblings.
+const PEER_FILE_RE = /^[A-Za-z0-9-]{8,64}\.json$/;
+export function isDirEntryName(name: string): boolean {
+  return PEER_FILE_RE.test(name);
+}
+
+// Name of this device's file, minting the device id if needed — write
+// paths only.
+export function ownDirFileName(): string {
+  return `${getDeviceId()}.json`;
+}
+
+// Same, but null when no id exists yet (= this device never wrote a dir
+// file). Read / poll / pull paths use this so they never mint an id.
+export function peekOwnDirFileName(): string | null {
+  const id = peekDeviceId();
+  return id ? `${id}.json` : null;
+}
+
+export function dirPathFor(dir: CloudDir): { path: string; effective: CloudStorage } {
+  const { dir: base, effective } = effectiveDir();
+  return { path: path.join(base, dir), effective };
+}
+
+export function onCloudDirChange(handler: CloudDirHandler): () => void {
+  dirChangeHandlers.add(handler);
+  return () => { dirChangeHandlers.delete(handler); };
+}
+
+export function onCloudDirWrite(handler: CloudDirHandler): () => void {
+  dirWriteHandlers.add(handler);
+  return () => { dirWriteHandlers.delete(handler); };
+}
+
+function emit(set: Set<CloudDirHandler>, dir: CloudDir, name: string, body: string): void {
+  for (const h of set) {
+    try { h(dir, name, body); } catch (e) {
+      console.error('[yCal] cloud dir handler error', e);
+    }
+  }
+}
+
+/// Atomically write THIS device's file in `dir`. Creates the directory on
+/// first write only. Same content-dedupe as writeJson; fires
+/// onCloudDirWrite (driveSync's push hook) only when bytes changed.
+export function writeOwnDirFile(dir: CloudDir, body: string): void {
+  const name = ownDirFileName();
+  writeAtomic(dirKey(dir, name), body, (b) => emit(dirWriteHandlers, dir, name, b));
+}
+
+export function readOwnDirFile(dir: CloudDir): string | null {
+  const name = peekOwnDirFileName();
+  if (!name) return null;
+  const p = path.join(dirPathFor(dir).path, name);
+  if (!existsSync(p)) return null;
+  try {
+    const body = readFileSync(p, 'utf-8');
+    if (body) lastSeen.set(dirKey(dir, name), body);
+    return body;
+  } catch {
+    return null;
+  }
+}
+
+/// Every non-empty device file in `dir` (own included), sorted by name.
+/// Missing directory → []. Never creates anything.
+export function listDirFiles(dir: CloudDir): DirFile[] {
+  const base = dirPathFor(dir).path;
+  let names: string[];
+  try { names = readdirSync(base); } catch { return []; }
+  const out: DirFile[] = [];
+  for (const name of names.filter(isDirEntryName).sort()) {
+    try {
+      const body = readFileSync(path.join(base, name), 'utf-8');
+      if (!body) continue; // iCloud placeholder mid-sync
+      lastSeen.set(dirKey(dir, name), body);
+      out.push({ name, body });
+    } catch { /* unreadable right now — next read */ }
+  }
+  return out;
+}
+
+/// Store a PEER's file that arrived through a non-iCloud channel (Drive
+/// pull) so local readers and the iCloud copy see it. Refuses our own
+/// name (only this device authors that), empty bodies, and — because the
+/// files are append-only — a body shorter than what is already on disk
+/// (a stale Drive copy must not truncate a fresher iCloud one). Fires
+/// onCloudDirChange when it wrote. Returns whether it wrote.
+export function ingestPeerDirFile(dir: CloudDir, name: string, body: string): boolean {
+  if (!isDirEntryName(name) || name === peekOwnDirFileName() || !body) return false;
+  const key = dirKey(dir, name);
+  const p = path.join(dirPathFor(dir).path, name);
+  let cur: string | null = null;
+  try { cur = existsSync(p) ? readFileSync(p, 'utf-8') : null; } catch { cur = null; }
+  if (cur === body) { lastSeen.set(key, body); return false; }
+  if (cur && body.length < cur.length) return false;
+  writeAtomic(key, body, () => { /* not a local authoring write */ });
+  emit(dirChangeHandlers, dir, name, body);
+  return true;
+}
+
+// One poll over every registered directory. Exported for tests; the
+// watcher runs it every 1.5s. Async throughout (same TCC reason as
+// pollListener). Own file is skipped: only this device writes it, so any
+// change there is our own write and must not echo.
+export async function pollCloudDirs(): Promise<void> {
+  for (const dir of CLOUD_DIRS) {
+    const base = dirPathFor(dir).path;
+    let names: string[];
+    try { names = await readdirAsync(base); } catch { continue; }
+    const own = peekOwnDirFileName();
+    for (const name of names) {
+      if (!isDirEntryName(name) || name === own) continue;
+      const key = dirKey(dir, name);
+      const p = path.join(base, name);
+      let fp: string;
+      try {
+        const st = await statAsync(p);
+        if (st.size === 0) continue; // placeholder; don't record the stat
+        fp = `${st.mtimeMs}:${st.size}`;
+      } catch { continue; }
+      if (dirStats.get(key) === fp) continue;
+      let body: string;
+      try { body = await readFileAsync(p, 'utf-8'); } catch { continue; }
+      if (!body) continue;
+      dirStats.set(key, fp);
+      if (lastSeen.get(key) === body) continue;
+      lastSeen.set(key, body);
+      emit(dirChangeHandlers, dir, name, body);
+    }
+  }
+}
+
+// Copy every directory entry from `fromBase` to `toBase`. `onlyMissing`
+// (startup migration) skips names already present at the destination;
+// the storage toggle overwrites like it does for CLOUD_FILES. A
+// destination directory is created only when there is a file to copy.
+function copyDirsAcross(fromBase: string, toBase: string, onlyMissing: boolean): void {
+  for (const dir of CLOUD_DIRS) {
+    let names: string[];
+    try { names = readdirSync(path.join(fromBase, dir)); } catch { continue; }
+    for (const name of names.filter(isDirEntryName)) {
+      const src = path.join(fromBase, dir, name);
+      const dst = path.join(toBase, dir, name);
+      if (onlyMissing && existsSync(dst)) continue;
+      try {
+        const data = readFileSync(src, 'utf-8');
+        if (!data) continue;
+        mkdirSync(path.dirname(dst), { recursive: true });
+        writeFileSync(dst, data, 'utf-8');
+      } catch (e) {
+        console.error('[yCal] cloud dir copy failed for', dir, name, e);
+      }
+    }
+  }
+}
+
+// Drive appdata is flat (no folders): a directory entry travels as
+// `<dir>__<name>`. No CLOUD_FILES entry contains `__`, so the namespaces
+// cannot collide.
+const DRIVE_SEP = '__';
+export function driveNameForDirFile(dir: CloudDir, name: string): string {
+  return `${dir}${DRIVE_SEP}${name}`;
+}
+export function dirFileForDriveName(driveName: string): { dir: CloudDir; name: string } | null {
+  for (const dir of CLOUD_DIRS) {
+    const prefix = `${dir}${DRIVE_SEP}`;
+    if (!driveName.startsWith(prefix)) continue;
+    const name = driveName.slice(prefix.length);
+    return isDirEntryName(name) ? { dir, name } : null;
+  }
+  return null;
 }
