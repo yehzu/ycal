@@ -1,12 +1,13 @@
 // The intents mind map (T-743) — an imperative canvas engine mounted into
 // the `intents` tab by IntentsView.tsx. Ported from the owner-approved
 // prototype (yCal-intents-prototype.html): same layout, gestures and drop
-// zones, but driven by the REAL op log:
+// zones, but driven by the REAL stores:
 //
-//   tree       replayOps(@shared/intentOps) over the sorted op log
+//   tree       intents.json as main holds it (stateFromLww) — the LWW
+//              files are the current state
 //   meetings   per node, from event assignments resolved through the merge
-//              alias of the replayed state (event-intents.json untouched)
-//   writes     every edit is an op body sent through host.applyGroup
+//              alias (mergedInto keys; event-intents.json untouched)
+//   writes     every edit is a draft op sent through host.applyGroup
 //
 // Gestures: drag a node into another node's child lane = move under (rebase);
 // hold over a node's body (dwell) then confirm = merge; drag between two
@@ -14,15 +15,16 @@
 // space = fork; double-click / Enter = rename; ⌫ = archive.
 //
 // Draft: every edit is STAGED (DRAFT, a list of op bodies) and shown on the
-// canvas as replay(op log + one group of the draft); the op log is untouched
-// until Apply sends the whole draft as ONE group op. ⌘Z pops the last draft
+// canvas as the current tree with the draft applied on top; nothing is
+// written until Apply sends the whole draft as ONE batch (one history entry). ⌘Z pops the last draft
 // change (empty draft → IntentsUndo), ⇧⌘Z re-stages it (→ IntentsRedo).
 // Back-and-forth edits cancel out (A moved X→Y then back to X = no change).
 //
-// History: a timeline under the canvas with one marker per op (faded when
-// undone), weekly filed-meeting bars, and a playhead. Scrubbing or clicking
-// a marker shows the tree as it was then — replayOps up to that op, with
-// that moment's merge alias — read-only; the draft is kept but hidden.
+// History: a timeline under the canvas with one marker per recorded entry
+// (faded when undone), weekly filed-meeting bars, and a playhead. Scrubbing
+// or clicking a marker shows the tree as it was then — the current files
+// with every later entry walked back (historyAt) — read-only; the draft is
+// kept but hidden.
 //
 // Keys are handled on the root element only (the tab must have focus) and
 // never when an input is focused; consumed keys stop propagating so App's
@@ -32,7 +34,8 @@ import {
   INTENT_COLORS, newIntentId, resolveAssignment,
 } from '@shared/intents';
 import {
-  carryItems, replayOps, type CarryRequest, type IntentOp, type IntentOpBody, type ReplayState,
+  applyBodies, carryItems, historyAt, stateFromLww, undoneSet,
+  type CarryRequest, type HistoryEntry, type IntentOp, type IntentOpBody, type ReplayState,
 } from '@shared/intentOps';
 
 type Body = IntentOpBody;
@@ -47,12 +50,16 @@ export interface MapEvent { id: string; rec: string | null; start: number; end: 
  */
 export interface CarryCand { key: string; series: boolean; n: number; title: string; last: number }
 
-/** History view: counts come only from the events the app has loaded. */
-export const HISTORY_NOTICE = 'Counts: last ~60 days only — older periods read low';
+/** History view: what the timeline can't know (unrecorded edits) and can't count (unloaded meetings). */
+export const HISTORY_NOTICE = 'Edits from older builds or unsynced Macs may be missing · counts ~60 days';
 
 export interface MapData {
-  /** The whole op log, sorted (unionOps order). */
+  /** Recorded history entries as timeline ops, sorted (same index as `entries`). */
   sorted: IntentOp[];
+  /** The history entries themselves (walked back for past views). */
+  entries: HistoryEntry[];
+  /** intents.json now — the current tree. */
+  intents: unknown;
   /** event-intents.json (LWW) — assignments, resolved through each view's alias. */
   assign: unknown;
   events: MapEvent[];
@@ -235,7 +242,15 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   const zPct = q('[data-z="pct"]');
 
   let data = initial;
-  let BASE: St = toSt(replayOps(data.sorted), data);   // last applied state
+  /** The tree now (the LWW file), or with `extra` draft ops on top. */
+  const nowState = (extra: Body[] = []): ReplayState => {
+    const st = stateFromLww(data.intents);
+    if (extra.length) applyBodies(st, extra, (data.sorted.length ? data.sorted[data.sorted.length - 1].t : 0) + 1);
+    return st;
+  };
+  /** Entry ids currently undone (faded markers). */
+  const undone = (): Set<string> => undoneSet(data.entries);
+  let BASE: St = toSt(nowState(), data);   // last applied state
   let LIVE: St = BASE;                                  // what the canvas edits
   let SEL: string | null = null;
   let EDIT: { id: string; pending?: boolean } | null = null;
@@ -247,11 +262,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   let SHOW_ARCH = false;
   let QUERY = '';
   let BUSY = false;
-  let DRAFT: Body[] = [];          // staged ops, oldest first (not in the op log)
+  let DRAFT: Body[] = [];          // staged ops, oldest first (not written anywhere yet)
   let DREDO: Body[] = [];          // draft changes ⌘Z took back (⇧⌘Z re-stages)
   let DROWS: Array<{ op: Body; html: string; plain: string; drop: Set<number>; deps: number[] }> = [];
   let DRAFT_IDS = new Set<string>();
-  let APPLYING: number | null = null;  // op-log length when an Apply was sent; draft kept until the log grows
+  let APPLYING: number | null = null;  // history length when an Apply was sent; draft kept until the history grows
   let SENT: Set<Body> | null = null;   // the draft ops an in-flight / settling Apply carries — only these leave the draft
   const TAB_APPLIED: string[] = [];    // group op ids applied from THIS tab, oldest first (⌘Z on an empty draft)
   const TAB_UNDONE: string[] = [];     // of those, the ones this tab undid (⇧⌘Z)
@@ -267,20 +282,15 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   let fitted = false;
   let destroyed = false;
 
-  /** The op log plus one group holding `extra` (the draft, or a prefix of it). */
-  const replayWith = (extra: Body[]): ReplayState => {
-    const s0 = data.sorted;
-    if (!extra.length) return replayOps(s0);
-    const t = (s0.length ? s0[s0.length - 1].t : 0) + 1;
-    return replayOps([...s0, { kind: 'group', ops: extra, id: '~draft:0', t } as IntentOp]);
-  };
+  /** The current tree plus `extra` (the draft, or a prefix of it). */
+  const replayWith = (extra: Body[]): ReplayState => nowState(extra);
   /** Carry requests of the forks in `extra` (a draft prefix). */
   const carryOf = (extra: Body[]): CarryRequest[] => extra.flatMap((o) => (o.kind === 'fork' ? DCARRY.get(o.node) ?? [] : []));
   /** event-intents.json as it will read once `extra`'s carry is written (virtual; never persisted here). */
   function assignWith(extra: Body[]): unknown {
     const reqs = carryOf(extra);
     if (!reqs.length) return data.assign;
-    const r = carryItems(data.assign, reqs, replayOps(data.sorted).alias);
+    const r = carryItems(data.assign, reqs, BASE.alias);
     if (!r.ok) return data.assign;
     const a = data.assign as { entries?: Record<string, { c: number; v?: unknown }> };
     const entries = { ...(a && a.entries ? a.entries : {}) };
@@ -313,7 +323,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     return drop;
   }
   const recompute = (): void => {
-    BASE = toSt(replayOps(data.sorted), data);
+    BASE = toSt(nowState(), data);
     LIVE = DRAFT.length ? stWith(DRAFT) : BASE;
     DROWS = DRAFT.map((op, k) => {
       const d = opDesc(k ? stWith(DRAFT.slice(0, k)) : BASE, op);
@@ -328,8 +338,12 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   const viewState = (): St => (VIEW && VIEW_ST ? VIEW_ST : LIVE);
   const isPast = (): boolean => !!VIEW;
   const viewOp = (): IntentOp | null => (VIEW && VIEW.seq != null ? data.sorted[VIEW.seq] ?? null : null);
-  /** The tree as it was after op `idx`, with that moment's alias and meetings ended by `t`. */
-  const stateAt = (idx: number, t = Infinity): St => toSt(replayOps(data.sorted, idx), data, t);
+  /** The tree as it was after entry `idx` (walked back from now), with that moment's alias, assignments and meetings ended by `t`. */
+  const stateAt = (idx: number, t = Infinity): St => {
+    if (idx >= data.sorted.length - 1) return toSt(nowState(), data, t);
+    const h = historyAt(data.intents, data.assign, data.entries, idx);
+    return toSt(stateFromLww(h.intents), { ...data, assign: h.assign }, t);
+  };
 
   // ── items + layout ─────────────────────────────────────────────────────
   function buildItems(st: St): Item[] {
@@ -903,7 +917,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   function closePalette(): void { if (PALETTE) PALETTE.remove(); PALETTE = null; }
 
   // ── writing ────────────────────────────────────────────────────────────
-  /** Every op applies, in order, on top of the op log. */
+  /** Every op applies, in order, on top of the current tree. */
   function allApply(list: Body[]): boolean {
     for (let k = 0; k < list.length; k++) if (!opValid(k ? stWith(list.slice(0, k)) : BASE, list[k])) return false;
     return true;
@@ -928,7 +942,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (!noop) out.push(last);
     return out.length === list.length && !noop ? list : (allApply(out) ? out : list);
   }
-  /** Every edit goes here: it joins the draft, the op log is untouched. */
+  /** Every edit goes here: it joins the draft, nothing is written. */
   function stage(op: Body): boolean {
     if (!opValid(LIVE, op)) { toast('That change no longer applies'); render(); return false; }
     const d = opDesc(LIVE, op).plain;
@@ -954,7 +968,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       if (ok) { APPLYING = len; settleApply(); } else { SENT = null; render(); }
     });
   }
-  /** The sent ops leave the draft once the op log has the group (no flash of the old tree); edits staged meanwhile stay. */
+  /** The sent ops leave the draft once the history has the Apply (no flash of the old tree); edits staged meanwhile stay. */
   function settleApply(): void {
     if (APPLYING === null || data.sorted.length <= APPLYING) return;
     const sent = SENT ?? new Set<Body>();
@@ -1008,7 +1022,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     }
     // Empty draft: only a step THIS tab applied, newest first, and only while
     // it is still in effect — never another Mac's or Settings' edit.
-    const reverted = replayOps(data.sorted).reverted;
+    const reverted = undone();
     const target = [...TAB_APPLIED].reverse().find((id) => data.sorted.some((o) => o.id === id) && !reverted.has(id));
     if (!target) { toast(TAB_APPLIED.length ? 'Nothing left to undo from this tab (earlier steps were undone elsewhere)' : 'Nothing to undo · ⌘Z here undoes steps applied from this tab'); return; }
     void send(() => host.undo(target), 'Undid the last applied step', () => { TAB_UNDONE.push(target); });
@@ -1124,10 +1138,9 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       case 'move': return { title: `<b>${nb(op.node)}</b> rebased`, sub: `${nb(b.nodes.get(op.node)?.parent ?? null)} → ${esc(nameIn(a, op.parent))}`, plain: `“${nameIn(b, op.node)}” moved` };
       case 'archive': return { title: `<b>${nb(op.node)}</b> ended`, sub: 'archived', plain: `“${nameIn(b, op.node)}” archived` };
       case 'rename': return { title: `<b>${esc(op.name)}</b> renamed`, sub: `was “${nb(op.node)}”`, plain: `“${nameIn(b, op.node)}” renamed to “${op.name}”` };
-      case 'snapshot': return { title: '<b>Start</b>', sub: 'snapshot of the existing intents', plain: 'Snapshot' };
       case 'group': {
         const lines = op.ops.map((o, k) => {
-          const st = k ? toSt(replayOps([...data.sorted.slice(0, i), { kind: 'group', ops: op.ops.slice(0, k), id: '~h:0', t: op.t } as IntentOp]), data) : b;
+          const st = k ? (() => { const h = historyAt(data.intents, data.assign, data.entries, i - 1); const r = stateFromLww(h.intents); applyBodies(r, op.ops.slice(0, k), op.t); return toSt(r, { ...data, assign: h.assign }); })() : b;
           return opDesc(st, o).plain;
         });
         const n = lines.length, sfx = n === 1 ? '' : 's';
@@ -1193,7 +1206,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     tms.forEach((m, k) => (m.x = X1 - 14 - (tms.length - 1 - k) * 22));
     const old = ms.filter((m) => m.op.t < todayStart); let prev = X1m - 4;
     for (let k = old.length - 1; k >= 0; k--) { old[k].x = Math.min(old[k].x, prev - 21); prev = old[k].x; }
-    const reverted = replayOps(ops).reverted;
+    const reverted = undone();
     const playX = VIEW ? VIEW.x : nowX;
     if (VIEW) s += `<rect x="${playX}" y="${AX + 6}" width="${Math.max(0, nowX - playX)}" height="${TR + 30 - AX - 6}" fill="var(--imap-ink)" fill-opacity=".04"/>`;
     s += `<line x1="${nowX}" x2="${nowX}" y1="${AX + 8}" y2="${TR + 18}" stroke="var(--imap-mg)" stroke-width="1.2"/><text x="${nowX + 6}" y="${AX + 2}" font-size="10.5" fill="var(--imap-mg)" font-weight="600">Now</text>`;
@@ -1220,7 +1233,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       ${lg('<path d="M7 2v10" stroke="currentColor" stroke-width="2"/>', 'end')}
       ${lg('<circle cx="7" cy="7" r="5.5" fill="currentColor"/>', 'applied')}
       ${VIEW ? `<span class="hnote" title="Meetings older than what the app has loaded are not counted">${esc(HISTORY_NOTICE)}</span>` : ''}
-      <span class="hint">${VIEW ? '← → step · N back to now' : 'drag the playhead or click a marker to see that day'} · ${ops.length} ops in log${DRAFT.length ? ` · <span class="dnote">${DRAFT.length} pending, not in history yet</span>` : ''}</span>`;
+      <span class="hint">${VIEW ? '← → step · N back to now' : 'drag the playhead or click a marker to see that day'} · ${ops.length} recorded change${ops.length === 1 ? '' : 's'}${DRAFT.length ? ` · <span class="dnote">${DRAFT.length} pending, not in history yet</span>` : ''}</span>`;
   }
   function viewAtX(x: number, snap = true): void {
     if (!TL || !data.sorted.length) return;
@@ -1276,8 +1289,8 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     const mk = (e.target as Element).closest('.mk') as SVGGElement | null;
     if (!mk || scrub || !TL) { tip.style.display = 'none'; return; }
     const seq = Number(mk.dataset.seq), op = data.sorted[seq], d = describe(op, seq), m = TL.markers.find((r) => r.seq === seq)!;
-    const undone = replayOps(data.sorted).reverted.has(op.id);
-    tip.innerHTML = `${fmtShort(op.t)} ${fmtTime(op.t)} · ${d.title}${undone ? ' <span class="m">(undone)</span>' : ''}<br><span class="m">${d.lines ? d.lines.map(esc).join('<br>') : d.sub}</span>`;
+    const wasUndone = undone().has(op.id);
+    tip.innerHTML = `${fmtShort(op.t)} ${fmtTime(op.t)} · ${d.title}${wasUndone ? ' <span class="m">(undone)</span>' : ''}<br><span class="m">${d.lines ? d.lines.map(esc).join('<br>') : d.sub}</span>`;
     tip.style.display = 'block';
     const w = tip.offsetWidth; tip.style.left = Math.min(tlSvg.clientWidth - w - 8, Math.max(8, m.x - 20)) + 'px'; tip.style.top = (TR - 62 - (d.lines ? (d.lines.length - 1) * 16 : 0)) + 'px';
   });
@@ -1334,6 +1347,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       panel: () => (dpanel.classList.contains('on') ? { count: Number(dpanel.querySelector('.dc')?.textContent || 0), rows: [...dpanel.querySelectorAll('li')].map((li) => (li.querySelector('.dt') as HTMLElement).innerText), deps: [...dpanel.querySelectorAll('li')].map((li) => (li.querySelector('.dd') as HTMLElement | null)?.innerText || '') } : null),
       xRect: (k: number) => { const x = dpanel.querySelector(`.dx[data-k="${k}"]`) as HTMLElement | null; const r = x?.getBoundingClientRect(); return r && { x: r.left + r.width / 2, y: r.top + r.height / 2, title: x!.title }; },
       dialog: () => DIALOG && DIALOG.innerText,
+      toast: () => toastEl.textContent,
       forkCands: () => (PENDING ? PENDING.cands.map((c) => ({ ...c, on: PENDING!.bring.includes(c.key) })) : null),
       carry: () => Object.fromEntries(DCARRY),
       historyNotice: () => (sch.querySelector('.hnote') as HTMLElement | null)?.innerText ?? null,

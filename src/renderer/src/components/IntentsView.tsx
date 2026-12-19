@@ -1,24 +1,26 @@
 // The `intents` tab: a React shell around the imperative mind-map engine
-// (intentsMap.ts). React supplies the data — the op log (IntentsHistory),
+// (intentsMap.ts). React supplies the data — the current files and the
+// recorded history (IntentsHistory),
 // the assignments and the events the meeting counts come from — and the
 // writes (IntentsApplyGroup / IntentsUndo / IntentsRedo through useIntents).
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { IntentHistory, IntentOp } from '@shared/intentOps';
+import { entryOp, type HistoryEntry, type IntentHistory, type IntentOp } from '@shared/intentOps';
 import type { IntentsStore } from '../intents';
 import { mountIntentsMap, type MapData, type MapEvent, type MapHandle } from './intentsMap';
 
 interface Props { store: IntentsStore }
 
 const NO_OPS: IntentOp[] = [];
+const NO_ENTRIES: HistoryEntry[] = [];
 
 export function IntentsView({ store }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const handleRef = useRef<MapHandle | null>(null);
   const [hist, setHist] = useState<IntentHistory | null>(null);
 
-  // The op log, re-read whenever the materialized state moves (own writes,
-  // Settings, a peer's ops arriving).
+  // History, re-read whenever the state moves (own writes, Settings, a
+  // peer's edits or history arriving).
   useEffect(() => {
     let alive = true;
     void window.ycal.intentsHistory?.().then((r) => { if (alive && r && r.ok) setHist(r.history); });
@@ -39,12 +41,14 @@ export function IntentsView({ store }: Props) {
   }, [store.events, store.olderEvents]);
 
   const data = useMemo<MapData>(() => ({
-    sorted: hist ? hist.ops.map((o) => o.op) : NO_OPS,
+    sorted: hist ? hist.entries.map(entryOp) : NO_OPS,
+    entries: hist ? hist.entries : NO_ENTRIES,
+    intents: store.state.intents,
     assign: store.state.assign,
     events,
     canUndo: !!hist?.canUndo,
     canRedo: !!hist?.canRedo,
-  }), [hist, store.state.assign, events]);
+  }), [hist, store.state.intents, store.state.assign, events]);
 
   const hostRef = useRef({ applyGroup: store.applyGroup, undo: store.undo, redo: store.redo });
   hostRef.current = { applyGroup: store.applyGroup, undo: store.undo, redo: store.redo };
