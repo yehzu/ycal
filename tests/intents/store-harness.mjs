@@ -20,9 +20,11 @@ export let writes = 0;
 export const placeholders = new Set();
 let seqHighMark = 0;
 export function seqHigh() { return seqHighMark; }
+// A brand-new device: no id minted, nothing ever written (tests' cold start with wiped dirs).
+export function resetDevice() { minted = false; seqHighMark = 0; }
 export function resetWrites() { writes = 0; }
 export function readJsonStrict(name) {
-  if (!disk.has(name)) return { status: 'missing', data: null };
+  if (!disk.has(name)) return { status: placeholders.has(name) ? 'corrupt' : 'missing', data: null };
   const body = disk.get(name);
   if (!body) return { status: 'corrupt', data: null };
   try { return { status: 'ok', data: JSON.parse(body) }; } catch { return { status: 'corrupt', data: null }; }
@@ -37,6 +39,18 @@ export function ownDirFileName() { minted = true; return device + '.json'; }
 export function peekOwnDirFileName() { return minted ? device + '.json' : null; }
 export function readOwnDirFile(d) { if (!minted) return null; const m = dirOf(d); return m.has(device + '.json') ? m.get(device + '.json') : null; }
 export function writeOwnDirFile(d, body) { const m = dirOf(d); if (m.get(ownDirFileName()) === body) return; writes++; m.set(device + '.json', body); }
+export function readOwnDirFileStrict(d) {
+  if (!minted) return { status: 'none' };
+  const m = dirOf(d), own = device + '.json';
+  if (m.has(own)) return m.get(own) ? { status: 'ok', body: m.get(own) } : { status: 'unreadable' };
+  return { status: placeholders.has(d + '/' + own) ? 'placeholder' : 'missing' };
+}
+export function dirPlaceholders(d) {
+  const m = dirOf(d);
+  return [...placeholders].filter((k) => k.startsWith(d + '/')).map((k) => k.slice(d.length + 1)).filter((n) => !m.get(n)).sort();
+}
+export function getOwnDirSeqHigh() { return seqHighMark; }
+export function raiseOwnDirSeqHigh(d, n) { if (n > seqHighMark) seqHighMark = n; }
 export function listDirFiles(d) { return [...dirOf(d).entries()].filter(([, b]) => b).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, body]) => ({ name, body })); }
 `;
 

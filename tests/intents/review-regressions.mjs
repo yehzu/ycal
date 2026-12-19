@@ -92,7 +92,7 @@ const snap = (m) => JSON.stringify([...m.disk.entries(), ...opsDir(m).entries()]
   T.check('1 peer keeps alias + node', B.S.getIntentState().alias.tool === 'work' && !!names(B).proj, names(B));
   // seq high-water survives a cold start even when the file is shorter than what was written
   const hw = A.cloud.seqHigh();
-  T.check('1 seq high-water persisted (device.json)', hw >= Math.max(...ownOps(A).map((o) => Number(o.id.split(':').at(-1)))), hw);
+  T.check('1 seq high-water persisted (device.json)', hw >= Math.max(...ownOps(A).map((o) => Number(o.id.split(':').at(-1))).filter(Number.isFinite)), hw);
 }
 
 // ── 2: own write-back must not fall into "don't touch"; UI = replay ──
@@ -190,7 +190,7 @@ const snap = (m) => JSON.stringify([...m.disk.entries(), ...opsDir(m).entries()]
   A.S.ingestRemoteIntentOps();
   clock += 1000;
   A.S.runIntentCommand({ type: 'color', id: 'x', color: '#9a4f6a' });
-  const mine = ownOps(A).at(-1);
+  const mine = ownOps(A).find((o) => o.kind === 'color' && o.node === 'x');
   T.check('5 remote t beyond now+24h ignored', names(A).y !== 'From the future', names(A));
   T.check('5 local stamp stays within now+5min', mine && mine.t <= clock + 300_000, mine && mine.t - clock);
 }

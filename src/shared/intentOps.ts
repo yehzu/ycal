@@ -51,7 +51,7 @@ export interface NodeSpec {
 }
 
 export type IntentOpBody =
-  | { kind: 'snapshot'; intents: Intent[] }
+  | { kind: 'snapshot'; intents: Intent[]; clocks?: SnapshotClocks }
   | ({ kind: 'create' } & NodeSpec)
   | ({ kind: 'fork' } & NodeSpec)
   | { kind: 'rename'; node: string; name: string }
@@ -66,6 +66,20 @@ export type IntentOpBody =
   | { kind: 'import'; node: string; field: IntentField; value: unknown; key: string; clock: number };
 
 export type IntentOp = IntentOpBody & { id: string; t: number };
+
+/**
+ * Per-key LWW clocks of a snapshot (`<id>` → field → clock). A snapshot sorts
+ * at ONE t, but each field it carries only wins over what the replay already
+ * holds when its own clock is newer — so two Macs upgrading from divergent
+ * 0.8.58 files keep both sides' edits, and a lagging Mac's later snapshot
+ * cannot revert an earlier op-log edit with its older values.
+ */
+export type SnapshotClocks = Record<string, Partial<Record<IntentField, number>>>;
+
+/** A peer op this far past `now` is ignored (and logged) until real time catches up. */
+export const REMOTE_FUTURE_MS = 24 * 3600_000;
+/** Local stamping warns when it has to go this far past `now`. */
+export const LOCAL_AHEAD_MS = 5 * 60_000;
 
 /**
  * Fork "bring meetings": a meeting assignment a group moves to a new intent.
@@ -144,7 +158,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 function validBody(o: unknown, depth = 0): o is IntentOpBody {
   if (!isObj(o) || typeof o.kind !== 'string') return false;
   switch (o.kind) {
-    case 'snapshot': return Array.isArray(o.intents);
+    case 'snapshot': return Array.isArray(o.intents) && (o.clocks === undefined || isObj(o.clocks));
     case 'create': case 'fork':
       return typeof o.node === 'string' && typeof o.name === 'string';
     case 'rename': return typeof o.node === 'string' && typeof o.name === 'string';
@@ -224,16 +238,24 @@ function applyBody(st: ReplayState, op: IntentOpBody, t: number, report: (sub: n
       for (const i of op.intents) {
         if (!isObj(i) || typeof i.id !== 'string') continue;
         const prev = N.get(i.id);
-        N.set(i.id, {
+        const val: Intent = {
           id: i.id, name: typeof i.name === 'string' ? i.name : '',
           parent: typeof i.parent === 'string' && i.parent ? i.parent : null,
           color: typeof i.color === 'string' ? i.color : INTENT_COLORS[0],
           archived: i.archived === true,
           order: typeof i.order === 'number' ? i.order : 0,
           createdAt: typeof i.createdAt === 'number' ? i.createdAt : 0,
-          mergedInto: prev?.mergedInto ?? null,
-        });
-        set(i.id, ...INTENT_FIELDS);
+        };
+        const ck = isObj(op.clocks) && isObj(op.clocks[i.id]) ? op.clocks[i.id] as Partial<Record<IntentField, unknown>> : null;
+        const node: ReplayNode = prev ?? { ...placeholder(i.id) };
+        for (const f of INTENT_FIELDS) {
+          const c = ck ? (typeof ck[f] === 'number' ? ck[f] as number : 0) : t;
+          const k = `${i.id}|${f}`;
+          if (prev && (st.fieldT.get(k) ?? -Infinity) > c) continue; // the replay already has a newer value
+          (node as unknown as Record<string, unknown>)[f] = val[f];
+          st.fieldT.set(k, c);
+        }
+        N.set(i.id, node);
       }
       // A snapshot taken from a file with a cycle: break it the way
       // intentsFromFile does (the node becomes a root).
@@ -381,9 +403,26 @@ export function bodySkips(sorted: readonly IntentOp[], body: IntentOpBody, t: nu
 
 // ── undo / redo targets ───────────────────────────────────────────────────
 
-/** The newest effective non-undo op (what ⌘Z reverts), or null. */
-export function undoTarget(sorted: readonly IntentOp[]): string | null {
+/** `device`'s own ops, newest (highest seq) first. */
+function ownNewestFirst(sorted: readonly IntentOp[], device: string): IntentOp[] {
+  return sorted.filter((o) => { const p = parseOpId(o.id); return p.device === device && typeof p.seq === 'number'; })
+    .sort((a, b) => (parseOpId(b.id).seq as number) - (parseOpId(a.id).seq as number));
+}
+
+/**
+ * The newest effective non-undo op (what ⌘Z reverts), or null. With
+ * `device`: only that device's own ops, newest by seq — ⌘Z never reverts
+ * another Mac's edit, and per-key timestamps can't reorder it.
+ */
+export function undoTarget(sorted: readonly IntentOp[], device?: string): string | null {
   const rv = revertedSet(sorted);
+  if (device) {
+    for (const op of ownNewestFirst(sorted, device)) {
+      if (rv.has(op.id) || op.kind === 'undo') continue;
+      return op.id;
+    }
+    return null;
+  }
   for (let i = sorted.length - 1; i >= 0; i--) {
     const op = sorted[i];
     if (rv.has(op.id)) continue;
@@ -395,10 +434,10 @@ export function undoTarget(sorted: readonly IntentOp[]): string | null {
 }
 
 /** The undo op that ⇧⌘Z cancels: the newest effective undo with no effective edit after it. */
-export function redoTarget(sorted: readonly IntentOp[]): string | null {
+export function redoTarget(sorted: readonly IntentOp[], device?: string): string | null {
   const rv = revertedSet(sorted);
-  for (let i = sorted.length - 1; i >= 0; i--) {
-    const op = sorted[i];
+  const list = device ? ownNewestFirst(sorted, device) : [...sorted].reverse();
+  for (const op of list) {
     if (rv.has(op.id)) continue;
     if (op.kind !== 'undo') return null;
     const target = sorted.find((o) => o.id === op.target);
@@ -447,12 +486,24 @@ export function lwwMaxClock(raw: unknown): number {
  * a hash of the content, so Macs upgrading from the same file make ONE op.
  * null when the file holds no intents (zero-intent users get nothing).
  */
-export function snapshotOpFromLww(raw: unknown): IntentOp | null {
+export function snapshotOpFromLww(raw: unknown, maxClock = Infinity): IntentOp | null {
   const f = normalizeLww(raw);
   const intents = lwwRecords(f);
   if (!intents.length) return null;
-  const body = stableJson(intents);
-  return { id: `snapshot:${hash64(body)}`, t: lwwMaxClock(f), kind: 'snapshot', intents };
+  const clocks: SnapshotClocks = {};
+  let t = 0;
+  for (const i of intents) {
+    const c: Partial<Record<IntentField, number>> = {};
+    for (const fld of INTENT_FIELDS) {
+      const e = f.entries[ikey(i.id, fld)];
+      if (!e) continue;
+      c[fld] = Math.min(e.c, maxClock);
+      t = Math.max(t, c[fld]!);
+    }
+    clocks[i.id] = c;
+  }
+  const body = stableJson({ intents, clocks });
+  return { id: `snapshot:${hash64(body)}`, t, kind: 'snapshot', intents, clocks };
 }
 
 /** What the replay says each LWW key should hold (undefined = absent). */
@@ -475,7 +526,7 @@ function isWriteBack(f: LwwFile, key: string, e: LwwEntry): boolean {
  * and it is not a marked write-back. Id = hash(key, clock): every device
  * spotting the same edit makes the same op.
  */
-export function importOpsFromLww(raw: unknown, st: ReplayState): IntentOp[] {
+export function importOpsFromLww(raw: unknown, st: ReplayState, maxClock = Infinity): IntentOp[] {
   const f = normalizeLww(raw);
   const out: IntentOp[] = [];
   for (const [key, e] of Object.entries(f.entries)) {
@@ -483,6 +534,7 @@ export function importOpsFromLww(raw: unknown, st: ReplayState): IntentOp[] {
     if (!m) continue;
     const [, id, field] = m as unknown as [string, string, IntentField];
     if (isWriteBack(f, key, e)) continue;
+    if (e.c > maxClock) continue; // a clock far past now: ignored until real time catches up
     // Stale, not an edit: an op newer than this entry already set the field
     // (the op file arrived before the LWW file caught up).
     if (e.c <= (st.fieldT.get(`${id}|${field}`) ?? -Infinity)) continue;
@@ -502,14 +554,28 @@ export function importOpsFromLww(raw: unknown, st: ReplayState): IntentOp[] {
   return out.sort(compareOps);
 }
 
+export interface WriteBackOpts {
+  /** Newest op t this device has replayed. */
+  seenT: number;
+  /** key → clock of THIS device's own earlier write-backs (never "another device's"). */
+  own?: ReadonlyMap<string, number>;
+  /** Ignore the "another device knows more" rule: the pure projection of the replay (UI / CLI). */
+  force?: boolean;
+}
+
 /**
  * The materialized LWW file: the replay written back in 0.8.58's format.
- * Only keys whose value differs are stamped (clock past the old one, and
- * past `now`), each with its `x|key` marker. A key whose marked write-back
- * clock is past `seenT` (another new device knows ops we don't yet) is left
- * alone. Returns null when nothing would change.
+ * Only keys whose value differs are stamped, each with its `x|key` marker.
+ * The clock is the time of the op that set the field (fieldT) — never the
+ * processing time, so a later 0.8.58 edit still wins LWW over a late
+ * write-back — and past the entry it replaces. A key holding ANOTHER
+ * device's marked write-back with a clock past `seenT` (it knows ops we
+ * don't yet) is left alone, unless it is a deletion: ops never delete a
+ * node, so a tombstone write-back only ever comes from missing data.
+ * Returns null when nothing would change.
  */
-export function writeBackLww(raw: unknown, st: ReplayState, now: number, seenT: number): LwwFile | null {
+export function writeBackLww(raw: unknown, st: ReplayState, opts: WriteBackOpts): LwwFile | null {
+  const { seenT, own, force } = opts;
   const f = normalizeLww(raw);
   const entries = { ...f.entries };
   const ids = new Set<string>(st.nodes.keys());
@@ -523,8 +589,8 @@ export function writeBackLww(raw: unknown, st: ReplayState, now: number, seenT: 
       const e = entries[key];
       const want = desiredValue(st, id, field);
       if (e ? sameValue(e.v, want) && (e.v === undefined) === (want === undefined) : want === undefined) continue;
-      if (e && isWriteBack(f, key, e) && e.c > seenT) continue;
-      const c = Math.max(Math.floor(now), (e?.c ?? 0) + 1);
+      if (!force && e && e.v !== undefined && isWriteBack(f, key, e) && e.c > seenT && own?.get(key) !== e.c) continue;
+      const c = Math.max(Math.floor(st.fieldT.get(`${id}|${field}`) ?? 0), e ? e.c + 1 : 1);
       stamped = Math.max(stamped, c);
       entries[key] = want === undefined ? { c } : { c, v: want };
       entries[markerKey(key)] = { c, v: c };
@@ -534,6 +600,53 @@ export function writeBackLww(raw: unknown, st: ReplayState, now: number, seenT: 
   return { version: 1, entries, updatedAt: Math.max(f.updatedAt, stamped) };
 }
 
+
+// ── local stamping (per key) ──────────────────────────────────────────────
+
+/** Node ids an op body reads or writes (group: all parts; merge: + moved children). */
+function bodyNodes(st: ReplayState, b: IntentOpBody, out: Set<string>): void {
+  switch (b.kind) {
+    case 'group': for (const x of b.ops) bodyNodes(st, x, out); return;
+    case 'undo': case 'snapshot': return;
+    case 'merge':
+      out.add(b.node); out.add(b.into);
+      for (const n of st.nodes.values()) if (n.parent === b.node) out.add(n.id);
+      return;
+    case 'create': case 'fork': case 'move':
+      out.add(b.node); if (b.parent) out.add(b.parent); return;
+    default: out.add(b.node);
+  }
+}
+
+/**
+ * The t for new authored ops: past `now` and past every clock of the KEYS
+ * they touch (fieldT, the LWW entry, and for an undo every op of its chain)
+ * — not past the newest t anywhere. One peer's fast clock then only pushes
+ * the fields it actually set, and a later 0.8.58 edit of another field is
+ * not judged stale. `ownLastT` keeps this device's ops in authored order.
+ */
+export function stampT(sorted: readonly IntentOp[], st: ReplayState, lww: unknown, bodies: readonly IntentOpBody[], now: number, ownLastT: number): number {
+  const f = normalizeLww(lww);
+  const nodes = new Set<string>();
+  let m = ownLastT;
+  const byId = new Map(sorted.map((o) => [o.id, o]));
+  for (const b of bodies) {
+    bodyNodes(st, b, nodes);
+    if (b.kind === 'undo') {
+      let cur = byId.get(b.target), k = 0;
+      while (cur && k++ < 1000) {
+        m = Math.max(m, cur.t);
+        if (cur.kind !== 'undo') { bodyNodes(st, cur, nodes); break; }
+        cur = byId.get(cur.target);
+      }
+      for (const o of sorted) if (o.kind === 'undo' && o.target === b.target) m = Math.max(m, o.t);
+    }
+  }
+  for (const n of nodes) for (const fld of INTENT_FIELDS) {
+    m = Math.max(m, st.fieldT.get(`${n}|${fld}`) ?? 0, f.entries[ikey(n, fld)]?.c ?? 0);
+  }
+  return Math.max(Math.floor(now), Math.floor(m) + 1);
+}
 
 // ── fork carry (bring meetings) ──────────────────────────────────────────
 //

@@ -154,7 +154,7 @@ const view = (ops) => { const st = O.replayOps(O.unionOps([ops])); return { tree
   const st = O.replayOps([s1]);
   eq('snapshot replay = the 0.8.58 tree', O.replayIntents(st).sort((a, b) => (a.id < b.id ? -1 : 1)),
     I.intentsFromFile(lww).sort((a, b) => (a.id < b.id ? -1 : 1)));
-  eq('snapshot: LWW equal to the replay → no imports, no write-back', [O.importOpsFromLww(lww, st), O.writeBackLww(lww, st, 5000, s1.t)], [[], null]);
+  eq('snapshot: LWW equal to the replay → no imports, no write-back', [O.importOpsFromLww(lww, st), O.writeBackLww(lww, st, { seenT: s1.t })], [[], null]);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
