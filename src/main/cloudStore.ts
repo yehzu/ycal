@@ -504,9 +504,25 @@ const dirKey = (dir: string, name: string): string => `${dir}/${name}`;
 
 // A peer file name we accept: `<id>.json`, no hidden / iCloud-evicted
 // placeholders (`.<name>.icloud`), no writeAtomic tmp siblings.
-const PEER_FILE_RE = /^[A-Za-z0-9-]{8,64}\.json$/;
+// A device's history may span SEGMENTS: `<id>.json` plus `<id>.<n>.json`
+// (written when the device's own file reads as missing but it wrote before
+// — e.g. iCloud hasn't listed it yet — so a missing file is never
+// overwritten with a shorter one). Readers union every segment.
+const PEER_FILE_RE = /^[A-Za-z0-9-]{8,64}(\.\d{1,16})?\.json$/;
 export function isDirEntryName(name: string): boolean {
   return PEER_FILE_RE.test(name);
+}
+
+/// Whether `name` is one of THIS device's files (base or a segment). Never mints the id.
+export function isOwnDirName(name: string): boolean {
+  const id = peekDeviceId();
+  if (!id) return false;
+  return name === `${id}.json` || (name.startsWith(`${id}.`) && /^\.\d{1,16}\.json$/.test(name.slice(id.length)));
+}
+
+/// A fresh segment name for this device (write paths only; mints the id).
+export function ownDirSegmentName(n: number): string {
+  return `${getDeviceId()}.${Math.max(1, Math.floor(n))}.json`;
 }
 
 // Name of this device's file, minting the device id if needed — write
@@ -548,8 +564,9 @@ function emit(set: Set<CloudDirHandler>, dir: CloudDir, name: string, body: stri
 /// Atomically write THIS device's file in `dir`. Creates the directory on
 /// first write only. Same content-dedupe as writeJson; fires
 /// onCloudDirWrite (driveSync's push hook) only when bytes changed.
-export function writeOwnDirFile(dir: CloudDir, body: string): void {
-  const name = ownDirFileName();
+export function writeOwnDirFile(dir: CloudDir, body: string, segment?: string): void {
+  const name = segment ?? ownDirFileName();
+  if (!isOwnDirName(name)) throw new Error(`not this device's file: ${name}`);
   writeAtomic(dirKey(dir, name), body, (b) => emit(dirWriteHandlers, dir, name, b));
 }
 
@@ -577,9 +594,9 @@ export type OwnDirRead =
 /// This device's own file with the reason it can't be read. Callers must
 /// treat everything but 'ok' / 'none' as "do not write" unless they know the
 /// device never wrote (see getOwnDirSeqHigh).
-export function readOwnDirFileStrict(dir: CloudDir): OwnDirRead {
-  const name = peekOwnDirFileName();
-  if (!name) return { status: 'none' };
+export function readOwnDirFileStrict(dir: CloudDir, segment?: string): OwnDirRead {
+  const name = segment ?? peekOwnDirFileName();
+  if (!name || !peekOwnDirFileName()) return { status: 'none' };
   const p = path.join(dirPathFor(dir).path, name);
   if (!existsSync(p)) return { status: isEvicted(p) ? 'placeholder' : 'missing' };
   try {
@@ -644,8 +661,13 @@ function readDirBodies(base: string, dir: CloudDir, track: boolean): DirFile[] {
 export function listDirFiles(dir: CloudDir): DirFile[] {
   const out = readDirBodies(dirPathFor(dir).path, dir, true);
   const cache = peerCacheDir(dir);
-  if (cache) out.push(...readDirBodies(cache, dir, false).filter((f) => f.name !== peekOwnDirFileName()));
+  if (cache) out.push(...readDirBodies(cache, dir, false).filter((f) => !isOwnDirName(f.name)));
   return out;
+}
+
+/// THIS device's readable files in `dir` (base + segments), for pushes.
+export function listOwnDirFiles(dir: CloudDir): DirFile[] {
+  return readDirBodies(dirPathFor(dir).path, dir, false).filter((f) => isOwnDirName(f.name));
 }
 
 /// Store a PEER's file that arrived through a non-iCloud channel (Drive
@@ -655,7 +677,7 @@ export function listDirFiles(dir: CloudDir): DirFile[] {
 /// (a stale Drive copy must not truncate a fresher iCloud one). Fires
 /// onCloudDirChange when it wrote. Returns whether it wrote.
 export function ingestPeerDirFile(dir: CloudDir, name: string, body: string): boolean {
-  if (!isDirEntryName(name) || name === peekOwnDirFileName() || !body) return false;
+  if (!isDirEntryName(name) || isOwnDirName(name) || !body) return false;
   const key = dirKey(dir, name);
   const p = path.join(dirPathFor(dir).path, name);
   const readOr = (f: string): string | null => { try { return existsSync(f) ? readFileSync(f, 'utf-8') : null; } catch { return null; } };
@@ -689,9 +711,8 @@ export async function pollCloudDirs(): Promise<void> {
     const base = dirPathFor(dir).path;
     let names: string[];
     try { names = await readdirAsync(base); } catch { continue; }
-    const own = peekOwnDirFileName();
     for (const name of names) {
-      if (!isDirEntryName(name) || name === own) continue;
+      if (!isDirEntryName(name) || isOwnDirName(name)) continue;
       const key = dirKey(dir, name);
       const p = path.join(base, name);
       let fp: string;
@@ -719,12 +740,11 @@ export async function pollCloudDirs(): Promise<void> {
 // file is copied — a peer's file may be written there only by its author.
 // A destination directory is created only when there is a file to copy.
 function copyDirsAcross(fromBase: string, toBase: string, onlyMissing: boolean, toIcloud: boolean): void {
-  const own = peekOwnDirFileName();
   for (const dir of CLOUD_DIRS) {
     let names: string[];
     try { names = readdirSync(path.join(fromBase, dir)); } catch { continue; }
     for (const name of names.filter(isDirEntryName)) {
-      if (toIcloud && name !== own) continue;
+      if (toIcloud && !isOwnDirName(name)) continue;
       const src = path.join(fromBase, dir, name);
       const dst = path.join(toBase, dir, name);
       if (isEvicted(dst)) continue;

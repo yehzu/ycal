@@ -26,7 +26,7 @@
 // Pure — no I/O, no clock. Tested by tests/intents/history.mjs.
 
 import {
-  INTENT_COLORS, aliasIds, applyLwwOps, descendantIds, intentCommandOps, intentsFromFile, isIntentArchived,
+  INTENT_COLORS, aliasCycleIds, aliasIds, applyLwwOps, descendantIds, intentCommandOps, intentsFromFile, isIntentArchived,
   normalizeLww, resolveAlias, stableJson, type Intent, type IntentCommand, type IntentState, type LwwFile, type LwwOp,
 } from './intents';
 
@@ -47,6 +47,15 @@ export function aliasFromLww(raw: unknown): Record<string, string> {
     if (m && typeof e.v === 'string' && e.v && e.v !== m[1]) out[m[1]] = e.v;
   }
   return out;
+}
+
+/**
+ * The canvas's one-click "Resolve" for an alias cycle (concurrent opposite
+ * merges): unarchive every id on a cycle — which clears its mergedInto —
+ * sent as ONE Apply (one history group).
+ */
+export function cycleResolveBodies(intentsRaw: unknown): IntentOpBody[] {
+  return aliasCycleIds(aliasFromLww(intentsRaw)).map((node) => ({ kind: 'unarchive' as const, node }));
 }
 
 // ── draft ops ─────────────────────────────────────────────────────────────
@@ -176,8 +185,9 @@ function applyBody(st: ReplayState, op: IntentOpBody, t: number, skip: (kind: st
     }
     case 'archive': case 'unarchive': {
       const x = N.get(op.node); if (!x) return no('missing');
-      if (op.kind === 'unarchive' && x.mergedInto) return no('merged');
-      x.archived = op.kind === 'archive'; return;
+      x.archived = op.kind === 'archive';
+      if (op.kind === 'unarchive' && x.mergedInto) { x.mergedInto = null; delete st.alias[op.node]; }
+      return;
     }
     case 'color': { const x = N.get(op.node); if (!x) return no('missing'); x.color = op.color; return; }
     case 'reorder': { const x = N.get(op.node); if (!x) return no('missing'); x.order = op.order; return; }
@@ -228,10 +238,9 @@ function bodyOps(intents: LwwFile, b: IntentOpBody, now: number): { ok: true; op
     case 'color': return cmd({ type: 'color', id: b.node, color: b.color });
     case 'reorder': return cmd({ type: 'reorder', id: b.node, order: b.order });
     case 'archive': return cmd({ type: 'archive', id: b.node, archived: true });
-    case 'unarchive': {
-      if (aliasFromLww(intents)[b.node]) return { ok: false, error: 'a merged intent can’t be unarchived' };
-      return cmd({ type: 'archive', id: b.node, archived: false });
-    }
+    // Unarchive of a merged intent unmerges it (clears mergedInto) — the
+    // same command Settings sends, so both places behave alike.
+    case 'unarchive': return cmd({ type: 'archive', id: b.node, archived: false });
     case 'merge': {
       const all = intentsFromFile(intents);
       const byId = new Map(all.map((i) => [i.id, i]));
@@ -455,6 +464,30 @@ export function keptNotice(kept: readonly HistoryChange[]): string | undefined {
   if (fields) parts.push(`${fields} field${fields === 1 ? '' : 's'}`);
   if (meetings) parts.push(`${meetings} meeting${meetings === 1 ? '' : 's'}`);
   return `${parts.join(' and ')} kept — changed again since`;
+}
+
+/**
+ * Undo of a create archives the node; children another Mac added under it
+ * since are hidden with it. Count them (active, not created by `entry`) so
+ * the toast can say so.
+ */
+export function hiddenChildrenCount(intentsAfter: unknown, entry: HistoryEntry, applied: readonly HistoryChange[]): number {
+  const archivedNow = applied.filter((c) => c.f === 'i' && c.next === true && /\|archived$/.test(c.key)).map((c) => c.key.slice(2, -'|archived'.length));
+  if (!archivedNow.length) return 0;
+  const own = new Set<string>();
+  for (const c of entry.changes) { const m = /^i\|(.+)\|name$/.exec(c.key); if (c.f === 'i' && m && !('prev' in c)) own.add(m[1]); }
+  const all = intentsFromFile(intentsAfter);
+  const hidden = new Set<string>();
+  for (const id of archivedNow) for (const d of descendantIds(all, id)) {
+    const x = all.find((i) => i.id === d);
+    if (x && !x.archived && !own.has(d)) hidden.add(d);
+  }
+  return hidden.size;
+}
+
+/** Toast text for {@link hiddenChildrenCount} (also asserted by the tests). */
+export function hiddenChildrenNotice(n: number): string | undefined {
+  return n > 0 ? `${n} more child intent${n === 1 ? '' : 's'} archived with it` : undefined;
 }
 
 /**

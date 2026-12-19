@@ -46,7 +46,7 @@ import type {
 } from '@shared/types';
 import type { IntentCommand, IntentState } from '@shared/intents';
 import type { CarryRequest, IntentOpBody, IntentHistory } from '@shared/intentOps';
-type IntentResult = { ok: true; state: IntentState; id?: string; notice?: string } | { ok: false; error: string };
+type IntentResult = { ok: true; state: IntentState; id?: string; notice?: string; unrecorded?: true } | { ok: false; error: string };
 
 type Result<T> = { ok: true } & T | { ok: false; error: string };
 

@@ -27,7 +27,7 @@ const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-store-history-'));
 let clock = 1_900_000_000_000;
 Date.now = () => clock;
 console.warn = () => {};
-const quietErr = console.error; console.error = () => {};
+const quietErr = console.error; console.error = (...a) => { if (String(a[0]).startsWith("FAIL")) quietErr(...a); };
 
 let seed = { intents: I.emptyLww(), assign: I.emptyLww() };
 for (const [cmd, at] of [
@@ -178,7 +178,7 @@ for (const [label, mutate] of SCENARIOS) {
   T.check('undo kept-field: the untouched field (color) is restored', e['i|home|color'].v === seed.intents.entries['i|home|color'].v);
   T.check('undo kept-field: result notice = toast text', u.notice === '1 field kept — changed again since', u.notice);
   T.check('undo kept-field: the toast shows it ("Undid the last applied step · <notice>")',
-    fs.readFileSync(path.resolve('src/renderer/src/components/intentsMap.ts'), 'utf8').includes("toast(r.notice ? `${okMsg} · ${r.notice}` : okMsg)"));
+    fs.readFileSync(path.resolve('src/renderer/src/components/intentsMap.ts'), 'utf8').includes("toast(r.notice ? `${m} · ${r.notice}` : m)"));
   clock += 1000;
   T.check('undo scope: nothing left (Settings edits from other Macs are never undone here)', !m.S.undoIntentOp().ok);
   clock += 1000; const g2 = m.S.applyIntentGroup([{ kind: 'rename', node: 'sdlc', name: 'S1' }]);

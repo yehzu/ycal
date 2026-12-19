@@ -79,7 +79,7 @@ check('window listeners are removed on unmount', /removeEventListener\('mousemov
 check('draft: an edit only stages (no write until Apply)',
   /function stage\(op: Body\): boolean \{[\s\S]{0,700}DRAFT = SENT \? \[\.\.\.DRAFT, op\] : normalize\(\[\.\.\.DRAFT, op\]\)/.test(map)
   && !/function stage\(op: Body\): boolean \{[\s\S]{0,400}host\.applyGroup/.test(map));
-check('draft: Apply sends the whole draft as ONE group', /const sent = DRAFT\.slice\(\)/.test(map) && /host\.applyGroup\(sent[,)]/.test(map) && (map.match(/host\.applyGroup\(/g) || []).length === 1);
+check('draft: Apply sends the whole draft as ONE group', /const sent = DRAFT\.slice\(\)/.test(map) && /host\.applyGroup\(sent[,)]/.test(map) && (map.match(/host\.applyGroup\(/g) || []).length === 2 && /host\.applyGroup\(ops\)/.test(map) && /const ops = cycleResolveBodies\(data\.intents\)/.test(map));
 check('draft: ⌘Z takes back a pending change before touching the op log',
   /if \(DRAFT\.length\) \{\s*\/\/ a draft exists[\s\S]{0,200}DREDO\.push\(DRAFT\.pop\(\)!\)[\s\S]{0,900}void send\(\(\) => host\.undo\(target\)/.test(map));
 check('draft: Discard asks for confirmation', /openDialog\(`Discard \$\{n\} pending change/.test(map));
@@ -101,7 +101,7 @@ check('history notice: the exact English line, shown only while viewing the past
   map.includes("HISTORY_NOTICE = 'Edits from older builds or unsynced Macs may be missing · counts ~60 days'")
   && /\$\{VIEW \? `<span class="hnote"[^`]*\$\{esc\(HISTORY_NOTICE\)\}<\/span>` : ''\}/.test(map));
 check('undo: the toast carries main\'s notice (keys kept because they were edited since)',
-  /toast\(r\.notice \? `\$\{okMsg\} · \$\{r\.notice\}` : okMsg\)/.test(map)
+  /toast\(r\.notice \? `\$\{m\} · \$\{r\.notice\}` : m\)/.test(map)
   && /void send\(\(\) => host\.undo\(target\), 'Undid the last applied step'/.test(map));
 check('fork carry: a ruled series is ONE entry labelled "Entire series (N occurrences)", keyed s|<series>',
   /const series = a\.via === 'series' && !!e\.rec;/.test(map) && /series \? `s\|\$\{e\.rec\}` : `e\|\$\{e\.id\}`/.test(map)
@@ -111,7 +111,10 @@ check('fork carry: the list shows exactly which meetings (checkbox rows), the st
 check('fork carry: staged in the draft, sent with Apply only for forks still in the draft',
   /const carryOf = \(extra: Body\[\]\): CarryRequest\[\] => extra\.flatMap\(\(o\) => \(o\.kind === 'fork'/.test(map)
   && /const carry = carryOf\(sent\)/.test(map) && /host\.applyGroup\(sent, nb \? carry : undefined\)/.test(map));
-check('fork carry: main notices (kept later edits) reach the toast', /toast\(r\.notice \? `\$\{okMsg\} · \$\{r\.notice\}` : okMsg\)/.test(map));
+check('fork carry: main notices (kept later edits) reach the toast', /toast\(r\.notice \? `\$\{m\} · \$\{r\.notice\}` : m\)/.test(map));
+check('N1: alias-cycle nodes are shown even when archived, marked .cycle', /if \(arch && !SHOW_ARCH && !GHOSTS\.has\(x\.id\) && !cyc\.has\(x\.id\)\) continue;/.test(map) && /if \(it\.cycle\) out\.push\('cycle'\)/.test(map) && /\.imap \.nd\.cycle/.test(src('src/renderer/src/intents-map.css')));
+check('N1: header offers one-click Resolve for a cycle, sent as one Apply', /data-b="resolve">Resolve<\/button>/.test(map) && /case 'resolve': resolveCycles\(\); break;/.test(map));
+check('N2: canvas Unarchive is offered for merged intents too', /const selArch = !!sel && sel\.archived;/.test(map) && !/x\.archived && !x\.mergedInto/.test(map));
 // PR #18 review items 7, 8, 10 (renderer)
 check('review 7: an Apply removes only the ops it sent; edits staged meanwhile stay',
   /SENT = new Set\(sent\)/.test(map) && /DRAFT = DRAFT\.filter\(\(op\) => !sent\.has\(op\)\)/.test(map) && !/DRAFT = \[\]; DREDO = \[\]; DCARRY\.clear\(\); recompute\(\); render\(false\)/.test(map));

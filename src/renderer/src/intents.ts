@@ -53,7 +53,7 @@ export interface IntentsStore {
   since: number | null;
   run: (cmd: IntentCommand) => Promise<{ ok: true; id?: string } | { ok: false; error: string }>;
   /** Op-log writes from the intents tab: one Apply = one group op. */
-  applyGroup: (ops: IntentOpBody[], carry?: CarryRequest[]) => Promise<{ ok: true; notice?: string; id?: string } | { ok: false; error: string }>;
+  applyGroup: (ops: IntentOpBody[], carry?: CarryRequest[]) => Promise<{ ok: true; notice?: string; id?: string; unrecorded?: true } | { ok: false; error: string }>;
   /** `target`: the op id to revert (the intents tab passes a group it applied). */
   undo: (target?: string) => Promise<{ ok: true; notice?: string; id?: string } | { ok: false; error: string }>;
   redo: () => Promise<{ ok: true; notice?: string } | { ok: false; error: string }>;
@@ -106,8 +106,8 @@ export function useIntents(p: Inputs): IntentsStore {
     return { ok: false as const, error: r.error };
   }, []);
   const clearError = useCallback(() => setError(null), []);
-  const settle = useCallback((r: { ok: true; state: IntentState; notice?: string; id?: string } | { ok: false; error: string }) => {
-    if (r.ok) { setState(r.state); return { ok: true as const, ...(r.notice ? { notice: r.notice } : {}), ...(r.id ? { id: r.id } : {}) }; }
+  const settle = useCallback((r: { ok: true; state: IntentState; notice?: string; id?: string; unrecorded?: true } | { ok: false; error: string }) => {
+    if (r.ok) { setState(r.state); return { ok: true as const, ...(r.notice ? { notice: r.notice } : {}), ...(r.id ? { id: r.id } : {}), ...(r.unrecorded ? { unrecorded: true as const } : {}) }; }
     return { ok: false as const, error: r.error };
   }, []);
   const applyGroup = useCallback(async (ops: IntentOpBody[], carry?: CarryRequest[]) => settle(await window.ycal.intentsApplyGroup(ops, carry)), [settle]);

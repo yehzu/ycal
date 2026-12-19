@@ -29,7 +29,7 @@ import { authClientForAccount } from './auth';
 import { getAccount } from './tokenStore';
 import {
   CLOUD_FILES, dirFileForDriveName, driveNameForDirFile, ingestPeerDirFile,
-  onCloudDirWrite, onCloudFileChange, onCloudFileWrite, peekOwnDirFileName, readOwnDirFile,
+  isOwnDirName, listOwnDirFiles, onCloudDirWrite, onCloudFileChange, onCloudFileWrite,
   readRaw, writeJson, writeText, CLOUD_DIRS,
 } from './cloudStore';
 import { ingestRemoteOverlay } from './tasksStore';
@@ -181,7 +181,7 @@ async function pullAll(): Promise<void> {
     for (const r of remote) {
       if (!r.id || !r.name) continue;
       const entry = dirFileForDriveName(r.name);
-      if (!entry || entry.name === peekOwnDirFileName()) continue;
+      if (!entry || isOwnDirName(entry.name)) continue;
       let body: string;
       try {
         body = (await api.read(r.id)).toString('utf-8');
@@ -282,10 +282,8 @@ export async function pushAllNow(): Promise<void> {
     await pushFile(f, body);
   }
   for (const dir of CLOUD_DIRS) {
-    const body = readOwnDirFile(dir);
-    const own = peekOwnDirFileName();
-    if (body === null || !own) continue;
-    await pushFile(driveNameForDirFile(dir, own), body);
+    // Base file and any segments (`<id>.<n>.json`) — all this device's.
+    for (const f of listOwnDirFiles(dir)) await pushFile(driveNameForDirFile(dir, f.name), f.body);
   }
 }
 

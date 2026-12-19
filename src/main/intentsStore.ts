@@ -36,13 +36,13 @@ import {
   newIntentId, normalizeLww, type IntentCommand, type IntentState, type LwwFile,
 } from '@shared/intents';
 import {
-  INTENT_OPS_DIR, aliasFromLww, carryItems, commandBody, diffChanges, isIntentOpBody, keptNotice, nextEntrySeq,
+  INTENT_OPS_DIR, aliasFromLww, carryItems, commandBody, diffChanges, hiddenChildrenCount, hiddenChildrenNotice, isIntentOpBody, keptNotice, nextEntrySeq,
   parseEntryId, parseHistoryFile, revertEntry, revertibleChanges, serializeHistoryFile, touchedKeys, translateGroup,
   undoStacks, unionEntries, type CarryRequest, type HistoryChange, type HistoryEntry, type IntentHistory, type IntentOpBody,
 } from '@shared/intentOps';
 import {
-  getOwnDirSeqHigh, listDirFiles, ownDirFileName, peekOwnDirFileName, raiseOwnDirSeqHigh, readJsonStrict,
-  readOwnDirFileStrict, writeJson, writeOwnDirFile,
+  getOwnDirSeqHigh, isOwnDirName, listDirFiles, ownDirFileName, ownDirSegmentName, peekOwnDirFileName, raiseOwnDirSeqHigh,
+  readJsonStrict, readOwnDirFileStrict, writeJson, writeOwnDirFile,
 } from './cloudStore';
 
 const CORRUPT_ERROR = 'intents are still syncing (the file on disk is unreadable right now) — try again in a moment';
@@ -203,41 +203,76 @@ function readAllEntries(): HistoryEntry[] {
   return all;
 }
 
-/** Append one entry to this device's file. Never throws; an unreadable own file defers the write. */
-function record(entry: Omit<HistoryEntry, 'id' | 't'>): void {
+/**
+ * Append one entry to this device's history. Never throws; an unreadable own
+ * file defers the write. Returns false when the entry could not be recorded
+ * at all (the step is in effect but can't be undone).
+ */
+function record(entry: Omit<HistoryEntry, 'id' | 't'>): boolean {
   // A command that changed nothing is not history; an Apply / undo / redo
   // always gets its entry (the tab waits for the history to grow).
-  if (!entry.changes.length && entry.kind === 'command') return;
+  if (!entry.changes.length && entry.kind === 'command') return true;
   try {
+    if (failNextRecordForTests) { failNextRecordForTests = false; throw new Error('test: history write failed'); }
     const dev = ownDirFileName().replace(/\.json$/, '');
     const all = readAllEntries();
-    const seq = Math.max(nextEntrySeq(all, dev), getOwnDirSeqHigh(INTENT_OPS_DIR) + 1);
+    const high = getOwnDirSeqHigh(INTENT_OPS_DIR);
+    if (high > 0 || all.some((e) => parseEntryId(e.id).device === dev)) wroteBefore = true;
+    const seq = Math.max(nextEntrySeq(all, dev), high + 1);
     const full: HistoryEntry = { ...entry, id: `${dev}:${seq}`, t: Date.now() };
     ownSeen.set(full.id, full);
     ownPending.push(full);
     raiseOwnDirSeqHigh(INTENT_OPS_DIR, seq);
     flushOwn();
+    return true;
   } catch (e) {
     console.error('[yCal intents] history not recorded', e);
+    return false;
   }
+}
+
+// Which of this device's files (`<id>.json` or a segment `<id>.<n>.json`)
+// this process appends to, and whether this device ever wrote history.
+let ownTarget: string | null = null;
+let wroteBefore = false;
+let failNextRecordForTests = false;
+
+const segNo = (name: string): number => Number(/\.(\d+)\.json$/.exec(name)?.[1] ?? 0);
+
+/** The newest readable own file (a segment beats the base), or the base name. */
+function pickOwnTarget(): string {
+  const own = listDirFiles(INTENT_OPS_DIR).filter((f) => isOwnDirName(f.name) && parseHistoryFile(f.body));
+  own.sort((a, b) => segNo(b.name) - segNo(a.name));
+  return own[0]?.name ?? ownDirFileName();
 }
 
 function flushOwn(): void {
   if (!ownPending.length) return;
-  const r = readOwnDirFileStrict(INTENT_OPS_DIR);
+  const dev = ownDirFileName().replace(/\.json$/, '');
+  let target = ownTarget ?? pickOwnTarget();
+  const r = readOwnDirFileStrict(INTENT_OPS_DIR, target);
   if (r.status === 'placeholder' || r.status === 'unreadable') return; // iCloud may still bring it back: never overwrite
   const disk = r.status === 'ok' ? parseHistoryFile(r.body) : null;
   if (r.status === 'ok' && !disk) return; // not ours to rewrite (corrupt / unknown format)
-  const dev = ownDirFileName().replace(/\.json$/, '');
+  // Missing but this device wrote before (or we wrote this very file): it may
+  // only be unlisted yet (a new Mac, iCloud still syncing). Never overwrite
+  // it — start a new segment; readers union all of a device's segments.
+  if (r.status === 'missing' && (wroteBefore || ownTarget === target)) {
+    let n = Math.max(Date.now(), segNo(target) + 1);
+    while (readOwnDirFileStrict(INTENT_OPS_DIR, ownDirSegmentName(n)).status !== 'missing') n++;
+    target = ownDirSegmentName(n);
+  }
   const mine = [...ownSeen.values()].filter((e) => parseEntryId(e.id).device === dev);
   const entries = unionEntries([disk?.entries ?? [], mine, ownPending]);
-  writeOwnDirFile(INTENT_OPS_DIR, serializeHistoryFile({ version: 2, device: dev, entries }));
+  writeOwnDirFile(INTENT_OPS_DIR, serializeHistoryFile({ version: 2, device: dev, entries }), target);
+  ownTarget = target;
+  wroteBefore = true;
   ownPending = [];
 }
 
 // ── commands ──────────────────────────────────────────────────────────────
 
-type Result = { ok: true; state: IntentState; id?: string; notice?: string } | { ok: false; error: string };
+type Result = { ok: true; state: IntentState; id?: string; notice?: string; unrecorded?: true } | { ok: false; error: string };
 
 const TREE_COMMANDS = new Set(['create', 'rename', 'move', 'color', 'archive', 'reorder']);
 
@@ -295,9 +330,11 @@ export function applyIntentGroup(bodies: unknown, carry?: unknown): Result {
     ...diffChanges('i', before.intents, tx.intents, touchedKeys(before.intents, tx.intents)),
     ...diffChanges('a', before.assign, assign, touchedKeys(before.assign, assign)),
   ];
-  record({ kind: 'group', ops, changes });
-  const id = [...ownSeen.values()].filter((e) => e.kind === 'group').sort((a, b) => parseEntryId(b.id).seq - parseEntryId(a.id).seq)[0]?.id;
-  return { ok: true, state: withAlias({ intents: tx.intents, assign }), ...(id ? { id } : {}) };
+  const recorded = record({ kind: 'group', ops, changes });
+  const id = recorded ? [...ownSeen.values()].filter((e) => e.kind === 'group').sort((a, b) => parseEntryId(b.id).seq - parseEntryId(a.id).seq)[0]?.id : undefined;
+  // `unrecorded`: the writes are in effect, but this step has no history
+  // entry — the tab must not wait for the history to grow, and says so.
+  return { ok: true, state: withAlias({ intents: tx.intents, assign }), ...(id ? { id } : {}), ...(recorded ? {} : { unrecorded: true as const }) };
 }
 
 function revert(target: string, dir: 'undo' | 'redo', all: HistoryEntry[]): Result {
@@ -309,7 +346,8 @@ function revert(target: string, dir: 'undo' | 'redo', all: HistoryEntry[]): Resu
   intentsFile.commit(r.intents);
   assignFile.commit(r.assign);
   record({ kind: dir, target, changes: r.applied, ...(r.kept.length ? { kept: r.kept.length } : {}) });
-  const notice = keptNotice(r.kept);
+  const hidden = dir === 'undo' ? hiddenChildrenNotice(hiddenChildrenCount(r.intents, entry, r.applied)) : undefined;
+  const notice = [keptNotice(r.kept), hidden].filter(Boolean).join(' · ') || undefined;
   return { ok: true, state: withAlias({ intents: r.intents, assign: r.assign }), ...(notice ? { notice } : {}) };
 }
 
@@ -395,4 +433,9 @@ export function __resetIntentsStoreForTests(): void {
   assignFile.reset();
   ownSeen.clear();
   ownPending = [];
+  ownTarget = null;
+  wroteBefore = false;
 }
+
+/** Tests only: make the next history write fail (the Apply still lands). */
+export function __failNextHistoryWriteForTests(): void { failNextRecordForTests = true; }

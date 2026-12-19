@@ -39,7 +39,8 @@ const tree = (f) => Object.fromEntries(I.intentsFromFile(f).map((i) => [i.id, `$
   T.check('merge refused: already merged', !again.ok);
   T.check('merge refused: into its own descendant', !O.translateGroup(st.intents, [{ kind: 'merge', node: 'a', into: 'a1' }], 6000).ok);
   T.check('merge refused: B → A once A → B (alias cycle)', !O.translateGroup(r.intents, [{ kind: 'merge', node: 'b', into: 'a' }], 6000).ok);
-  T.check('unarchive refused for a merged intent', !O.translateGroup(r.intents, [{ kind: 'unarchive', node: 'a' }], 6000).ok);
+  { const un = O.translateGroup(r.intents, [{ kind: 'unarchive', node: 'a' }], 6000);
+    T.check('N2: unarchive of a merged intent unmerges it (archived false, mergedInto cleared)', un.ok && !O.aliasFromLww(un.intents).a && !I.intentsFromFile(un.intents).find((i) => i.id === 'a').archived); }
   const chain = O.translateGroup(r.intents, [{ kind: 'merge', node: 'b', into: 'work' }], 7000);
   T.check('merge chain a → b → work resolves through', chain.ok && I.resolveAssignment(st.assign, 'e1', null, O.aliasFromLww(chain.intents)).ids[0] === 'work');
 }

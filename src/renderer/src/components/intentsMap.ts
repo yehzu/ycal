@@ -31,15 +31,17 @@
 // window shortcuts don't see them.
 
 import {
-  INTENT_COLORS, newIntentId, resolveAssignment,
+  INTENT_COLORS, aliasCycleIds, newIntentId, resolveAssignment,
 } from '@shared/intents';
 import {
-  applyBodies, carryItems, historyAt, stateFromLww, undoneSet,
+  applyBodies, carryItems, cycleResolveBodies, historyAt, stateFromLww, undoneSet,
   type CarryRequest, type HistoryEntry, type IntentOp, type IntentOpBody, type ReplayState,
 } from '@shared/intentOps';
 
 type Body = IntentOpBody;
-type Result = { ok: true; notice?: string; id?: string } | { ok: false; error: string };
+type Result = { ok: true; notice?: string; id?: string; unrecorded?: true } | { ok: false; error: string };
+/** Toast when an Apply landed but its history entry could not be written. */
+export const UNRECORDED_MSG = 'Applied, but this step can’t be undone';
 
 export interface MapEvent { id: string; rec: string | null; start: number; end: number; title?: string }
 
@@ -85,7 +87,7 @@ interface N {
 interface St { nodes: Map<string, N>; alias: Record<string, string> }
 interface Item {
   id: string; name: string; lp: string | null; order: number; color?: string;
-  n: number; min: number; ghost?: boolean; mergedInto?: string | null;
+  n: number; min: number; ghost?: boolean; mergedInto?: string | null; cycle?: boolean;
   hub?: boolean; pending?: boolean; w: number; h: number;
 }
 interface Pos {
@@ -167,7 +169,7 @@ export function opValid(st: St, op: Body): boolean {
     case 'fork': return !g(op.node) && alive(op.parent);
     case 'create': return !g(op.node) && (!op.parent || alive(op.parent));
     case 'rename': case 'archive': case 'color': case 'reorder': return alive(op.node);
-    case 'unarchive': { const x = g(op.node); return !!x && x.archived && !x.mergedInto && (!x.parent || alive(x.parent)); }
+    case 'unarchive': { const x = g(op.node); return !!x && x.archived && (!x.parent || alive(x.parent)); }
     case 'move': return alive(op.node) && (op.parent == null || (alive(op.parent) && op.parent !== op.node && !isUnder(st, op.parent, op.node)));
     case 'merge': return alive(op.node) && alive(op.into) && op.node !== op.into && !isUnder(st, op.into, op.node);
   }
@@ -349,9 +351,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   function buildItems(st: St): Item[] {
     const items: Item[] = [{ id: ROOT, name: 'My intents', hub: true, lp: null, order: 0, n: 0, min: 0, w: 0, h: 0 }];
     GHOSTS = ghostOps();
+    // Alias cycle (concurrent opposite merges): shown, marked, never hidden — they count as not merged.
+    const cyc = new Set(aliasCycleIds(st.alias));
     for (const x of st.nodes.values()) {
       const arch = effArchived(st, x.id);
-      if (arch && !SHOW_ARCH && !GHOSTS.has(x.id)) continue;
+      if (arch && !SHOW_ARCH && !GHOSTS.has(x.id) && !cyc.has(x.id)) continue;
       let lp: string = x.parent || ROOT, order = x.order;
       const gx = GHOSTS.get(x.id);
       if (gx && gx.kind === 'merge' && gx.into) {          // the merged source sits right above its target
@@ -359,8 +363,9 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       }
       if (lp !== ROOT && !st.nodes.has(lp)) lp = ROOT;
       const parentHidden = lp !== ROOT && effArchived(st, lp) && !SHOW_ARCH && !GHOSTS.has(lp);
-      if (parentHidden) continue;
-      items.push({ id: x.id, name: x.name, lp, order, color: x.color, n: x.n, min: x.min, ghost: arch, mergedInto: x.mergedInto, w: 0, h: 0 });
+      if (parentHidden && !cyc.has(x.id)) continue;
+      if (parentHidden) lp = ROOT;
+      items.push({ id: x.id, name: x.name, lp, order, color: x.color, n: x.n, min: x.min, ghost: arch, mergedInto: x.mergedInto, ...(cyc.has(x.id) ? { cycle: true } : {}), w: 0, h: 0 });
     }
     if (PENDING && !isPast()) {
       items.push({ id: PENDING.id, name: '', lp: PENDING.parent || ROOT, order: Infinity, color: PENDING.color, n: 0, min: 0, pending: true, w: 0, h: 0 });
@@ -379,6 +384,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     return v ? (v.kind === 'group' ? v.ops : [v]) : [];
   }
   const metaText = (it: Item): string => {
+    if (it.cycle) return '⟲ merged into each other';
     if (it.ghost && it.mergedInto) return '→ merged';
     if (it.ghost) return 'archived';
     const h = Math.round(it.min / 60);
@@ -422,6 +428,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     const v = viewOp();
     if (v && !it.ghost && (v.kind === 'merge' ? v.into === it.id : opTouches(v).includes(it.id))) out.push('hl');
     if (!isPast() && !it.pending && DRAFT_IDS.has(it.id)) out.push('drafted');
+    if (it.cycle) out.push('cycle');
     return out;
   }
   const measureCtx = document.createElement('canvas').getContext('2d');
@@ -636,7 +643,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       const id = nd.dataset.id!;
       if (isPast()) { DRAG = { mode: 'ro', sp: p }; e.preventDefault(); return; }
       if (nd.classList.contains('ghost')) {          // archived (Show archived): select only, for Unarchive
-        if (SHOW_ARCH && LIVE.nodes.get(id)?.archived && !LIVE.nodes.get(id)?.mergedInto) { SEL = id; render(false); }
+        if (LIVE.nodes.get(id)?.archived) { SEL = id; render(false); }
         e.preventDefault(); return;
       }
       if (hd) { DRAG = { mode: 'fork', src: id, sp: p, started: false }; e.preventDefault(); return; }
@@ -961,10 +968,15 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     const sent = DRAFT.slice(), n = sent.length, len = data.sorted.length;
     const carry = carryOf(sent), nb = carry.length;
     SENT = new Set(sent);
-    void send(() => host.applyGroup(sent, nb ? carry : undefined), `Applied ${n} change${n === 1 ? '' : 's'}${nb ? ` · moved ${nb} meeting${nb === 1 ? '' : 's'}` : ''} · one step in History`, (r) => {
+    let unrecorded = false;
+    const okMsg = `Applied ${n} change${n === 1 ? '' : 's'}${nb ? ` · moved ${nb} meeting${nb === 1 ? '' : 's'}` : ''} · one step in History`;
+    void send(() => host.applyGroup(sent, nb ? carry : undefined), (r) => (r.unrecorded ? UNRECORDED_MSG : okMsg), (r) => {
+      if (r.unrecorded) unrecorded = true;
       if (r.id) { TAB_APPLIED.push(r.id); TAB_UNDONE.length = 0; }
     }).then((ok) => {
       if (destroyed) return;
+      // No history entry was written: the history will never grow, so finish now instead of staying at "Applying…".
+      if (ok && unrecorded) { APPLYING = -1; settleApply(); return; }
       if (ok) { APPLYING = len; settleApply(); } else { SENT = null; render(); }
     });
   }
@@ -1002,14 +1014,15 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   }
   function confirmDialog(): void { const el = DIALOG as (HTMLElement & { _ok?: () => void }) | null; closeDialog(); el?._ok?.(); }
   function closeDialog(): void { if (DIALOG) DIALOG.remove(); DIALOG = null; }
-  async function send(fn: () => Promise<Result>, okMsg: string, onOk?: (r: Extract<Result, { ok: true }>) => void): Promise<boolean> {
+  async function send(fn: () => Promise<Result>, okMsg: string | ((r: Extract<Result, { ok: true }>) => string), onOk?: (r: Extract<Result, { ok: true }>) => void): Promise<boolean> {
     if (BUSY) return false;
     BUSY = true;
     try {
       const r = await fn();
       if (!r.ok) { toast(r.error); render(); return false; }
       onOk?.(r);
-      toast(r.notice ? `${okMsg} · ${r.notice}` : okMsg);
+      const m = typeof okMsg === 'function' ? okMsg(r) : okMsg;
+      toast(r.notice ? `${m} · ${r.notice}` : m);
       return true;
     } finally { BUSY = false; }
   }
@@ -1045,6 +1058,15 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (!LIVE.nodes.get(id)) return;
     stage({ kind: 'archive', node: id });
     SEL = null; render(false);
+  }
+  /** One click: clear mergedInto (and unarchive) on every alias-cycle node, as one Apply. */
+  function resolveCycles(): void {
+    if (isPast() || APPLYING !== null || SENT) return;
+    const ops = cycleResolveBodies(data.intents);
+    if (!ops.length) return;
+    void send(() => host.applyGroup(ops), `Resolved: ${ops.length} intents unmerged · one step in History`, (r) => {
+      if (r.id) { TAB_APPLIED.push(r.id); TAB_UNDONE.length = 0; }
+    });
   }
   function unarchive(id: string | null): void {
     if (isPast() || !id) return;
@@ -1087,11 +1109,13 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     const st = LIVE, all = [...st.nodes.values()], act = all.filter((x) => !effArchived(st, x.id)).length;
     const sel = SEL ? LIVE.nodes.get(SEL) : undefined;
     const selLive = !!sel && !effArchived(LIVE, sel.id);
-    const selArch = !!sel && sel.archived && !sel.mergedInto;
+    const selArch = !!sel && sel.archived;
+    const cyc = aliasCycleIds(st.alias);
     const dn = DRAFT.length;
     const qFocused = document.activeElement?.classList.contains('q');
     const pos = qFocused ? (document.activeElement as HTMLInputElement).selectionStart : null;
-    sh.innerHTML = `<h2>Intents</h2><span class="m">${act} active · ${all.length - act} archived</span><div class="sp"></div>
+    const cycBar = cyc.length ? `<span class="cyc" title="Two Macs merged these into each other at the same time; until resolved they count as not merged"><i></i>${cyc.length} intents merged into each other <button class="btn" data-b="resolve">Resolve</button></span>` : '';
+    sh.innerHTML = `<h2>Intents</h2><span class="m">${act} active · ${all.length - act} archived</span>${cycBar}<div class="sp"></div>
       <input class="q" placeholder="Find intent…" value="${esc(QUERY)}">
       ${selLive ? '<button class="btn" data-b="color">Color</button><button class="btn" data-b="archive">Archive <span class="kbd">⌫</span></button>' : ''}
       ${selArch ? '<button class="btn" data-b="unarchive">Unarchive</button>' : ''}
@@ -1122,6 +1146,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       case 'discard': discardDraft(); break;
       case 'archive': archive(SEL); break;
       case 'unarchive': unarchive(SEL); break;
+      case 'resolve': resolveCycles(); break;
       case 'color': if (SEL) openPalette(SEL, b); break;
       case 'arch': SHOW_ARCH = !SHOW_ARCH; if (!SHOW_ARCH && SEL && effArchived(LIVE, SEL)) SEL = null; render(); break;
     }

@@ -38,10 +38,12 @@ const dirOf = (d) => { if (!dirs.has(d)) dirs.set(d, new Map()); return dirs.get
 export function ownDirFileName() { minted = true; return device + '.json'; }
 export function peekOwnDirFileName() { return minted ? device + '.json' : null; }
 export function readOwnDirFile(d) { if (!minted) return null; const m = dirOf(d); return m.has(device + '.json') ? m.get(device + '.json') : null; }
-export function writeOwnDirFile(d, body) { const m = dirOf(d); if (m.get(ownDirFileName()) === body) return; writes++; m.set(device + '.json', body); }
-export function readOwnDirFileStrict(d) {
+export function isOwnDirName(n) { if (!minted) return false; if (n === device + '.json') return true; const mid = n.startsWith(device + '.') && n.endsWith('.json') ? n.slice(device.length + 1, -5) : ''; return mid.length > 0 && [...mid].every((c) => c >= '0' && c <= '9'); }
+export function ownDirSegmentName(k) { minted = true; return device + '.' + k + '.json'; }
+export function writeOwnDirFile(d, body, seg) { const m = dirOf(d); const n = seg ?? ownDirFileName(); if (!isOwnDirName(n)) throw new Error('not own ' + n); if (m.get(n) === body) return; writes++; m.set(n, body); }
+export function readOwnDirFileStrict(d, seg) {
   if (!minted) return { status: 'none' };
-  const m = dirOf(d), own = device + '.json';
+  const m = dirOf(d), own = seg ?? device + '.json';
   if (m.has(own)) return m.get(own) ? { status: 'ok', body: m.get(own) } : { status: 'unreadable' };
   return { status: placeholders.has(d + '/' + own) ? 'placeholder' : 'missing' };
 }

@@ -285,18 +285,39 @@ function readIds(v: unknown): string[] | null {
 /** Merge aliases (`i|<id>|mergedInto` keys): merged id → the id it was merged into. */
 export type IntentAlias = Readonly<Record<string, string>>;
 
-/** Resolve an id through the alias map (chains, cycle-safe). */
+/**
+ * Resolve an id through the alias map (chains followed). Ids on an alias
+ * CYCLE (two Macs merged A→B and B→A concurrently) count as NOT merged:
+ * a cycle id resolves to itself, and a chain leading into a cycle stops at
+ * the first cycle id — never "swapped" onto the other side of the cycle.
+ */
 export function resolveAlias(alias: IntentAlias | null | undefined, id: string): string {
   if (!alias) return id;
+  const path: string[] = [id];
+  const at = new Map<string, number>([[id, 0]]);
   let cur = id;
-  const seen = new Set<string>([cur]);
   while (alias[cur] !== undefined) {
     const n = alias[cur];
-    if (seen.has(n)) break;
-    seen.add(n);
+    const k = at.get(n);
+    if (k !== undefined) return path[k]; // n starts the cycle this walk entered
+    at.set(n, path.length);
+    path.push(n);
     cur = n;
   }
   return cur;
+}
+
+/** Ids that sit on an alias cycle (treated as not merged; the canvas offers Resolve). */
+export function aliasCycleIds(alias: IntentAlias | null | undefined): string[] {
+  if (!alias) return [];
+  const out = new Set<string>();
+  for (const start of Object.keys(alias)) {
+    const seen = new Set<string>();
+    let cur: string | undefined = start;
+    while (cur !== undefined && !seen.has(cur)) { seen.add(cur); cur = alias[cur]; }
+    if (cur === start) for (const x of seen) out.add(x);
+  }
+  return [...out].sort();
 }
 
 /** Assignment ids mapped through the alias, deduped, order kept. */
@@ -439,7 +460,12 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
     }
     case 'archive': {
       if (!byId.has(cmd.id)) return err('intent not found');
-      return done([{ key: ikey(cmd.id, 'archived'), value: !!cmd.archived }]);
+      // Unarchive = unmerge too: a merged intent made visible again must
+      // count its own meetings, so its mergedInto key is cleared (LWW remove).
+      const ops: LwwOp[] = [{ key: ikey(cmd.id, 'archived'), value: !!cmd.archived }];
+      const mk = `i|${cmd.id}|mergedInto`;
+      if (!cmd.archived && typeof asLww(state.intents).entries[mk]?.v === 'string') ops.push({ key: mk, remove: true });
+      return done(ops);
     }
     case 'reorder': {
       if (!byId.has(cmd.id)) return err('intent not found');

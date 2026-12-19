@@ -19,6 +19,14 @@ const ROOT = path.resolve(process.env.YCAL_E2E_ROOT || '/tmp/ycal-e2e');
 const ROOT_UP = ROOT + '-up';
 const SHOTS = path.resolve(process.env.YCAL_E2E_SHOTS || ROOT + '-shots');
 fs.mkdirSync(SHOTS, { recursive: true });
+// Optional owner screenshot set (light theme, taken at the same moments, in
+// the same operation order): YCAL_E2E_OWNER_SHOTS=<dir>.
+const OWNER = process.env.YCAL_E2E_OWNER_SHOTS ? path.resolve(process.env.YCAL_E2E_OWNER_SHOTS) : null;
+if (OWNER) fs.mkdirSync(OWNER, { recursive: true });
+const OWNER_NAMES = {
+  '03-drag-rebase': '02-dragging', '08-draft-panel': '03-draft-list', '09-applied': '04-after-apply',
+  '08b-fork-carry-ui': '05-fork-carry', '12-history': '06-history-past', '11-settings-rename': '07-settings-intents',
+};
 
 let pass = 0, fail = 0;
 const check = (n, ok, d = '') => { ok ? pass++ : fail++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? '  — ' + d : ''}`); };
@@ -56,7 +64,13 @@ async function mainRun() {
   const errors = [];
   p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   p.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
-  const shot = (n) => p.screenshot({ path: path.join(SHOTS, `e2e-${n}.png`) });
+  const shot = async (n) => {
+    await p.screenshot({ path: path.join(SHOTS, `e2e-${n}.png`) });
+    // the history shot: move the pointer off the marker so its tooltip doesn't cover the notice line
+    if (OWNER && n === '12-history') { await p.mouse.move(1400, 400); await sleep(400); }
+    if (OWNER && OWNER_NAMES[n]) await p.screenshot({ path: path.join(OWNER, `${OWNER_NAMES[n]}.png`) });
+  };
+  if (OWNER) await p.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
   const ev = (fn, ...a) => p.evaluate(fn, ...a);
   try {
     await p.waitForSelector('.b-seg button', { timeout: 20000 });
@@ -106,6 +120,7 @@ async function mainRun() {
     };
 
     await fit();
+    if (OWNER) await p.screenshot({ path: path.join(OWNER, '01-canvas.png') });
     const ops0 = diskOps(env).length;
     const before = await live();
     // 2a rebase

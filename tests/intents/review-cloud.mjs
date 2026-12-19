@@ -135,6 +135,31 @@ const OWN = `${ID}.json`;
   C.setCloudStoragePref('local');
 }
 
+// ── N5: own-file segments `<id>.<n>.json` travel like the base file ──
+{
+  reset();
+  C.setCloudStoragePref('local');
+  const SEG = C.ownDirSegmentName(7);
+  check('N5 segment name is this device\'s', SEG === `${ID}.7.json` && C.isOwnDirName(SEG) && C.isOwnDirName(OWN) && !C.isOwnDirName(`${PEER}.7.json`));
+  check('N5 segment names are dir entries; drive name round-trips', C.isDirEntryName(SEG) && C.dirFileForDriveName(C.driveNameForDirFile('intent-ops', `${PEER}.3.json`))?.name === `${PEER}.3.json`);
+  dirWrites.length = 0;
+  C.writeOwnDirFile('intent-ops', '{"seg":1}', SEG);
+  check('N5 writing a segment fires the Drive push hook under its own name', dirWrites.some((w) => w.name === SEG));
+  let threw = false; try { C.writeOwnDirFile('intent-ops', '{}', `${PEER}.json`); } catch { threw = true; }
+  check('N5 a peer name can never be written as own', threw && !fs.existsSync(path.join(localDir, `${PEER}.json`)));
+  check('N5 a Drive pull never ingests one of this device\'s segments', !C.ingestPeerDirFile('intent-ops', `${ID}.9.json`, '{"x":1}'));
+  write(path.join(localDir, `${PEER}.5.json`), '{"peerseg":1}');
+  dirEvents.length = 0;
+  await C.pollCloudDirs();
+  check('N5 poll reports a peer segment, skips own segment', dirEvents.some((e) => e.name === `${PEER}.5.json`) && !dirEvents.some((e) => e.name === SEG));
+  check('N5 listDirFiles lists every segment; listOwnDirFiles only own', C.listDirFiles('intent-ops').map((f) => f.name).includes(`${PEER}.5.json`) && C.listOwnDirFiles('intent-ops').map((f) => f.name).join() === SEG);
+  check('N5 readOwnDirFileStrict reads a named segment', C.readOwnDirFileStrict('intent-ops', SEG).status === 'ok' && C.readOwnDirFileStrict('intent-ops', `${ID}.8.json`).status === 'missing');
+  C.setStorage('icloud', C.CLOUD_FILES);
+  check('N5 switch to iCloud copies own segment, never a peer segment', fs.existsSync(path.join(cloudDir, SEG)) && !fs.existsSync(path.join(cloudDir, `${PEER}.5.json`)));
+  C.setStorage('local', C.CLOUD_FILES);
+  C.setCloudStoragePref('local');
+}
+
 fs.rmSync(SCRATCH, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
