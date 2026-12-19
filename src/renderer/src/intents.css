@@ -130,6 +130,21 @@
 .c-act li { display: flex; gap: 7px; align-items: flex-start; }
 .c-act li.done span { text-decoration: line-through; color: var(--ink-mute); }
 .c-act input { margin-top: 3px; }
+/* Decisions / To do grouped by source meeting: a quiet, clickable sub-header. */
+.c-src + .c-src { margin-top: 10px; }
+.c-src-h {
+  appearance: none; border: 0; background: none; cursor: pointer; text-align: left;
+  display: flex; align-items: baseline; gap: 4px; max-width: 100%; padding: 0; margin: 0 0 4px;
+  font: 500 11px var(--b-font); color: var(--ink-mute); white-space: nowrap;
+}
+.c-src-t { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.c-src-h:hover { color: var(--ink-soft); }
+.c-src-h:hover .c-src-t { text-decoration: underline; text-decoration-color: var(--ink-faint); text-underline-offset: 3px; }
+.c-grid aside li strong { font-weight: 600; color: var(--ink); }
+.c-grid aside li code {
+  font-family: var(--mono); font-size: 0.86em; background: var(--paper-2);
+  border: 0.5px solid var(--rule-soft); border-radius: 2px; padding: 0 4px;
+}
 .c-next {
   background: var(--paper-2); border-radius: 8px; box-shadow: 0 0 0 1px var(--b-line); border-left: 3px solid var(--ic);
   padding: 9px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--ink);

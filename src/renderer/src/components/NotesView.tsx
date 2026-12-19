@@ -23,6 +23,7 @@ import {
 } from '../dates';
 import type { NotesStore } from '../notes';
 import { useGlossary, type GlossaryStore } from '../glossary';
+import { mdInline } from '../mdInline';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
 const NT_STATUS: Record<NoteStatus, { label: string; dot: string }> = {
@@ -86,20 +87,7 @@ function stripHtml(html: string): string {
   return d.textContent || '';
 }
 
-// Render a lightweight subset of inline markdown (**bold**, __bold__,
-// `code`) to safe HTML for the editorial note body (summary / decisions /
-// actions). The LLM emits **bold** in these fields; without this they'd
-// show the literal asterisks. Everything is HTML-escaped first — only our
-// own <strong>/<code> markup is injected.
-function mdInline(s: string): string {
-  const esc = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return esc
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/__([^_]+?)__/g, '<strong>$1</strong>');
-}
-
-// Inverse of mdInline: turn a committed contentEditable fragment back into
+// Inverse of mdInline (../mdInline): turn a committed contentEditable fragment back into
 // the markdown text we store, so bold survives an edit (and a later
 // reprocess, which re-emits markdown). Bold/code round-trip; any other
 // rich formatting the browser injected is flattened to plain text.

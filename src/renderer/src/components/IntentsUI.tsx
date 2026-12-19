@@ -18,6 +18,7 @@ import { INTENT_WINDOW_DAYS, type IntentRowView, type IntentsStore } from '../in
 import type { NotesStore } from '../notes';
 import { DOW_SHORT, MONTH_SHORT, formatTime, sameYMD } from '../dates';
 import { effectiveNote } from './NotesView';
+import { mdInline } from '../mdInline';
 
 // ── context (calendar views + popover read it; null = feature off) ────────
 
@@ -611,18 +612,22 @@ export function IntentPage({
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pastNoteKey]);
-  const { decisions, todos } = useMemo(() => {
-    const decisions: Array<{ text: string; e: CalendarEvent }> = [];
-    const todos: Array<{ a: NoteAction; e: CalendarEvent; noteId: string; all: NoteAction[] }> = [];
+  // Grouped by source meeting, newest first (`past` is already sorted that
+  // way), so each decision / to-do can be traced back to its note.
+  const { decisionGroups, todoGroups } = useMemo(() => {
+    const decisionGroups: Array<{ e: CalendarEvent; items: string[] }> = [];
+    const todoGroups: Array<{ e: CalendarEvent; items: Array<{ a: NoteAction; noteId: string; all: NoteAction[] }> }> = [];
     for (const e of past) {
       const n = notesById.get(e.id);
       const base = n ? bases[n.id] : undefined;
       if (!n || !base) continue;
       const eff = effectiveNote(base, overlayNotes[n.id]);
-      for (const d of eff.decisions) decisions.push({ text: d, e });
-      for (const a of eff.actions) todos.push({ a, e, noteId: n.id, all: eff.actions });
+      if (eff.decisions.length > 0) decisionGroups.push({ e, items: [...eff.decisions] });
+      if (eff.actions.length > 0) {
+        todoGroups.push({ e, items: eff.actions.map((a) => ({ a, noteId: n.id, all: eff.actions })) });
+      }
     }
-    return { decisions, todos };
+    return { decisionGroups, todoGroups };
   }, [past, notesById, bases, overlayNotes]);
 
   if (!intent) {
@@ -637,7 +642,7 @@ export function IntentPage({
   const hours = past.reduce((s, e) => s + minutes(e), 0) / 60;
   const kids = store.intents.filter((i) => i.parent === intent.id && !i.archived);
   const md = (iso: string): string => { const d = new Date(iso); return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`; };
-  const toggleTodo = (t: (typeof todos)[number]): void => {
+  const toggleTodo = (t: (typeof todoGroups)[number]['items'][number]): void => {
     notes.patchOverlay(t.noteId, (c) => ({
       ...c,
       actions: t.all.map((x) => (x.id === t.a.id ? { ...x, done: !x.done } : x)),
@@ -695,23 +700,37 @@ export function IntentPage({
                 <span>{fmtGroup(new Date(next.start), now)} · {formatTime(new Date(next.start))}</span>
               </div>
             ) : <p className="mute">—</p>}
-            {decisions.length > 0 && (
+            {decisionGroups.length > 0 && (
               <>
                 <h4>Decisions</h4>
-                <ul>{decisions.map((d, n) => <li key={n}>{d.text}<em>{md(d.e.start)}</em></li>)}</ul>
+                {decisionGroups.map((g) => (
+                  <div key={g.e.id} className="c-src">
+                    <button className="c-src-h" title="Open note" onClick={() => onOpenNote(g.e.id)}>
+                      <span className="c-src-t">{g.e.title}</span> · {md(g.e.start)}
+                    </button>
+                    <ul>{g.items.map((d, n) => <li key={n} dangerouslySetInnerHTML={{ __html: mdInline(d) }} />)}</ul>
+                  </div>
+                ))}
               </>
             )}
-            {todos.length > 0 && (
+            {todoGroups.length > 0 && (
               <>
                 <h4>To do</h4>
-                <ul className="c-act">
-                  {todos.map((t) => (
-                    <li key={t.noteId + t.a.id} className={t.a.done ? 'done' : ''}>
-                      <input type="checkbox" checked={t.a.done} onChange={() => toggleTodo(t)} />
-                      <span>{t.a.text}{t.a.owner ? <em>{t.a.owner}</em> : null}</span>
-                    </li>
-                  ))}
-                </ul>
+                {todoGroups.map((g) => (
+                  <div key={g.e.id} className="c-src">
+                    <button className="c-src-h" title="Open note" onClick={() => onOpenNote(g.e.id)}>
+                      <span className="c-src-t">{g.e.title}</span> · {md(g.e.start)}
+                    </button>
+                    <ul className="c-act">
+                      {g.items.map((t) => (
+                        <li key={t.noteId + t.a.id} className={t.a.done ? 'done' : ''}>
+                          <input type="checkbox" checked={t.a.done} onChange={() => toggleTodo(t)} />
+                          <span><span dangerouslySetInnerHTML={{ __html: mdInline(t.a.text) }} />{t.a.owner ? <em>{t.a.owner}</em> : null}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
               </>
             )}
           </aside>
