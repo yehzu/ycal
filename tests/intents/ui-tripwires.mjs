@@ -97,7 +97,7 @@ check('history: N / ← / → only act while viewing the past (or ← to enter i
 check('history: undone ops stay as faded markers', /opacity="\$\{rvd \? 0\.3 : 1\}"/.test(map));
 
 check('history notice: the exact English line, shown only while viewing the past',
-  map.includes("HISTORY_NOTICE = 'Counts include only loaded meetings (~last 60 days); earlier periods may read low.'")
+  map.includes("HISTORY_NOTICE = 'Counts: last ~60 days only — older periods read low'")
   && /\$\{VIEW \? `<span class="hnote"[^`]*\$\{esc\(HISTORY_NOTICE\)\}<\/span>` : ''\}/.test(map));
 check('fork carry: a ruled series is ONE entry labelled "Entire series (N occurrences)", keyed s|<series>',
   /const series = a\.via === 'series' && !!e\.rec;/.test(map) && /series \? `s\|\$\{e\.rec\}` : `e\|\$\{e\.id\}`/.test(map)

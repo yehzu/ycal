@@ -48,7 +48,7 @@ export interface MapEvent { id: string; rec: string | null; start: number; end: 
 export interface CarryCand { key: string; series: boolean; n: number; title: string; last: number }
 
 /** History view: counts come only from the events the app has loaded. */
-export const HISTORY_NOTICE = 'Counts include only loaded meetings (~last 60 days); earlier periods may read low.';
+export const HISTORY_NOTICE = 'Counts: last ~60 days only — older periods read low';
 
 export interface MapData {
   /** The whole op log, sorted (unionOps order). */

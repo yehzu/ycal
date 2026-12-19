@@ -234,7 +234,7 @@ async function mainRun() {
     const pastTree = await ev(() => __imap.view());
     await shot('12-history');
     const hn = await ev(() => __imap.historyNotice());
-    check('5 history notice: one line about loaded meetings while viewing the past', hn === 'Counts include only loaded meetings (~last 60 days); earlier periods may read low.', String(hn));
+    check('5 history notice: one line about loaded meetings while viewing the past', hn === 'Counts: last ~60 days only — older periods read low', String(hn));
     check('5 scrub to earliest marker: read-only banner, past tree = after the Apply, before the Settings rename', hist && /read-only/.test(hdr) && pastTree.family.name === 'Family' && pastTree.ceo.parent === 'asurada', hdr.split('\n').slice(0, 2).join(' | ') + ` marker=${first.seq}/${first.kind} of ${mk.map((m) => m.seq + m.kind).join(',')} family=${pastTree.family && pastTree.family.name}`);
     await p.click('.imap .cv', { offset: { x: 20, y: 20 } }).catch(() => {});
     await key('n');
