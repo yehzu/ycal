@@ -11,6 +11,7 @@
 // belongs in settings.json so it syncs.
 
 import { app } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { CloudStorage } from '@shared/types';
@@ -45,6 +46,17 @@ interface DeviceState {
   /// one automatic registration; any value = it has (or the user used the
   /// switch), and launch leaves the login item alone (see @shared/loginItem).
   openAtLogin?: boolean;
+  /// Random, stable id for THIS install. Generated on first need (see
+  /// getDeviceId) and never synced — it names this device's own file in
+  /// cloudStore's synced directories (e.g. `intent-ops/<deviceId>.json`),
+  /// so two Macs must never share one. Copying device.json between Macs by
+  /// hand would break that; nothing in yCal does so.
+  deviceId?: string;
+  /// Highest op seq this device ever wrote to its own file, per synced
+  /// directory (`intent-ops` → 17). Kept here, not in the synced file, so a
+  /// missing or evicted own file can never make the device reuse an id, and
+  /// so "id exists, file missing" can tell a lost file from a fresh device.
+  dirSeqHigh?: Record<string, number>;
 }
 
 const DEFAULTS: DeviceState = {
@@ -79,6 +91,10 @@ function read(): DeviceState {
         ? parsed.captureVoiceProcessing : undefined,
       openAtLogin: typeof parsed.openAtLogin === 'boolean'
         ? parsed.openAtLogin : undefined,
+      deviceId: isValidDeviceId(parsed.deviceId) ? parsed.deviceId : undefined,
+      ...(parsed.dirSeqHigh && typeof parsed.dirSeqHigh === 'object'
+        ? { dirSeqHigh: Object.fromEntries(Object.entries(parsed.dirSeqHigh).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) }
+        : {}),
     };
   } catch {
     return { ...DEFAULTS };
@@ -179,6 +195,43 @@ export function setOpenAtLoginPref(on: boolean): void {
   const cur = read();
   if (cur.openAtLogin === on) return;
   write({ ...cur, openAtLogin: on });
+}
+
+// ── Device id ──────────────────────────────────────────────────────────
+
+const DEVICE_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
+function isValidDeviceId(v: unknown): v is string {
+  return typeof v === 'string' && DEVICE_ID_RE.test(v);
+}
+
+// The id if one was ever generated, without creating it. Read paths use
+// this so merely polling / listing never mints an id (and never touches
+// device.json) for a user who has nothing to write.
+export function peekDeviceId(): string | null {
+  return read().deviceId ?? null;
+}
+
+// Stable per-install id. Lazily generated and persisted on first call, so
+// a user who never touches a feature that needs it gets no device.json
+// change. File-name safe by construction (UUID charset).
+export function getDeviceId(): string {
+  const cur = read();
+  if (cur.deviceId) return cur.deviceId;
+  const id = randomUUID();
+  write({ ...cur, deviceId: id });
+  return id;
+}
+
+/** Highest own seq written into synced directory `dir` (0 = never). */
+export function getDirSeqHigh(dir: string): number {
+  return read().dirSeqHigh?.[dir] ?? 0;
+}
+
+/** Raise (never lower) the high-water mark for `dir`. */
+export function raiseDirSeqHigh(dir: string, seq: number): void {
+  const cur = read();
+  if ((cur.dirSeqHigh?.[dir] ?? 0) >= seq) return;
+  write({ ...cur, dirSeqHigh: { ...(cur.dirSeqHigh ?? {}), [dir]: seq } });
 }
 
 // One-shot: when upgrading from a build that wrote `cloudStorage` into

@@ -45,6 +45,8 @@ import type {
   WeatherDay,
 } from '@shared/types';
 import type { IntentCommand, IntentState } from '@shared/intents';
+import type { CarryRequest, IntentOpBody, IntentHistory } from '@shared/intentOps';
+type IntentResult = { ok: true; state: IntentState; id?: string; notice?: string; unrecorded?: true } | { ok: false; error: string };
 
 type Result<T> = { ok: true } & T | { ok: false; error: string };
 
@@ -367,6 +369,11 @@ const api = {
   intentsCommand: (cmd: IntentCommand): Promise<
     { ok: true; state: IntentState; id?: string } | { ok: false; error: string }
   > => ipcRenderer.invoke(IPC.IntentsCommand, cmd),
+  intentsApplyGroup: (ops: IntentOpBody[], carry?: CarryRequest[]): Promise<IntentResult> => ipcRenderer.invoke(IPC.IntentsApplyGroup, ops, carry),
+  intentsUndo: (target?: string): Promise<IntentResult> => ipcRenderer.invoke(IPC.IntentsUndo, target),
+  intentsRedo: (): Promise<IntentResult> => ipcRenderer.invoke(IPC.IntentsRedo),
+  intentsHistory: (): Promise<{ ok: true; history: IntentHistory } | { ok: false; error: string }> =>
+    ipcRenderer.invoke(IPC.IntentsHistory),
   onIntentsChanged: (handler: (next: IntentState) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: IntentState): void => handler(payload);
     ipcRenderer.on(IPC.IntentsChanged, listener);

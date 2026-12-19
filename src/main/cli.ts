@@ -61,9 +61,7 @@ import {
 } from './meetingArchive';
 import { getNote, listNotes } from './notesStore';
 import { peekIntentState } from './intentsStore';
-import {
-  flattenIntentTree, intentPath, intentsFromFile, isIntentArchived, resolveAssignment,
-} from '@shared/intents';
+import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
 import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
   type BackfillReport,
@@ -1880,9 +1878,8 @@ async function cmdIntents(args: ParsedArgs, io: CliIo): Promise<number> {
   const format = getFormat(args);
   // Read-only: never writes the recovered union back (unlike the GUI path).
   const state = peekIntentState();
-  const all = intentsFromFile(state.intents);
   const includeArchived = !!args.flags['include-archived'];
-  const shown = includeArchived ? all : all.filter((i) => !isIntentArchived(all, i.id));
+  const { shown } = reportIntents(state, includeArchived);
   const now = new Date();
   const opts = readQueryOptions(args, { from: startOfDay(addDays(now, -30)), to: endOfDay(addDays(now, 30)) });
   let events: PublicEvent[] = [];
@@ -1897,27 +1894,8 @@ async function cmdIntents(args: ParsedArgs, io: CliIo): Promise<number> {
   if (events.length > 0) {
     try { noteIds = new Set((await listNotes()).map((n) => n.eventId)); } catch { /* offline: hasNote false */ }
   }
-  const byIntent = new Map<string, Array<{ id: string; title: string; start: string; end: string; hasNote: boolean; via: 'event' | 'series' }>>();
-  for (const ev of events) {
-    const a = resolveAssignment(state.assign, ev.id, ev.recurringEventId);
-    if (a.state !== 'filed') continue;
-    for (const id of a.ids) {
-      const list = byIntent.get(id) ?? [];
-      list.push({ id: ev.id, title: ev.title, start: ev.start, end: ev.end, hasNote: noteIds.has(ev.id), via: a.via });
-      byIntent.set(id, list);
-    }
-  }
-  const tree = flattenIntentTree(shown).map((i) => ({
-    id: i.id,
-    name: i.name,
-    path: intentPath(all, i.id),
-    parent: i.parent,
-    depth: i.depth,
-    color: i.color,
-    archived: isIntentArchived(all, i.id),
-    createdAt: new Date(i.createdAt).toISOString(),
-    events: byIntent.get(i.id) ?? [],
-  }));
+  // Merged intents' events count for the target (merge alias).
+  const tree = buildIntentsReport(state, events, noteIds, includeArchived);
   emit(
     {
       command: 'intents',

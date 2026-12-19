@@ -32,7 +32,7 @@ import {
   getRhythm, setOverride, clearOverride, setDefault,
 } from './rhythm';
 import {
-  CLOUD_FILES, getStorageInfo, migrateMissingToCloud, onCloudFileChange,
+  CLOUD_FILES, getStorageInfo, migrateMissingToCloud, onCloudDirChange, onCloudFileChange,
   onCloudFileWrite,
   setStorage, startCloudWatcher,
 } from './cloudStore';
@@ -57,7 +57,10 @@ import {
 } from './taskProviders';
 import { applyTaskOps, getTasksLocal, ingestRemoteOverlay, setTasksLocal } from './tasksStore';
 import { ingestRemoteNotesOverlay, onRemoteNotesOverlay } from './notesOverlayStore';
-import { getIntentState, ingestRemoteIntents, onRemoteIntents, runIntentCommand, seedIntentsIfAbsent } from './intentsStore';
+import {
+  applyIntentGroup, configureIntentsStore, getIntentHistory, getIntentState, ingestRemoteIntentOps, ingestRemoteIntents,
+  onRemoteIntents, redoIntentOp, runIntentCommand, seedIntentsIfAbsent, undoIntentOp,
+} from './intentsStore';
 import { demoIntentSeed, demoUi, isDemoMode } from './demoData';
 import type { IntentCommand } from '@shared/intents';
 import {
@@ -951,10 +954,25 @@ function registerIpc() {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
   });
+  // First run of this version backs intents.json / event-intents.json up here
+  // (userData — never synced), once, tagged with this version.
+  configureIntentsStore({ backupDir: app.getPath('userData'), appVersion: app.getVersion() });
+  const intentErr = (e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) });
   ipcMain.handle(IPC.IntentsGet, () => getIntentState());
   ipcMain.handle(IPC.IntentsCommand, (_e, cmd: IntentCommand) => {
-    try { return runIntentCommand(cmd); }
-    catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
+    try { return runIntentCommand(cmd); } catch (e) { return intentErr(e); }
+  });
+  ipcMain.handle(IPC.IntentsApplyGroup, (_e, ops: unknown, carry?: unknown) => {
+    try { return applyIntentGroup(ops, carry); } catch (e) { return intentErr(e); }
+  });
+  ipcMain.handle(IPC.IntentsUndo, (_e, target?: string) => {
+    try { return undoIntentOp(typeof target === 'string' ? target : undefined); } catch (e) { return intentErr(e); }
+  });
+  ipcMain.handle(IPC.IntentsRedo, () => {
+    try { return redoIntentOp(); } catch (e) { return intentErr(e); }
+  });
+  ipcMain.handle(IPC.IntentsHistory, () => {
+    try { return { ok: true as const, history: getIntentHistory() }; } catch (e) { return intentErr(e); }
   });
   ipcMain.handle(IPC.VoiceprintList, () => {
     try { return { ok: true as const, people: listVoicePeople() }; }
@@ -1217,6 +1235,12 @@ function startCloudSync(win: BrowserWindow): void {
   onRemoteIntents((state) => {
     if (win.isDestroyed()) return;
     win.webContents.send(IPC.IntentsChanged, state);
+  });
+  // A peer's intent history file arrived (iCloud poll or Drive pull): the
+  // timeline re-reads; the store announces through onRemoteIntents above.
+  onCloudDirChange((dir) => {
+    if (dir !== 'intent-ops') return;
+    try { ingestRemoteIntentOps(); } catch (e) { console.error('[yCal intents] op replay failed', e); }
   });
   onCloudFileChange((filename, body) => {
     if (win.isDestroyed()) return;

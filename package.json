@@ -33,7 +33,7 @@
     "test:summary-retry": "node tests/summary-retry/check.mjs",
     "test:launch": "node tests/launch/check.mjs",
     "test:voiceprint": "node tests/voiceprint/check.mjs",
-    "test:intents": "node tests/intents/check.mjs && node tests/intents/store.mjs && node tests/intents/prompt.mjs && node tests/intents/ui-tripwires.mjs && node tests/intents/demo-gate.mjs"
+    "test:intents": "node tests/intents/check.mjs && node tests/intents/history.mjs && node tests/intents/store.mjs && node tests/intents/store-history.mjs && node tests/intents/compat-0858.mjs && node tests/intents/review-r1-r7.mjs && node tests/intents/review-n1-n5.mjs && node tests/intents/cli-report.mjs && node tests/intents/oplog-sync.mjs && node tests/intents/fork-carry.mjs && node tests/intents/prompt.mjs && node tests/intents/ui-tripwires.mjs && node tests/intents/demo-gate.mjs && node tests/intents/review-cloud.mjs"
   },
   "bin": {
     "ycal": "bin/ycal"

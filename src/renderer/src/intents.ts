@@ -17,6 +17,7 @@ import {
   type GuessHistoryItem, type Intent, type IntentCommand, type IntentState,
   type InboxRow, type ResolvedAssignment,
 } from '@shared/intents';
+import type { CarryRequest, IntentOpBody } from '@shared/intentOps';
 import { dedupEvents } from '@shared/dedup';
 import { calKey } from './store';
 import { type CalRoles, isExcludedFromAgenda } from './calRoles';
@@ -51,6 +52,11 @@ export interface IntentsStore {
   hasIntents: boolean;
   since: number | null;
   run: (cmd: IntentCommand) => Promise<{ ok: true; id?: string } | { ok: false; error: string }>;
+  /** Op-log writes from the intents tab: one Apply = one group op. */
+  applyGroup: (ops: IntentOpBody[], carry?: CarryRequest[]) => Promise<{ ok: true; notice?: string; id?: string; unrecorded?: true } | { ok: false; error: string }>;
+  /** `target`: the op id to revert (the intents tab passes a group it applied). */
+  undo: (target?: string) => Promise<{ ok: true; notice?: string; id?: string } | { ok: false; error: string }>;
+  redo: () => Promise<{ ok: true; notice?: string } | { ok: false; error: string }>;
   /** The last refused command (item 14), cleared by the next success / dismiss. */
   error: string | null;
   clearError: () => void;
@@ -100,6 +106,13 @@ export function useIntents(p: Inputs): IntentsStore {
     return { ok: false as const, error: r.error };
   }, []);
   const clearError = useCallback(() => setError(null), []);
+  const settle = useCallback((r: { ok: true; state: IntentState; notice?: string; id?: string; unrecorded?: true } | { ok: false; error: string }) => {
+    if (r.ok) { setState(r.state); return { ok: true as const, ...(r.notice ? { notice: r.notice } : {}), ...(r.id ? { id: r.id } : {}), ...(r.unrecorded ? { unrecorded: true as const } : {}) }; }
+    return { ok: false as const, error: r.error };
+  }, []);
+  const applyGroup = useCallback(async (ops: IntentOpBody[], carry?: CarryRequest[]) => settle(await window.ycal.intentsApplyGroup(ops, carry)), [settle]);
+  const undo = useCallback(async (target?: string) => settle(await window.ycal.intentsUndo(target)), [settle]);
+  const redo = useCallback(async () => settle(await window.ycal.intentsRedo()), [settle]);
 
   const intents = useMemo(() => intentsFromFile(state.intents), [state.intents]);
   const active = useMemo(() => activeIntents(intents), [intents]);
@@ -169,8 +182,8 @@ export function useIntents(p: Inputs): IntentsStore {
     [hasIntents, p.notes],
   );
   const resolve = useCallback(
-    (e: Pick<CalendarEvent, 'id' | 'recurringEventId'>) => resolveAssignment(state.assign, e.id, e.recurringEventId),
-    [state.assign],
+    (e: Pick<CalendarEvent, 'id' | 'recurringEventId'>) => resolveAssignment(state.assign, e.id, e.recurringEventId, state.alias),
+    [state.assign, state.alias],
   );
   const isLive = useCallback((id: string) => byId.has(id) && !isIntentArchived(intents, id), [byId, intents]);
 
@@ -180,12 +193,12 @@ export function useIntents(p: Inputs): IntentsStore {
     if (!hasIntents) return null;
     const history: GuessHistoryItem[] = [];
     for (const e of events) {
-      const a = resolveAssignment(state.assign, e.id, e.recurringEventId);
+      const a = resolveAssignment(state.assign, e.id, e.recurringEventId, state.alias);
       if (a.state !== 'filed') continue;
       history.push({ title: e.title, recurringEventId: e.recurringEventId, attendees: emailsOf(e), ids: a.ids });
     }
     return buildGuessIndex(history, intents);
-  }, [hasIntents, events, state.assign, intents]);
+  }, [hasIntents, events, state.assign, state.alias, intents]);
   const guessCache = useMemo(() => new Map<string, string[]>(), [guessIndex, notesById]);
   const guessesFor = useCallback((e: CalendarEvent): string[] => {
     const hit = guessCache.get(e.id);
@@ -201,7 +214,7 @@ export function useIntents(p: Inputs): IntentsStore {
   const { unfiled, filed, freshIds } = useMemo(() => {
     if (!hasIntents || since === null) return { unfiled: NO_ROWS, filed: NO_ROWS, freshIds: NO_IDS };
     const nowMs = nowMin * 60_000;
-    const r = buildInbox(events, state.assign, Math.max(since, windowStart), nowMs);
+    const r = buildInbox(events, state.assign, Math.max(since, windowStart), nowMs, state.alias);
     const view = (row: InboxRow<CalendarEvent> & { count?: number }): IntentRowView => ({
       ...row,
       count: row.count ?? 1,
@@ -214,13 +227,13 @@ export function useIntents(p: Inputs): IntentsStore {
     // Fresh dot: every just-ended unfiled instance, grouped or not.
     const fresh = new Set(r.unfiled.filter((x) => isFreshUnfiled(x.endMs, x.assignment, nowMs)).map((x) => x.event.id));
     return { unfiled: u, filed: f, freshIds: fresh.size ? fresh : NO_IDS };
-  }, [hasIntents, events, state.assign, since, windowStart, nowMin, guessesFor, notesById]);
+  }, [hasIntents, events, state.assign, state.alias, since, windowStart, nowMin, guessesFor, notesById]);
 
   return useMemo(() => ({
-    state, intents, active, byId, hasIntents, since, run, error, clearError,
+    state, intents, active, byId, hasIntents, since, run, applyGroup, undo, redo, error, clearError,
     events, olderEvents, olderFrom, loadOlder, windowStart,
     unfiled, filed, freshIds, resolve, guessesFor, isLive,
-  }), [state, intents, active, byId, hasIntents, since, run, error, clearError,
+  }), [state, intents, active, byId, hasIntents, since, run, applyGroup, undo, redo, error, clearError,
     events, olderEvents, olderFrom, loadOlder, windowStart,
     unfiled, filed, freshIds, resolve, guessesFor, isLive]);
 }

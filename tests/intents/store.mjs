@@ -5,46 +5,10 @@
 //
 //   part of: npm run test:intents
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import * as esbuild from 'esbuild';
+import { ROOT, loadShared, loadStore } from './store-harness.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const STUB = `
-export const disk = new Map();
-export let writes = 0;
-export function resetWrites() { writes = 0; }
-export function readJsonStrict(name) {
-  if (!disk.has(name)) return { status: 'missing', data: null };
-  const body = disk.get(name);
-  if (!body) return { status: 'corrupt', data: null };
-  try { return { status: 'ok', data: JSON.parse(body) }; } catch { return { status: 'corrupt', data: null }; }
-}
-export function writeJson(name, data) {
-  const body = JSON.stringify(data, null, 2);
-  if (disk.get(name) === body) return;
-  writes++; disk.set(name, body);
-}
-`;
-const built = await esbuild.build({
-  stdin: {
-    contents: `export * from ${JSON.stringify(path.join(ROOT, 'src/main/intentsStore.ts'))};
-               export * as cloud from 'stub-cloud';`,
-    resolveDir: ROOT, loader: 'ts',
-  },
-  bundle: true, format: 'esm', platform: 'node', write: false,
-  alias: { '@shared': path.join(ROOT, 'src/shared') },
-  plugins: [{
-    name: 'stub-cloud',
-    setup(b) {
-      b.onResolve({ filter: /^(\.\/cloudStore|stub-cloud)$/ }, () => ({ path: 'stub-cloud', namespace: 'stub' }));
-      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: STUB, loader: 'js' }));
-    },
-  }],
-});
-const S = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'));
-const I = await import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({
-  entryPoints: [path.join(ROOT, 'src/shared/intents.ts')], bundle: true, format: 'esm', platform: 'node', write: false,
-})).outputFiles[0].text).toString('base64'));
+const S = await loadStore();
+const I = await loadShared('src/shared/intents.ts');
 const { disk } = S.cloud;
 
 let pass = 0, fail = 0;
@@ -52,7 +16,7 @@ const check = (name, ok, info) => {
   if (ok) { pass++; console.log(`ok       ${name}`); }
   else { fail++; console.error(`FAIL     ${name}${info !== undefined ? `\n  got ${JSON.stringify(info)}` : ''}`); }
 };
-const coldStart = () => { S.__resetIntentsStoreForTests(); disk.clear(); };
+const coldStart = () => { S.__resetIntentsStoreForTests(); disk.clear(); S.cloud.dirs.clear(); S.cloud.resetDevice(); };
 
 // ── item 1: the iCloud watcher path announces ──
 {
@@ -116,7 +80,8 @@ for (const [file, cmd] of [
   const a = JSON.parse(disk.get('event-intents.json'));
   check('item 3: after the real content arrives, the write keeps it (union, not replace)',
     r.ok && I.resolveAssignment(a, 'old').state === 'none' && I.resolveAssignment(a, 'e1').state === 'none');
-  // With an authoritative copy in memory, a later placeholder does not block.
+  // With an authoritative copy in memory, a later placeholder does not block
+  // (0.8.58's rule, kept: the write path is 0.8.58's).
   disk.set('event-intents.json', '');
   check('item 3: with an in-memory copy, a transient placeholder does not block', S.runIntentCommand({ type: 'none', eventId: 'e2' }).ok === true);
   check('item 3: … and the rewritten file still holds every earlier entry',

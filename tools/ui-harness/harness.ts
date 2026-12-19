@@ -2,8 +2,12 @@
 // the real renderer entry. Writes (settings, overlay edits, rhythm drags)
 // stay in memory for the session; nothing reaches disk or Google.
 
-import { applyIntentCommand, emptyLww, type IntentCommand, type IntentState } from '../../src/shared/intents';
+import { applyIntentCommand, applyLwwOps, emptyLww, type IntentCommand, type IntentState } from '../../src/shared/intents';
 import { seedDemoIntents } from '../../src/shared/demoData';
+import {
+  aliasFromLww, carryItems, diffChanges, keptNotice, revertEntry, revertibleChanges, touchedKeys, translateGroup, undoStacks,
+  type CarryRequest, type HistoryEntry, type IntentHistory, type IntentOpBody,
+} from '../../src/shared/intentOps';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -11,6 +15,33 @@ type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 // with main's YCAL_DEMO_DATA mode). ?intents=empty starts with none.
 function seedIntents(demo: Json, empty: boolean): IntentState {
   return empty ? { intents: emptyLww(), assign: emptyLww() } : seedDemoIntents(demo);
+}
+
+// Intent history (T-743) in memory: a fictional history from June to the
+// demo's "now", built through the real Apply translation, so the intents
+// tab's timeline has something to show. The LWW file is the state.
+function seedOps(demo: Json): Array<[number, IntentOpBody]> {
+  if (!demo) return [];
+  const at = (m: number, d: number, h = 10) => new Date(2026, m - 1, d, h).getTime();
+  const c = demo.createdAt as number;
+  const I = (id: string) => (demo.intents as Json[]).find((x) => x.id === id);
+  const spec = (id: string, over: Json = {}) => ({ node: id, name: I(id)?.name ?? id, parent: I(id)?.parent ?? null, color: I(id)?.color ?? '#8a6d4f', order: 0, createdAt: c, ...over });
+  const bodies: Array<[number, IntentOpBody]> = [
+    ...['work', 'personal', 'family', 'body'].map((id, k): [number, IntentOpBody] => [at(6, 1, 9) + k, { kind: 'create', ...spec(id, { order: k }) }]),
+    [at(7, 6), { kind: 'fork', ...spec('asurada', { order: 1 }) }],
+    [at(7, 20), { kind: 'create', ...spec('tool', { name: 'Tooling budget', parent: 'work', color: '#8a6d4f', order: 9 }) }],
+    [at(8, 3), { kind: 'fork', ...spec('gonexus', { name: 'Platform', order: 2 }) }],
+    [at(8, 17), { kind: 'create', ...spec('ceo', { parent: 'personal', order: 5 }) }],
+    [at(9, 1), { kind: 'create', ...spec('sdlc', { order: 3 }) }],
+    [at(9, 15), { kind: 'fork', ...spec('sdlc-agents', { order: 1 }) }],
+    [at(9, 29), { kind: 'fork', ...spec('sdlc-adopt', { order: 2 }) }],
+    [at(10, 13), { kind: 'create', ...spec('oncall', { name: 'On-call rotation', parent: 'gonexus', color: '#b0605a', order: 1 }) }],
+    [at(10, 27), { kind: 'merge', node: 'tool', into: 'sdlc' }],
+    [at(11, 9), { kind: 'move', node: 'ceo', parent: 'work', order: 4 }],
+    [at(11, 20), { kind: 'archive', node: 'oncall' }],
+    [at(12, 2), { kind: 'rename', node: 'gonexus', name: 'GoNexus' }],
+  ];
+  return bodies;
 }
 
 async function boot(): Promise<void> {
@@ -43,8 +74,38 @@ async function boot(): Promise<void> {
   if (weekParam === 'monday' || weekParam === 'sunday') ui = { ...ui, weekStart: weekParam };
   let rhythm: Json = data.rhythm;
   let overlay: Json = { version: 1, notes: {}, updatedAt: 0 };
-  let intents: IntentState = seedIntents(data.intentsDemo, new URLSearchParams(location.search).get('intents') === 'empty');
+  const emptyIntents = new URLSearchParams(location.search).get('intents') === 'empty';
+  let intents: IntentState = seedIntents(data.intentsDemo, emptyIntents);
   const intentListeners = new Set<(s: IntentState) => void>();
+  let entries: HistoryEntry[] = [];
+  let seq = 0;
+  const DEV = 'harness';
+  const record = (e: Omit<HistoryEntry, 'id' | 't'>, t = Date.now()): string => {
+    const id = `${DEV}:${++seq}`; entries = [...entries, { ...e, id, t }].sort((x, y) => x.t - y.t || (x.id < y.id ? -1 : 1)); return id;
+  };
+  const emit = (): IntentState => {
+    intents = { ...intents, alias: aliasFromLww(intents.intents) };
+    for (const fn of intentListeners) fn(intents);
+    return intents;
+  };
+  if (!emptyIntents && data.intentsDemo) {
+    let f = emptyLww();
+    for (const [t, b] of seedOps(data.intentsDemo)) {
+      const r = translateGroup(f, [b], t);
+      if (!r.ok) continue;
+      record({ kind: 'group', ops: [b], changes: diffChanges('i', f, r.intents, touchedKeys(f, r.intents)) }, t);
+      f = r.intents;
+    }
+    intents = { ...intents, intents: f, alias: aliasFromLww(f) };
+  }
+  const revert = (target: string, dir: 'undo' | 'redo') => {
+    const e = entries.find((x) => x.id === target)!;
+    const r = revertEntry(intents.intents, intents.assign, revertibleChanges(e), dir, Date.now());
+    intents = { ...intents, intents: r.intents, assign: r.assign };
+    record({ kind: dir, target, changes: r.applied });
+    const notice = keptNotice(r.kept);
+    return Promise.resolve({ ok: true, state: emit(), ...(notice ? { notice } : {}) });
+  };
   const ok = <T extends object>(v: T) => Promise.resolve({ ok: true, ...v });
 
   const impl: Record<string, (...a: Json[]) => unknown> = {
@@ -102,10 +163,44 @@ async function boot(): Promise<void> {
     intentsGet: () => Promise.resolve(intents),
     intentsCommand: (cmd: IntentCommand) => {
       const c = cmd.type === 'create' && !cmd.id ? { ...cmd, id: 'int_' + Math.random().toString(36).slice(2, 12) } : cmd;
+      const before = intents.intents;
       const r = applyIntentCommand(intents, c, Date.now());
       if (!r.ok) return Promise.resolve(r);
-      intents = r.state;
-      return Promise.resolve({ ok: true, state: intents, ...(c.type === 'create' ? { id: c.id } : {}) });
+      intents = { ...intents, assign: r.state.assign, intents: r.state.intents };
+      const changes = diffChanges('i', before, r.state.intents, touchedKeys(before, r.state.intents));
+      if (changes.length) record({ kind: 'command', changes });
+      return Promise.resolve({ ok: true, state: emit(), ...(c.type === 'create' ? { id: c.id } : {}) });
+    },
+    intentsApplyGroup: (bodies: IntentOpBody[], carry?: CarryRequest[]) => {
+      if (!Array.isArray(bodies) || !bodies.length) return Promise.resolve({ ok: false, error: 'nothing to apply' });
+      const now = Date.now();
+      const tx = translateGroup(intents.intents, bodies, now);
+      if (!tx.ok) return Promise.resolve(tx);
+      let assign = intents.assign;
+      if (carry?.length) {
+        const ci = carryItems(assign, carry, aliasFromLww(intents.intents));
+        if (!ci.ok) return Promise.resolve(ci);
+        assign = applyLwwOps(assign, ci.items.map((i) => ({ key: i.key, value: i.next })), now);
+      }
+      const changes = [...diffChanges('i', intents.intents, tx.intents, touchedKeys(intents.intents, tx.intents)), ...diffChanges('a', intents.assign, assign, touchedKeys(intents.assign, assign))];
+      intents = { ...intents, intents: tx.intents, assign };
+      const id = record({ kind: 'group', ops: bodies, changes });
+      return Promise.resolve({ ok: true, state: emit(), id });
+    },
+    intentsUndo: (target?: string) => {
+      const top = undoStacks(entries, DEV).done.at(-1);
+      if (!top || (target && target !== top)) return Promise.resolve({ ok: false, error: 'nothing to undo' });
+      return revert(top, 'undo');
+    },
+    intentsRedo: () => {
+      const top = undoStacks(entries, DEV).redo.at(-1);
+      if (!top) return Promise.resolve({ ok: false, error: 'nothing to redo' });
+      return revert(top, 'redo');
+    },
+    intentsHistory: () => {
+      const st = undoStacks(entries, DEV);
+      const history: IntentHistory = { entries, intents: intents.intents, assign: intents.assign, canUndo: st.done.length > 0, canRedo: st.redo.length > 0 };
+      return Promise.resolve({ ok: true, history });
     },
     onIntentsChanged: (fn: (s: IntentState) => void) => { intentListeners.add(fn); return () => intentListeners.delete(fn); },
     glossaryGet: () => Promise.resolve({ version: 1, entries: [], updatedAt: 0 }),

@@ -1032,6 +1032,12 @@ export const IPC = {
   IntentsGet: 'ycal:intentsGet',
   IntentsCommand: 'ycal:intentsCommand',
   IntentsChanged: 'ycal:intentsChanged',   // main → renderer push
+  // Intents tab (@shared/intentOps): Apply a draft as one batch, undo / redo,
+  // and the history (recorded entries + the current files they walk back from).
+  IntentsApplyGroup: 'ycal:intentsApplyGroup',
+  IntentsUndo: 'ycal:intentsUndo',
+  IntentsRedo: 'ycal:intentsRedo',
+  IntentsHistory: 'ycal:intentsHistory',
 } as const;
 
 // Lightweight wire shape for the renderer / CLI to know which artifacts

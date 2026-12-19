@@ -55,5 +55,72 @@ check('live 4: the "…" menu closes after one pick (click and Enter)',
 check('live 5: the month red dot is a flex item at the row end, not an overlay',
   /\.evt\.f-fresh-ev::after \{[^}]*flex: none; margin-left: auto/.test(css) && !/\.evt\.f-fresh-ev::after[^{]*\{[^}]*position: absolute/.test(css));
 
+// ── the intents tab (T-743) ─────────────────────────────────────────────
+const map = src('src/renderer/src/components/intentsMap.ts');
+const view = src('src/renderer/src/components/IntentsView.tsx');
+const topbar = src('src/renderer/src/components/TopBar.tsx');
+check('tab: intents tab listed after notes, only when intents exist (zero intents = 0.8.57 look)',
+  /showIntents\s*\?\s*\['month', 'week', 'day', 'notes', 'intents'\] as const\s*:\s*\['month', 'week', 'day', 'notes'\] as const/.test(topbar)
+  && /showIntents=\{intents\.hasIntents\}/.test(app)
+  && /if \(view === 'intents' && !intents\.hasIntents\) setView\('month'\)/.test(app));
+check('tab: no single-key shortcut opens the intents tab', !/setView\('intents'\)/.test(app) && /intents: '',/.test(topbar));
+check('keys: the map listens on its own root (tab focus), never on window keydown',
+  /root\.addEventListener\('keydown', onKey\)/.test(map) && !/window\.addEventListener\('keydown'/.test(map));
+check('keys: nothing fires while an input is focused',
+  /if \(tag === 'INPUT' \|\| tag === 'TEXTAREA' \|\| \(e\.target as HTMLElement\)\.isContentEditable\) return;/.test(map));
+check('keys: consumed keys stop propagating (App shortcuts unaffected otherwise)',
+  /if \(handleKey\(e\)\) \{ e\.preventDefault\(\); e\.stopPropagation\(\); \}/.test(map));
+check('writes: the tab writes only op bodies through applyGroup / undo / redo',
+  /host\.applyGroup\(/.test(map) && !/intentsCommand|run\(\{ type:/.test(map) && /window\.ycal\.intentsApplyGroup\(ops, carry\)/.test(hook));
+check('counts: meeting counts resolve assignments through the replayed alias',
+  /resolveAssignment\(data\.assign, e\.id, e\.rec, rs\.alias\)/.test(map));
+check('window listeners are removed on unmount', /removeEventListener\('mousemove', onMove\)/.test(map) && /handleRef\.current\?\.destroy\(\)/.test(view));
+
+check('draft: an edit only stages (no write until Apply)',
+  /function stage\(op: Body\): boolean \{[\s\S]{0,700}DRAFT = SENT \? \[\.\.\.DRAFT, op\] : normalize\(\[\.\.\.DRAFT, op\]\)/.test(map)
+  && !/function stage\(op: Body\): boolean \{[\s\S]{0,400}host\.applyGroup/.test(map));
+check('draft: Apply sends the whole draft as ONE group', /const sent = DRAFT\.slice\(\)/.test(map) && /host\.applyGroup\(sent[,)]/.test(map) && (map.match(/host\.applyGroup\(/g) || []).length === 2 && /host\.applyGroup\(ops\)/.test(map) && /const ops = cycleResolveBodies\(data\.intents\)/.test(map));
+check('draft: ⌘Z takes back a pending change before touching the op log',
+  /if \(DRAFT\.length\) \{\s*\/\/ a draft exists[\s\S]{0,200}DREDO\.push\(DRAFT\.pop\(\)!\)[\s\S]{0,900}void send\(\(\) => host\.undo\(target\)/.test(map));
+check('draft: Discard asks for confirmation', /openDialog\(`Discard \$\{n\} pending change/.test(map));
+check('draft: × removes the change and every later one that depends on it', /DRAFT = DRAFT\.filter\(\(_, i\) => !drop\.has\(i\)\)/.test(map) && /li\.classList\.toggle\('doomed'/.test(map));
+check('draft: back-and-forth edits cancel (same node + kind replaced, no-op vs applied dropped)', /function normalize\(list: Body\[\]\)/.test(map) && /if \(!noop\) out\.push\(last\)/.test(map));
+
+check('history: the past view walks the current files back (historyAt), with that moment\'s alias + assignments, read-only',
+  /const h = historyAt\(data\.intents, data\.assign, data\.entries, idx\);\s*return toSt\(stateFromLww\(h\.intents\), \{ \.\.\.data, assign: h\.assign \}, t\);/.test(map)
+  && !/replayOps/.test(map)
+  && /const isPast = \(\): boolean => !!VIEW;/.test(map)
+  && /if \(isPast\(\)\) \{ toast\(RO_MSG\); return; \}\s*if \(APPLYING !== null\) return;\s*if \(DRAFT\.length\)/.test(map));
+check('history: the draft is kept but hidden while viewing the past',
+  /const on = !isPast\(\) && DRAFT\.length > 0/.test(map) && /pending change\$\{DRAFT\.length === 1 \? '' : 's'\} kept · hidden while viewing the past/.test(map));
+check('history: N / ← / → only act while viewing the past (or ← to enter it)',
+  /if \(VIEW\) \{\s*if \(e\.key === 'n' \|\| e\.key === 'N' \|\| e\.key === 'Escape'\) \{ backToNow\(\); return true; \}/.test(map));
+check('history: undone ops stay as faded markers', /opacity="\$\{rvd \? 0\.3 : 1\}"/.test(map));
+
+check('history notice: the exact English line, shown only while viewing the past',
+  map.includes("HISTORY_NOTICE = 'Edits from older builds or unsynced Macs may be missing · counts ~60 days'")
+  && /\$\{VIEW \? `<span class="hnote"[^`]*\$\{esc\(HISTORY_NOTICE\)\}<\/span>` : ''\}/.test(map));
+check('undo: the toast carries main\'s notice (keys kept because they were edited since)',
+  /toast\(r\.notice \? `\$\{m\} · \$\{r\.notice\}` : m\)/.test(map)
+  && /void send\(\(\) => host\.undo\(target\), 'Undid the last applied step'/.test(map));
+check('fork carry: a ruled series is ONE entry labelled "Entire series (N occurrences)", keyed s|<series>',
+  /const series = a\.via === 'series' && !!e\.rec;/.test(map) && /series \? `s\|\$\{e\.rec\}` : `e\|\$\{e\.id\}`/.test(map)
+  && /Entire series \(\$\{c\.n\} occurrence/.test(map));
+check('fork carry: the list shows exactly which meetings (checkbox rows), the stepper picks the N newest',
+  /role="checkbox" aria-checked=/.test(map) && /PENDING\.bring = PENDING\.cands\.slice\(0, n\)/.test(map));
+check('fork carry: staged in the draft, sent with Apply only for forks still in the draft',
+  /const carryOf = \(extra: Body\[\]\): CarryRequest\[\] => extra\.flatMap\(\(o\) => \(o\.kind === 'fork'/.test(map)
+  && /const carry = carryOf\(sent\)/.test(map) && /host\.applyGroup\(sent, nb \? carry : undefined\)/.test(map));
+check('fork carry: main notices (kept later edits) reach the toast', /toast\(r\.notice \? `\$\{m\} · \$\{r\.notice\}` : m\)/.test(map));
+check('N1: alias-cycle nodes are shown even when archived, marked .cycle', /if \(arch && !SHOW_ARCH && !GHOSTS\.has\(x\.id\) && !cyc\.has\(x\.id\)\) continue;/.test(map) && /if \(it\.cycle\) out\.push\('cycle'\)/.test(map) && /\.imap \.nd\.cycle/.test(src('src/renderer/src/intents-map.css')));
+check('N1: header offers one-click Resolve for a cycle, sent as one Apply', /data-b="resolve">Resolve<\/button>/.test(map) && /case 'resolve': resolveCycles\(\); break;/.test(map));
+check('N2: canvas Unarchive is offered for merged intents too', /const selArch = !!sel && sel\.archived;/.test(map) && !/x\.archived && !x\.mergedInto/.test(map));
+// PR #18 review items 7, 8, 10 (renderer)
+check('review 7: an Apply removes only the ops it sent; edits staged meanwhile stay',
+  /SENT = new Set\(sent\)/.test(map) && /DRAFT = DRAFT\.filter\(\(op\) => !sent\.has\(op\)\)/.test(map) && !/DRAFT = \[\]; DREDO = \[\]; DCARRY\.clear\(\); recompute\(\); render\(false\)/.test(map));
+check('review 8: empty-draft ⌘Z only targets a step applied from this tab, with a hint otherwise',
+  /TAB_APPLIED\.push\(r\.id\)/.test(map) && /\[\.\.\.TAB_APPLIED\]\.reverse\(\)\.find/.test(map) && /Nothing to undo · ⌘Z here undoes steps applied from this tab/.test(map));
+check('review 8: the IPC undo carries the target', /intentsUndo\(target\)/.test(hook));
+check('review 10: the fork-carry popover is clamped into the visible canvas', /function placeForkbar\(\)[\s\S]{0,900}cv\.getBoundingClientRect\(\)[\s\S]{0,600}forkbar\.style\.transform = `translate/.test(map));
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

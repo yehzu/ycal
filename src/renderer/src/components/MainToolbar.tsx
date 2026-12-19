@@ -2,7 +2,7 @@ import {
   DOW_LONG, MONTH_NAMES, MONTH_SHORT, addDays, addMonths, ordinal, startOfWeek,
 } from '../dates';
 
-export type ViewMode = 'month' | 'week' | 'day' | 'notes';
+export type ViewMode = 'month' | 'week' | 'day' | 'notes' | 'intents';
 
 interface Props {
   view: ViewMode;

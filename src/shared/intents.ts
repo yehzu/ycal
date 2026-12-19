@@ -1,4 +1,4 @@
-// Intents — what a meeting was FOR. A small tree (≤ 3 levels) of named,
+// Intents — what a meeting was FOR. A tree (any depth) of named,
 // coloured intents, plus a per-event assignment (0..n intent ids, or an
 // explicit "none"), plus a per-series rule so confirming one instance of a
 // recurring meeting files the others.
@@ -28,7 +28,6 @@
 
 export const INTENTS_FILE = 'intents.json';
 export const EVENT_INTENTS_FILE = 'event-intents.json';
-export const INTENT_MAX_DEPTH = 3;
 export const INTENT_MAX_GUESSES = 3;
 /** "Just ended" — the red dot on a row and on the calendar event. */
 export const INTENT_FRESH_MS = 3 * 60 * 60 * 1000;
@@ -283,32 +282,78 @@ function readIds(v: unknown): string[] | null {
   return [...new Set(ids.filter((x): x is string => typeof x === 'string' && !!x))];
 }
 
+/** Merge aliases (`i|<id>|mergedInto` keys): merged id → the id it was merged into. */
+export type IntentAlias = Readonly<Record<string, string>>;
+
+/**
+ * Resolve an id through the alias map (chains followed). Ids on an alias
+ * CYCLE (two Macs merged A→B and B→A concurrently) count as NOT merged:
+ * a cycle id resolves to itself, and a chain leading into a cycle stops at
+ * the first cycle id — never "swapped" onto the other side of the cycle.
+ */
+export function resolveAlias(alias: IntentAlias | null | undefined, id: string): string {
+  if (!alias) return id;
+  const path: string[] = [id];
+  const at = new Map<string, number>([[id, 0]]);
+  let cur = id;
+  while (alias[cur] !== undefined) {
+    const n = alias[cur];
+    const k = at.get(n);
+    if (k !== undefined) return path[k]; // n starts the cycle this walk entered
+    at.set(n, path.length);
+    path.push(n);
+    cur = n;
+  }
+  return cur;
+}
+
+/** Ids that sit on an alias cycle (treated as not merged; the canvas offers Resolve). */
+export function aliasCycleIds(alias: IntentAlias | null | undefined): string[] {
+  if (!alias) return [];
+  const out = new Set<string>();
+  for (const start of Object.keys(alias)) {
+    const seen = new Set<string>();
+    let cur: string | undefined = start;
+    while (cur !== undefined && !seen.has(cur)) { seen.add(cur); cur = alias[cur]; }
+    if (cur === start) for (const x of seen) out.add(x);
+  }
+  return [...out].sort();
+}
+
+/** Assignment ids mapped through the alias, deduped, order kept. */
+export function aliasIds(ids: readonly string[], alias: IntentAlias | null | undefined): string[] {
+  if (!alias || !Object.keys(alias).length) return [...ids];
+  return [...new Set(ids.map((id) => resolveAlias(alias, id)))];
+}
+
 /**
  * Effective assignment of one event: its own entry wins (including an
  * explicit empty one — the user un-filed this instance); else the series
- * rule; else unfiled.
+ * rule; else unfiled. Ids go through the merge alias (an event filed under
+ * a merged intent counts for its target); event-intents.json itself is
+ * never rewritten.
  */
 export function resolveAssignment(
-  raw: unknown, eventId: string, seriesId?: string | null,
+  raw: unknown, eventId: string, seriesId?: string | null, alias?: IntentAlias | null,
 ): ResolvedAssignment {
   const f = asLww(raw);
   const own = val(f, ekey(eventId));
   if (own && typeof own === 'object') {
     if ((own as { none?: unknown }).none === true) return { state: 'none' };
     const ids = readIds(own);
-    if (ids) return ids.length ? { state: 'filed', ids, via: 'event' } : { state: 'unfiled' };
+    if (ids) return ids.length ? { state: 'filed', ids: aliasIds(ids, alias), via: 'event' } : { state: 'unfiled' };
   }
   if (seriesId) {
     const ids = readIds(val(f, skey(seriesId)));
-    if (ids && ids.length) return { state: 'filed', ids, via: 'series' };
+    if (ids && ids.length) return { state: 'filed', ids: aliasIds(ids, alias), via: 'series' };
   }
   return { state: 'unfiled' };
 }
 
-/** The series rule's intent ids, or null when the series has none. */
-export function seriesRule(raw: unknown, seriesId: string): string[] | null {
+/** The series rule's intent ids (through the alias when given), or null when the series has none. */
+export function seriesRule(raw: unknown, seriesId: string, alias?: IntentAlias | null): string[] | null {
   const ids = readIds(val(asLww(raw), skey(seriesId)));
-  return ids && ids.length ? ids : null;
+  return ids && ids.length ? aliasIds(ids, alias) : null;
 }
 
 /** Backfill marker: events ending after this also enter the inbox. */
@@ -339,7 +384,12 @@ export type IntentCommand =
   | { type: 'clear'; eventId: string }
   | { type: 'backfill'; from: number };
 
-export interface IntentState { intents: LwwFile; assign: LwwFile }
+export interface IntentState {
+  intents: LwwFile;
+  assign: LwwFile;
+  /** Merge aliases from intents.json's mergedInto keys (merged id → target); readers resolve chains. */
+  alias?: Record<string, string>;
+}
 
 export type IntentCommandResult =
   | { ok: true; intentOps: LwwOp[]; assignOps: LwwOp[] }
@@ -370,7 +420,6 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
       if (cmd.parent) {
         if (!byId.has(cmd.parent)) return err('parent not found');
         if (isIntentArchived(intents, cmd.parent)) return err('parent is archived');
-        if (intentDepth(intents, cmd.parent) + 1 > INTENT_MAX_DEPTH) return err(`intents nest at most ${INTENT_MAX_DEPTH} levels`);
       }
       const color = isColor(cmd.color)
         ? cmd.color
@@ -398,9 +447,6 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
       if (parent) {
         if (!byId.has(parent)) return err('parent not found');
         if (parent === cmd.id || descendantIds(intents, cmd.id).includes(parent)) return err('cannot move an intent under itself');
-        if (intentDepth(intents, parent) + subtreeHeight(intents, cmd.id) > INTENT_MAX_DEPTH) {
-          return err(`intents nest at most ${INTENT_MAX_DEPTH} levels`);
-        }
       }
       return done([
         { key: ikey(cmd.id, 'parent'), value: parent },
@@ -414,7 +460,12 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
     }
     case 'archive': {
       if (!byId.has(cmd.id)) return err('intent not found');
-      return done([{ key: ikey(cmd.id, 'archived'), value: !!cmd.archived }]);
+      // Unarchive = unmerge too: a merged intent made visible again must
+      // count its own meetings, so its mergedInto key is cleared (LWW remove).
+      const ops: LwwOp[] = [{ key: ikey(cmd.id, 'archived'), value: !!cmd.archived }];
+      const mk = `i|${cmd.id}|mergedInto`;
+      if (!cmd.archived && typeof asLww(state.intents).entries[mk]?.v === 'string') ops.push({ key: mk, remove: true });
+      return done(ops);
     }
     case 'reorder': {
       if (!byId.has(cmd.id)) return err('intent not found');
@@ -513,7 +564,7 @@ export interface InboxRow<E extends InboxEvent = InboxEvent> {
 
 /** Unfiled on top (newest end first); filed / none below (newest start first). */
 export function buildInbox<E extends InboxEvent>(
-  events: readonly E[], assignRaw: unknown, since: number | null, now: number,
+  events: readonly E[], assignRaw: unknown, since: number | null, now: number, alias?: IntentAlias | null,
 ): { unfiled: InboxRow<E>[]; filed: InboxRow<E>[] } {
   if (since === null) return { unfiled: [], filed: [] };
   const seen = new Set<string>();
@@ -524,7 +575,7 @@ export function buildInbox<E extends InboxEvent>(
     const endMs = Date.parse(e.end);
     if (endMs <= since) continue;
     seen.add(e.id);
-    const assignment = resolveAssignment(assignRaw, e.id, e.recurringEventId);
+    const assignment = resolveAssignment(assignRaw, e.id, e.recurringEventId, alias);
     const row = { event: e, assignment, endMs, startMs: Date.parse(e.start) };
     (assignment.state === 'unfiled' ? unfiled : filed).push(row);
   }

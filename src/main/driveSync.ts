@@ -16,12 +16,21 @@
 // SIDE for each file. The dedup gate fires whenever a candidate push or
 // pull body matches lastSeen — that's the loop breaker. Mirrors iOS
 // DriveSyncStore semantics so the two stay coherent.
+//
+// Synced directories (cloudStore.CLOUD_DIRS, e.g. `intent-ops/`) ride the
+// same channel. appdata is flat, so `<dir>/<name>` travels as Drive name
+// `<dir>__<name>` (cloudStore.driveNameForDirFile). This device pushes ONLY
+// its own file (onCloudDirWrite only ever fires for it) and pulls every
+// peer's file into the local directory via cloudStore.ingestPeerDirFile.
+// `lastSeen` is keyed by the Drive name for these entries.
 
 import type { BrowserWindow } from 'electron';
 import { authClientForAccount } from './auth';
 import { getAccount } from './tokenStore';
 import {
-  CLOUD_FILES, onCloudFileChange, onCloudFileWrite, readRaw, writeJson, writeText,
+  CLOUD_FILES, dirFileForDriveName, driveNameForDirFile, ingestPeerDirFile,
+  isOwnDirName, listOwnDirFiles, onCloudDirWrite, onCloudFileChange, onCloudFileWrite,
+  readRaw, writeJson, writeText, CLOUD_DIRS,
 } from './cloudStore';
 import { ingestRemoteOverlay } from './tasksStore';
 import { ingestRemoteNotesOverlay, NOTES_OVERLAY_FILE } from './notesOverlayStore';
@@ -81,6 +90,14 @@ export function startDriveSync(window: BrowserWindow): void {
   };
   onCloudFileChange(queuePush);
   onCloudFileWrite(queuePush);
+  // Own synced-directory file (the only dir entry this device writes).
+  onCloudDirWrite((dir, name, body) => {
+    if (!getDriveSyncEnabled()) return;
+    if (!body) return;
+    const driveName = driveNameForDirFile(dir, name);
+    if (lastSeen.get(driveName) === body) return;
+    schedulePush(driveName, body);
+  });
 
   // Initial pull on boot, plus a periodic catch-up. Failures don't kill
   // the timer — they just surface in the status panel until the next
@@ -159,6 +176,23 @@ async function pullAll(): Promise<void> {
     const auth = await getAuth();
     const api = new DriveAppDataAPI(auth);
     const remote = await api.list();
+    // Peers' synced-directory files. Own file is never pulled — this
+    // device is its only author, so Drive can only hold an older copy.
+    for (const r of remote) {
+      if (!r.id || !r.name) continue;
+      const entry = dirFileForDriveName(r.name);
+      if (!entry || isOwnDirName(entry.name)) continue;
+      let body: string;
+      try {
+        body = (await api.read(r.id)).toString('utf-8');
+      } catch {
+        continue;
+      }
+      if (!body) continue;
+      if (lastSeen.get(r.name) === body) continue;
+      lastSeen.set(r.name, body);
+      ingestPeerDirFile(entry.dir, entry.name, body);
+    }
     for (const f of CLOUD_FILES) {
       const file = remote.find((r) => r.name === f);
       if (!file?.id) continue;
@@ -246,6 +280,10 @@ export async function pushAllNow(): Promise<void> {
     const body = readRaw(f);
     if (body === null) continue;
     await pushFile(f, body);
+  }
+  for (const dir of CLOUD_DIRS) {
+    // Base file and any segments (`<id>.<n>.json`) — all this device's.
+    for (const f of listOwnDirFiles(dir)) await pushFile(driveNameForDirFile(dir, f.name), f.body);
   }
 }
 

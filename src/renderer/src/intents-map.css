@@ -1,0 +1,193 @@
+/* The intents tab — mind map (+ draft panel, history timeline). Ported from
+   the approved prototype; colours go through local tokens so dark mode
+   flips them (no hard-coded white on the surfaces). */
+.imap {
+  --imap-paper: var(--paper);
+  --imap-panel: var(--paper-2);
+  --imap-node: #fffdf8;
+  --imap-ink: var(--ink);
+  --imap-line: var(--rule-soft);
+  --imap-line2: var(--rule-faint);
+  --imap-dot: rgba(26, 24, 20, 0.13);
+  --imap-edge-hub: #b9b5aa;
+  --imap-edge-ghost: #cfcbc0;
+  --imap-shadow: 0 0 0 1px var(--rule-faint), 0 12px 32px rgba(26, 24, 20, 0.16);
+  --imap-on-ink: var(--paper);
+  --imap-rb: #2563b0;   /* rebase = move under (blue) */
+  --imap-mg: #c2412d;   /* merge = combine (red) */
+  --imap-df: #c98a12;   /* draft = pending (amber) */
+  --imap-past: rgba(26, 24, 20, 0.035);
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: 48px minmax(0, 1fr);
+  background: var(--imap-paper);
+  color: var(--imap-ink);
+  font: 13px var(--sf-font);
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.imap.with-tl { grid-template-rows: 48px minmax(0, 1fr) 184px; }
+[data-theme="dark"] .imap {
+  --imap-node: #2a241d;
+  --imap-dot: rgba(232, 223, 205, 0.09);
+  --imap-edge-hub: #6a6255;
+  --imap-edge-ghost: #4a443a;
+  --imap-shadow: 0 0 0 1px var(--rule-soft), 0 12px 32px rgba(0, 0, 0, 0.5);
+  --imap-rb: #6a9be0;
+  --imap-mg: #e0735f;
+  --imap-df: #e0a83a;
+  --imap-past: rgba(232, 223, 205, 0.04);
+}
+.imap button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
+.imap .sh { display: flex; align-items: center; gap: 10px; padding: 0 22px; border-bottom: 1px solid var(--imap-line2); min-width: 0; }
+.imap .sh h2 { font: 600 15px var(--sf-font); margin: 0; }
+.imap .sh .m { font-size: 11.5px; color: var(--ink-mute); white-space: nowrap; }
+.imap .sh .sp { flex: 1; }
+.imap .sh .q { width: 190px; height: 26px; border: 1px solid var(--imap-line); border-radius: 6px; background: var(--imap-panel); padding: 0 8px; color: var(--imap-ink); font: 12px var(--sf-font); outline: none; }
+.imap .sh .q::placeholder { color: var(--ink-faint); }
+.imap .btn { height: 26px; padding: 0 10px; border-radius: 6px; font-size: 12px; color: var(--ink-soft); box-shadow: inset 0 0 0 1px var(--imap-line); background: var(--imap-panel); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.imap .btn:hover { background: var(--imap-node); }
+.imap .btn.on { background: var(--imap-node); color: var(--imap-ink); box-shadow: inset 0 0 0 1px var(--ink-faint); }
+.imap .btn.pri { background: var(--imap-ink); color: var(--imap-on-ink); box-shadow: none; }
+.imap .btn[disabled] { opacity: .4; cursor: default; }
+.imap .btn.apply { background: var(--imap-df); color: var(--imap-on-ink); box-shadow: none; }
+.imap .btn.apply[disabled] { background: var(--imap-panel); color: var(--ink-soft); box-shadow: inset 0 0 0 1px var(--imap-line); }
+.imap .sh .dnote { color: var(--imap-df); }
+.imap .kbd { font-size: 10px; color: var(--ink-mute); border: 1px solid var(--imap-line); border-radius: 4px; padding: 0 4px; line-height: 15px; display: inline-block; background: var(--imap-panel); }
+.imap .btn.pri .kbd { background: transparent; color: var(--imap-on-ink); opacity: .7; border-color: currentColor; }
+.imap .ro { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 12px; background: var(--imap-ink); color: var(--imap-on-ink); font-size: 11.5px; white-space: nowrap; }
+.imap .ro i { width: 6px; height: 6px; border-radius: 50%; background: #e8c466; }
+.imap .sh .cap { font-size: 11.5px; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* canvas */
+.imap .cv { position: relative; overflow: hidden; background-color: var(--imap-paper); background-image: radial-gradient(circle, var(--imap-dot) 1px, transparent 1.2px); background-size: 22px 22px; user-select: none; -webkit-user-select: none; }
+.imap .cv.past { background-color: var(--imap-panel); }
+.imap .cv.panning { cursor: grabbing; }
+.imap .world { position: absolute; left: 0; top: 0; width: 1px; height: 1px; transform-origin: 0 0; }
+.imap .world svg { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.imap .nd { position: absolute; left: 0; top: 0; background: var(--imap-node); border-radius: 8px; box-shadow: 0 0 0 1px var(--imap-line), 0 1px 2px rgba(26, 24, 20, .05); padding: 6px 11px 6px 9px; display: flex; align-items: center; gap: 8px; white-space: nowrap; z-index: 5; cursor: grab; transition: opacity .28s, box-shadow .15s; }
+.imap .past .nd { cursor: default; }
+.imap .nd .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--ic); flex: none; }
+.imap .nd .n { font-size: 12.5px; font-weight: 600; color: var(--imap-ink); }
+.imap .nd .mt { font-size: 10.5px; color: var(--ink-mute); margin-left: 2px; }
+.imap .nd.root { padding: 8px 13px 8px 10px; border-left: 3px solid var(--ic); }
+.imap .nd.root .n { font-size: 13.5px; }
+.imap .nd.hub { background: var(--imap-ink); box-shadow: none; padding: 8px 14px; cursor: default; }
+.imap .nd.hub .n { color: var(--imap-on-ink); }
+.imap .nd.sel { box-shadow: 0 0 0 2px var(--ic), 0 0 0 5px color-mix(in srgb, var(--ic) 16%, transparent); }
+.imap .nd.ghost { background: transparent; box-shadow: none; outline: 1.5px dashed var(--ink-faint); outline-offset: -1px; cursor: default; }
+.imap .nd.ghost .n, .imap .nd.ghost .mt { color: var(--ink-faint); }
+.imap .nd.ghost .sw { opacity: .4; }
+.imap .nd.ghost.sel { outline-color: var(--ic); outline-style: solid; }
+.imap .nd.drafted { outline: 1.5px dashed var(--imap-df); outline-offset: 2px; }
+.imap .nd.drafted::before { content: ""; position: absolute; right: -5px; top: -5px; width: 7px; height: 7px; border-radius: 50%; background: var(--imap-df); box-shadow: 0 0 0 2px var(--imap-paper); }
+.imap .nd.ghost.drafted { outline-color: var(--imap-df); outline-offset: -1px; }
+.imap .nd.dragsrc { opacity: .38; outline: 1.5px dashed var(--ink-faint); outline-offset: -1px; box-shadow: none; }
+.imap .nd.fading { opacity: 0 !important; }
+.imap .nd.gone { opacity: 0; pointer-events: none; }
+.imap .nd.dim { opacity: .3; }
+.imap .nd.hl { box-shadow: 0 0 0 2px var(--imap-ink), 0 0 0 6px var(--rule-faint); }
+.imap .nd.pulse { animation: imap-pulse .7s ease-out; }
+@keyframes imap-pulse { 0% { box-shadow: 0 0 0 2px var(--ic), 0 0 0 10px color-mix(in srgb, var(--ic) 30%, transparent); } 100% { box-shadow: 0 0 0 1px var(--imap-line), 0 0 0 0 transparent; } }
+.imap .nd.rb-target { box-shadow: 0 0 0 2px var(--imap-rb), 0 0 0 6px color-mix(in srgb, var(--imap-rb) 18%, transparent); }
+.imap .nd.mg-target { box-shadow: 0 0 0 2px var(--imap-mg); }
+.imap .nd.editing { box-shadow: 0 0 0 2px var(--imap-ink); cursor: text; }
+.imap .nd input.ed { border: 0; outline: 0; background: transparent; font: 500 12.5px var(--sf-font); color: var(--imap-ink); padding: 0; margin: 0; width: 150px; }
+.imap .nd.root input.ed { font-size: 13.5px; }
+.imap .nd .hd { position: absolute; right: -7px; top: 50%; width: 13px; height: 13px; margin-top: -6.5px; border-radius: 50%; background: var(--imap-node); box-shadow: 0 0 0 1.5px var(--ic); cursor: crosshair; opacity: 0; transition: opacity .12s; }
+.imap .nd .hd::after { content: ""; position: absolute; inset: -6px; }
+.imap .cv:not(.past) .nd:hover .hd, .imap .cv:not(.past) .nd.sel .hd { opacity: 1; }
+.imap .nd.ghost .hd, .imap .nd.hub .hd, .imap .nd.editing .hd, .imap .nd.dragsrc .hd { display: none; }
+.imap .dragcard { position: absolute; z-index: 40; pointer-events: none; background: var(--imap-node); border-radius: 8px; padding: 6px 11px 6px 9px; display: flex; gap: 8px; align-items: center; white-space: nowrap; box-shadow: 0 0 0 1px var(--imap-line), 0 14px 30px rgba(26, 24, 20, .22); transform: rotate(-2deg); opacity: .95; }
+.imap .dragcard .sw { width: 10px; height: 10px; border-radius: 3px; background: var(--ic); }
+.imap .dragcard .n { font-size: 12.5px; font-weight: 600; }
+.imap .dragcard .mt { font-size: 10.5px; color: var(--ink-mute); }
+.imap .dragcard.fork { background: transparent; outline: 1.5px dashed var(--ink-soft); outline-offset: -1px; box-shadow: none; transform: none; color: var(--ink-soft); }
+/* drop-zone indicators (world space) — only one is ever visible */
+.imap .ind-rebase { position: absolute; z-index: 2; display: none; border: 1.5px dashed var(--imap-rb); background: color-mix(in srgb, var(--imap-rb) 9%, transparent); border-radius: 10px; pointer-events: none; }
+.imap .ind-slot { position: absolute; z-index: 6; display: none; height: 3px; border-radius: 2px; background: var(--imap-rb); pointer-events: none; }
+.imap .ind-slot::before { content: ""; position: absolute; left: -4px; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--imap-rb); }
+.imap .ind-merge { position: absolute; z-index: 6; display: none; border: 2px dashed var(--imap-mg); border-radius: 11px; pointer-events: none; background: color-mix(in srgb, var(--imap-mg) 6%, transparent); }
+.imap .ind-merge.armed { border-style: solid; background: color-mix(in srgb, var(--imap-mg) 12%, transparent); }
+.imap .ind-merge .pg { position: absolute; left: 8px; right: 8px; bottom: -7px; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--imap-mg) 18%, transparent); overflow: hidden; }
+.imap .ind-merge .pg i { display: block; height: 100%; width: 0; background: var(--imap-mg); }
+.imap .ind-merge.go .pg i { width: 100%; transition: width var(--dwell) linear; }
+.imap .chip { position: absolute; z-index: 50; pointer-events: none; display: none; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 11.5px; font-weight: 600; white-space: nowrap; box-shadow: 0 2px 8px rgba(26, 24, 20, .15); }
+.imap .chip.k-rebase { display: flex; background: var(--imap-rb); color: #fbfaf7; }
+.imap .chip.k-merge { display: flex; background: var(--imap-node); color: var(--imap-mg); box-shadow: inset 0 0 0 1.5px var(--imap-mg), 0 2px 8px rgba(26, 24, 20, .15); }
+.imap .chip.k-merge.armed { background: var(--imap-mg); color: #fbfaf7; }
+.imap .chip.k-none { display: flex; background: var(--imap-node); color: var(--ink-mute); box-shadow: inset 0 0 0 1px var(--imap-line), 0 2px 8px rgba(26, 24, 20, .12); }
+.imap .chip.k-fork { display: flex; background: var(--imap-ink); color: var(--imap-on-ink); }
+.imap .forkbar { position: absolute; z-index: 20; font-size: 11px; color: var(--ink-mute); display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+/* popovers */
+.imap .pop { position: absolute; background: var(--imap-node); border-radius: 10px; box-shadow: var(--imap-shadow); padding: 12px 14px; font-size: 12.5px; z-index: 60; width: 310px; }
+.imap .pop h5 { margin: 0 0 4px; font: 600 13px var(--sf-font); }
+.imap .pop p { margin: 0 0 10px; color: var(--ink-soft); line-height: 1.5; font-size: 12px; }
+.imap .pop .row { display: flex; gap: 6px; justify-content: flex-end; }
+.imap .palette { position: absolute; z-index: 70; display: grid; grid-template-columns: repeat(5, 20px); gap: 6px; padding: 9px; background: var(--imap-node); border-radius: 9px; box-shadow: var(--imap-shadow); }
+.imap .palette button { width: 20px; height: 20px; border-radius: 5px; background: var(--ic); }
+.imap .palette button.on { box-shadow: 0 0 0 2px var(--imap-node), 0 0 0 3.5px var(--ic); }
+.imap .toast { position: absolute; left: 50%; top: 14px; transform: translateX(-50%) translateY(8px); background: var(--imap-ink); color: var(--imap-on-ink); border-radius: 8px; padding: 7px 12px; font-size: 12px; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none; z-index: 70; white-space: nowrap; }
+.imap .toast.on { opacity: 1; transform: translateX(-50%); }
+.imap .zoom { position: absolute; right: 16px; bottom: 14px; display: flex; gap: 6px; z-index: 30; }
+.imap .legend { position: absolute; left: 16px; bottom: 14px; z-index: 30; font-size: 11px; color: var(--ink-mute); background: color-mix(in srgb, var(--imap-paper) 88%, transparent); border-radius: 8px; padding: 6px 9px; line-height: 1.65; box-shadow: inset 0 0 0 1px var(--imap-line2); }
+.imap .legend b { font-weight: 600; }
+.imap .legend .r { color: var(--imap-rb); }
+.imap .legend .g { color: var(--imap-mg); }
+.imap .legend .d { color: var(--imap-df); }
+/* pending-changes panel (draft) */
+.imap .dpanel { position: absolute; right: 16px; top: 14px; z-index: 30; width: 320px; max-height: calc(100% - 90px); display: none; flex-direction: column; background: var(--imap-node); border-radius: 10px; box-shadow: 0 0 0 1px var(--imap-line), 0 6px 20px rgba(26, 24, 20, .10); font-size: 12px; overflow: hidden; }
+.imap .dpanel.on { display: flex; }
+.imap .dpanel .dh { display: flex; align-items: center; gap: 7px; padding: 9px 12px 7px; border-bottom: 1px solid var(--imap-line2); }
+.imap .dpanel .dh i { width: 7px; height: 7px; border-radius: 50%; background: var(--imap-df); }
+.imap .dpanel .dh b { font-weight: 600; color: var(--imap-ink); }
+.imap .dpanel .dc { min-width: 18px; height: 17px; padding: 0 5px; border-radius: 9px; background: color-mix(in srgb, var(--imap-df) 16%, var(--imap-node)); color: color-mix(in srgb, var(--imap-df) 70%, var(--imap-ink)); font-size: 11px; font-weight: 600; display: grid; place-items: center; }
+.imap .dpanel .dm { margin-left: auto; color: var(--ink-mute); font-size: 11px; }
+.imap .dpanel ol { list-style: none; margin: 0; padding: 4px 0; overflow: auto; }
+.imap .dpanel li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto 18px; gap: 6px; align-items: center; padding: 3px 8px 3px 12px; min-height: 26px; }
+.imap .dpanel li:hover { background: var(--imap-paper); }
+.imap .dpanel .dn { color: var(--ink-faint); font-size: 10.5px; }
+.imap .dpanel .dt { color: var(--ink-soft); line-height: 1.35; }
+.imap .dpanel .dt b { color: var(--imap-ink); font-weight: 600; }
+.imap .dpanel .dd { font-size: 10.5px; color: var(--imap-df); white-space: nowrap; }
+.imap .dpanel .dx { width: 18px; height: 18px; border-radius: 4px; color: var(--ink-mute); font-size: 14px; line-height: 18px; }
+.imap .dpanel .dx:hover { background: var(--imap-line2); color: var(--imap-ink); }
+.imap .dpanel li.doomed .dt, .imap .dpanel li.doomed .dt b { text-decoration: line-through; color: var(--imap-mg); }
+.imap .dpanel .df { padding: 6px 12px 8px; border-top: 1px solid var(--imap-line2); font-size: 10.5px; color: var(--ink-faint); }
+/* history timeline */
+.imap .sc { position: relative; border-top: 1px solid var(--imap-line); background: var(--imap-panel); user-select: none; -webkit-user-select: none; }
+.imap .sc > svg { position: absolute; left: 0; top: 0; height: 184px; overflow: visible; font-family: var(--sf-font); }
+.imap .sch { position: absolute; left: 22px; top: 10px; font-size: 11px; color: var(--ink-mute); display: flex; gap: 16px; align-items: center; z-index: 2; pointer-events: none; }
+.imap .sch b { color: var(--imap-ink); font-weight: 600; font-size: 12px; }
+.imap .sch .lg { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-soft); }
+.imap .sch .hint { color: var(--ink-faint); }
+.imap .sch .dnote { color: var(--imap-df); }
+.imap .mk { cursor: pointer; }
+.imap .tip2 { position: absolute; background: var(--imap-ink); color: var(--imap-on-ink); border-radius: 6px; padding: 6px 9px; font-size: 11.5px; line-height: 1.45; white-space: nowrap; z-index: 40; pointer-events: none; display: none; }
+.imap .tip2 .m { opacity: .65; }
+
+/* fork "bring meetings": stepper + the explicit list of which meetings move */
+.imap .forkbar .st { display: inline-flex; align-items: center; border: 1px solid var(--imap-line); border-radius: 5px; background: var(--imap-panel); height: 19px; }
+.imap .forkbar .st button { width: 18px; height: 17px; color: var(--ink-soft); font-size: 12px; line-height: 17px; background: none; border: 0; cursor: pointer; padding: 0; }
+.imap .forkbar .st b { min-width: 18px; text-align: center; color: var(--imap-ink); font-weight: 600; }
+.imap .forkbar.has-carry { flex-direction: column; align-items: flex-start; gap: 4px; }
+.imap .forkbar .fr { display: flex; align-items: center; gap: 6px; }
+.imap .forkbar .carry { background: var(--imap-panel); border: 1px solid var(--imap-line); border-radius: 8px; padding: 4px; max-height: 188px; overflow-y: auto; min-width: 300px; box-shadow: 0 4px 14px rgba(0,0,0,.08); }
+.imap .forkbar .cr { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 5px; cursor: pointer; color: var(--ink-soft); }
+.imap .forkbar .cr:hover { background: var(--imap-line2); }
+.imap .forkbar .cr .cb { width: 12px; height: 12px; border: 1.5px solid var(--ink-faint); border-radius: 3px; flex: none; }
+.imap .forkbar .cr.on .cb { background: var(--imap-ink); border-color: var(--imap-ink); box-shadow: inset 0 0 0 2px var(--imap-panel); }
+.imap .forkbar .cr.on { color: var(--imap-ink); }
+.imap .forkbar .cr .ct { flex: 1; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.imap .forkbar .cr .cm { color: var(--ink-faint); font-size: 10.5px; }
+.imap .forkbar .cr.series .cm { color: var(--imap-mg); font-weight: 600; }
+.imap .forkbar .cn { color: var(--ink-faint); font-size: 10.5px; }
+.imap .sch .hnote { color: var(--imap-df); font-style: italic; white-space: nowrap; font-size: 10.5px; }
+
+/* alias cycle (concurrent opposite merges): marked on the canvas, Resolve in the header */
+.imap .cyc { display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 4px 0 10px; margin-left: 10px; border-radius: 13px; background: color-mix(in srgb, #d9822b 16%, var(--imap-paper, transparent)); color: var(--imap-ink); font-size: 11.5px; white-space: nowrap; }
+.imap .cyc i { width: 6px; height: 6px; border-radius: 50%; background: #d9822b; }
+.imap .cyc .btn { height: 20px; padding: 0 8px; font-size: 11px; }
+.imap .nd.cycle { outline: 2px dashed #d9822b; outline-offset: 2px; }
