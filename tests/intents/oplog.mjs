@@ -82,6 +82,9 @@ const view = (ops) => { const st = O.replayOps(O.unionOps([ops])); return { tree
     [O.resolveAlias(O.replayUntil(sorted, 250).alias, 'x'), O.resolveAlias(O.replayUntil(sorted, 250).alias, 'y')], ['y', 'y']);
   eq('merge alias: past view before any merge maps nothing', O.replayUntil(sorted, 150).alias, {});
   eq('merge alias: assignment ids go through the alias (deduped)', O.aliasIds(['x', 'y', 'z'], now.alias), ['z']);
+  eq('merge alias: resolveAssignment maps through the alias, event-intents untouched',
+    I.resolveAssignment(I.applyLwwOps(I.emptyLww(), [{ key: 'e|ev1', value: { ids: ['x'] } }], 1), 'ev1', null, now.alias),
+    { state: 'filed', ids: ['z'], via: 'event' });
   const cyc = [...ops, a(400, { kind: 'merge', node: 'z', into: 'x' })];
   eq('merge: merging a target back into its own source is skipped (no alias cycle)',
     view(cyc).skipped.map((s) => s.reason), ['cycle']);

@@ -32,10 +32,11 @@
 // Pure — no I/O, no clock. Tested by tests/intents/oplog.mjs.
 
 import {
-  INTENT_COLORS, normalizeLww, stableJson, type Intent, type LwwEntry, type LwwFile,
+  INTENT_COLORS, aliasIds, normalizeLww, resolveAlias, stableJson, type Intent, type LwwEntry, type LwwFile,
 } from './intents';
 
 export const INTENT_OPS_DIR = 'intent-ops';
+export { aliasIds, resolveAlias };
 
 export type IntentField = 'name' | 'parent' | 'color' | 'archived' | 'order' | 'createdAt';
 export const INTENT_FIELDS: readonly IntentField[] = ['name', 'parent', 'color', 'archived', 'order', 'createdAt'];
@@ -197,20 +198,6 @@ function isUnder(st: ReplayState, id: string, anc: string): boolean {
 
 function placeholder(id: string): ReplayNode {
   return { id, name: '', parent: null, color: INTENT_COLORS[0], archived: false, order: 0, createdAt: 0, mergedInto: null };
-}
-
-/** Resolve an id through the alias map (chains, cycle-safe). */
-export function resolveAlias(alias: Readonly<Record<string, string>> | null | undefined, id: string): string {
-  if (!alias) return id;
-  let cur = id;
-  const seen = new Set<string>([cur]);
-  while (alias[cur] !== undefined) {
-    const n = alias[cur];
-    if (seen.has(n)) break;
-    seen.add(n);
-    cur = n;
-  }
-  return cur;
 }
 
 /** Apply one op body. Returns a reason when it was skipped (state untouched). */
@@ -533,11 +520,6 @@ export function writeBackLww(raw: unknown, st: ReplayState, now: number, seenT: 
   return { version: 1, entries, updatedAt: Math.max(f.updatedAt, stamped) };
 }
 
-/** Shorthand: assignment ids mapped through the alias, deduped, order kept. */
-export function aliasIds(ids: readonly string[], alias: Readonly<Record<string, string>> | null | undefined): string[] {
-  if (!alias || !Object.keys(alias).length) return [...ids];
-  return [...new Set(ids.map((id) => resolveAlias(alias, id)))];
-}
 
 /** History IPC payload: op list + the replay at an index. */
 export interface IntentHistory {

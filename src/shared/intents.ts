@@ -282,32 +282,57 @@ function readIds(v: unknown): string[] | null {
   return [...new Set(ids.filter((x): x is string => typeof x === 'string' && !!x))];
 }
 
+/** Merge aliases (op log): merged id → the id it was merged into. */
+export type IntentAlias = Readonly<Record<string, string>>;
+
+/** Resolve an id through the alias map (chains, cycle-safe). */
+export function resolveAlias(alias: IntentAlias | null | undefined, id: string): string {
+  if (!alias) return id;
+  let cur = id;
+  const seen = new Set<string>([cur]);
+  while (alias[cur] !== undefined) {
+    const n = alias[cur];
+    if (seen.has(n)) break;
+    seen.add(n);
+    cur = n;
+  }
+  return cur;
+}
+
+/** Assignment ids mapped through the alias, deduped, order kept. */
+export function aliasIds(ids: readonly string[], alias: IntentAlias | null | undefined): string[] {
+  if (!alias || !Object.keys(alias).length) return [...ids];
+  return [...new Set(ids.map((id) => resolveAlias(alias, id)))];
+}
+
 /**
  * Effective assignment of one event: its own entry wins (including an
  * explicit empty one — the user un-filed this instance); else the series
- * rule; else unfiled.
+ * rule; else unfiled. Ids go through the merge alias (an event filed under
+ * a merged intent counts for its target); event-intents.json itself is
+ * never rewritten.
  */
 export function resolveAssignment(
-  raw: unknown, eventId: string, seriesId?: string | null,
+  raw: unknown, eventId: string, seriesId?: string | null, alias?: IntentAlias | null,
 ): ResolvedAssignment {
   const f = asLww(raw);
   const own = val(f, ekey(eventId));
   if (own && typeof own === 'object') {
     if ((own as { none?: unknown }).none === true) return { state: 'none' };
     const ids = readIds(own);
-    if (ids) return ids.length ? { state: 'filed', ids, via: 'event' } : { state: 'unfiled' };
+    if (ids) return ids.length ? { state: 'filed', ids: aliasIds(ids, alias), via: 'event' } : { state: 'unfiled' };
   }
   if (seriesId) {
     const ids = readIds(val(f, skey(seriesId)));
-    if (ids && ids.length) return { state: 'filed', ids, via: 'series' };
+    if (ids && ids.length) return { state: 'filed', ids: aliasIds(ids, alias), via: 'series' };
   }
   return { state: 'unfiled' };
 }
 
-/** The series rule's intent ids, or null when the series has none. */
-export function seriesRule(raw: unknown, seriesId: string): string[] | null {
+/** The series rule's intent ids (through the alias when given), or null when the series has none. */
+export function seriesRule(raw: unknown, seriesId: string, alias?: IntentAlias | null): string[] | null {
   const ids = readIds(val(asLww(raw), skey(seriesId)));
-  return ids && ids.length ? ids : null;
+  return ids && ids.length ? aliasIds(ids, alias) : null;
 }
 
 /** Backfill marker: events ending after this also enter the inbox. */
@@ -513,7 +538,7 @@ export interface InboxRow<E extends InboxEvent = InboxEvent> {
 
 /** Unfiled on top (newest end first); filed / none below (newest start first). */
 export function buildInbox<E extends InboxEvent>(
-  events: readonly E[], assignRaw: unknown, since: number | null, now: number,
+  events: readonly E[], assignRaw: unknown, since: number | null, now: number, alias?: IntentAlias | null,
 ): { unfiled: InboxRow<E>[]; filed: InboxRow<E>[] } {
   if (since === null) return { unfiled: [], filed: [] };
   const seen = new Set<string>();
@@ -524,7 +549,7 @@ export function buildInbox<E extends InboxEvent>(
     const endMs = Date.parse(e.end);
     if (endMs <= since) continue;
     seen.add(e.id);
-    const assignment = resolveAssignment(assignRaw, e.id, e.recurringEventId);
+    const assignment = resolveAssignment(assignRaw, e.id, e.recurringEventId, alias);
     const row = { event: e, assignment, endMs, startMs: Date.parse(e.start) };
     (assignment.state === 'unfiled' ? unfiled : filed).push(row);
   }

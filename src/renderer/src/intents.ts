@@ -169,8 +169,8 @@ export function useIntents(p: Inputs): IntentsStore {
     [hasIntents, p.notes],
   );
   const resolve = useCallback(
-    (e: Pick<CalendarEvent, 'id' | 'recurringEventId'>) => resolveAssignment(state.assign, e.id, e.recurringEventId),
-    [state.assign],
+    (e: Pick<CalendarEvent, 'id' | 'recurringEventId'>) => resolveAssignment(state.assign, e.id, e.recurringEventId, state.alias),
+    [state.assign, state.alias],
   );
   const isLive = useCallback((id: string) => byId.has(id) && !isIntentArchived(intents, id), [byId, intents]);
 
@@ -180,12 +180,12 @@ export function useIntents(p: Inputs): IntentsStore {
     if (!hasIntents) return null;
     const history: GuessHistoryItem[] = [];
     for (const e of events) {
-      const a = resolveAssignment(state.assign, e.id, e.recurringEventId);
+      const a = resolveAssignment(state.assign, e.id, e.recurringEventId, state.alias);
       if (a.state !== 'filed') continue;
       history.push({ title: e.title, recurringEventId: e.recurringEventId, attendees: emailsOf(e), ids: a.ids });
     }
     return buildGuessIndex(history, intents);
-  }, [hasIntents, events, state.assign, intents]);
+  }, [hasIntents, events, state.assign, state.alias, intents]);
   const guessCache = useMemo(() => new Map<string, string[]>(), [guessIndex, notesById]);
   const guessesFor = useCallback((e: CalendarEvent): string[] => {
     const hit = guessCache.get(e.id);
@@ -201,7 +201,7 @@ export function useIntents(p: Inputs): IntentsStore {
   const { unfiled, filed, freshIds } = useMemo(() => {
     if (!hasIntents || since === null) return { unfiled: NO_ROWS, filed: NO_ROWS, freshIds: NO_IDS };
     const nowMs = nowMin * 60_000;
-    const r = buildInbox(events, state.assign, Math.max(since, windowStart), nowMs);
+    const r = buildInbox(events, state.assign, Math.max(since, windowStart), nowMs, state.alias);
     const view = (row: InboxRow<CalendarEvent> & { count?: number }): IntentRowView => ({
       ...row,
       count: row.count ?? 1,
@@ -214,7 +214,7 @@ export function useIntents(p: Inputs): IntentsStore {
     // Fresh dot: every just-ended unfiled instance, grouped or not.
     const fresh = new Set(r.unfiled.filter((x) => isFreshUnfiled(x.endMs, x.assignment, nowMs)).map((x) => x.event.id));
     return { unfiled: u, filed: f, freshIds: fresh.size ? fresh : NO_IDS };
-  }, [hasIntents, events, state.assign, since, windowStart, nowMin, guessesFor, notesById]);
+  }, [hasIntents, events, state.assign, state.alias, since, windowStart, nowMin, guessesFor, notesById]);
 
   return useMemo(() => ({
     state, intents, active, byId, hasIntents, since, run, error, clearError,
