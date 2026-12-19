@@ -15,6 +15,11 @@ export const dirs = new Map();
 export const device = ${JSON.stringify(device)};
 export let minted = false;
 export let writes = 0;
+// iCloud-evicted entries: 'intents.json' or 'intent-ops/<name>' — the body is
+// gone from disk/dirs, a \`.<name>.icloud\` placeholder stands in its place.
+export const placeholders = new Set();
+let seqHighMark = 0;
+export function seqHigh() { return seqHighMark; }
 export function resetWrites() { writes = 0; }
 export function readJsonStrict(name) {
   if (!disk.has(name)) return { status: 'missing', data: null };
