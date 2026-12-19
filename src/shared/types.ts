@@ -1032,6 +1032,12 @@ export const IPC = {
   IntentsGet: 'ycal:intentsGet',
   IntentsCommand: 'ycal:intentsCommand',
   IntentsChanged: 'ycal:intentsChanged',   // main → renderer push
+  // Op log (@shared/intentOps): a batch as one `group` op, undo / redo,
+  // and the history (op list + replay at an index).
+  IntentsApplyGroup: 'ycal:intentsApplyGroup',
+  IntentsUndo: 'ycal:intentsUndo',
+  IntentsRedo: 'ycal:intentsRedo',
+  IntentsHistory: 'ycal:intentsHistory',
 } as const;
 
 // Lightweight wire shape for the renderer / CLI to know which artifacts

@@ -45,9 +45,9 @@ const CASES = [
       I.intentDepth(I.intentsFromFile(tree.intents), 'agents'),
       I.firstIntentAt(I.intentsFromFile(tree.intents))],
     ['Work › AI-centric SDLC › Agent pipeline', 3, 1000]],
-  ['a 4th level is refused',
-    () => tryRun(tree, { type: 'create', id: 'deep', name: 'Too deep', parent: 'agents' }, 2000),
-    { ok: false, error: 'intents nest at most 3 levels' }],
+  ['no depth limit any more: a 4th level is accepted',
+    () => I.intentDepth(I.intentsFromFile(run(tree, { type: 'create', id: 'deep', name: 'Deep', parent: 'agents' }, 2000).intents), 'deep'),
+    4],
   ['empty name and duplicate id are refused',
     () => [tryRun(tree, { type: 'create', id: 'x', name: '   ', parent: null }, 2000).ok,
       tryRun(tree, { type: 'create', id: 'work', name: 'Again', parent: null }, 2000).ok],
@@ -58,12 +58,12 @@ const CASES = [
   ['move re-parents a subtree when depth allows',
     () => names(run(tree, { type: 'move', id: 'sdlc', parent: 'personal' }, 2000)),
     ['AI-centric SDLC<personal>', 'Agent pipeline<sdlc>', 'Personal<->', 'Work<->']],
-  ['move that would make 4 levels is refused (subtree height counts)',
+  ['no depth limit any more: a move making 4 levels is accepted',
     () => {
       const t = run(tree, { type: 'create', id: 'p2', name: 'Craft', parent: 'personal' }, 2000);
-      return tryRun(t, { type: 'move', id: 'sdlc', parent: 'p2' }, 2100);
+      return I.intentDepth(I.intentsFromFile(run(t, { type: 'move', id: 'sdlc', parent: 'p2' }, 2100).intents), 'agents');
     },
-    { ok: false, error: 'intents nest at most 3 levels' }],
+    4],
   ['move under its own descendant is refused',
     () => tryRun(tree, { type: 'move', id: 'work', parent: 'agents' }, 2000).ok,
     false],

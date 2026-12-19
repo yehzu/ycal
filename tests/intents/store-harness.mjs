@@ -1,0 +1,75 @@
+// Shared by store.mjs / store-oplog.mjs: bundles src/main/intentsStore.ts
+// against an in-memory cloudStore stub (real readJsonStrict semantics:
+// missing / corrupt / ok, plus the synced `intent-ops/` directory). Each
+// call loads a FRESH module instance with its own "disk" — one per
+// simulated Mac — so two devices can run in one process.
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+const stub = (device) => `
+export const disk = new Map();
+export const dirs = new Map();
+export const device = ${JSON.stringify(device)};
+export let minted = false;
+export let writes = 0;
+export function resetWrites() { writes = 0; }
+export function readJsonStrict(name) {
+  if (!disk.has(name)) return { status: 'missing', data: null };
+  const body = disk.get(name);
+  if (!body) return { status: 'corrupt', data: null };
+  try { return { status: 'ok', data: JSON.parse(body) }; } catch { return { status: 'corrupt', data: null }; }
+}
+export function writeJson(name, data) {
+  const body = JSON.stringify(data, null, 2);
+  if (disk.get(name) === body) return;
+  writes++; disk.set(name, body);
+}
+const dirOf = (d) => { if (!dirs.has(d)) dirs.set(d, new Map()); return dirs.get(d); };
+export function ownDirFileName() { minted = true; return device + '.json'; }
+export function peekOwnDirFileName() { return minted ? device + '.json' : null; }
+export function readOwnDirFile(d) { if (!minted) return null; const m = dirOf(d); return m.has(device + '.json') ? m.get(device + '.json') : null; }
+export function writeOwnDirFile(d, body) { const m = dirOf(d); if (m.get(ownDirFileName()) === body) return; writes++; m.set(device + '.json', body); }
+export function listDirFiles(d) { return [...dirOf(d).entries()].filter(([, b]) => b).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, body]) => ({ name, body })); }
+`;
+
+let n = 0;
+export async function loadStore(device = 'dev-aaaaaaaa') {
+  const built = await esbuild.build({
+    stdin: {
+      contents: `export * from ${JSON.stringify(path.join(ROOT, 'src/main/intentsStore.ts'))};
+                 export * as cloud from 'stub-cloud';
+                 export const __instance = ${++n};`,
+      resolveDir: ROOT, loader: 'ts',
+    },
+    bundle: true, format: 'esm', platform: 'node', write: false,
+    alias: { '@shared': path.join(ROOT, 'src/shared') },
+    plugins: [{
+      name: 'stub-cloud',
+      setup(b) {
+        b.onResolve({ filter: /^(\.\/cloudStore|stub-cloud)$/ }, () => ({ path: 'stub-cloud', namespace: 'stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: stub(device), loader: 'js' }));
+      },
+    }],
+  });
+  return import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'));
+}
+
+export async function loadShared(file) {
+  return import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({
+    entryPoints: [path.join(ROOT, file)], bundle: true, format: 'esm', platform: 'node', write: false,
+    alias: { '@shared': path.join(ROOT, 'src/shared') },
+  })).outputFiles[0].text).toString('base64'));
+}
+
+export function checker() {
+  const s = { pass: 0, fail: 0 };
+  s.check = (name, ok, info) => {
+    if (ok) { s.pass++; console.log(`ok       ${name}`); }
+    else { s.fail++; console.error(`FAIL     ${name}${info !== undefined ? `\n  got ${JSON.stringify(info)}` : ''}`); }
+  };
+  s.done = () => { console.log(`\n${s.pass} passed, ${s.fail} failed`); process.exit(s.fail === 0 ? 0 : 1); };
+  return s;
+}

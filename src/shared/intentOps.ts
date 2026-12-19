@@ -26,7 +26,8 @@
 // at. A key whose value differs from the replay and whose marker does not
 // match its clock was changed by an older build → an `import` op (id from
 // key + clock). A marker-matching key is another new-version device's write
-// back — never imported, whatever order the files arrive in.
+// back — never imported, whatever order the files arrive in. An entry whose
+// clock is not past the op that last set that field is merely stale.
 //
 // Pure — no I/O, no clock. Tested by tests/intents/oplog.mjs.
 
@@ -78,6 +79,8 @@ export interface ReplayState {
   skipped: SkippedOp[];
   /** Ids made ineffective by an effective undo (up to the replay point). */
   reverted: Set<string>;
+  /** `<node>|<field>` → t of the op that last set it (feeds the import rule). */
+  fieldT: Map<string, number>;
 }
 
 // ── ids, hashing, clocks ──────────────────────────────────────────────────
@@ -144,6 +147,11 @@ function validBody(o: unknown, depth = 0): o is IntentOpBody {
   }
 }
 
+/** Shape check for an op body arriving over IPC. */
+export function isIntentOpBody(o: unknown): o is IntentOpBody {
+  return validBody(o);
+}
+
 /** Tolerant parse of one device file. Garbage ops are dropped, never thrown. */
 export function parseOpFile(body: string | null | undefined): OpFile | null {
   if (!body) return null;
@@ -174,7 +182,7 @@ export function nextSeq(ops: readonly IntentOp[], device: string): number {
 
 // ── replay ────────────────────────────────────────────────────────────────
 
-const blank = (): ReplayState => ({ nodes: new Map(), alias: {}, skipped: [], reverted: new Set() });
+const blank = (): ReplayState => ({ nodes: new Map(), alias: {}, skipped: [], reverted: new Set(), fieldT: new Map() });
 
 function isUnder(st: ReplayState, id: string, anc: string): boolean {
   const seen = new Set<string>();
@@ -209,6 +217,7 @@ export function resolveAlias(alias: Readonly<Record<string, string>> | null | un
 function applyBody(st: ReplayState, op: IntentOpBody, t: number, report: (sub: number | undefined, kind: string, reason: string) => void, sub?: number): void {
   const N = st.nodes;
   const skip = (reason: string): void => report(sub, op.kind, reason);
+  const set = (node: string, ...fields: IntentField[]): void => { for (const f of fields) st.fieldT.set(`${node}|${f}`, t); };
   switch (op.kind) {
     case 'snapshot': {
       for (const i of op.intents) {
@@ -223,6 +232,7 @@ function applyBody(st: ReplayState, op: IntentOpBody, t: number, report: (sub: n
           createdAt: typeof i.createdAt === 'number' ? i.createdAt : 0,
           mergedInto: prev?.mergedInto ?? null,
         });
+        set(i.id, ...INTENT_FIELDS);
       }
       // A snapshot taken from a file with a cycle: break it the way
       // intentsFromFile does (the node becomes a root).
@@ -236,11 +246,12 @@ function applyBody(st: ReplayState, op: IntentOpBody, t: number, report: (sub: n
         id: op.node, name: op.name, parent: op.parent ?? null, color: op.color,
         archived: false, order: op.order, createdAt: op.createdAt, mergedInto: null,
       });
+      set(op.node, ...INTENT_FIELDS);
       return;
     }
     case 'rename': {
       const x = N.get(op.node); if (!x) return skip('missing');
-      x.name = op.name; return;
+      x.name = op.name; set(op.node, 'name'); return;
     }
     case 'move': {
       const x = N.get(op.node); if (!x) return skip('missing');
@@ -248,8 +259,8 @@ function applyBody(st: ReplayState, op: IntentOpBody, t: number, report: (sub: n
         if (!N.has(op.parent)) return skip('parent missing');
         if (op.parent === op.node || isUnder(st, op.parent, op.node)) return skip('cycle');
       }
-      x.parent = op.parent;
-      if (typeof op.order === 'number') x.order = op.order;
+      x.parent = op.parent; set(op.node, 'parent');
+      if (typeof op.order === 'number') { x.order = op.order; set(op.node, 'order'); }
       return;
     }
     case 'merge': {
@@ -261,24 +272,25 @@ function applyBody(st: ReplayState, op: IntentOpBody, t: number, report: (sub: n
       x.archived = true;
       x.mergedInto = op.into;
       st.alias[op.node] = op.into;
+      set(op.node, 'archived');
       let k = 0;
       for (const c of [...N.values()].sort((a, b) => (a.id < b.id ? -1 : 1))) {
-        if (c.parent === op.node && !c.archived) { c.parent = op.into; c.order = t + (++k); }
+        if (c.parent === op.node && !c.archived) { c.parent = op.into; c.order = t + (++k); set(c.id, 'parent', 'order'); }
       }
       return;
     }
     case 'archive': case 'unarchive': {
       const x = N.get(op.node); if (!x) return skip('missing');
       if (op.kind === 'unarchive' && x.mergedInto) return skip('merged');
-      x.archived = op.kind === 'archive'; return;
+      x.archived = op.kind === 'archive'; set(op.node, 'archived'); return;
     }
     case 'color': {
       const x = N.get(op.node); if (!x) return skip('missing');
-      x.color = op.color; return;
+      x.color = op.color; set(op.node, 'color'); return;
     }
     case 'reorder': {
       const x = N.get(op.node); if (!x) return skip('missing');
-      x.order = op.order; return;
+      x.order = op.order; set(op.node, 'order'); return;
     }
     case 'group':
       op.ops.forEach((o, k) => applyBody(st, o, t, report, k));
@@ -292,9 +304,10 @@ function applyBody(st: ReplayState, op: IntentOpBody, t: number, report: (sub: n
           if (p === op.node || (x && isUnder(st, p, op.node))) return skip('cycle');
         }
         if (!x) { x = placeholder(op.node); N.set(op.node, x); }
-        x.parent = p; return;
+        x.parent = p; set(op.node, 'parent'); return;
       }
       if (!x) { x = placeholder(op.node); N.set(op.node, x); }
+      set(op.node, op.field);
       switch (op.field) {
         case 'name': x.name = typeof op.value === 'string' ? op.value : ''; break;
         case 'color': if (typeof op.value === 'string') x.color = op.value; break;
@@ -469,6 +482,9 @@ export function importOpsFromLww(raw: unknown, st: ReplayState): IntentOp[] {
     if (!m) continue;
     const [, id, field] = m as unknown as [string, string, IntentField];
     if (isWriteBack(f, key, e)) continue;
+    // Stale, not an edit: an op newer than this entry already set the field
+    // (the op file arrived before the LWW file caught up).
+    if (e.c <= (st.fieldT.get(`${id}|${field}`) ?? -Infinity)) continue;
     const node = st.nodes.get(id);
     const cur = node ? (field === 'parent' ? node.parent : node[field]) : undefined;
     if (node && sameValue(cur, e.v)) continue;
@@ -522,3 +538,15 @@ export function aliasIds(ids: readonly string[], alias: Readonly<Record<string, 
   if (!alias || !Object.keys(alias).length) return [...ids];
   return [...new Set(ids.map((id) => resolveAlias(alias, id)))];
 }
+
+/** History IPC payload: op list + the replay at an index. */
+export interface IntentHistory {
+  ops: Array<{ id: string; t: number; kind: string; device: string; reverted: boolean; skipped: boolean; op: IntentOp }>;
+  index: number;
+  /** The tree + alias map replayed up to `index`. */
+  intents: Intent[];
+  alias: Record<string, string>;
+  canUndo: boolean;
+  canRedo: boolean;
+}
+

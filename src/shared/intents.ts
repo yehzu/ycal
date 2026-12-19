@@ -1,4 +1,4 @@
-// Intents — what a meeting was FOR. A small tree (≤ 3 levels) of named,
+// Intents — what a meeting was FOR. A tree (any depth) of named,
 // coloured intents, plus a per-event assignment (0..n intent ids, or an
 // explicit "none"), plus a per-series rule so confirming one instance of a
 // recurring meeting files the others.
@@ -28,7 +28,6 @@
 
 export const INTENTS_FILE = 'intents.json';
 export const EVENT_INTENTS_FILE = 'event-intents.json';
-export const INTENT_MAX_DEPTH = 3;
 export const INTENT_MAX_GUESSES = 3;
 /** "Just ended" — the red dot on a row and on the calendar event. */
 export const INTENT_FRESH_MS = 3 * 60 * 60 * 1000;
@@ -339,7 +338,12 @@ export type IntentCommand =
   | { type: 'clear'; eventId: string }
   | { type: 'backfill'; from: number };
 
-export interface IntentState { intents: LwwFile; assign: LwwFile }
+export interface IntentState {
+  intents: LwwFile;
+  assign: LwwFile;
+  /** Merge aliases from the op log (merged id → target); readers resolve chains. */
+  alias?: Record<string, string>;
+}
 
 export type IntentCommandResult =
   | { ok: true; intentOps: LwwOp[]; assignOps: LwwOp[] }
@@ -370,7 +374,6 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
       if (cmd.parent) {
         if (!byId.has(cmd.parent)) return err('parent not found');
         if (isIntentArchived(intents, cmd.parent)) return err('parent is archived');
-        if (intentDepth(intents, cmd.parent) + 1 > INTENT_MAX_DEPTH) return err(`intents nest at most ${INTENT_MAX_DEPTH} levels`);
       }
       const color = isColor(cmd.color)
         ? cmd.color
@@ -398,9 +401,6 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
       if (parent) {
         if (!byId.has(parent)) return err('parent not found');
         if (parent === cmd.id || descendantIds(intents, cmd.id).includes(parent)) return err('cannot move an intent under itself');
-        if (intentDepth(intents, parent) + subtreeHeight(intents, cmd.id) > INTENT_MAX_DEPTH) {
-          return err(`intents nest at most ${INTENT_MAX_DEPTH} levels`);
-        }
       }
       return done([
         { key: ikey(cmd.id, 'parent'), value: parent },

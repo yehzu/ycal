@@ -10,8 +10,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { CalendarEvent, MeetingNoteSummary, NoteAction } from '@shared/types';
 import {
-  INTENT_BACKFILL_DAYS, INTENT_MAX_DEPTH, ancestorIds, rowOptions, descendantIds,
-  flattenIntentTree, intentDepth, isInboxCandidate, isIntentArchived, subtreeHeight,
+  INTENT_BACKFILL_DAYS, ancestorIds, rowOptions, descendantIds,
+  flattenIntentTree, isInboxCandidate, isIntentArchived,
   type Intent, type ResolvedAssignment,
 } from '@shared/intents';
 import { INTENT_WINDOW_DAYS, type IntentRowView, type IntentsStore } from '../intents';
@@ -739,8 +739,7 @@ export function IntentsSettings({ store }: { store: IntentsStore }) {
   const archivedCount = tree.filter((i) => isIntentArchived(store.intents, i.id)).length;
   const parentOptions = (id: string) => tree.filter((p) =>
     p.id !== id && !descendantIds(store.intents, id).includes(p.id)
-    && !isIntentArchived(store.intents, p.id)
-    && intentDepth(store.intents, p.id) + subtreeHeight(store.intents, id) <= INTENT_MAX_DEPTH);
+    && !isIntentArchived(store.intents, p.id));
   const addRow = (parent: string | null, depth: number) => (
     <div className="pi-row pi-new" style={{ paddingLeft: 8 + (depth - 1) * 20 }}>
       <input
@@ -763,7 +762,7 @@ export function IntentsSettings({ store }: { store: IntentsStore }) {
     <div className="pref-section">
       <h3 className="pref-h">Intents</h3>
       <p className="pref-row-hint" style={{ marginTop: 0, maxWidth: '62ch' }}>
-        What your meetings are for. Up to {INTENT_MAX_DEPTH} levels, one colour each. Filing happens in
+        What your meetings are for, nested as deep as you like, one colour each. Filing happens in
         the Notes list; intents sync to your other Macs. Archiving hides an intent (and everything under
         it) from guesses and the picker; filed meetings keep it.
       </p>
@@ -814,8 +813,8 @@ export function IntentsSettings({ store }: { store: IntentsStore }) {
                 </select>
                 <button
                   className="pref-btn"
-                  disabled={archived || i.depth >= INTENT_MAX_DEPTH}
-                  title={i.depth >= INTENT_MAX_DEPTH ? `At most ${INTENT_MAX_DEPTH} levels` : 'Add a sub-intent'}
+                  disabled={archived}
+                  title="Add a sub-intent"
                   onClick={() => { setAdding({ parent: i.id }); setName(''); }}
                 >+ Sub</button>
                 <button className="pref-btn" onClick={() => void run({ type: 'archive', id: i.id, archived: !i.archived })}>
