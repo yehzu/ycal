@@ -53,8 +53,9 @@ export interface IntentsStore {
   since: number | null;
   run: (cmd: IntentCommand) => Promise<{ ok: true; id?: string } | { ok: false; error: string }>;
   /** Op-log writes from the intents tab: one Apply = one group op. */
-  applyGroup: (ops: IntentOpBody[], carry?: CarryRequest[]) => Promise<{ ok: true; notice?: string } | { ok: false; error: string }>;
-  undo: () => Promise<{ ok: true; notice?: string } | { ok: false; error: string }>;
+  applyGroup: (ops: IntentOpBody[], carry?: CarryRequest[]) => Promise<{ ok: true; notice?: string; id?: string } | { ok: false; error: string }>;
+  /** `target`: the op id to revert (the intents tab passes a group it applied). */
+  undo: (target?: string) => Promise<{ ok: true; notice?: string; id?: string } | { ok: false; error: string }>;
   redo: () => Promise<{ ok: true; notice?: string } | { ok: false; error: string }>;
   /** The last refused command (item 14), cleared by the next success / dismiss. */
   error: string | null;
@@ -105,12 +106,12 @@ export function useIntents(p: Inputs): IntentsStore {
     return { ok: false as const, error: r.error };
   }, []);
   const clearError = useCallback(() => setError(null), []);
-  const settle = useCallback((r: { ok: true; state: IntentState; notice?: string } | { ok: false; error: string }) => {
-    if (r.ok) { setState(r.state); return { ok: true as const, ...(r.notice ? { notice: r.notice } : {}) }; }
+  const settle = useCallback((r: { ok: true; state: IntentState; notice?: string; id?: string } | { ok: false; error: string }) => {
+    if (r.ok) { setState(r.state); return { ok: true as const, ...(r.notice ? { notice: r.notice } : {}), ...(r.id ? { id: r.id } : {}) }; }
     return { ok: false as const, error: r.error };
   }, []);
   const applyGroup = useCallback(async (ops: IntentOpBody[], carry?: CarryRequest[]) => settle(await window.ycal.intentsApplyGroup(ops, carry)), [settle]);
-  const undo = useCallback(async () => settle(await window.ycal.intentsUndo()), [settle]);
+  const undo = useCallback(async (target?: string) => settle(await window.ycal.intentsUndo(target)), [settle]);
   const redo = useCallback(async () => settle(await window.ycal.intentsRedo()), [settle]);
 
   const intents = useMemo(() => intentsFromFile(state.intents), [state.intents]);

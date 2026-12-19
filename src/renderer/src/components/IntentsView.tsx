@@ -54,7 +54,7 @@ export function IntentsView({ store }: Props) {
     if (!handleRef.current) {
       handleRef.current = mountIntentsMap(rootRef.current, {
         applyGroup: (ops, carry) => hostRef.current.applyGroup(ops, carry),
-        undo: () => hostRef.current.undo(),
+        undo: (target) => hostRef.current.undo(target),
         redo: () => hostRef.current.redo(),
       }, data);
     } else handleRef.current.update(data);

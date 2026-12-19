@@ -77,11 +77,11 @@ check('counts: meeting counts resolve assignments through the replayed alias',
 check('window listeners are removed on unmount', /removeEventListener\('mousemove', onMove\)/.test(map) && /handleRef\.current\?\.destroy\(\)/.test(view));
 
 check('draft: an edit only stages (no write until Apply)',
-  /function stage\(op: Body\): boolean \{[\s\S]{0,400}DRAFT = normalize\(\[\.\.\.DRAFT, op\]\)/.test(map)
+  /function stage\(op: Body\): boolean \{[\s\S]{0,700}DRAFT = SENT \? \[\.\.\.DRAFT, op\] : normalize\(\[\.\.\.DRAFT, op\]\)/.test(map)
   && !/function stage\(op: Body\): boolean \{[\s\S]{0,400}host\.applyGroup/.test(map));
-check('draft: Apply sends the whole draft as ONE group', /host\.applyGroup\(DRAFT[,)]/.test(map) && (map.match(/host\.applyGroup\(/g) || []).length === 1);
+check('draft: Apply sends the whole draft as ONE group', /const sent = DRAFT\.slice\(\)/.test(map) && /host\.applyGroup\(sent[,)]/.test(map) && (map.match(/host\.applyGroup\(/g) || []).length === 1);
 check('draft: ⌘Z takes back a pending change before touching the op log',
-  /if \(DRAFT\.length\) \{\s*\/\/ a draft exists[\s\S]{0,200}DREDO\.push\(DRAFT\.pop\(\)!\)[\s\S]{0,300}void send\(host\.undo/.test(map));
+  /if \(DRAFT\.length\) \{\s*\/\/ a draft exists[\s\S]{0,200}DREDO\.push\(DRAFT\.pop\(\)!\)[\s\S]{0,900}void send\(\(\) => host\.undo\(target\)/.test(map));
 check('draft: Discard asks for confirmation', /openDialog\(`Discard \$\{n\} pending change/.test(map));
 check('draft: × removes the change and every later one that depends on it', /DRAFT = DRAFT\.filter\(\(_, i\) => !drop\.has\(i\)\)/.test(map) && /li\.classList\.toggle\('doomed'/.test(map));
 check('draft: back-and-forth edits cancel (same node + kind replaced, no-op vs applied dropped)', /function normalize\(list: Body\[\]\)/.test(map) && /if \(!noop\) out\.push\(last\)/.test(map));
@@ -106,7 +106,14 @@ check('fork carry: the list shows exactly which meetings (checkbox rows), the st
   /role="checkbox" aria-checked=/.test(map) && /PENDING\.bring = PENDING\.cands\.slice\(0, n\)/.test(map));
 check('fork carry: staged in the draft, sent with Apply only for forks still in the draft',
   /const carryOf = \(extra: Body\[\]\): CarryRequest\[\] => extra\.flatMap\(\(o\) => \(o\.kind === 'fork'/.test(map)
-  && /host\.applyGroup\(DRAFT, nb \? carry : undefined\)/.test(map));
+  && /const carry = carryOf\(sent\)/.test(map) && /host\.applyGroup\(sent, nb \? carry : undefined\)/.test(map));
 check('fork carry: main notices (kept later edits) reach the toast', /toast\(r\.notice \? `\$\{okMsg\} · \$\{r\.notice\}` : okMsg\)/.test(map));
+// PR #18 review items 7, 8, 10 (renderer)
+check('review 7: an Apply removes only the ops it sent; edits staged meanwhile stay',
+  /SENT = new Set\(sent\)/.test(map) && /DRAFT = DRAFT\.filter\(\(op\) => !sent\.has\(op\)\)/.test(map) && !/DRAFT = \[\]; DREDO = \[\]; DCARRY\.clear\(\); recompute\(\); render\(false\)/.test(map));
+check('review 8: empty-draft ⌘Z only targets a step applied from this tab, with a hint otherwise',
+  /TAB_APPLIED\.push\(r\.id\)/.test(map) && /\[\.\.\.TAB_APPLIED\]\.reverse\(\)\.find/.test(map) && /Nothing to undo · ⌘Z here undoes steps applied from this tab/.test(map));
+check('review 8: the IPC undo carries the target', /intentsUndo\(target\)/.test(hook));
+check('review 10: the fork-carry popover is clamped into the visible canvas', /function placeForkbar\(\)[\s\S]{0,900}cv\.getBoundingClientRect\(\)[\s\S]{0,600}forkbar\.style\.transform = `translate/.test(map));
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

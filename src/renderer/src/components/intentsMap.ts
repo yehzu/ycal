@@ -36,7 +36,7 @@ import {
 } from '@shared/intentOps';
 
 type Body = IntentOpBody;
-type Result = { ok: true; notice?: string } | { ok: false; error: string };
+type Result = { ok: true; notice?: string; id?: string } | { ok: false; error: string };
 
 export interface MapEvent { id: string; rec: string | null; start: number; end: number; title?: string }
 
@@ -62,7 +62,7 @@ export interface MapData {
 
 export interface MapHost {
   applyGroup: (ops: Body[], carry?: CarryRequest[]) => Promise<Result>;
-  undo: () => Promise<Result>;
+  undo: (target?: string) => Promise<Result>;
   redo: () => Promise<Result>;
 }
 
@@ -252,6 +252,9 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   let DROWS: Array<{ op: Body; html: string; plain: string; drop: Set<number>; deps: number[] }> = [];
   let DRAFT_IDS = new Set<string>();
   let APPLYING: number | null = null;  // op-log length when an Apply was sent; draft kept until the log grows
+  let SENT: Set<Body> | null = null;   // the draft ops an in-flight / settling Apply carries — only these leave the draft
+  const TAB_APPLIED: string[] = [];    // group op ids applied from THIS tab, oldest first (⌘Z on an empty draft)
+  const TAB_UNDONE: string[] = [];     // of those, the ones this tab undid (⇧⌘Z)
   let DIALOG: HTMLElement | null = null;
   let VIEW: { idx: number; x: number; seq: number | null; t: number } | null = null;   // null = now
   let VIEW_ST: St | null = null;
@@ -821,6 +824,25 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     placeForkbar();
   }
   function placeForkbar(): void {
+    fillForkbar();
+    if (forkbar.style.display === 'none' || !PENDING || !L) return;
+    // Keep it inside the visible canvas: shift left / right, and flip above
+    // the node when it would run off the bottom (the forkbar lives in the
+    // panned + zoomed world, so screen overflow is divided by the scale).
+    const p = L.pos.get(PENDING.id)!;
+    forkbar.style.transform = '';
+    const cr = cv.getBoundingClientRect(), fr = forkbar.getBoundingClientRect(), M = 8;
+    const k = forkbar.offsetWidth ? fr.width / forkbar.offsetWidth : 1;
+    let dx = 0, dy = 0;
+    if (fr.right > cr.right - M) dx = cr.right - M - fr.right;
+    if (fr.left + dx < cr.left + M) dx = cr.left + M - fr.left;
+    if (fr.bottom > cr.bottom - M) {
+      const up = -(fr.height + (p.h + 14) * k);
+      dy = fr.top + up >= cr.top + M ? up : Math.max(cr.top + M - fr.top, cr.bottom - M - fr.bottom);
+    }
+    if (dx || dy) forkbar.style.transform = `translate(${dx / k}px, ${dy / k}px)`;
+  }
+  function fillForkbar(): void {
     if (!PENDING || !EDIT || isPast() || !L || !L.pos.get(PENDING.id)) { forkbar.style.display = 'none'; return; }
     const p = L.pos.get(PENDING.id)!; forkbar.style.display = 'flex';
     forkbar.style.left = p.x + 'px'; forkbar.style.top = (p.y + p.h / 2 + 7) + 'px';
@@ -908,27 +930,36 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   }
   /** Every edit goes here: it joins the draft, the op log is untouched. */
   function stage(op: Body): boolean {
-    if (APPLYING !== null) { toast('Applying…'); return false; }
     if (!opValid(LIVE, op)) { toast('That change no longer applies'); render(); return false; }
     const d = opDesc(LIVE, op).plain;
     const before = DRAFT.length;
-    DRAFT = normalize([...DRAFT, op]); DREDO = [];
+    // While an Apply is in flight the sent ops are frozen: new edits are
+    // appended as they are (no cancelling against what is being sent) and
+    // stay in the draft when the Apply settles.
+    DRAFT = SENT ? [...DRAFT, op] : normalize([...DRAFT, op]); DREDO = [];
     recompute(); render();
     toast(DRAFT.length < before + 1 && DRAFT.length <= before ? `${d} · cancels an earlier pending change` : `${d} · pending — Apply to keep`);
     return true;
   }
   function applyDraft(): void {
     if (EDIT) commitEdit(); if (BUBBLE) closeBubble();
-    if (isPast() || !DRAFT.length || APPLYING !== null) return;
-    const n = DRAFT.length, len = data.sorted.length;
-    const carry = carryOf(DRAFT), nb = carry.length;
-    void send(() => host.applyGroup(DRAFT, nb ? carry : undefined), `Applied ${n} change${n === 1 ? '' : 's'}${nb ? ` · moved ${nb} meeting${nb === 1 ? '' : 's'}` : ''} · one step in History`)
-      .then((ok) => { if (ok && !destroyed) { APPLYING = len; settleApply(); } });
+    if (isPast() || !DRAFT.length || APPLYING !== null || SENT) return;
+    const sent = DRAFT.slice(), n = sent.length, len = data.sorted.length;
+    const carry = carryOf(sent), nb = carry.length;
+    SENT = new Set(sent);
+    void send(() => host.applyGroup(sent, nb ? carry : undefined), `Applied ${n} change${n === 1 ? '' : 's'}${nb ? ` · moved ${nb} meeting${nb === 1 ? '' : 's'}` : ''} · one step in History`, (r) => {
+      if (r.id) { TAB_APPLIED.push(r.id); TAB_UNDONE.length = 0; }
+    }).then((ok) => {
+      if (destroyed) return;
+      if (ok) { APPLYING = len; settleApply(); } else { SENT = null; render(); }
+    });
   }
-  /** The draft is dropped once the op log has the group (no flash of the old tree). */
+  /** The sent ops leave the draft once the op log has the group (no flash of the old tree); edits staged meanwhile stay. */
   function settleApply(): void {
     if (APPLYING === null || data.sorted.length <= APPLYING) return;
-    APPLYING = null; DRAFT = []; DREDO = []; DCARRY.clear(); recompute(); render(false);
+    const sent = SENT ?? new Set<Body>();
+    for (const op of sent) if (op.kind === 'fork') DCARRY.delete(op.node);
+    APPLYING = null; SENT = null; DRAFT = DRAFT.filter((op) => !sent.has(op)); DREDO = []; recompute(); render(false);
   }
   function discardDraft(): void {
     if (EDIT) cancelEdit(); if (BUBBLE) closeBubble();
@@ -957,12 +988,13 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   }
   function confirmDialog(): void { const el = DIALOG as (HTMLElement & { _ok?: () => void }) | null; closeDialog(); el?._ok?.(); }
   function closeDialog(): void { if (DIALOG) DIALOG.remove(); DIALOG = null; }
-  async function send(fn: () => Promise<Result>, okMsg: string): Promise<boolean> {
+  async function send(fn: () => Promise<Result>, okMsg: string, onOk?: (r: Extract<Result, { ok: true }>) => void): Promise<boolean> {
     if (BUSY) return false;
     BUSY = true;
     try {
       const r = await fn();
       if (!r.ok) { toast(r.error); render(); return false; }
+      onOk?.(r);
       toast(r.notice ? `${okMsg} · ${r.notice}` : okMsg);
       return true;
     } finally { BUSY = false; }
@@ -974,8 +1006,12 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       const d = DROWS[DROWS.length - 1].plain; DREDO.push(DRAFT.pop()!); recompute(); render();
       toast(`Undid pending change: ${d}`); return;
     }
-    if (!data.canUndo) { toast('Nothing to undo'); return; }
-    void send(host.undo, 'Undid the last applied step');
+    // Empty draft: only a step THIS tab applied, newest first, and only while
+    // it is still in effect — never another Mac's or Settings' edit.
+    const reverted = replayOps(data.sorted).reverted;
+    const target = [...TAB_APPLIED].reverse().find((id) => data.sorted.some((o) => o.id === id) && !reverted.has(id));
+    if (!target) { toast(TAB_APPLIED.length ? 'Nothing left to undo from this tab (earlier steps were undone elsewhere)' : 'Nothing to undo · ⌘Z here undoes steps applied from this tab'); return; }
+    void send(() => host.undo(target), 'Undid the last applied step', () => { TAB_UNDONE.push(target); });
   }
   function redo(): void {
     if (isPast()) { toast(RO_MSG); return; }
@@ -987,8 +1023,8 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       toast(`Redid pending change: ${d}`); return;
     }
     if (DRAFT.length) { toast('Nothing to redo'); return; }
-    if (!data.canRedo) { toast('Nothing to redo'); return; }
-    void send(host.redo, 'Redid the last undone step');
+    if (!TAB_UNDONE.length || !data.canRedo) { toast('Nothing to redo'); return; }
+    void send(host.redo, 'Redid the last undone step', () => { TAB_UNDONE.pop(); });
   }
   function archive(id: string | null): void {
     if (isPast() || !id) return;
@@ -1046,7 +1082,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       ${selLive ? '<button class="btn" data-b="color">Color</button><button class="btn" data-b="archive">Archive <span class="kbd">⌫</span></button>' : ''}
       ${selArch ? '<button class="btn" data-b="unarchive">Unarchive</button>' : ''}
       <button class="btn" data-b="undo" ${DRAFT.length || data.canUndo ? '' : 'disabled'} title="Undo (⌘Z) · Redo (⇧⌘Z)">Undo <span class="kbd">⌘Z</span></button>
-      <button class="btn" data-b="discard" ${dn ? '' : 'disabled'} title="Drop all pending changes">Discard</button><button class="btn apply" data-b="apply" ${dn && APPLYING === null ? '' : 'disabled'} title="Apply all pending changes as one step">Apply${dn ? ` · ${dn}` : ''}</button>
+      <button class="btn" data-b="discard" ${dn ? '' : 'disabled'} title="Drop all pending changes">Discard</button><button class="btn apply" data-b="apply" ${dn && APPLYING === null && !SENT ? '' : 'disabled'} title="Apply all pending changes as one step">Apply${dn ? ` · ${dn}` : ''}</button>
       <button class="btn ${SHOW_ARCH ? 'on' : ''}" data-b="arch">Show archived</button><button class="btn pri" data-b="new">+ Intent</button>`;
     wireHeader();
     if (qFocused) { const nq = sh.querySelector('.q') as HTMLInputElement; nq.focus(); nq.setSelectionRange(pos, pos); }
@@ -1327,7 +1363,12 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   return {
     update(d: MapData) {
       data = d;
-      if (APPLYING !== null && d.sorted.length > APPLYING) { APPLYING = null; DRAFT = []; DREDO = []; DCARRY.clear(); }
+      if (APPLYING !== null && d.sorted.length > APPLYING) {
+        // only the ops the Apply sent leave the draft; edits staged meanwhile stay (review 7)
+        const sent = SENT ?? new Set<Body>();
+        for (const op of sent) if (op.kind === 'fork') DCARRY.delete(op.node);
+        APPLYING = null; SENT = null; DRAFT = DRAFT.filter((op) => !sent.has(op)); DREDO = [];
+      }
       recompute();
       if (VIEW) VIEW_ST = stateAt(VIEW.idx, VIEW.t);
       render();
