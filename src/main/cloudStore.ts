@@ -44,7 +44,17 @@ import { readdir as readdirAsync, readFile as readFileAsync, stat as statAsync }
 import os from 'node:os';
 import path from 'node:path';
 import type { CloudStorage, CloudStorageInfo } from '@shared/types';
-import { getCloudStoragePref, getDeviceId, peekDeviceId, setCloudStoragePref } from './device';
+import { getCloudStoragePref, getDeviceId, getDirSeqHigh, peekDeviceId, raiseDirSeqHigh, setCloudStoragePref } from './device';
+
+// iCloud Drive evicts a file by replacing `<name>` with `.<name>.icloud`.
+// Such a file is PRESENT but not readable: never "missing" (a write there
+// would race the real bytes coming back down).
+function placeholderOf(p: string): string {
+  return path.join(path.dirname(p), `.${path.basename(p)}.icloud`);
+}
+function isEvicted(p: string): boolean {
+  return !existsSync(p) && existsSync(placeholderOf(p));
+}
 
 const ICLOUD_ROOT = path.join(
   os.homedir(), 'Library/Mobile Documents/com~apple~CloudDocs',
@@ -108,6 +118,7 @@ export function setStorage(
       try {
         const data = readFileSync(src, 'utf-8');
         const dst = path.join(after.dir, name);
+        if (isEvicted(dst)) continue; // iCloud is bringing its copy back down
         mkdirSync(path.dirname(dst), { recursive: true });
         writeFileSync(dst, data, 'utf-8');
       } catch (e) {
@@ -115,7 +126,7 @@ export function setStorage(
         console.error('[yCal] cloud move failed for', name, e);
       }
     }
-    copyDirsAcross(before.dir, after.dir, false);
+    copyDirsAcross(before.dir, after.dir, false, after.effective === 'icloud');
     // The active dir just moved — repoint the watcher so we observe
     // changes at the new location instead of the old one.
     rebuildCloudWatcher();
@@ -157,7 +168,7 @@ export function readJsonStrict<T>(filename: string): {
   status: ReadStatus; data: T | null;
 } {
   const { path: p } = pathFor(filename);
-  if (!existsSync(p)) return { status: 'missing', data: null };
+  if (!existsSync(p)) return { status: isEvicted(p) ? 'corrupt' : 'missing', data: null };
   let body: string;
   try {
     body = readFileSync(p, 'utf-8');
@@ -284,7 +295,7 @@ export function migrateMissingToCloud(): void {
   for (const name of CLOUD_FILES) {
     const local = path.join(app.getPath('userData'), name);
     const cloud = path.join(ICLOUD_DIR, name);
-    if (existsSync(cloud)) continue;
+    if (existsSync(cloud) || isEvicted(cloud)) continue;
     if (!existsSync(local)) continue;
     try {
       mkdirSync(path.dirname(cloud), { recursive: true });
@@ -293,7 +304,7 @@ export function migrateMissingToCloud(): void {
       console.error('[yCal] startup cloud migration failed for', name, e);
     }
   }
-  copyDirsAcross(app.getPath('userData'), ICLOUD_DIR, true);
+  copyDirsAcross(app.getPath('userData'), ICLOUD_DIR, true, true);
 }
 
 // List of filenames that follow the user across devices via the storage
@@ -556,10 +567,61 @@ export function readOwnDirFile(dir: CloudDir): string | null {
   }
 }
 
-/// Every non-empty device file in `dir` (own included), sorted by name.
-/// Missing directory → []. Never creates anything.
-export function listDirFiles(dir: CloudDir): DirFile[] {
+export type OwnDirRead =
+  | { status: 'none' }         // no device id yet: this device never wrote
+  | { status: 'missing' }      // id exists, no file and no placeholder
+  | { status: 'placeholder' }  // evicted by iCloud (`.<id>.json.icloud`)
+  | { status: 'unreadable' }   // there, but empty / unreadable right now
+  | { status: 'ok'; body: string };
+
+/// This device's own file with the reason it can't be read. Callers must
+/// treat everything but 'ok' / 'none' as "do not write" unless they know the
+/// device never wrote (see getOwnDirSeqHigh).
+export function readOwnDirFileStrict(dir: CloudDir): OwnDirRead {
+  const name = peekOwnDirFileName();
+  if (!name) return { status: 'none' };
+  const p = path.join(dirPathFor(dir).path, name);
+  if (!existsSync(p)) return { status: isEvicted(p) ? 'placeholder' : 'missing' };
+  try {
+    const body = readFileSync(p, 'utf-8');
+    if (!body) return { status: 'unreadable' };
+    lastSeen.set(dirKey(dir, name), body);
+    return { status: 'ok', body };
+  } catch {
+    return { status: 'unreadable' };
+  }
+}
+
+/// Peer entries of `dir` that exist but can't be read right now (evicted
+/// placeholders, 0-byte mid-sync files), as `<id>.json` names.
+export function dirPlaceholders(dir: CloudDir): string[] {
   const base = dirPathFor(dir).path;
+  let names: string[];
+  try { names = readdirSync(base); } catch { return []; }
+  const out = new Set<string>();
+  for (const n of names) {
+    const m = /^\.(.+)\.icloud$/.exec(n);
+    if (m && isDirEntryName(m[1]) && !names.includes(m[1])) { out.add(m[1]); continue; }
+    if (!isDirEntryName(n)) continue;
+    try { if (!readFileSync(path.join(base, n), 'utf-8')) out.add(n); } catch { out.add(n); }
+  }
+  return [...out].sort();
+}
+
+/// Highest seq this device ever wrote into `dir` (device.json, never synced).
+export function getOwnDirSeqHigh(dir: CloudDir): number { return getDirSeqHigh(dir); }
+export function raiseOwnDirSeqHigh(dir: CloudDir, seq: number): void { raiseDirSeqHigh(dir, seq); }
+
+// Peer files that arrived through Drive while iCloud is the active storage
+// are kept HERE (userData, never synced) instead of being written into the
+// iCloud folder: only a file's author may write it there, or a stale copy
+// from a non-author could replace the author's newer one through iCloud.
+function peerCacheDir(dir: CloudDir): string | null {
+  if (effectiveDir().effective !== 'icloud') return null;
+  return path.join(app.getPath('userData'), 'peer-cache', dir);
+}
+
+function readDirBodies(base: string, dir: CloudDir, track: boolean): DirFile[] {
   let names: string[];
   try { names = readdirSync(base); } catch { return []; }
   const out: DirFile[] = [];
@@ -567,10 +629,22 @@ export function listDirFiles(dir: CloudDir): DirFile[] {
     try {
       const body = readFileSync(path.join(base, name), 'utf-8');
       if (!body) continue; // iCloud placeholder mid-sync
-      lastSeen.set(dirKey(dir, name), body);
+      if (track) lastSeen.set(dirKey(dir, name), body);
       out.push({ name, body });
     } catch { /* unreadable right now — next read */ }
   }
+  return out;
+}
+
+/// Every non-empty device file in `dir` (own included), sorted by name.
+/// Missing directory → []. Never creates anything.
+/// In iCloud mode the Drive-pulled peer cache is listed too: the same name
+/// may then appear twice (callers union the CONTENT — op files are
+/// append-only sets, so a union never loses anything).
+export function listDirFiles(dir: CloudDir): DirFile[] {
+  const out = readDirBodies(dirPathFor(dir).path, dir, true);
+  const cache = peerCacheDir(dir);
+  if (cache) out.push(...readDirBodies(cache, dir, false).filter((f) => f.name !== peekOwnDirFileName()));
   return out;
 }
 
@@ -584,10 +658,23 @@ export function ingestPeerDirFile(dir: CloudDir, name: string, body: string): bo
   if (!isDirEntryName(name) || name === peekOwnDirFileName() || !body) return false;
   const key = dirKey(dir, name);
   const p = path.join(dirPathFor(dir).path, name);
-  let cur: string | null = null;
-  try { cur = existsSync(p) ? readFileSync(p, 'utf-8') : null; } catch { cur = null; }
+  const readOr = (f: string): string | null => { try { return existsSync(f) ? readFileSync(f, 'utf-8') : null; } catch { return null; } };
+  const cur = readOr(p);
   if (cur === body) { lastSeen.set(key, body); return false; }
   if (cur && body.length < cur.length) return false;
+  const cache = peerCacheDir(dir);
+  if (cache) {
+    // iCloud mode: never author a peer's file into iCloud (see peerCacheDir).
+    const cp = path.join(cache, name);
+    const cc = readOr(cp);
+    if (cc === body || (cc && body.length < cc.length)) return false;
+    mkdirSync(cache, { recursive: true });
+    const tmp = `${cp}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, body, 'utf-8');
+    renameSync(tmp, cp);
+    emit(dirChangeHandlers, dir, name, body);
+    return true;
+  }
   writeAtomic(key, body, () => { /* not a local authoring write */ });
   emit(dirChangeHandlers, dir, name, body);
   return true;
@@ -625,21 +712,29 @@ export async function pollCloudDirs(): Promise<void> {
   }
 }
 
-// Copy every directory entry from `fromBase` to `toBase`. `onlyMissing`
-// (startup migration) skips names already present at the destination;
-// the storage toggle overwrites like it does for CLOUD_FILES. A
-// destination directory is created only when there is a file to copy.
-function copyDirsAcross(fromBase: string, toBase: string, onlyMissing: boolean): void {
+// Copy directory entries from `fromBase` to `toBase`. Never replaces an
+// evicted (`.icloud`) destination or a LONGER one (files are append-only,
+// so shorter = staler); `onlyMissing` (startup migration) also skips any
+// destination that exists. Into iCloud (`toIcloud`) only THIS device's own
+// file is copied — a peer's file may be written there only by its author.
+// A destination directory is created only when there is a file to copy.
+function copyDirsAcross(fromBase: string, toBase: string, onlyMissing: boolean, toIcloud: boolean): void {
+  const own = peekOwnDirFileName();
   for (const dir of CLOUD_DIRS) {
     let names: string[];
     try { names = readdirSync(path.join(fromBase, dir)); } catch { continue; }
     for (const name of names.filter(isDirEntryName)) {
+      if (toIcloud && name !== own) continue;
       const src = path.join(fromBase, dir, name);
       const dst = path.join(toBase, dir, name);
+      if (isEvicted(dst)) continue;
       if (onlyMissing && existsSync(dst)) continue;
       try {
         const data = readFileSync(src, 'utf-8');
         if (!data) continue;
+        let cur = '';
+        try { cur = existsSync(dst) ? readFileSync(dst, 'utf-8') : ''; } catch { continue; }
+        if (cur.length >= data.length) continue;
         mkdirSync(path.dirname(dst), { recursive: true });
         writeFileSync(dst, data, 'utf-8');
       } catch (e) {

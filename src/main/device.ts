@@ -52,6 +52,11 @@ interface DeviceState {
   /// so two Macs must never share one. Copying device.json between Macs by
   /// hand would break that; nothing in yCal does so.
   deviceId?: string;
+  /// Highest op seq this device ever wrote to its own file, per synced
+  /// directory (`intent-ops` → 17). Kept here, not in the synced file, so a
+  /// missing or evicted own file can never make the device reuse an id, and
+  /// so "id exists, file missing" can tell a lost file from a fresh device.
+  dirSeqHigh?: Record<string, number>;
 }
 
 const DEFAULTS: DeviceState = {
@@ -87,6 +92,9 @@ function read(): DeviceState {
       openAtLogin: typeof parsed.openAtLogin === 'boolean'
         ? parsed.openAtLogin : undefined,
       deviceId: isValidDeviceId(parsed.deviceId) ? parsed.deviceId : undefined,
+      ...(parsed.dirSeqHigh && typeof parsed.dirSeqHigh === 'object'
+        ? { dirSeqHigh: Object.fromEntries(Object.entries(parsed.dirSeqHigh).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) }
+        : {}),
     };
   } catch {
     return { ...DEFAULTS };
@@ -212,6 +220,18 @@ export function getDeviceId(): string {
   const id = randomUUID();
   write({ ...cur, deviceId: id });
   return id;
+}
+
+/** Highest own seq written into synced directory `dir` (0 = never). */
+export function getDirSeqHigh(dir: string): number {
+  return read().dirSeqHigh?.[dir] ?? 0;
+}
+
+/** Raise (never lower) the high-water mark for `dir`. */
+export function raiseDirSeqHigh(dir: string, seq: number): void {
+  const cur = read();
+  if ((cur.dirSeqHigh?.[dir] ?? 0) >= seq) return;
+  write({ ...cur, dirSeqHigh: { ...(cur.dirSeqHigh ?? {}), [dir]: seq } });
 }
 
 // One-shot: when upgrading from a build that wrote `cloudStorage` into

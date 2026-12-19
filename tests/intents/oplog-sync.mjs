@@ -180,7 +180,8 @@ const OWN = `${ID}.json`;
   C.setCloudStoragePref('icloud');
   C.migrateMissingToCloud();
   check('migration: own file copied to iCloud', fs.readFileSync(path.join(cloudDir, OWN), 'utf-8') === '{"ops":["own"]}');
-  check('migration: peer file copied to iCloud', fs.readFileSync(path.join(cloudDir, `${PEER}.json`), 'utf-8') === '{"ops":["peer-local"]}');
+  // PR #18 review item 6: a non-author never writes a peer's file into iCloud.
+  check('migration: peer file NOT copied to iCloud (only its author writes it there)', !fs.existsSync(path.join(cloudDir, `${PEER}.json`)));
   check('migration: existing iCloud entry not overwritten', fs.readFileSync(path.join(cloudDir, P3), 'utf-8') === '{"ops":["cloud-wins"]}');
   reset();
   C.setCloudStoragePref('local');
