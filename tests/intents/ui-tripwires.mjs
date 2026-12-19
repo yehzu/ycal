@@ -76,5 +76,15 @@ check('counts: meeting counts resolve assignments through the replayed alias',
   /resolveAssignment\(data\.assign, e\.id, e\.rec, rs\.alias\)/.test(map));
 check('window listeners are removed on unmount', /removeEventListener\('mousemove', onMove\)/.test(map) && /handleRef\.current\?\.destroy\(\)/.test(view));
 
+check('draft: an edit only stages (no write until Apply)',
+  /function stage\(op: Body\): boolean \{[\s\S]{0,400}DRAFT = normalize\(\[\.\.\.DRAFT, op\]\)/.test(map)
+  && !/function stage\(op: Body\): boolean \{[\s\S]{0,400}host\.applyGroup/.test(map));
+check('draft: Apply sends the whole draft as ONE group', /host\.applyGroup\(DRAFT\)/.test(map) && (map.match(/host\.applyGroup\(/g) || []).length === 1);
+check('draft: ⌘Z takes back a pending change before touching the op log',
+  /if \(DRAFT\.length\) \{\s*\/\/ a draft exists[\s\S]{0,200}DREDO\.push\(DRAFT\.pop\(\)!\)[\s\S]{0,300}void send\(host\.undo/.test(map));
+check('draft: Discard asks for confirmation', /openDialog\(`Discard \$\{n\} pending change/.test(map));
+check('draft: × removes the change and every later one that depends on it', /DRAFT = DRAFT\.filter\(\(_, i\) => !drop\.has\(i\)\)/.test(map) && /li\.classList\.toggle\('doomed'/.test(map));
+check('draft: back-and-forth edits cancel (same node + kind replaced, no-op vs applied dropped)', /function normalize\(list: Body\[\]\)/.test(map) && /if \(!noop\) out\.push\(last\)/.test(map));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

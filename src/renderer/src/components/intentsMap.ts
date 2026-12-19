@@ -13,6 +13,12 @@
 // siblings = reorder (or move + place); drag the right-side handle to empty
 // space = fork; double-click / Enter = rename; ⌫ = archive.
 //
+// Draft: every edit is STAGED (DRAFT, a list of op bodies) and shown on the
+// canvas as replay(op log + one group of the draft); the op log is untouched
+// until Apply sends the whole draft as ONE group op. ⌘Z pops the last draft
+// change (empty draft → IntentsUndo), ⇧⌘Z re-stages it (→ IntentsRedo).
+// Back-and-forth edits cancel out (A moved X→Y then back to X = no change).
+//
 // Keys are handled on the root element only (the tab must have focus) and
 // never when an input is focused; consumed keys stop propagating so App's
 // window shortcuts don't see them.
@@ -186,7 +192,8 @@ const SKELETON = `
   <div class="legend">
     <b>Gestures</b> · drag a node <b class="g">onto</b> another and hold → <b class="g">merge</b><br>
     drag a node <b class="r">to the right of</b> another (its child column) → <b class="r">move under</b> · <b class="r">between</b> siblings → reorder<br>
-    drag the ○ handle to empty space → <b>fork</b> · double-click / ↵ rename · ⌫ archive · ⌘Z undo
+    drag the ○ handle to empty space → <b>fork</b> · double-click / ↵ rename · ⌫ archive · ⌘Z undo<br>
+    edits stay <b class="d">pending</b> until you <b>Apply</b> them
   </div>
   <div class="zoom"><button class="btn" data-z="fit">Fit</button><button class="btn" data-z="out">−</button><button class="btn" data-z="pct">100%</button><button class="btn" data-z="in">+</button></div>
   <div class="toast"></div>
@@ -212,6 +219,12 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   let SHOW_ARCH = false;
   let QUERY = '';
   let BUSY = false;
+  let DRAFT: Body[] = [];          // staged ops, oldest first (not in the op log)
+  let DREDO: Body[] = [];          // draft changes ⌘Z took back (⇧⌘Z re-stages)
+  let DROWS: Array<{ op: Body; html: string; plain: string; drop: Set<number>; deps: number[] }> = [];
+  let DRAFT_IDS = new Set<string>();
+  let APPLYING: number | null = null;  // op-log length when an Apply was sent; draft kept until the log grows
+  let DIALOG: HTMLElement | null = null;
   const VP = { tx: 40, ty: 40, s: 1 };
   let L: Layout | null = null;
   const CUR = new Map<string, Pos>();
@@ -221,9 +234,30 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   let fitted = false;
   let destroyed = false;
 
+  /** The op log plus one group holding `extra` (the draft, or a prefix of it). */
+  const replayWith = (extra: Body[]): ReplayState => {
+    const s0 = data.sorted;
+    if (!extra.length) return replayOps(s0);
+    const t = (s0.length ? s0[s0.length - 1].t : 0) + 1;
+    return replayOps([...s0, { kind: 'group', ops: extra, id: '~draft:0', t } as IntentOp]);
+  };
+  const stWith = (extra: Body[]): St => toSt(replayWith(extra), data);
+  /** Draft change k and every later one that no longer applies once k is gone. */
+  function dropSet(k: number): Set<number> {
+    const drop = new Set([k]); const kept: Body[] = [];
+    DRAFT.forEach((op, j) => {
+      if (j === k) return;
+      if (j > k && !opValid(stWith(kept), op)) { drop.add(j); return; }
+      kept.push(op);
+    });
+    return drop;
+  }
   const recompute = (): void => {
     BASE = toSt(replayOps(data.sorted), data);
-    LIVE = BASE;
+    LIVE = DRAFT.length ? stWith(DRAFT) : BASE;
+    DROWS = DRAFT.map((op, k) => ({ op, ...opDesc(k ? stWith(DRAFT.slice(0, k)) : BASE, op), drop: new Set<number>(), deps: [] }));
+    DROWS.forEach((r, k) => { r.drop = dropSet(k); for (const j of r.drop) if (j !== k) DROWS[j].deps.push(k + 1); });
+    DRAFT_IDS = new Set(DRAFT.flatMap(opTouches));
     if (SEL && !LIVE.nodes.get(SEL)) SEL = null;
   };
   const viewState = (): St => LIVE;
@@ -251,9 +285,13 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     }
     return items;
   }
+  /** Merge / archive sources stay visible as ghosts while their change is pending. */
   function ghostOps(): Map<string, { kind: 'merge' | 'end'; into?: string }> {
-    return new Map();
+    const out = new Map<string, { kind: 'merge' | 'end'; into?: string }>();
+    for (const o of ghostSource()) { if (o.kind === 'merge') out.set(o.node, { kind: 'merge', into: o.into }); else if (o.kind === 'archive') out.set(o.node, { kind: 'end' }); }
+    return out;
   }
+  function ghostSource(): Body[] { return DRAFT; }
   const metaText = (it: Item): string => {
     if (it.ghost && it.mergedInto) return '→ merged';
     if (it.ghost) return 'archived';
@@ -293,7 +331,9 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       inp.addEventListener('mousedown', (ev) => ev.stopPropagation());
     } else e.innerHTML = `<i class="sw"></i><span class="n">${esc(it.name)}</span><span class="mt">${esc(metaText(it))}</span><i class="hd" title="Drag to empty space to fork"></i>`;
   }
-  function extraNodeClasses(_it: Item): string[] { return []; }
+  function extraNodeClasses(it: Item): string[] {
+    return !isPast() && !it.pending && DRAFT_IDS.has(it.id) ? ['drafted'] : [];
+  }
   const measureCtx = document.createElement('canvas').getContext('2d');
   function sizeInput(inp: HTMLInputElement): void {
     if (!measureCtx) return;
@@ -376,7 +416,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       if (inp && document.activeElement !== inp) { inp.focus(); if (!EDIT.pending) inp.select(); }
     }
   }
-  function renderExtras(): void { /* draft panel / timeline hook */ }
+  function renderExtras(): void { renderDraft(); }
   function tweenTo(ms: number): void {
     const from = new Map([...CUR].map(([k, v]) => [k, { ...v }]));
     const t0 = performance.now();
@@ -496,6 +536,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (e.button !== 0) return;
     const tgt = e.target as HTMLElement;
     if (tgt.closest('.zoom,.pop,.forkbar,.legend,.dpanel,.palette')) return;
+    if (DIALOG) closeDialog();
     if (PALETTE) closePalette();
     if (BUBBLE) { cancelMerge(); return; }
     const p = scrPt(e), nd = tgt.closest('.nd') as HTMLElement | null, hd = tgt.closest('.hd');
@@ -740,13 +781,81 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   function closePalette(): void { if (PALETTE) PALETTE.remove(); PALETTE = null; }
 
   // ── writing ────────────────────────────────────────────────────────────
-  /** Every edit goes here. */
-  function stage(op: Body): boolean {
-    if (!opValid(LIVE, op)) { toast('That change no longer applies'); render(); return false; }
-    const d = opDesc(LIVE, op).plain;
-    void send(() => host.applyGroup([op]), d);
+  /** Every op applies, in order, on top of the op log. */
+  function allApply(list: Body[]): boolean {
+    for (let k = 0; k < list.length; k++) if (!opValid(k ? stWith(list.slice(0, k)) : BASE, list[k])) return false;
     return true;
   }
+  /**
+   * Back-and-forth cancels: a rename / colour / move / reorder replaces an
+   * earlier change of the same kind to the same node, and is dropped when it
+   * leaves that field as it was last applied.
+   */
+  function normalize(list: Body[]): Body[] {
+    const last = list[list.length - 1];
+    if (!last || (last.kind !== 'rename' && last.kind !== 'color' && last.kind !== 'move' && last.kind !== 'reorder')) return list;
+    const key = (o: Body) => ((o.kind === 'rename' || o.kind === 'color' || o.kind === 'move' || o.kind === 'reorder') ? `${o.kind}|${o.node}` : '');
+    const k = key(last);
+    const out = list.slice(0, -1).filter((o) => key(o) !== k);
+    const b = BASE.nodes.get(last.node);
+    const noop = !!b && (
+      last.kind === 'rename' ? last.name === b.name
+        : last.kind === 'color' ? last.color === b.color
+          : last.kind === 'move' ? last.parent === b.parent && (last.order === undefined || last.order === b.order)
+            : last.order === b.order);
+    if (!noop) out.push(last);
+    return out.length === list.length && !noop ? list : (allApply(out) ? out : list);
+  }
+  /** Every edit goes here: it joins the draft, the op log is untouched. */
+  function stage(op: Body): boolean {
+    if (APPLYING !== null) { toast('Applying…'); return false; }
+    if (!opValid(LIVE, op)) { toast('That change no longer applies'); render(); return false; }
+    const d = opDesc(LIVE, op).plain;
+    const before = DRAFT.length;
+    DRAFT = normalize([...DRAFT, op]); DREDO = [];
+    recompute(); render();
+    toast(DRAFT.length < before + 1 && DRAFT.length <= before ? `${d} · cancels an earlier pending change` : `${d} · pending — Apply to keep`);
+    return true;
+  }
+  function applyDraft(): void {
+    if (EDIT) commitEdit(); if (BUBBLE) closeBubble();
+    if (isPast() || !DRAFT.length || APPLYING !== null) return;
+    const n = DRAFT.length, len = data.sorted.length;
+    void send(() => host.applyGroup(DRAFT), `Applied ${n} change${n === 1 ? '' : 's'} · one step in History`)
+      .then((ok) => { if (ok && !destroyed) { APPLYING = len; settleApply(); } });
+  }
+  /** The draft is dropped once the op log has the group (no flash of the old tree). */
+  function settleApply(): void {
+    if (APPLYING === null || data.sorted.length <= APPLYING) return;
+    APPLYING = null; DRAFT = []; DREDO = []; recompute(); render(false);
+  }
+  function discardDraft(): void {
+    if (EDIT) cancelEdit(); if (BUBBLE) closeBubble();
+    if (isPast() || !DRAFT.length) return;
+    const n = DRAFT.length;
+    openDialog(`Discard ${n} pending change${n === 1 ? '' : 's'}?`, 'The canvas goes back to the last applied state. This can’t be undone.', 'Discard', () => {
+      DRAFT = []; DREDO = []; recompute(); render();
+      toast(`Discarded ${n} pending change${n === 1 ? '' : 's'} · back to the last applied state`);
+    });
+  }
+  function removeDraft(k: number): void {
+    if (isPast() || !DROWS[k]) return;
+    const drop = DROWS[k].drop, d = DROWS[k].plain, extra = drop.size - 1;
+    DRAFT = DRAFT.filter((_, i) => !drop.has(i)); DREDO = []; recompute(); render();
+    toast(`Removed: ${d}${extra ? ` · plus ${extra} later change${extra > 1 ? 's' : ''} that depended on it` : ''}`);
+  }
+  function openDialog(title: string, body: string, okLabel: string, onOk: () => void): void {
+    closeDialog();
+    const el = document.createElement('div'); el.className = 'pop dialog';
+    el.innerHTML = `<h5>${esc(title)}</h5><p>${esc(body)}</p><div class="row"><button class="btn" data-a="cancel">Cancel <span class="kbd">esc</span></button><button class="btn pri" data-a="ok">${esc(okLabel)} <span class="kbd">↵</span></button></div>`;
+    (el as HTMLElement & { _ok?: () => void })._ok = onOk;
+    el.addEventListener('mousedown', (e) => { e.stopPropagation(); const b = (e.target as HTMLElement).closest('button'); if (!b) return; if (b.dataset.a === 'ok') confirmDialog(); else closeDialog(); });
+    cv.appendChild(el);
+    el.style.left = Math.max(8, (cv.clientWidth - el.offsetWidth) / 2) + 'px'; el.style.top = '60px';
+    DIALOG = el; root.focus({ preventScroll: true });
+  }
+  function confirmDialog(): void { const el = DIALOG as (HTMLElement & { _ok?: () => void }) | null; closeDialog(); el?._ok?.(); }
+  function closeDialog(): void { if (DIALOG) DIALOG.remove(); DIALOG = null; }
   async function send(fn: () => Promise<Result>, okMsg: string): Promise<boolean> {
     if (BUSY) return false;
     BUSY = true;
@@ -759,13 +868,26 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   }
   function undo(): void {
     if (isPast()) { toast(RO_MSG); return; }
+    if (APPLYING !== null) return;
+    if (DRAFT.length) {                       // a draft exists → take back its last change
+      const d = DROWS[DROWS.length - 1].plain; DREDO.push(DRAFT.pop()!); recompute(); render();
+      toast(`Undid pending change: ${d}`); return;
+    }
     if (!data.canUndo) { toast('Nothing to undo'); return; }
-    void send(host.undo, 'Undone');
+    void send(host.undo, 'Undid the last applied step');
   }
   function redo(): void {
     if (isPast()) { toast(RO_MSG); return; }
+    if (APPLYING !== null) return;
+    if (DREDO.length) {
+      const op = DREDO[DREDO.length - 1];
+      if (!opValid(LIVE, op)) { DREDO = []; toast('That change no longer applies'); return; }
+      DREDO.pop(); const d = opDesc(LIVE, op).plain; DRAFT = [...DRAFT, op]; recompute(); render();
+      toast(`Redid pending change: ${d}`); return;
+    }
+    if (DRAFT.length) { toast('Nothing to redo'); return; }
     if (!data.canRedo) { toast('Nothing to redo'); return; }
-    void send(host.redo, 'Redone');
+    void send(host.redo, 'Redid the last undone step');
   }
   function archive(id: string | null): void {
     if (isPast() || !id) return;
@@ -778,19 +900,44 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     stage({ kind: 'unarchive', node: id });
   }
 
+  // ── pending-changes panel ──────────────────────────────────────────────
+  const dpanel = document.createElement('div'); dpanel.className = 'dpanel'; cv.appendChild(dpanel);
+  function renderDraft(): void {
+    const on = !isPast() && DRAFT.length > 0 && APPLYING === null;
+    dpanel.classList.toggle('on', on);
+    if (!on) { dpanel.innerHTML = ''; return; }
+    const rows = DROWS.map((r, k) => {
+      const also = r.drop.size - 1;
+      const tip = also ? `Remove — also removes ${also} later change${also > 1 ? 's' : ''} that depend${also > 1 ? '' : 's'} on it` : 'Remove this change';
+      const dep = r.deps.length ? `<span class="dd" title="Goes away if #${r.deps.join(' or #')} is removed">needs #${r.deps.join(', #')}</span>` : '<span></span>';
+      return `<li data-k="${k}"><span class="dn">${k + 1}</span><span class="dt">${r.html}</span>${dep}<button class="dx" data-k="${k}" title="${tip}" aria-label="${tip}">×</button></li>`;
+    }).join('');
+    dpanel.innerHTML = `<div class="dh"><i></i><b>Pending changes</b><span class="dc">${DRAFT.length}</span><span class="dm">not applied yet</span></div><ol>${rows}</ol><div class="df">Apply to keep them as one step · Discard drops all · ⌘Z undoes the last</div>`;
+  }
+  function paintDraftHover(k: number | null, onX: boolean): void {
+    dpanel.querySelectorAll('li').forEach((li) => li.classList.toggle('doomed', onX && k != null && !!DROWS[k] && DROWS[k].drop.has(Number((li as HTMLElement).dataset.k))));
+    for (const e of els.values()) e.classList.remove('hl');
+    if (k != null && DROWS[k]) for (const id of opTouches(DROWS[k].op)) els.get(id)?.classList.add('hl');
+  }
+  dpanel.addEventListener('mouseover', (e) => { const li = (e.target as HTMLElement).closest('li') as HTMLElement | null; paintDraftHover(li ? Number(li.dataset.k) : null, !!(e.target as HTMLElement).closest('.dx')); });
+  dpanel.addEventListener('mouseleave', () => paintDraftHover(null, false));
+  dpanel.addEventListener('click', (e) => { const x = (e.target as HTMLElement).closest('.dx') as HTMLElement | null; if (x) removeDraft(Number(x.dataset.k)); });
+
   // ── header ─────────────────────────────────────────────────────────────
   function renderHeader(): void {
     const st = LIVE, all = [...st.nodes.values()], act = all.filter((x) => !effArchived(st, x.id)).length;
     const sel = SEL ? LIVE.nodes.get(SEL) : undefined;
     const selLive = !!sel && !effArchived(LIVE, sel.id);
     const selArch = !!sel && sel.archived && !sel.mergedInto;
+    const dn = DRAFT.length;
     const qFocused = document.activeElement?.classList.contains('q');
     const pos = qFocused ? (document.activeElement as HTMLInputElement).selectionStart : null;
     sh.innerHTML = `<h2>Intents</h2><span class="m">${act} active · ${all.length - act} archived</span><div class="sp"></div>
       <input class="q" placeholder="Find intent…" value="${esc(QUERY)}">
       ${selLive ? '<button class="btn" data-b="color">Color</button><button class="btn" data-b="archive">Archive <span class="kbd">⌫</span></button>' : ''}
       ${selArch ? '<button class="btn" data-b="unarchive">Unarchive</button>' : ''}
-      <button class="btn" data-b="undo" ${data.canUndo ? '' : 'disabled'} title="Undo (⌘Z) · Redo (⇧⌘Z)">Undo <span class="kbd">⌘Z</span></button>
+      <button class="btn" data-b="undo" ${DRAFT.length || data.canUndo ? '' : 'disabled'} title="Undo (⌘Z) · Redo (⇧⌘Z)">Undo <span class="kbd">⌘Z</span></button>
+      <button class="btn" data-b="discard" ${dn ? '' : 'disabled'} title="Drop all pending changes">Discard</button><button class="btn apply" data-b="apply" ${dn && APPLYING === null ? '' : 'disabled'} title="Apply all pending changes as one step">Apply${dn ? ` · ${dn}` : ''}</button>
       <button class="btn ${SHOW_ARCH ? 'on' : ''}" data-b="arch">Show archived</button><button class="btn pri" data-b="new">+ Intent</button>`;
     wireHeader();
     if (qFocused) { const nq = sh.querySelector('.q') as HTMLInputElement; nq.focus(); nq.setSelectionRange(pos, pos); }
@@ -811,6 +958,8 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     switch (a) {
       case 'new': startPending('create', null); break;
       case 'undo': undo(); break;
+      case 'apply': applyDraft(); break;
+      case 'discard': discardDraft(); break;
       case 'archive': archive(SEL); break;
       case 'unarchive': unarchive(SEL); break;
       case 'color': if (SEL) openPalette(SEL, b); break;
@@ -821,9 +970,9 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   // ── keyboard (root only) ───────────────────────────────────────────────
   const onKey = (e: KeyboardEvent): void => {
     const tag = (e.target as HTMLElement).tagName;
-    if (BUBBLE) {
-      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); confirmMerge(); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelMerge(); }
+    if (BUBBLE || DIALOG) {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (BUBBLE) confirmMerge(); else confirmDialog(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (BUBBLE) cancelMerge(); else closeDialog(); }
       return;
     }
     if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement).isContentEditable) return;
@@ -856,6 +1005,12 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     (window as unknown as { __imap: unknown }).__imap = {
       live: () => plain(LIVE), applied: () => plain(BASE), view: () => plain(viewState()),
       ops: () => data.sorted.length, isHistory: () => isPast(),
+      lastOp: () => data.sorted[data.sorted.length - 1],
+      draft: () => DROWS.map((r) => ({ kind: r.op.kind, text: r.plain, deps: [...r.deps], drop: [...r.drop] })),
+      drafted: () => [...root.querySelectorAll('.nd.drafted:not(.gone)')].map((e) => (e as HTMLElement).dataset.id),
+      panel: () => (dpanel.classList.contains('on') ? { count: Number(dpanel.querySelector('.dc')?.textContent || 0), rows: [...dpanel.querySelectorAll('li')].map((li) => (li.querySelector('.dt') as HTMLElement).innerText), deps: [...dpanel.querySelectorAll('li')].map((li) => (li.querySelector('.dd') as HTMLElement | null)?.innerText || '') } : null),
+      xRect: (k: number) => { const x = dpanel.querySelector(`.dx[data-k="${k}"]`) as HTMLElement | null; const r = x?.getBoundingClientRect(); return r && { x: r.left + r.width / 2, y: r.top + r.height / 2, title: x!.title }; },
+      dialog: () => DIALOG && DIALOG.innerText,
       idByName: (n: string) => [...LIVE.nodes.values()].find((x) => x.name === n && !x.archived)?.id,
       busy: () => !!(ANIM || DRAG || BUSY),
       nodeRect: (id: string) => { const r = els.get(id)?.getBoundingClientRect(); return r && { x: r.left, y: r.top, w: r.width, h: r.height }; },
@@ -874,7 +1029,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   requestAnimationFrame(() => { if (!fitted && cv.clientWidth) { fitted = true; fit(); } });
 
   return {
-    update(d: MapData) { data = d; recompute(); render(); },
+    update(d: MapData) {
+      data = d;
+      if (APPLYING !== null && d.sorted.length > APPLYING) { APPLYING = null; DRAFT = []; DREDO = []; }
+      recompute(); render();
+    },
     destroy() {
       destroyed = true;
       window.removeEventListener('mousemove', onMove);

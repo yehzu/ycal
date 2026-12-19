@@ -137,3 +137,22 @@
 .imap .legend .r { color: var(--imap-rb); }
 .imap .legend .g { color: var(--imap-mg); }
 .imap .legend .d { color: var(--imap-df); }
+/* pending-changes panel (draft) */
+.imap .dpanel { position: absolute; right: 16px; top: 14px; z-index: 30; width: 320px; max-height: calc(100% - 90px); display: none; flex-direction: column; background: var(--imap-node); border-radius: 10px; box-shadow: 0 0 0 1px var(--imap-line), 0 6px 20px rgba(26, 24, 20, .10); font-size: 12px; overflow: hidden; }
+.imap .dpanel.on { display: flex; }
+.imap .dpanel .dh { display: flex; align-items: center; gap: 7px; padding: 9px 12px 7px; border-bottom: 1px solid var(--imap-line2); }
+.imap .dpanel .dh i { width: 7px; height: 7px; border-radius: 50%; background: var(--imap-df); }
+.imap .dpanel .dh b { font-weight: 600; color: var(--imap-ink); }
+.imap .dpanel .dc { min-width: 18px; height: 17px; padding: 0 5px; border-radius: 9px; background: color-mix(in srgb, var(--imap-df) 16%, var(--imap-node)); color: color-mix(in srgb, var(--imap-df) 70%, var(--imap-ink)); font-size: 11px; font-weight: 600; display: grid; place-items: center; }
+.imap .dpanel .dm { margin-left: auto; color: var(--ink-mute); font-size: 11px; }
+.imap .dpanel ol { list-style: none; margin: 0; padding: 4px 0; overflow: auto; }
+.imap .dpanel li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto 18px; gap: 6px; align-items: center; padding: 3px 8px 3px 12px; min-height: 26px; }
+.imap .dpanel li:hover { background: var(--imap-paper); }
+.imap .dpanel .dn { color: var(--ink-faint); font-size: 10.5px; }
+.imap .dpanel .dt { color: var(--ink-soft); line-height: 1.35; }
+.imap .dpanel .dt b { color: var(--imap-ink); font-weight: 600; }
+.imap .dpanel .dd { font-size: 10.5px; color: var(--imap-df); white-space: nowrap; }
+.imap .dpanel .dx { width: 18px; height: 18px; border-radius: 4px; color: var(--ink-mute); font-size: 14px; line-height: 18px; }
+.imap .dpanel .dx:hover { background: var(--imap-line2); color: var(--imap-ink); }
+.imap .dpanel li.doomed .dt, .imap .dpanel li.doomed .dt b { text-decoration: line-through; color: var(--imap-mg); }
+.imap .dpanel .df { padding: 6px 12px 8px; border-top: 1px solid var(--imap-line2); font-size: 10.5px; color: var(--ink-faint); }
