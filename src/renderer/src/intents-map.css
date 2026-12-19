@@ -184,4 +184,4 @@
 .imap .forkbar .cr .cm { color: var(--ink-faint); font-size: 10.5px; }
 .imap .forkbar .cr.series .cm { color: var(--imap-mg); font-weight: 600; }
 .imap .forkbar .cn { color: var(--ink-faint); font-size: 10.5px; }
-.imap .sch .hnote { color: var(--imap-df); font-style: italic; }
+.imap .sch .hnote { color: var(--imap-df); font-style: italic; white-space: nowrap; font-size: 10.5px; }

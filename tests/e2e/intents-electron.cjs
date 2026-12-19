@@ -32,6 +32,8 @@ function opFile(env) {
   return f;
 }
 const diskOps = (env) => readJson(opFile(env)).ops;
+const diskAssign = (env) => readJson(path.join(env.userData, 'event-intents.json')).entries;
+const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
 /** LWW intents.json → { id: { name, parent, archived, ... } } */
 function diskTree(env) {
   const e = readJson(path.join(env.userData, 'intents.json')).entries;
@@ -64,6 +66,8 @@ async function mainRun() {
     // setup: file one demo meeting under Team adoption so the merge has events to carry
     const asg = await ev(() => window.ycal.intentsCommand({ type: 'assign', eventId: 'office_hours', seriesId: null, ids: ['sdlc-adopt'] }));
     check('setup: office_hours filed under Team adoption (LWW assignment)', asg && asg.ok !== false, JSON.stringify(asg).slice(0, 80));
+    // …and three meetings under Asurada team for the fork-carry round trip
+    for (const id of ['blocker', 'hiring']) await ev((id) => window.ycal.intentsCommand({ type: 'assign', eventId: id, seriesId: null, ids: ['asurada'] }), id);
     await p.reload(); await p.waitForSelector('.b-seg button', { timeout: 20000 }); await sleep(1200);
     await ev(() => document.documentElement.setAttribute('data-harness', '1'));
     const clickTab = async (name) => { await ev((n) => [...document.querySelectorAll('.b-seg button')].find((b) => b.textContent.trim().toLowerCase() === n).click(), name); await sleep(700); };
@@ -161,6 +165,52 @@ async function mainRun() {
     ops = diskOps(env); t = diskTree(env);
     check('3 ⇧⌘Z redo: op appended, group back', ops.length === ops0 + 3 && t.ceo.parent === 'asurada' && t['sdlc-adopt'].archived, `${ops.length} ${ops[ops.length - 1].kind}`);
 
+    // 3b fork carrying 3 meetings → Apply → ⌘Z round trip
+    await fit();
+    const preA = diskAssign(env);
+    const carryKeys = ['e|gx_sync', 'e|blocker', 'e|hiring'];
+    const ga = await rect('asurada'); const ha = { x: ga.x + ga.w, y: ga.y + ga.h / 2 };
+    await p.hover('.imap .nd[data-id="asurada"]'); await sleep(200);
+    await drag(ha, [{ x: ha.x + 200, y: ha.y + 60 }], 60);
+    await p.keyboard.type('Platform');
+    const cands0 = await ev(() => __imap.forkCands());
+    for (let k = 0; k < 3; k++) await key('ArrowUp');
+    const cands = await ev(() => __imap.forkCands());
+    await shot('08b-fork-carry-ui');
+    check('3b carry UI: lists Asurada’s 3 meetings explicitly; ↑×3 checks all 3',
+      cands0 && cands0.length === 3 && cands.filter((c) => c.on).length === 3 && carryKeys.every((k) => cands.some((c) => c.key === k && c.on)),
+      JSON.stringify(cands && cands.map((c) => `${c.key}:${c.on}`)));
+    await key('Enter'); await sleep(300);
+    pn = await panel();
+    check('3b carry staged in the draft (row says brings 3), nothing written yet',
+      pn && pn.count === 1 && /brings 3 meetings/.test(pn.rows[0]) && canon(diskAssign(env)) === canon(preA), String(pn && pn.rows));
+    const nC = diskOps(env).length;
+    await p.click('.imap [data-b="apply"]'); await sleep(900); await idle();
+    const gC = diskOps(env)[diskOps(env).length - 1];
+    const aC = diskAssign(env);
+    const forkC = gC.ops && gC.ops[0] && gC.ops[0].node;
+    check('3b Apply: one group op with carry of 3 (prev recorded)', diskOps(env).length === nC + 1 && gC.kind === 'group' && gC.carry && gC.carry.length === 3
+      && carryKeys.every((k) => canon(gC.carry.find((c) => c.key === k).prev) === canon(preA[k].v)), JSON.stringify(gC.carry).slice(0, 160));
+    check('3b Apply: the 3 assignments now name the fork (gx_sync keeps GoNexus)',
+      aC['e|blocker'].v.ids.join() === forkC && aC['e|hiring'].v.ids.join() === forkC && aC['e|gx_sync'].v.ids.includes('gonexus') && aC['e|gx_sync'].v.ids.includes(forkC),
+      canon(carryKeys.map((k) => aC[k].v)));
+    await shot('08c-fork-carry-applied');
+    await p.click('.imap .cv', { offset: { x: 20, y: 20 } });
+    await key('z', ['Meta']); await sleep(600);
+    const aU = diskAssign(env);
+    check('3b ⌘Z: the 3 assignments are back exactly as before', carryKeys.every((k) => canon(aU[k].v) === canon(preA[k].v)) && diskOps(env)[diskOps(env).length - 1].kind === 'undo',
+      canon(carryKeys.map((k) => aU[k].v)));
+    // series label: forking from CEO (its meetings come from an s| rule)
+    await fit();
+    const gs = await rect('ceo'); const hs = { x: gs.x + gs.w, y: gs.y + gs.h / 2 };
+    await p.hover('.imap .nd[data-id="ceo"]'); await sleep(200);
+    await drag(hs, [{ x: hs.x + 200, y: hs.y + 80 }], 60);
+    const sc = await ev(() => __imap.forkCands());
+    const srow = await ev(() => { const r = document.querySelector('.imap .forkbar .cr.series'); return r && r.innerText; });
+    await shot('08d-fork-carry-series');
+    check('3b series: a ruled series is one row labelled "Entire series (N occurrences)"', !!sc && sc.some((c) => c.series && c.key === 's|ceo') && /Entire series \(\d+ occurrences?\)/.test(srow || ''), `${JSON.stringify(sc)} row=${srow}`);
+    await key('Escape');
+
     // 4 Settings rename
     const nS = diskOps(env).length;
     await p.keyboard.down('Meta'); await p.keyboard.press(','); await p.keyboard.up('Meta'); await sleep(600);
@@ -183,6 +233,8 @@ async function mainRun() {
     const hist = await ev(() => __imap.isHistory());
     const pastTree = await ev(() => __imap.view());
     await shot('12-history');
+    const hn = await ev(() => __imap.historyNotice());
+    check('5 history notice: one line about loaded meetings while viewing the past', hn === 'Counts include only loaded meetings (~last 60 days); earlier periods may read low.', String(hn));
     check('5 scrub to earliest marker: read-only banner, past tree = after the Apply, before the Settings rename', hist && /read-only/.test(hdr) && pastTree.family.name === 'Family' && pastTree.ceo.parent === 'asurada', hdr.split('\n').slice(0, 2).join(' | ') + ` marker=${first.seq}/${first.kind} of ${mk.map((m) => m.seq + m.kind).join(',')} family=${pastTree.family && pastTree.family.name}`);
     await p.click('.imap .cv', { offset: { x: 20, y: 20 } }).catch(() => {});
     await key('n');
