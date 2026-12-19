@@ -167,3 +167,21 @@
 .imap .mk { cursor: pointer; }
 .imap .tip2 { position: absolute; background: var(--imap-ink); color: var(--imap-on-ink); border-radius: 6px; padding: 6px 9px; font-size: 11.5px; line-height: 1.45; white-space: nowrap; z-index: 40; pointer-events: none; display: none; }
 .imap .tip2 .m { opacity: .65; }
+
+/* fork "bring meetings": stepper + the explicit list of which meetings move */
+.imap .forkbar .st { display: inline-flex; align-items: center; border: 1px solid var(--imap-line); border-radius: 5px; background: var(--imap-panel); height: 19px; }
+.imap .forkbar .st button { width: 18px; height: 17px; color: var(--ink-soft); font-size: 12px; line-height: 17px; background: none; border: 0; cursor: pointer; padding: 0; }
+.imap .forkbar .st b { min-width: 18px; text-align: center; color: var(--imap-ink); font-weight: 600; }
+.imap .forkbar.has-carry { flex-direction: column; align-items: flex-start; gap: 4px; }
+.imap .forkbar .fr { display: flex; align-items: center; gap: 6px; }
+.imap .forkbar .carry { background: var(--imap-panel); border: 1px solid var(--imap-line); border-radius: 8px; padding: 4px; max-height: 188px; overflow-y: auto; min-width: 300px; box-shadow: 0 4px 14px rgba(0,0,0,.08); }
+.imap .forkbar .cr { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 5px; cursor: pointer; color: var(--ink-soft); }
+.imap .forkbar .cr:hover { background: var(--imap-line2); }
+.imap .forkbar .cr .cb { width: 12px; height: 12px; border: 1.5px solid var(--ink-faint); border-radius: 3px; flex: none; }
+.imap .forkbar .cr.on .cb { background: var(--imap-ink); border-color: var(--imap-ink); box-shadow: inset 0 0 0 2px var(--imap-panel); }
+.imap .forkbar .cr.on { color: var(--imap-ink); }
+.imap .forkbar .cr .ct { flex: 1; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.imap .forkbar .cr .cm { color: var(--ink-faint); font-size: 10.5px; }
+.imap .forkbar .cr.series .cm { color: var(--imap-mg); font-weight: 600; }
+.imap .forkbar .cn { color: var(--ink-faint); font-size: 10.5px; }
+.imap .sch .hnote { color: var(--imap-df); font-style: italic; }

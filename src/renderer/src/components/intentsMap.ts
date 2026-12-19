@@ -32,13 +32,23 @@ import {
   INTENT_COLORS, newIntentId, resolveAssignment,
 } from '@shared/intents';
 import {
-  replayOps, type IntentOp, type IntentOpBody, type ReplayState,
+  carryItems, replayOps, type CarryRequest, type IntentOp, type IntentOpBody, type ReplayState,
 } from '@shared/intentOps';
 
 type Body = IntentOpBody;
-type Result = { ok: true } | { ok: false; error: string };
+type Result = { ok: true; notice?: string } | { ok: false; error: string };
 
-export interface MapEvent { id: string; rec: string | null; start: number; end: number }
+export interface MapEvent { id: string; rec: string | null; start: number; end: number; title?: string }
+
+/**
+ * One meeting a fork can bring along: a single event (`e|<id>`), or a whole
+ * series governed by its `s|<recurringEventId>` rule — never one occurrence
+ * of a ruled series (that would silently split it).
+ */
+export interface CarryCand { key: string; series: boolean; n: number; title: string; last: number }
+
+/** History view: counts come only from the events the app has loaded. */
+export const HISTORY_NOTICE = 'Counts include only loaded meetings (~last 60 days); earlier periods may read low.';
 
 export interface MapData {
   /** The whole op log, sorted (unionOps order). */
@@ -51,7 +61,7 @@ export interface MapData {
 }
 
 export interface MapHost {
-  applyGroup: (ops: Body[]) => Promise<Result>;
+  applyGroup: (ops: Body[], carry?: CarryRequest[]) => Promise<Result>;
   undo: () => Promise<Result>;
   redo: () => Promise<Result>;
 }
@@ -229,7 +239,8 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   let LIVE: St = BASE;                                  // what the canvas edits
   let SEL: string | null = null;
   let EDIT: { id: string; pending?: boolean } | null = null;
-  let PENDING: { id: string; kind: 'fork' | 'create'; parent: string | null; color: string } | null = null;
+  let PENDING: { id: string; kind: 'fork' | 'create'; parent: string | null; color: string; cands: CarryCand[]; bring: string[] } | null = null;
+  const DCARRY = new Map<string, CarryRequest[]>();   // fork node → meetings it brings (used while that fork is in DRAFT)
   let BUBBLE: { src: string; dst: string; el: HTMLElement } | null = null;
   let PALETTE: HTMLElement | null = null;
   let DRAG: Drag | null = null;
@@ -260,7 +271,34 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     const t = (s0.length ? s0[s0.length - 1].t : 0) + 1;
     return replayOps([...s0, { kind: 'group', ops: extra, id: '~draft:0', t } as IntentOp]);
   };
-  const stWith = (extra: Body[]): St => toSt(replayWith(extra), data);
+  /** Carry requests of the forks in `extra` (a draft prefix). */
+  const carryOf = (extra: Body[]): CarryRequest[] => extra.flatMap((o) => (o.kind === 'fork' ? DCARRY.get(o.node) ?? [] : []));
+  /** event-intents.json as it will read once `extra`'s carry is written (virtual; never persisted here). */
+  function assignWith(extra: Body[]): unknown {
+    const reqs = carryOf(extra);
+    if (!reqs.length) return data.assign;
+    const r = carryItems(data.assign, reqs, replayOps(data.sorted).alias);
+    if (!r.ok) return data.assign;
+    const a = data.assign as { entries?: Record<string, { c: number; v?: unknown }> };
+    const entries = { ...(a && a.entries ? a.entries : {}) };
+    for (const it of r.items) entries[it.key] = { c: (entries[it.key]?.c ?? 0) + 1, v: it.next };
+    return { version: 1, entries, updatedAt: 0 };
+  }
+  const stWith = (extra: Body[]): St => toSt(replayWith(extra), { ...data, assign: assignWith(extra) });
+  /** The parent's meetings, newest first; a ruled series is one entry ("Entire series"). */
+  function carryCands(parent: string): CarryCand[] {
+    const assign = assignWith(DRAFT), alias = LIVE.alias, by = new Map<string, CarryCand>();
+    for (const e of data.events) {
+      const a = resolveAssignment(assign, e.id, e.rec, alias);
+      if (a.state !== 'filed' || !a.ids.includes(parent)) continue;
+      const series = a.via === 'series' && !!e.rec;
+      const key = series ? `s|${e.rec}` : `e|${e.id}`;
+      const c = by.get(key);
+      if (c) { c.n++; if (e.end > c.last) { c.last = e.end; c.title = e.title || c.title; } }
+      else by.set(key, { key, series, n: 1, title: e.title || '(untitled)', last: e.end });
+    }
+    return [...by.values()].sort((x, y) => y.last - x.last || (x.key < y.key ? -1 : 1));
+  }
   /** Draft change k and every later one that no longer applies once k is gone. */
   function dropSet(k: number): Set<number> {
     const drop = new Set([k]); const kept: Body[] = [];
@@ -274,7 +312,12 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   const recompute = (): void => {
     BASE = toSt(replayOps(data.sorted), data);
     LIVE = DRAFT.length ? stWith(DRAFT) : BASE;
-    DROWS = DRAFT.map((op, k) => ({ op, ...opDesc(k ? stWith(DRAFT.slice(0, k)) : BASE, op), drop: new Set<number>(), deps: [] }));
+    DROWS = DRAFT.map((op, k) => {
+      const d = opDesc(k ? stWith(DRAFT.slice(0, k)) : BASE, op);
+      const nb = op.kind === 'fork' ? (DCARRY.get(op.node)?.length ?? 0) : 0;
+      if (nb) { const sfx = ` · brings ${nb} meeting${nb === 1 ? '' : 's'}`; d.html += esc(sfx); d.plain += sfx; }
+      return { op, ...d, drop: new Set<number>(), deps: [] };
+    });
     DROWS.forEach((r, k) => { r.drop = dropSet(k); for (const j of r.drop) if (j !== k) DROWS[j].deps.push(k + 1); });
     DRAFT_IDS = new Set(DRAFT.flatMap(opTouches));
     if (SEL && !LIVE.nodes.get(SEL)) SEL = null;
@@ -725,7 +768,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   function startPending(kind: 'fork' | 'create', parent: string | null): void {
     if (isPast()) { toast(RO_MSG); return; }
     if (EDIT) commitEdit();
-    PENDING = { id: newIntentId(), kind, parent: parent || null, color: pickColor(parent || null) };
+    PENDING = { id: newIntentId(), kind, parent: parent || null, color: pickColor(parent || null), cands: kind === 'fork' && parent ? carryCands(parent) : [], bring: [] };
     EDIT = { id: PENDING.id, pending: true }; SEL = null;
     render();
   }
@@ -734,6 +777,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     e.stopPropagation();
     if (e.key === 'Enter') { e.preventDefault(); commitEdit(); }
     else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+    else if (PENDING && PENDING.kind === 'fork' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); bring(e.key === 'ArrowUp' ? 1 : -1); }
   }
   function currentInput(): (HTMLInputElement & { _skipBlur?: boolean }) | null {
     return EDIT ? (els.get(EDIT.id)?.querySelector('input') ?? null) : null;
@@ -747,6 +791,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       if (!v) { render(); return; }
       const now = Date.now();
       const spec = { node: pd.id, name: v, parent: pd.parent, color: pd.color, order: now, createdAt: now };
+      if (pd.kind === 'fork' && pd.parent && pd.bring.length) DCARRY.set(pd.id, pd.bring.map((key) => ({ key, from: pd.parent!, to: pd.id })));
       stage(pd.kind === 'fork' ? { kind: 'fork', ...spec } : { kind: 'create', ...spec });
       SEL = pd.id; render(false); return;
     }
@@ -756,13 +801,38 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   }
   function cancelEdit(): void { const inp = currentInput(); if (inp) inp._skipBlur = true; EDIT = null; PENDING = null; render(); }
   const forkbar = document.createElement('div'); forkbar.className = 'forkbar'; world.appendChild(forkbar);
-  forkbar.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  forkbar.addEventListener('mousedown', (e) => {
+    e.preventDefault(); e.stopPropagation();       // keep the name input focused
+    const t = e.target as HTMLElement;
+    const b = t.closest('button[data-d]') as HTMLElement | null;
+    if (b) { bring(Number(b.dataset.d)); return; }
+    const r = t.closest('[data-carry]') as HTMLElement | null;
+    if (r && PENDING) {
+      const k = r.dataset.carry!, on = PENDING.bring.includes(k);
+      PENDING.bring = on ? PENDING.bring.filter((x) => x !== k) : PENDING.cands.filter((c) => c.key === k || PENDING!.bring.includes(c.key)).map((c) => c.key);
+      placeForkbar();
+    }
+  });
+  /** Stepper: bring the N newest of the parent's meetings (the list shows exactly which). */
+  function bring(dv: number): void {
+    if (!PENDING || PENDING.kind !== 'fork') return;
+    const n = Math.max(0, Math.min(PENDING.cands.length, PENDING.bring.length + dv));
+    PENDING.bring = PENDING.cands.slice(0, n).map((c) => c.key);
+    placeForkbar();
+  }
   function placeForkbar(): void {
     if (!PENDING || !EDIT || isPast() || !L || !L.pos.get(PENDING.id)) { forkbar.style.display = 'none'; return; }
     const p = L.pos.get(PENDING.id)!; forkbar.style.display = 'flex';
     forkbar.style.left = p.x + 'px'; forkbar.style.top = (p.y + p.h / 2 + 7) + 'px';
-    forkbar.innerHTML = `<span class="kbd">↵</span> create · <span class="kbd">esc</span> cancel${PENDING.kind === 'fork' ? ` · forks from ${esc(nm(PENDING.parent))}` : ''}`;
+    const head = `<span class="kbd">↵</span> create · <span class="kbd">esc</span> cancel`;
+    if (PENDING.kind !== 'fork') { forkbar.classList.remove('has-carry'); forkbar.innerHTML = head; return; }
+    const src = esc(nm(PENDING.parent)), cs = PENDING.cands, on = new Set(PENDING.bring);
+    if (!cs.length) { forkbar.classList.remove('has-carry'); forkbar.innerHTML = `${head} · forks from ${src} · no meetings to bring`; return; }
+    forkbar.classList.add('has-carry');
+    const rows = cs.map((c) => `<div class="cr${on.has(c.key) ? ' on' : ''}${c.series ? ' series' : ''}" role="checkbox" aria-checked="${on.has(c.key)}" data-carry="${esc(c.key)}"><i class="cb"></i><span class="ct">${esc(c.title)}</span><span class="cm">${c.series ? `Entire series (${c.n} occurrence${c.n === 1 ? '' : 's'})` : fmtShort(c.last)}</span></div>`).join('');
+    forkbar.innerHTML = `<div class="fr">${head} · bring <span class="st"><button data-d="-1">−</button><b>${on.size}</b><button data-d="1">+</button></span> of ${cs.length} meeting${cs.length === 1 ? '' : 's'} from ${src} <span class="kbd">↑↓</span></div><div class="carry">${rows}</div><div class="cn">Checked meetings move to the new intent on Apply · ⌘Z after Apply puts them back</div>`;
   }
+
 
   // ── merge confirmation bubble ──────────────────────────────────────────
   function openMerge(src: string, dst: string): void {
@@ -851,20 +921,21 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (EDIT) commitEdit(); if (BUBBLE) closeBubble();
     if (isPast() || !DRAFT.length || APPLYING !== null) return;
     const n = DRAFT.length, len = data.sorted.length;
-    void send(() => host.applyGroup(DRAFT), `Applied ${n} change${n === 1 ? '' : 's'} · one step in History`)
+    const carry = carryOf(DRAFT), nb = carry.length;
+    void send(() => host.applyGroup(DRAFT, nb ? carry : undefined), `Applied ${n} change${n === 1 ? '' : 's'}${nb ? ` · moved ${nb} meeting${nb === 1 ? '' : 's'}` : ''} · one step in History`)
       .then((ok) => { if (ok && !destroyed) { APPLYING = len; settleApply(); } });
   }
   /** The draft is dropped once the op log has the group (no flash of the old tree). */
   function settleApply(): void {
     if (APPLYING === null || data.sorted.length <= APPLYING) return;
-    APPLYING = null; DRAFT = []; DREDO = []; recompute(); render(false);
+    APPLYING = null; DRAFT = []; DREDO = []; DCARRY.clear(); recompute(); render(false);
   }
   function discardDraft(): void {
     if (EDIT) cancelEdit(); if (BUBBLE) closeBubble();
     if (isPast() || !DRAFT.length) return;
     const n = DRAFT.length;
     openDialog(`Discard ${n} pending change${n === 1 ? '' : 's'}?`, 'The canvas goes back to the last applied state. This can’t be undone.', 'Discard', () => {
-      DRAFT = []; DREDO = []; recompute(); render();
+      DRAFT = []; DREDO = []; DCARRY.clear(); recompute(); render();
       toast(`Discarded ${n} pending change${n === 1 ? '' : 's'} · back to the last applied state`);
     });
   }
@@ -892,7 +963,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     try {
       const r = await fn();
       if (!r.ok) { toast(r.error); render(); return false; }
-      toast(okMsg);
+      toast(r.notice ? `${okMsg} · ${r.notice}` : okMsg);
       return true;
     } finally { BUSY = false; }
   }
@@ -1112,6 +1183,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       ${lg('<text x="8" y="11" font-size="9.5" font-weight="700" text-anchor="middle" fill="currentColor">Aa</text>', 'rename')}
       ${lg('<path d="M7 2v10" stroke="currentColor" stroke-width="2"/>', 'end')}
       ${lg('<circle cx="7" cy="7" r="5.5" fill="currentColor"/>', 'applied')}
+      ${VIEW ? `<span class="hnote" title="Meetings older than what the app has loaded are not counted">${esc(HISTORY_NOTICE)}</span>` : ''}
       <span class="hint">${VIEW ? '← → step · N back to now' : 'drag the playhead or click a marker to see that day'} · ${ops.length} ops in log${DRAFT.length ? ` · <span class="dnote">${DRAFT.length} pending, not in history yet</span>` : ''}</span>`;
   }
   function viewAtX(x: number, snap = true): void {
@@ -1226,6 +1298,9 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       panel: () => (dpanel.classList.contains('on') ? { count: Number(dpanel.querySelector('.dc')?.textContent || 0), rows: [...dpanel.querySelectorAll('li')].map((li) => (li.querySelector('.dt') as HTMLElement).innerText), deps: [...dpanel.querySelectorAll('li')].map((li) => (li.querySelector('.dd') as HTMLElement | null)?.innerText || '') } : null),
       xRect: (k: number) => { const x = dpanel.querySelector(`.dx[data-k="${k}"]`) as HTMLElement | null; const r = x?.getBoundingClientRect(); return r && { x: r.left + r.width / 2, y: r.top + r.height / 2, title: x!.title }; },
       dialog: () => DIALOG && DIALOG.innerText,
+      forkCands: () => (PENDING ? PENDING.cands.map((c) => ({ ...c, on: PENDING!.bring.includes(c.key) })) : null),
+      carry: () => Object.fromEntries(DCARRY),
+      historyNotice: () => (sch.querySelector('.hnote') as HTMLElement | null)?.innerText ?? null,
       viewInfo: () => VIEW && { ...VIEW },
       header: () => sh.innerText,
       markers: () => { const r = tlSvg.getBoundingClientRect(); return (TL?.markers ?? []).map((m) => ({ seq: m.seq, kind: m.kind, x: m.x + r.left, y: TR + r.top, t: m.op.t })); },
@@ -1252,7 +1327,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   return {
     update(d: MapData) {
       data = d;
-      if (APPLYING !== null && d.sorted.length > APPLYING) { APPLYING = null; DRAFT = []; DREDO = []; }
+      if (APPLYING !== null && d.sorted.length > APPLYING) { APPLYING = null; DRAFT = []; DREDO = []; DCARRY.clear(); }
       recompute();
       if (VIEW) VIEW_ST = stateAt(VIEW.idx, VIEW.t);
       render();

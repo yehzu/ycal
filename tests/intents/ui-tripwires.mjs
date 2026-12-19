@@ -71,7 +71,7 @@ check('keys: nothing fires while an input is focused',
 check('keys: consumed keys stop propagating (App shortcuts unaffected otherwise)',
   /if \(handleKey\(e\)\) \{ e\.preventDefault\(\); e\.stopPropagation\(\); \}/.test(map));
 check('writes: the tab writes only op bodies through applyGroup / undo / redo',
-  /host\.applyGroup\(/.test(map) && !/intentsCommand|run\(\{ type:/.test(map) && /window\.ycal\.intentsApplyGroup\(ops\)/.test(hook));
+  /host\.applyGroup\(/.test(map) && !/intentsCommand|run\(\{ type:/.test(map) && /window\.ycal\.intentsApplyGroup\(ops, carry\)/.test(hook));
 check('counts: meeting counts resolve assignments through the replayed alias',
   /resolveAssignment\(data\.assign, e\.id, e\.rec, rs\.alias\)/.test(map));
 check('window listeners are removed on unmount', /removeEventListener\('mousemove', onMove\)/.test(map) && /handleRef\.current\?\.destroy\(\)/.test(view));
@@ -79,7 +79,7 @@ check('window listeners are removed on unmount', /removeEventListener\('mousemov
 check('draft: an edit only stages (no write until Apply)',
   /function stage\(op: Body\): boolean \{[\s\S]{0,400}DRAFT = normalize\(\[\.\.\.DRAFT, op\]\)/.test(map)
   && !/function stage\(op: Body\): boolean \{[\s\S]{0,400}host\.applyGroup/.test(map));
-check('draft: Apply sends the whole draft as ONE group', /host\.applyGroup\(DRAFT\)/.test(map) && (map.match(/host\.applyGroup\(/g) || []).length === 1);
+check('draft: Apply sends the whole draft as ONE group', /host\.applyGroup\(DRAFT[,)]/.test(map) && (map.match(/host\.applyGroup\(/g) || []).length === 1);
 check('draft: ⌘Z takes back a pending change before touching the op log',
   /if \(DRAFT\.length\) \{\s*\/\/ a draft exists[\s\S]{0,200}DREDO\.push\(DRAFT\.pop\(\)!\)[\s\S]{0,300}void send\(host\.undo/.test(map));
 check('draft: Discard asks for confirmation', /openDialog\(`Discard \$\{n\} pending change/.test(map));
@@ -96,5 +96,17 @@ check('history: N / ← / → only act while viewing the past (or ← to enter i
   /if \(VIEW\) \{\s*if \(e\.key === 'n' \|\| e\.key === 'N' \|\| e\.key === 'Escape'\) \{ backToNow\(\); return true; \}/.test(map));
 check('history: undone ops stay as faded markers', /opacity="\$\{rvd \? 0\.3 : 1\}"/.test(map));
 
+check('history notice: the exact English line, shown only while viewing the past',
+  map.includes("HISTORY_NOTICE = 'Counts include only loaded meetings (~last 60 days); earlier periods may read low.'")
+  && /\$\{VIEW \? `<span class="hnote"[^`]*\$\{esc\(HISTORY_NOTICE\)\}<\/span>` : ''\}/.test(map));
+check('fork carry: a ruled series is ONE entry labelled "Entire series (N occurrences)", keyed s|<series>',
+  /const series = a\.via === 'series' && !!e\.rec;/.test(map) && /series \? `s\|\$\{e\.rec\}` : `e\|\$\{e\.id\}`/.test(map)
+  && /Entire series \(\$\{c\.n\} occurrence/.test(map));
+check('fork carry: the list shows exactly which meetings (checkbox rows), the stepper picks the N newest',
+  /role="checkbox" aria-checked=/.test(map) && /PENDING\.bring = PENDING\.cands\.slice\(0, n\)/.test(map));
+check('fork carry: staged in the draft, sent with Apply only for forks still in the draft',
+  /const carryOf = \(extra: Body\[\]\): CarryRequest\[\] => extra\.flatMap\(\(o\) => \(o\.kind === 'fork'/.test(map)
+  && /host\.applyGroup\(DRAFT, nb \? carry : undefined\)/.test(map));
+check('fork carry: main notices (kept later edits) reach the toast', /toast\(r\.notice \? `\$\{okMsg\} · \$\{r\.notice\}` : okMsg\)/.test(map));
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

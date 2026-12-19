@@ -962,8 +962,8 @@ function registerIpc() {
   ipcMain.handle(IPC.IntentsCommand, (_e, cmd: IntentCommand) => {
     try { return runIntentCommand(cmd); } catch (e) { return intentErr(e); }
   });
-  ipcMain.handle(IPC.IntentsApplyGroup, (_e, ops: unknown) => {
-    try { return applyIntentGroup(ops); } catch (e) { return intentErr(e); }
+  ipcMain.handle(IPC.IntentsApplyGroup, (_e, ops: unknown, carry?: unknown) => {
+    try { return applyIntentGroup(ops, carry); } catch (e) { return intentErr(e); }
   });
   ipcMain.handle(IPC.IntentsUndo, (_e, target?: string) => {
     try { return undoIntentOp(typeof target === 'string' ? target : undefined); } catch (e) { return intentErr(e); }

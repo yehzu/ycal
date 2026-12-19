@@ -22,13 +22,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  EVENT_INTENTS_FILE, INTENTS_FILE, applyIntentCommand, emptyLww, intentCommandOps, lwwSignature, mergeLww,
+  EVENT_INTENTS_FILE, INTENTS_FILE, applyIntentCommand, applyLwwOps, emptyLww, intentCommandOps, lwwSignature, mergeLww,
   newIntentId, normalizeLww, type IntentCommand, type IntentState, type LwwFile, type LwwOp,
 } from '@shared/intents';
 import {
-  INTENT_OPS_DIR, bodySkips, importOpsFromLww, isIntentOpBody, lwwMaxClock, nextHlc, nextSeq, opsMaxT,
+  INTENT_OPS_DIR, bodySkips, carryItems, carryRestore, undoBase, importOpsFromLww, isIntentOpBody, lwwMaxClock, nextHlc, nextSeq, opsMaxT,
   parseOpFile, parseOpId, redoTarget, replayIntents, replayOps, serializeOpFile, snapshotOpFromLww,
-  undoTarget, unionOps, writeBackLww, type IntentHistory, type IntentOp, type IntentOpBody, type ReplayState,
+  undoTarget, unionOps, writeBackLww, type CarryItem, type CarryRequest, type IntentHistory, type IntentOp, type IntentOpBody, type ReplayState,
 } from '@shared/intentOps';
 import {
   listDirFiles, ownDirFileName, peekOwnDirFileName, readJsonStrict, readOwnDirFile, writeJson, writeOwnDirFile,
@@ -250,7 +250,7 @@ function announce(s: IntentState): void {
   }
 }
 
-type Result = { ok: true; state: IntentState; id?: string } | { ok: false; error: string };
+type Result = { ok: true; state: IntentState; id?: string; notice?: string } | { ok: false; error: string };
 
 /** Append authored op bodies as ops (HLC-stamped), then replay + write back. */
 function appendAuthored(bodies: IntentOpBody[], c: Computed): IntentState {
@@ -310,16 +310,71 @@ export function runIntentCommand(cmd: IntentCommand): Result {
 
 const GROUPABLE = new Set(['create', 'fork', 'rename', 'move', 'merge', 'archive', 'unarchive', 'color', 'reorder']);
 
-/** A batch (the mind map's Apply) as ONE `group` op — refused whole if any part would be skipped. */
-export function applyIntentGroup(bodies: unknown): Result {
+/**
+ * A batch (the mind map's Apply) as ONE `group` op — refused whole if any
+ * part would be skipped. `carry` (fork "bring meetings"): each request must
+ * move a meeting from a fork's parent to that fork; the previous / written
+ * values are recorded IN the group op (`carry`), then written to
+ * event-intents.json once, here (replay on any device never writes them).
+ */
+export function applyIntentGroup(bodies: unknown, carry?: unknown): Result {
   if (!Array.isArray(bodies) || bodies.length === 0) return { ok: false, error: 'nothing to apply' };
   if (!bodies.every((b) => isIntentOpBody(b) && GROUPABLE.has((b as IntentOpBody).kind))) return { ok: false, error: 'invalid op in batch' };
+  if (carry !== undefined && carry !== null && !Array.isArray(carry)) return { ok: false, error: 'invalid meetings to bring' };
   if (isBlocked()) return { ok: false, error: CORRUPT_ERROR };
   const { c } = sync();
-  const group: IntentOpBody = { kind: 'group', ops: bodies as IntentOpBody[] };
+  const reqs = (carry ?? []) as CarryRequest[];
+  const forks = new Map<string, string | null>();
+  for (const b of bodies as IntentOpBody[]) if (b.kind === 'fork') forks.set(b.node, b.parent);
+  for (const r of reqs) {
+    if (!r || typeof r !== 'object' || !forks.has(r.to) || forks.get(r.to) !== r.from) return { ok: false, error: 'meetings can only be brought from a fork’s parent' };
+  }
+  let items: CarryItem[] = [];
+  if (reqs.length) {
+    const ci = carryItems(assignFile.get(), reqs, c.st.alias);
+    if (!ci.ok) return ci;
+    items = ci.items;
+  }
+  const group: IntentOpBody = { kind: 'group', ops: bodies as IntentOpBody[], ...(items.length ? { carry: items } : {}) };
   const skips = bodySkips(c.sorted, group, nextHlc(c.seenT, Date.now()));
   if (skips.length) return { ok: false, error: `cannot apply: ${skips.map((s) => `#${(s.sub ?? 0) + 1} ${s.kind} (${s.reason})`).join(', ')}` };
-  return { ok: true, state: appendAuthored([group], c) };
+  const state = appendAuthored([group], c);
+  if (!items.length) return { ok: true, state };
+  const assign = applyLwwOps(assignFile.get(), items.map((i) => ({ key: i.key, value: i.next })), Date.now());
+  assignFile.commit(assign);
+  return { ok: true, state: { ...state, assign } };
+}
+
+/**
+ * After an undo / redo op `undoId` was appended: if the chain ends at a group
+ * with carry, restore its assignments on THIS device — back to prev when the
+ * group is now reverted, forward to next when it is effective again — only
+ * where the key still holds what the other side wrote.
+ */
+function settleCarry(state: IntentState, undoId: string): Result {
+  const sorted = unionOps(readAllOps());
+  const base = undoBase(sorted, undoId);
+  if (!base || base.kind !== 'group' || !base.carry?.length) return { ok: true, state };
+  const dir = replayOps(sorted).reverted.has(base.id) ? 'undo' : 'redo';
+  const r = carryRestore(assignFile.get(), base.carry, dir);
+  let assign = state.assign;
+  if (r.writes.length) {
+    assign = applyLwwOps(assignFile.get(), r.writes, Date.now());
+    assignFile.commit(assign);
+  }
+  const moved = r.writes.length;
+  const notice = r.kept.length
+    ? `${moved} meeting${moved === 1 ? '' : 's'} restored · ${r.kept.length} kept as you edited ${r.kept.length === 1 ? 'it' : 'them'} later`
+    : undefined;
+  return { ok: true, state: { ...state, assign }, ...(notice ? { notice } : {}) };
+}
+
+function appendUndo(target: string, c: Computed): Result {
+  const state = appendAuthored([{ kind: 'undo', target }], c);
+  const own = readOwnOps();
+  const mine = own && own !== 'blocked' ? own.filter((o) => o.kind === 'undo' && o.target === target) : [];
+  const undoId = mine.length ? mine[mine.length - 1].id : null;
+  return undoId ? settleCarry(state, undoId) : { ok: true, state };
 }
 
 /** ⌘Z: revert the newest effective op (a whole group), or a given op id. */
@@ -328,7 +383,7 @@ export function undoIntentOp(target?: string): Result {
   const { c } = sync();
   const id = target ?? undoTarget(c.sorted);
   if (!id || !c.sorted.some((o) => o.id === id)) return { ok: false, error: 'nothing to undo' };
-  return { ok: true, state: appendAuthored([{ kind: 'undo', target: id }], c) };
+  return appendUndo(id, c);
 }
 
 /** ⇧⌘Z: cancel the newest undo (when no edit followed it). */
@@ -337,7 +392,7 @@ export function redoIntentOp(): Result {
   const { c } = sync();
   const id = redoTarget(c.sorted);
   if (!id) return { ok: false, error: 'nothing to redo' };
-  return { ok: true, state: appendAuthored([{ kind: 'undo', target: id }], c) };
+  return appendUndo(id, c);
 }
 
 /** The op list and the replay at an index (default: now). Never writes. */

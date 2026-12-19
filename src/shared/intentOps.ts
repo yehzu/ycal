@@ -61,11 +61,24 @@ export type IntentOpBody =
   | { kind: 'unarchive'; node: string }
   | { kind: 'color'; node: string; color: string }
   | { kind: 'reorder'; node: string; order: number }
-  | { kind: 'group'; ops: IntentOpBody[] }
+  | { kind: 'group'; ops: IntentOpBody[]; carry?: CarryItem[] }
   | { kind: 'undo'; target: string }
   | { kind: 'import'; node: string; field: IntentField; value: unknown; key: string; clock: number };
 
 export type IntentOp = IntentOpBody & { id: string; t: number };
+
+/**
+ * Fork "bring meetings": a meeting assignment a group moves to a new intent.
+ * `key` is an event-intents.json key (`e|<eventId>`, or `s|<recurringEventId>`
+ * for a whole series rule); `prev` the value it held before Apply (null =
+ * absent), `next` the value Apply wrote. Replay IGNORES carry — the tree is
+ * unaffected; the writes are plain LWW entries made once by the device that
+ * applied / undid / redid (see carryRestore).
+ */
+export interface CarryItem { key: string; prev: unknown; next: unknown }
+/** What the renderer asks for: move `key`'s assignment from intent `from` to `to`. */
+export interface CarryRequest { key: string; from: string; to: string }
+export const CARRY_KEY_RE = /^[es]\|.+/;
 
 export interface OpFile { version: 1; device: string; ops: IntentOp[] }
 
@@ -140,7 +153,8 @@ function validBody(o: unknown, depth = 0): o is IntentOpBody {
     case 'archive': case 'unarchive': return typeof o.node === 'string';
     case 'color': return typeof o.node === 'string' && typeof o.color === 'string';
     case 'reorder': return typeof o.node === 'string' && typeof o.order === 'number';
-    case 'group': return depth < 4 && Array.isArray(o.ops) && o.ops.every((x) => validBody(x, depth + 1));
+    case 'group': return depth < 4 && Array.isArray(o.ops) && o.ops.every((x) => validBody(x, depth + 1))
+      && (o.carry === undefined || (Array.isArray(o.carry) && o.carry.every((c) => isObj(c) && typeof c.key === 'string' && CARRY_KEY_RE.test(c.key))));
     case 'undo': return typeof o.target === 'string';
     case 'import': return typeof o.node === 'string' && typeof o.field === 'string'
       && (INTENT_FIELDS as readonly string[]).includes(o.field) && typeof o.key === 'string';
@@ -520,6 +534,68 @@ export function writeBackLww(raw: unknown, st: ReplayState, now: number, seenT: 
   return { version: 1, entries, updatedAt: Math.max(f.updatedAt, stamped) };
 }
 
+
+// ── fork carry (bring meetings) ──────────────────────────────────────────
+//
+// Idempotency: assignments are LWW entries, not ops. Apply writes `next`
+// for each carried key ONCE, on the applying device; peers get those
+// entries through event-intents.json sync and their replay of the group
+// never touches assignments. ⌘Z / ⇧⌘Z write on the device doing the
+// undo / redo only, and only where the key still holds what the other side
+// wrote (undo: current == next → prev; redo: current == prev → next). A key
+// the user edited since is left alone and reported. Repeating a restore is
+// a no-op (the expected value no longer matches), so a double click or a
+// retried IPC cannot clobber anything.
+
+function idsOf(v: unknown): string[] | null {
+  if (!isObj(v) || !Array.isArray(v.ids)) return null;
+  return [...new Set((v.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x))];
+}
+
+/** Resolve requests against the current assignment file → carry items, or the first error. */
+export function carryItems(assignRaw: unknown, reqs: readonly CarryRequest[], alias: Record<string, string>): { ok: true; items: CarryItem[] } | { ok: false; error: string } {
+  const f = normalizeLww(assignRaw);
+  const items: CarryItem[] = [];
+  const seen = new Set<string>();
+  for (const r of reqs) {
+    if (!isObj(r) || typeof r.key !== 'string' || !CARRY_KEY_RE.test(r.key) || typeof r.from !== 'string' || typeof r.to !== 'string') return { ok: false, error: 'invalid meeting to bring' };
+    if (seen.has(r.key)) continue;
+    seen.add(r.key);
+    const prev = f.entries[r.key]?.v;
+    const ids = idsOf(prev);
+    if (!ids || !ids.some((id) => resolveAlias(alias, id) === r.from)) return { ok: false, error: 'a meeting to bring is no longer filed under the fork’s parent' };
+    const next = { ids: [...new Set(ids.map((id) => (resolveAlias(alias, id) === r.from ? r.to : id)))] };
+    items.push({ key: r.key, prev: prev === undefined ? null : prev, next });
+  }
+  return { ok: true, items };
+}
+
+/**
+ * The LWW writes that undo (`'undo'`: back to prev) or redo (`'redo'`: to
+ * next) a group's carry, given the current assignment file. Keys whose
+ * current value is not what the other side wrote are `kept` (a later edit).
+ */
+export function carryRestore(assignRaw: unknown, items: readonly CarryItem[], dir: 'undo' | 'redo'): { writes: Array<{ key: string; value?: unknown; remove?: boolean }>; kept: string[] } {
+  const f = normalizeLww(assignRaw);
+  const writes: Array<{ key: string; value?: unknown; remove?: boolean }> = [];
+  const kept: string[] = [];
+  for (const it of items) {
+    const cur = f.entries[it.key]?.v;
+    const expect = dir === 'undo' ? it.next : it.prev;
+    const want = dir === 'undo' ? it.prev : it.next;
+    if (!sameValue(cur, expect)) { if (!sameValue(cur, want)) kept.push(it.key); continue; }
+    writes.push(want === null || want === undefined ? { key: it.key, remove: true } : { key: it.key, value: want });
+  }
+  return { writes, kept };
+}
+
+/** The non-undo op an undo chain ends at (undo → … → op), or null. */
+export function undoBase(sorted: readonly IntentOp[], id: string): IntentOp | null {
+  const byId = new Map(sorted.map((o) => [o.id, o]));
+  let cur = byId.get(id), k = 0;
+  while (cur && cur.kind === 'undo' && k++ < 1000) cur = byId.get(cur.target);
+  return cur ?? null;
+}
 
 /** History IPC payload: op list + the replay at an index. */
 export interface IntentHistory {

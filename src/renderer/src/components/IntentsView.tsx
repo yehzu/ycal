@@ -33,7 +33,7 @@ export function IntentsView({ store }: Props) {
       seen.add(e.id);
       const start = new Date(e.start).getTime(), end = new Date(e.end).getTime();
       if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
-      out.push({ id: e.id, rec: e.recurringEventId ?? null, start, end });
+      out.push({ id: e.id, rec: e.recurringEventId ?? null, start, end, title: e.title || '(untitled)' });
     }
     return out;
   }, [store.events, store.olderEvents]);
@@ -53,7 +53,7 @@ export function IntentsView({ store }: Props) {
     if (!rootRef.current || !hist) return;
     if (!handleRef.current) {
       handleRef.current = mountIntentsMap(rootRef.current, {
-        applyGroup: (ops) => hostRef.current.applyGroup(ops),
+        applyGroup: (ops, carry) => hostRef.current.applyGroup(ops, carry),
         undo: () => hostRef.current.undo(),
         redo: () => hostRef.current.redo(),
       }, data);

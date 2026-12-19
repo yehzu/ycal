@@ -17,7 +17,7 @@ import {
   type GuessHistoryItem, type Intent, type IntentCommand, type IntentState,
   type InboxRow, type ResolvedAssignment,
 } from '@shared/intents';
-import type { IntentOpBody } from '@shared/intentOps';
+import type { CarryRequest, IntentOpBody } from '@shared/intentOps';
 import { dedupEvents } from '@shared/dedup';
 import { calKey } from './store';
 import { type CalRoles, isExcludedFromAgenda } from './calRoles';
@@ -53,9 +53,9 @@ export interface IntentsStore {
   since: number | null;
   run: (cmd: IntentCommand) => Promise<{ ok: true; id?: string } | { ok: false; error: string }>;
   /** Op-log writes from the intents tab: one Apply = one group op. */
-  applyGroup: (ops: IntentOpBody[]) => Promise<{ ok: true } | { ok: false; error: string }>;
-  undo: () => Promise<{ ok: true } | { ok: false; error: string }>;
-  redo: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  applyGroup: (ops: IntentOpBody[], carry?: CarryRequest[]) => Promise<{ ok: true; notice?: string } | { ok: false; error: string }>;
+  undo: () => Promise<{ ok: true; notice?: string } | { ok: false; error: string }>;
+  redo: () => Promise<{ ok: true; notice?: string } | { ok: false; error: string }>;
   /** The last refused command (item 14), cleared by the next success / dismiss. */
   error: string | null;
   clearError: () => void;
@@ -105,11 +105,11 @@ export function useIntents(p: Inputs): IntentsStore {
     return { ok: false as const, error: r.error };
   }, []);
   const clearError = useCallback(() => setError(null), []);
-  const settle = useCallback((r: { ok: true; state: IntentState } | { ok: false; error: string }) => {
-    if (r.ok) { setState(r.state); return { ok: true as const }; }
+  const settle = useCallback((r: { ok: true; state: IntentState; notice?: string } | { ok: false; error: string }) => {
+    if (r.ok) { setState(r.state); return { ok: true as const, ...(r.notice ? { notice: r.notice } : {}) }; }
     return { ok: false as const, error: r.error };
   }, []);
-  const applyGroup = useCallback(async (ops: IntentOpBody[]) => settle(await window.ycal.intentsApplyGroup(ops)), [settle]);
+  const applyGroup = useCallback(async (ops: IntentOpBody[], carry?: CarryRequest[]) => settle(await window.ycal.intentsApplyGroup(ops, carry)), [settle]);
   const undo = useCallback(async () => settle(await window.ycal.intentsUndo()), [settle]);
   const redo = useCallback(async () => settle(await window.ycal.intentsRedo()), [settle]);
 
