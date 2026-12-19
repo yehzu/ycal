@@ -55,5 +55,26 @@ check('live 4: the "…" menu closes after one pick (click and Enter)',
 check('live 5: the month red dot is a flex item at the row end, not an overlay',
   /\.evt\.f-fresh-ev::after \{[^}]*flex: none; margin-left: auto/.test(css) && !/\.evt\.f-fresh-ev::after[^{]*\{[^}]*position: absolute/.test(css));
 
+// ── the intents tab (T-743) ─────────────────────────────────────────────
+const map = src('src/renderer/src/components/intentsMap.ts');
+const view = src('src/renderer/src/components/IntentsView.tsx');
+const topbar = src('src/renderer/src/components/TopBar.tsx');
+check('tab: intents tab listed after notes, only when intents exist (zero intents = 0.8.57 look)',
+  /showIntents\s*\?\s*\['month', 'week', 'day', 'notes', 'intents'\] as const\s*:\s*\['month', 'week', 'day', 'notes'\] as const/.test(topbar)
+  && /showIntents=\{intents\.hasIntents\}/.test(app)
+  && /if \(view === 'intents' && !intents\.hasIntents\) setView\('month'\)/.test(app));
+check('tab: no single-key shortcut opens the intents tab', !/setView\('intents'\)/.test(app) && /intents: '',/.test(topbar));
+check('keys: the map listens on its own root (tab focus), never on window keydown',
+  /root\.addEventListener\('keydown', onKey\)/.test(map) && !/window\.addEventListener\('keydown'/.test(map));
+check('keys: nothing fires while an input is focused',
+  /if \(tag === 'INPUT' \|\| tag === 'TEXTAREA' \|\| \(e\.target as HTMLElement\)\.isContentEditable\) return;/.test(map));
+check('keys: consumed keys stop propagating (App shortcuts unaffected otherwise)',
+  /if \(handleKey\(e\)\) \{ e\.preventDefault\(\); e\.stopPropagation\(\); \}/.test(map));
+check('writes: the tab writes only op bodies through applyGroup / undo / redo',
+  /host\.applyGroup\(/.test(map) && !/intentsCommand|run\(\{ type:/.test(map) && /window\.ycal\.intentsApplyGroup\(ops\)/.test(hook));
+check('counts: meeting counts resolve assignments through the replayed alias',
+  /resolveAssignment\(data\.assign, e\.id, e\.rec, rs\.alias\)/.test(map));
+check('window listeners are removed on unmount', /removeEventListener\('mousemove', onMove\)/.test(map) && /handleRef\.current\?\.destroy\(\)/.test(view));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

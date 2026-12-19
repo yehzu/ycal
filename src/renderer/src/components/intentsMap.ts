@@ -1,0 +1,889 @@
+// The intents mind map (T-743) — an imperative canvas engine mounted into
+// the `intents` tab by IntentsView.tsx. Ported from the owner-approved
+// prototype (yCal-intents-prototype.html): same layout, gestures and drop
+// zones, but driven by the REAL op log:
+//
+//   tree       replayOps(@shared/intentOps) over the sorted op log
+//   meetings   per node, from event assignments resolved through the merge
+//              alias of the replayed state (event-intents.json untouched)
+//   writes     every edit is an op body sent through host.applyGroup
+//
+// Gestures: drag a node into another node's child lane = move under (rebase);
+// hold over a node's body (dwell) then confirm = merge; drag between two
+// siblings = reorder (or move + place); drag the right-side handle to empty
+// space = fork; double-click / Enter = rename; ⌫ = archive.
+//
+// Keys are handled on the root element only (the tab must have focus) and
+// never when an input is focused; consumed keys stop propagating so App's
+// window shortcuts don't see them.
+
+import {
+  INTENT_COLORS, newIntentId, resolveAssignment,
+} from '@shared/intents';
+import {
+  replayOps, type IntentOp, type IntentOpBody, type ReplayState,
+} from '@shared/intentOps';
+
+type Body = IntentOpBody;
+type Result = { ok: true } | { ok: false; error: string };
+
+export interface MapEvent { id: string; rec: string | null; start: number; end: number }
+
+export interface MapData {
+  /** The whole op log, sorted (unionOps order). */
+  sorted: IntentOp[];
+  /** event-intents.json (LWW) — assignments, resolved through each view's alias. */
+  assign: unknown;
+  events: MapEvent[];
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
+export interface MapHost {
+  applyGroup: (ops: Body[]) => Promise<Result>;
+  undo: () => Promise<Result>;
+  redo: () => Promise<Result>;
+}
+
+export interface MapHandle {
+  update: (d: MapData) => void;
+  destroy: () => void;
+}
+
+interface N {
+  id: string; name: string; parent: string | null; color: string;
+  archived: boolean; mergedInto: string | null; order: number; n: number; min: number;
+}
+interface St { nodes: Map<string, N>; alias: Record<string, string> }
+interface Item {
+  id: string; name: string; lp: string | null; order: number; color?: string;
+  n: number; min: number; ghost?: boolean; mergedInto?: string | null;
+  hub?: boolean; pending?: boolean; w: number; h: number;
+}
+interface Pos {
+  id: string; x: number; y: number; w: number; h: number; d: number;
+  top: number; bot: number; colR: number; kids: string[]; parent: string | null;
+}
+interface Rect { x0: number; x1: number; y0: number; y1: number }
+interface Slot extends Rect { parent: string; before: string | null; after: string | null; order: number }
+interface Layout {
+  pos: Map<string, Pos>; lanes: Map<string, Rect>; slots: Slot[];
+  colX: number[]; colW: number[]; byId: Map<string, Item>;
+}
+type Cand =
+  | { kind: 'none'; self?: boolean; id?: undefined }
+  | { kind: 'merge' | 'rebase' | 'invalid' | 'same'; id: string }
+  | { kind: 'slot'; id: string; slot: Slot };
+interface Drag {
+  mode: 'node' | 'fork' | 'pan' | 'ro';
+  sp: { x: number; y: number };
+  id?: string; src?: string; started?: boolean; sub?: Set<string>;
+  tx0?: number; ty0?: number; cand?: Cand; armed?: boolean; armT?: number; tok?: object;
+  w?: { x: number; y: number }; p?: { x: number; y: number }; over?: string | null;
+}
+
+const ROOT = '__root';
+const MERGE_DWELL = 420;   // ms the pointer must rest on a node before a merge arms
+const ROW = 44, GROUP_GAP = 16, GAP = 96, PENDING_ROW = 60;
+const MAX_NAME = 80;
+const esc = (s: unknown): string => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
+
+// ── replay → view state ───────────────────────────────────────────────────
+
+function isUnder(st: St, id: string, anc: string): boolean {
+  let c = st.nodes.get(id); const seen = new Set<string>();
+  while (c && c.parent && !seen.has(c.id)) { seen.add(c.id); if (c.parent === anc) return true; c = st.nodes.get(c.parent); }
+  return false;
+}
+function effArchived(st: St, id: string): boolean {
+  let c = st.nodes.get(id), k = 0;
+  while (c && k++ < 999) { if (c.archived) return true; c = c.parent ? st.nodes.get(c.parent) : undefined; }
+  return false;
+}
+function depthOf(st: St, id: string): number {
+  let d = 1, c = st.nodes.get(id), k = 0;
+  while (c && c.parent && k++ < 999) { d++; c = st.nodes.get(c.parent); }
+  return d;
+}
+
+/** A replay as the canvas reads it, with meeting counts (events ended by `tMax`). */
+function toSt(rs: ReplayState, data: MapData, tMax = Infinity): St {
+  const nodes = new Map<string, N>();
+  for (const x of rs.nodes.values()) {
+    if (!x.name.trim()) continue;
+    nodes.set(x.id, { id: x.id, name: x.name, parent: x.parent, color: x.color, archived: x.archived, mergedInto: x.mergedInto, order: x.order, n: 0, min: 0 });
+  }
+  for (const x of nodes.values()) if (x.parent && !nodes.has(x.parent)) x.parent = null;
+  for (const e of data.events) {
+    if (e.end > tMax) continue;
+    const a = resolveAssignment(data.assign, e.id, e.rec, rs.alias);
+    if (a.state !== 'filed') continue;
+    for (const id of a.ids) { const x = nodes.get(id); if (x) { x.n++; x.min += Math.max(0, e.end - e.start) / 60000; } }
+  }
+  return { nodes, alias: rs.alias };
+}
+
+// ── op helpers ────────────────────────────────────────────────────────────
+
+/** Would `op` take effect on `st`? Mirrors replay's guards plus what the UI refuses. */
+export function opValid(st: St, op: Body): boolean {
+  const g = (id: string | null | undefined) => (id ? st.nodes.get(id) : undefined);
+  const alive = (id: string | null | undefined) => !!id && !!g(id) && !effArchived(st, id);
+  switch (op.kind) {
+    case 'fork': return !g(op.node) && alive(op.parent);
+    case 'create': return !g(op.node) && (!op.parent || alive(op.parent));
+    case 'rename': case 'archive': case 'color': case 'reorder': return alive(op.node);
+    case 'unarchive': { const x = g(op.node); return !!x && x.archived && !x.mergedInto && (!x.parent || alive(x.parent)); }
+    case 'move': return alive(op.node) && (op.parent == null || (alive(op.parent) && op.parent !== op.node && !isUnder(st, op.parent, op.node)));
+    case 'merge': return alive(op.node) && alive(op.into) && op.node !== op.into && !isUnder(st, op.into, op.node);
+  }
+  return true;
+}
+/** Node ids an op changes (marks / highlights). */
+export function opTouches(op: Body): string[] {
+  switch (op.kind) {
+    case 'merge': return [op.node, op.into];
+    case 'group': return op.ops.flatMap(opTouches);
+    case 'fork': case 'create': case 'rename': case 'move': case 'archive': case 'unarchive': case 'color': case 'reorder': return [op.node];
+  }
+  return [];
+}
+function nameIn(st: St, id: string | null): string { return id == null ? 'My intents' : (st.nodes.get(id)?.name ?? id); }
+/** Plain-words description of an op given the state just before it. */
+export function opDesc(st: St, op: Body): { html: string; plain: string } {
+  const nm = (id: string | null) => nameIn(st, id);
+  const B = (s: string) => `<b>${esc(s)}</b>`, Q = (s: string) => `“${s}”`;
+  switch (op.kind) {
+    case 'move': return { html: `Moved ${B(nm(op.node))} under ${B(nm(op.parent))}`, plain: `Moved ${Q(nm(op.node))} under ${Q(nm(op.parent))}` };
+    case 'reorder': return { html: `Reordered ${B(nm(op.node))}`, plain: `Reordered ${Q(nm(op.node))}` };
+    case 'merge': return { html: `Merged ${B(nm(op.node))} into ${B(nm(op.into))}`, plain: `Merged ${Q(nm(op.node))} into ${Q(nm(op.into))}` };
+    case 'fork': return { html: `Forked ${B(op.name)} from ${B(nm(op.parent))}`, plain: `Forked ${Q(op.name)} from ${Q(nm(op.parent))}` };
+    case 'create': return { html: `Created ${B(op.name)}${op.parent ? ` under ${B(nm(op.parent))}` : ''}`, plain: `Created ${Q(op.name)}` };
+    case 'rename': return { html: `Renamed ${B(nm(op.node))} → ${B(op.name)}`, plain: `Renamed ${Q(nm(op.node))} → ${Q(op.name)}` };
+    case 'archive': return { html: `Archived ${B(nm(op.node))}`, plain: `Archived ${Q(nm(op.node))}` };
+    case 'unarchive': return { html: `Unarchived ${B(nm(op.node))}`, plain: `Unarchived ${Q(nm(op.node))}` };
+    case 'color': return { html: `Recolored ${B(nm(op.node))}`, plain: `Recolored ${Q(nm(op.node))}` };
+  }
+  return { html: esc(op.kind), plain: op.kind };
+}
+function cleanName(s: string): string {
+  return s.replace(/\s+/g, ' ').trim().replace(/__([A-Z][A-Z0-9_]*)__/g, '_$1_').slice(0, MAX_NAME);
+}
+
+// ── skeleton ──────────────────────────────────────────────────────────────
+
+const SKELETON = `
+<div class="sh"></div>
+<div class="cv">
+  <div class="world">
+    <svg class="edges"></svg>
+    <div class="ind-rebase"></div>
+    <div class="ind-slot"></div>
+    <div class="ind-merge"><div class="pg"><i></i></div></div>
+    <svg class="overlay" style="z-index:3"></svg>
+  </div>
+  <div class="chip"></div>
+  <div class="legend">
+    <b>Gestures</b> · drag a node <b class="g">onto</b> another and hold → <b class="g">merge</b><br>
+    drag a node <b class="r">to the right of</b> another (its child column) → <b class="r">move under</b> · <b class="r">between</b> siblings → reorder<br>
+    drag the ○ handle to empty space → <b>fork</b> · double-click / ↵ rename · ⌫ archive · ⌘Z undo
+  </div>
+  <div class="zoom"><button class="btn" data-z="fit">Fit</button><button class="btn" data-z="out">−</button><button class="btn" data-z="pct">100%</button><button class="btn" data-z="in">+</button></div>
+  <div class="toast"></div>
+</div>`;
+
+export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapData): MapHandle {
+  root.innerHTML = SKELETON;
+  const q = <T extends Element = HTMLElement>(sel: string): T => root.querySelector(sel) as T;
+  const sh = q('.sh'), cv = q('.cv'), world = q('.world');
+  const edgesSvg = q<SVGSVGElement>('.edges'), overlay = q<SVGSVGElement>('.overlay');
+  const chip = q('.chip'), indR = q('.ind-rebase'), indS = q('.ind-slot'), indM = q('.ind-merge'), toastEl = q('.toast');
+  const zPct = q('[data-z="pct"]');
+
+  let data = initial;
+  let BASE: St = toSt(replayOps(data.sorted), data);   // last applied state
+  let LIVE: St = BASE;                                  // what the canvas edits
+  let SEL: string | null = null;
+  let EDIT: { id: string; pending?: boolean } | null = null;
+  let PENDING: { id: string; kind: 'fork' | 'create'; parent: string | null; color: string } | null = null;
+  let BUBBLE: { src: string; dst: string; el: HTMLElement } | null = null;
+  let PALETTE: HTMLElement | null = null;
+  let DRAG: Drag | null = null;
+  let SHOW_ARCH = false;
+  let QUERY = '';
+  let BUSY = false;
+  const VP = { tx: 40, ty: 40, s: 1 };
+  let L: Layout | null = null;
+  const CUR = new Map<string, Pos>();
+  const els = new Map<string, HTMLElement & { _sig?: string; _fresh?: boolean }>();
+  let ANIM: number | null = null;
+  let GHOSTS = new Map<string, { kind: 'merge' | 'end'; into?: string }>();
+  let fitted = false;
+  let destroyed = false;
+
+  const recompute = (): void => {
+    BASE = toSt(replayOps(data.sorted), data);
+    LIVE = BASE;
+    if (SEL && !LIVE.nodes.get(SEL)) SEL = null;
+  };
+  const viewState = (): St => LIVE;
+  const isPast = (): boolean => false;
+
+  // ── items + layout ─────────────────────────────────────────────────────
+  function buildItems(st: St): Item[] {
+    const items: Item[] = [{ id: ROOT, name: 'My intents', hub: true, lp: null, order: 0, n: 0, min: 0, w: 0, h: 0 }];
+    GHOSTS = ghostOps();
+    for (const x of st.nodes.values()) {
+      const arch = effArchived(st, x.id);
+      if (arch && !SHOW_ARCH && !GHOSTS.has(x.id)) continue;
+      let lp: string = x.parent || ROOT, order = x.order;
+      const gx = GHOSTS.get(x.id);
+      if (gx && gx.kind === 'merge' && gx.into) {          // the merged source sits right above its target
+        const tgt = st.nodes.get(gx.into); lp = (tgt && tgt.parent) || ROOT; order = (tgt ? tgt.order : 0) - 0.5;
+      }
+      if (lp !== ROOT && !st.nodes.has(lp)) lp = ROOT;
+      const parentHidden = lp !== ROOT && effArchived(st, lp) && !SHOW_ARCH && !GHOSTS.has(lp);
+      if (parentHidden) continue;
+      items.push({ id: x.id, name: x.name, lp, order, color: x.color, n: x.n, min: x.min, ghost: arch, mergedInto: x.mergedInto, w: 0, h: 0 });
+    }
+    if (PENDING && !isPast()) {
+      items.push({ id: PENDING.id, name: '', lp: PENDING.parent || ROOT, order: Infinity, color: PENDING.color, n: 0, min: 0, pending: true, w: 0, h: 0 });
+    }
+    return items;
+  }
+  function ghostOps(): Map<string, { kind: 'merge' | 'end'; into?: string }> {
+    return new Map();
+  }
+  const metaText = (it: Item): string => {
+    if (it.ghost && it.mergedInto) return '→ merged';
+    if (it.ghost) return 'archived';
+    const h = Math.round(it.min / 60);
+    return it.n ? (h >= 1 ? `${it.n} · ${h}h` : `${it.n}`) : '0';
+  };
+  function fill(e: HTMLElement & { _sig?: string }, it: Item): void {
+    const editing = !!EDIT && EDIT.id === it.id;
+    const cls = ['nd'];
+    if (it.hub) cls.push('hub');
+    else {
+      if (it.lp === ROOT) cls.push('root');
+      if (it.ghost) cls.push('ghost');
+      if (SEL === it.id && !isPast()) cls.push('sel');
+      if (editing) cls.push('editing');
+      if (QUERY && !it.name.toLowerCase().includes(QUERY)) cls.push('dim');
+      for (const c of extraNodeClasses(it)) cls.push(c);
+    }
+    if (DRAG && DRAG.mode === 'node' && DRAG.started && DRAG.sub?.has(it.id)) cls.push('dragsrc');
+    if (BUBBLE && BUBBLE.src === it.id) cls.push('dragsrc');
+    if (BUBBLE && BUBBLE.dst === it.id) cls.push('mg-target');
+    e.className = cls.join(' ');
+    if (it.color) e.style.setProperty('--ic', it.color);
+    const sig = it.hub ? 'hub' : (editing ? 'edit' : `${it.name}|${metaText(it)}`);
+    if (e._sig === sig) return;
+    e._sig = sig;
+    if (it.hub) e.innerHTML = '<span class="n">My intents</span>';
+    else if (editing) {
+      e.innerHTML = '<i class="sw"></i><input class="ed" spellcheck="false" maxlength="80">';
+      const inp = e.querySelector('input') as HTMLInputElement & { _skipBlur?: boolean };
+      inp.value = EDIT!.pending ? '' : it.name;
+      inp.placeholder = EDIT!.pending ? (PENDING?.kind === 'fork' ? 'Name the fork…' : 'New intent…') : '';
+      sizeInput(inp);
+      inp.addEventListener('keydown', onEditKey);
+      inp.addEventListener('input', () => { sizeInput(inp); render(false); });
+      inp.addEventListener('blur', () => setTimeout(() => { if (EDIT && document.activeElement !== inp && !inp._skipBlur) commitEdit(); }, 0));
+      inp.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    } else e.innerHTML = `<i class="sw"></i><span class="n">${esc(it.name)}</span><span class="mt">${esc(metaText(it))}</span><i class="hd" title="Drag to empty space to fork"></i>`;
+  }
+  function extraNodeClasses(_it: Item): string[] { return []; }
+  const measureCtx = document.createElement('canvas').getContext('2d');
+  function sizeInput(inp: HTMLInputElement): void {
+    if (!measureCtx) return;
+    measureCtx.font = getComputedStyle(inp).font;
+    inp.style.width = Math.max(130, measureCtx.measureText(inp.value || inp.placeholder).width + 14) + 'px';
+  }
+
+  function doLayout(items: Item[]): Layout {
+    const byId = new Map(items.map((i) => [i.id, i]));
+    const kids = new Map<string, Item[]>();
+    for (const it of items) { if (it.id === ROOT || it.lp == null) continue; if (!kids.has(it.lp)) kids.set(it.lp, []); kids.get(it.lp)!.push(it); }
+    for (const a of kids.values()) a.sort((p, r) => p.order - r.order || (p.id < r.id ? -1 : 1));
+    const colW: number[] = [];
+    (function walk(id: string, d: number) { const it = byId.get(id)!; colW[d] = Math.max(colW[d] || 0, it.w); for (const k of kids.get(id) || []) walk(k.id, d + 1); })(ROOT, 0);
+    const colX = [0]; for (let d = 1; d <= colW.length; d++) colX[d] = colX[d - 1] + (colW[d - 1] || 0) + GAP;
+    const pos = new Map<string, Pos>(); let cur = 0;
+    (function place(id: string, d: number) {
+      const it = byId.get(id)!, ks = kids.get(id) || []; let y: number, top: number, bot: number;
+      if (!ks.length) { const rh = it.pending ? PENDING_ROW : ROW; top = cur; bot = cur + rh; y = it.pending ? cur + ROW / 2 : cur + rh / 2; cur += rh; }
+      else {
+        ks.forEach((k, i) => { if (d === 0 && i > 0) cur += GROUP_GAP; place(k.id, d + 1); });
+        const f = pos.get(ks[0].id)!, l = pos.get(ks[ks.length - 1].id)!; y = (f.y + l.y) / 2; top = f.top; bot = l.bot;
+      }
+      pos.set(id, { id, x: colX[d], y, w: it.w, h: it.h, d, top, bot, colR: colX[d] + colW[d], kids: ks.map((k) => k.id), parent: it.lp });
+    })(ROOT, 0);
+    // Drop zones. merge = node body. rebase = the node's "child lane": from
+    // its right edge through the connector gap, a little into its children
+    // column (24px with children, 150px — a whole slot — for a leaf). Lanes
+    // never overlap one another or any other node's body by construction.
+    const lanes = new Map<string, Rect>();
+    for (const [id, p] of pos) {
+      const it = byId.get(id)!; if (it.ghost || it.pending) continue;
+      lanes.set(id, { x0: p.x + p.w + 2, x1: colX[p.d + 1] + (p.kids.some((k) => !byId.get(k)!.ghost) ? 24 : 150), y0: p.top, y1: p.bot });
+    }
+    // Sibling slots: the gap between two siblings' bodies (and just above
+    // the first / below the last), across that column.
+    const slots: Slot[] = [];
+    for (const [pid, all] of kids) {
+      const ks = all.filter((k) => !k.ghost && !k.pending);
+      if (!ks.length) continue;
+      for (let i = 0; i <= ks.length; i++) {
+        const a = ks[i - 1], b = ks[i];
+        const pa = a ? pos.get(a.id)! : null, pb = b ? pos.get(b.id)! : null;
+        const ref = (pa || pb)!;
+        const y0 = pa ? pa.y + pa.h / 2 + 1 : Math.max(pb!.top, pb!.y - pb!.h / 2 - 9);
+        const y1 = pb ? pb.y - pb.h / 2 - 1 : Math.min(pa!.bot, pa!.y + pa!.h / 2 + 9);
+        if (y1 - y0 < 4) continue;
+        const order = a && b ? (a.order + b.order) / 2 : a ? a.order + 1 : b!.order - 1;
+        slots.push({ parent: pid, before: a ? a.id : null, after: b ? b.id : null, order, x0: colX[ref.d], x1: colX[ref.d] + colW[ref.d], y0, y1 });
+      }
+    }
+    return { pos, lanes, slots, colX, colW, byId };
+  }
+
+  function render(anim = true): void {
+    if (destroyed) return;
+    const st = viewState();
+    const items = buildItems(st);
+    const keep = new Set<string>();
+    for (const it of items) {
+      let e = els.get(it.id), fresh = false;
+      if (!e) { e = document.createElement('div'); e.className = 'nd'; e.dataset.id = it.id; world.appendChild(e); els.set(it.id, e); fresh = true; }
+      fill(e, it); keep.add(it.id); e._fresh = fresh;
+    }
+    for (const [id, e] of els) if (!keep.has(id)) { els.delete(id); CUR.delete(id); e.classList.add('gone'); setTimeout(() => e.remove(), 300); }
+    for (const it of items) { const e = els.get(it.id)!; it.w = e.offsetWidth; it.h = e.offsetHeight; }
+    L = doLayout(items);
+    for (const it of items) {
+      const e = els.get(it.id)!;
+      if (!e._fresh) continue;
+      const p = L.pos.get(it.id)!; const par = it.lp ? CUR.get(it.lp) : undefined;
+      CUR.set(it.id, par && anim ? { ...p, x: par.x + par.w - p.w, y: par.y, colR: par.colR } : { ...p });
+      if (anim) { e.style.opacity = '0'; requestAnimationFrame(() => (e.style.opacity = '')); }
+    }
+    tweenTo(anim ? 240 : 0);
+    cv.classList.toggle('past', isPast());
+    renderHeader(); renderExtras(); placeForkbar();
+    if (EDIT) {
+      const inp = els.get(EDIT.id)?.querySelector('input');
+      if (inp && document.activeElement !== inp) { inp.focus(); if (!EDIT.pending) inp.select(); }
+    }
+  }
+  function renderExtras(): void { /* draft panel / timeline hook */ }
+  function tweenTo(ms: number): void {
+    const from = new Map([...CUR].map(([k, v]) => [k, { ...v }]));
+    const t0 = performance.now();
+    if (ANIM) cancelAnimationFrame(ANIM);
+    const step = (now: number) => {
+      if (!L) return;
+      const k = ms ? Math.min(1, (now - t0) / ms) : 1, e = 1 - Math.pow(1 - k, 3);
+      for (const [id, p] of L.pos) {
+        const f = from.get(id) || p;
+        CUR.set(id, { ...p, x: f.x + (p.x - f.x) * e, y: f.y + (p.y - f.y) * e, colR: f.colR + (p.colR - f.colR) * e });
+      }
+      drawNodesAndEdges();
+      ANIM = k < 1 ? requestAnimationFrame(step) : null;
+    };
+    if (ms) ANIM = requestAnimationFrame(step); else step(t0);
+  }
+  function drawNodesAndEdges(): void {
+    if (!L) return;
+    let s = '';
+    for (const [id, p] of CUR) {
+      const e = els.get(id); if (!e) continue;
+      e.style.left = p.x + 'px'; e.style.top = (p.y - p.h / 2) + 'px';
+    }
+    for (const [id, lp] of L.pos) {
+      if (id === ROOT || !lp.parent) continue;
+      const c = CUR.get(id), par = CUR.get(lp.parent); if (!c || !par) continue;
+      const it = L.byId.get(id)!, pit = L.byId.get(lp.parent)!;
+      const x1 = par.x + par.w, y1 = par.y, xc = par.colR, x2 = c.x, y2 = c.y, dx = Math.max(18, (x2 - xc) * 0.55);
+      const ghost = it.ghost || it.pending || (DRAG && DRAG.mode === 'node' && DRAG.started && DRAG.sub?.has(id)) || (BUBBLE && BUBBLE.src === id);
+      const col = pit.hub ? 'var(--imap-edge-hub)' : pit.color;
+      s += `<path d="M${x1} ${y1} H${xc} C${xc + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}" fill="none" stroke="${ghost ? 'var(--imap-edge-ghost)' : col}" stroke-width="${ghost ? 1.3 : 1.8}" stroke-opacity="${ghost ? 1 : 0.75}"${ghost ? ' stroke-dasharray="5 4"' : ''}/>`;
+    }
+    let k = 0;
+    for (const [gid, g] of GHOSTS) {                 // dashed merge arrow ghost → target
+      if (g.kind !== 'merge' || !g.into || !CUR.get(gid) || !CUR.get(g.into) || !L.byId.get(gid)) continue;
+      const a = CUR.get(gid)!, b = CUR.get(g.into)!, x = Math.min(a.x, b.x) + 30, col = L.byId.get(gid)!.color; k++;
+      s += `<defs><marker id="imah${k}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="${col}"/></marker></defs>`;
+      s += `<path d="M${x} ${a.y + a.h / 2} V${b.y - b.h / 2 - 3}" stroke="${col}" stroke-width="2" stroke-dasharray="5 4" fill="none" marker-end="url(#imah${k})"/>`;
+    }
+    edgesSvg.innerHTML = s;
+  }
+
+  // ── viewport ───────────────────────────────────────────────────────────
+  function applyVP(): void {
+    world.style.transform = `translate(${VP.tx}px,${VP.ty}px) scale(${VP.s})`;
+    cv.style.backgroundPosition = `${VP.tx}px ${VP.ty}px`; cv.style.backgroundSize = `${22 * VP.s}px ${22 * VP.s}px`;
+    zPct.textContent = Math.round(VP.s * 100) + '%';
+  }
+  function fit(): void {
+    if (!L) return;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const p of L.pos.values()) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x + p.w); y0 = Math.min(y0, p.y - p.h / 2); y1 = Math.max(y1, p.y + p.h / 2); }
+    const W = cv.clientWidth, H = cv.clientHeight;
+    if (!W || !H || !isFinite(x0)) return;
+    VP.s = Math.max(0.4, Math.min(1, (W - 120) / Math.max(1, x1 - x0), (H - 100) / Math.max(1, y1 - y0)));
+    VP.tx = 60 - x0 * VP.s; VP.ty = 10 + ((H - 100) - (y1 - y0) * VP.s) / 2 - y0 * VP.s;
+    applyVP();
+  }
+  function zoomAt(f: number, sx: number, sy: number): void {
+    const ns = Math.max(0.35, Math.min(2.2, VP.s * f));
+    VP.tx = sx - (sx - VP.tx) * ns / VP.s; VP.ty = sy - (sy - VP.ty) * ns / VP.s; VP.s = ns; applyVP();
+  }
+  const scrPt = (e: MouseEvent) => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const toWorld = (p: { x: number; y: number }) => ({ x: (p.x - VP.tx) / VP.s, y: (p.y - VP.ty) / VP.s });
+  const toScr = (x: number, y: number) => ({ x: x * VP.s + VP.tx, y: y * VP.s + VP.ty });
+  const onWheel = (e: WheelEvent): void => {
+    if ((e.target as Element).closest('.dpanel')) return;
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) { const p = scrPt(e); zoomAt(Math.exp(-e.deltaY * 0.01), p.x, p.y); }
+    else { VP.tx -= e.deltaX; VP.ty -= e.deltaY; applyVP(); }
+  };
+  cv.addEventListener('wheel', onWheel, { passive: false });
+  q('.zoom').addEventListener('click', (e) => {
+    const z = (e.target as HTMLElement).closest('button')?.dataset.z;
+    const cx = cv.clientWidth / 2, cy = cv.clientHeight / 2;
+    if (z === 'fit') fit(); else if (z === 'in') zoomAt(1.2, cx, cy); else if (z === 'out') zoomAt(1 / 1.2, cx, cy); else if (z === 'pct') zoomAt(1 / VP.s, cx, cy);
+  });
+
+  // ── hit testing ────────────────────────────────────────────────────────
+  function subtree(id: string): Set<string> {
+    const s = new Set([id]); const st = [id];
+    while (st.length) { const p = L!.pos.get(st.pop()!); if (p) for (const k of p.kids) { s.add(k); st.push(k); } }
+    return s;
+  }
+  const inR = (w: { x: number; y: number }, r: Rect, m = 0) => w.x >= r.x0 - m && w.x <= r.x1 + m && w.y >= r.y0 - m && w.y <= r.y1 + m;
+  const bodyR = (p: Pos, inset: number): Rect => ({ x0: p.x + inset, x1: p.x + p.w - inset, y0: p.y - p.h / 2, y1: p.y + p.h / 2 });
+  function hitTest(w: { x: number; y: number }, dragId: string): Cand {
+    const ex = DRAG!.sub!;
+    for (const [id, p] of L!.pos) {
+      if (id === ROOT) continue; const it = L!.byId.get(id)!; if (it.ghost || it.pending) continue;
+      if (inR(w, bodyR(p, 3))) return ex.has(id) ? { kind: 'none', self: true } : { kind: 'merge', id };
+    }
+    for (const [id, r] of L!.lanes) if (inR(w, r)) {
+      if (ex.has(id)) return { kind: 'invalid', id };
+      if (id === L!.pos.get(dragId)!.parent) return { kind: 'same', id };
+      return { kind: 'rebase', id };
+    }
+    for (const s of L!.slots) if (inR(w, s)) {
+      if (ex.has(s.parent)) return { kind: 'invalid', id: s.parent };
+      if (s.before === dragId || s.after === dragId) return { kind: 'same', id: s.parent };
+      return { kind: 'slot', id: s.parent, slot: s };
+    }
+    return { kind: 'none' };
+  }
+  function stillIn(c: Cand | undefined, w: { x: number; y: number }): boolean {
+    if (!c || c.kind === 'none') return false;
+    if (c.kind === 'merge') return inR(w, bodyR(L!.pos.get(c.id)!, 0), 3);
+    if (c.kind === 'slot') return inR(w, c.slot, 3);
+    const r = L!.lanes.get(c.id);
+    return !!r && inR(w, r, 6);
+  }
+  const nm = (id: string | null | undefined): string => (id === ROOT || id == null ? 'My intents' : (L?.byId.get(id)?.name ?? id));
+  const RO_MSG = 'Read-only while viewing the past — Back to now (N) to edit';
+
+  // ── pointer handling ───────────────────────────────────────────────────
+  const onDown = (e: MouseEvent): void => {
+    if (e.button !== 0) return;
+    const tgt = e.target as HTMLElement;
+    if (tgt.closest('.zoom,.pop,.forkbar,.legend,.dpanel,.palette')) return;
+    if (PALETTE) closePalette();
+    if (BUBBLE) { cancelMerge(); return; }
+    const p = scrPt(e), nd = tgt.closest('.nd') as HTMLElement | null, hd = tgt.closest('.hd');
+    if (EDIT) { const was = EDIT.id; commitEdit(); if (nd && nd.dataset.id === was) return; }
+    root.focus({ preventScroll: true });
+    if (nd && !nd.classList.contains('hub') && !nd.classList.contains('gone')) {
+      const id = nd.dataset.id!;
+      if (isPast()) { DRAG = { mode: 'ro', sp: p }; e.preventDefault(); return; }
+      if (nd.classList.contains('ghost')) {          // archived (Show archived): select only, for Unarchive
+        if (SHOW_ARCH && LIVE.nodes.get(id)?.archived && !LIVE.nodes.get(id)?.mergedInto) { SEL = id; render(false); }
+        e.preventDefault(); return;
+      }
+      if (hd) { DRAG = { mode: 'fork', src: id, sp: p, started: false }; e.preventDefault(); return; }
+      if (SEL !== id) { SEL = id; render(false); }
+      DRAG = { mode: 'node', id, sp: p, started: false, sub: subtree(id) }; e.preventDefault(); return;
+    }
+    if (SEL) { SEL = null; render(false); }
+    DRAG = { mode: 'pan', sp: p, tx0: VP.tx, ty0: VP.ty }; cv.classList.add('panning'); e.preventDefault();
+  };
+  const onMove = (e: MouseEvent): void => {
+    if (!DRAG) return;
+    const p = scrPt(e), dist = Math.hypot(p.x - DRAG.sp.x, p.y - DRAG.sp.y);
+    if (DRAG.mode === 'pan') { VP.tx = DRAG.tx0! + p.x - DRAG.sp.x; VP.ty = DRAG.ty0! + p.y - DRAG.sp.y; applyVP(); return; }
+    if (DRAG.mode === 'ro') { if (dist > 4) { toast(RO_MSG); DRAG = null; } return; }
+    if (!DRAG.started) { if (dist < 4) return; DRAG.started = true; if (DRAG.mode === 'node') startNodeDrag(); else startFork(); }
+    if (DRAG.mode === 'node') moveNodeDrag(p); else moveFork(p);
+  };
+  const onUp = (): void => {
+    if (!DRAG) return;
+    const d = DRAG; DRAG = null; cv.classList.remove('panning');
+    if (d.mode === 'node' && d.started) endNodeDrag(d);
+    else if (d.mode === 'fork' && d.started) endFork(d);
+  };
+  const onDbl = (e: MouseEvent): void => {
+    const nd = (e.target as HTMLElement).closest('.nd') as HTMLElement | null;
+    if (!nd || nd.classList.contains('hub') || nd.classList.contains('ghost')) return;
+    if (isPast()) { toast(RO_MSG); return; }
+    startRename(nd.dataset.id!);
+  };
+  cv.addEventListener('mousedown', onDown);
+  cv.addEventListener('dblclick', onDbl);
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+
+  // node drag
+  let card: HTMLElement | null = null;
+  function startNodeDrag(): void {
+    const it = L!.byId.get(DRAG!.id!)!, desc = DRAG!.sub!.size - 1;
+    card = document.createElement('div'); card.className = 'dragcard'; card.style.setProperty('--ic', it.color || '');
+    card.innerHTML = `<i class="sw"></i><span class="n">${esc(it.name)}</span><span class="mt">${esc(metaText(it))}${desc ? ` · +${desc} below` : ''}</span>`;
+    world.appendChild(card); DRAG!.cand = { kind: 'none' };
+    render(false);
+  }
+  function moveNodeDrag(p: { x: number; y: number }): void {
+    const d = DRAG!; const w = toWorld(p);
+    d.w = w;
+    card!.style.left = (w.x + 16 / VP.s) + 'px'; card!.style.top = (w.y - card!.offsetHeight / 2) + 'px';
+    const raw = hitTest(w, d.id!); let c = d.cand!;
+    if (!(raw.kind !== 'merge' && stillIn(c, w))) c = raw;      // hysteresis, but a body always wins
+    const same = c.kind === d.cand!.kind && c.id === d.cand!.id && (c.kind !== 'slot' || (d.cand as { slot?: Slot }).slot === c.slot);
+    if (!same) {
+      d.cand = c; d.armed = false; clearTimeout(d.armT);
+      if (c.kind === 'merge') {
+        const tok = {}; d.tok = tok;
+        d.armT = window.setTimeout(() => { if (DRAG && DRAG.tok === tok) { DRAG.armed = true; paintIndicators(); } }, MERGE_DWELL);
+      }
+    }
+    paintIndicators(p);
+  }
+  let painted = '';
+  function paintIndicators(p?: { x: number; y: number }): void {
+    if (p && DRAG) DRAG.p = p;
+    const c = DRAG && DRAG.cand ? DRAG.cand : null;
+    const key = c ? `${c.kind}|${c.id}|${c.kind === 'slot' ? c.slot.order : ''}|${DRAG!.armed ? 1 : 0}` : '';
+    if (key !== painted) {                          // only touch the DOM when the drop target changes
+      painted = key;
+      for (const e of els.values()) e.classList.remove('rb-target', 'mg-target');
+      indR.style.display = 'none'; indS.style.display = 'none'; indM.style.display = 'none'; indM.classList.remove('armed', 'go');
+      chip.className = 'chip';
+      if (c && c.kind === 'rebase') {
+        const r = L!.lanes.get(c.id)!;
+        Object.assign(indR.style, { display: 'block', left: r.x0 + 'px', top: (r.y0 + 2) + 'px', width: (r.x1 - r.x0) + 'px', height: (r.y1 - r.y0 - 4) + 'px' });
+        els.get(c.id)?.classList.add('rb-target');
+        chip.textContent = `↳ Move under “${nm(c.id)}”`; chip.className = 'chip k-rebase';
+      } else if (c && c.kind === 'slot') {
+        const s = c.slot, y = (s.y0 + s.y1) / 2;
+        Object.assign(indS.style, { display: 'block', left: s.x0 + 'px', top: (y - 1.5) + 'px', width: (s.x1 - s.x0) + 'px' });
+        chip.textContent = s.before && s.after ? `↕ Place between “${nm(s.before)}” and “${nm(s.after)}”`
+          : s.after ? `↕ Place first under “${nm(s.parent)}”` : `↕ Place last under “${nm(s.parent)}”`;
+        chip.className = 'chip k-rebase';
+      } else if (c && c.kind === 'merge') {
+        const t = L!.pos.get(c.id)!;
+        Object.assign(indM.style, { display: 'block', left: (t.x - 5) + 'px', top: (t.y - t.h / 2 - 5) + 'px', width: (t.w + 10) + 'px', height: (t.h + 10) + 'px' });
+        indM.style.setProperty('--dwell', MERGE_DWELL + 'ms');
+        els.get(c.id)?.classList.add('mg-target');
+        if (DRAG!.armed) { indM.classList.add('armed', 'go'); chip.textContent = `⤵ Release to merge into “${nm(c.id)}”`; chip.className = 'chip k-merge armed'; }
+        else { void indM.offsetWidth; indM.classList.add('go'); chip.textContent = `Hold to merge into “${nm(c.id)}”…`; chip.className = 'chip k-merge'; }
+      } else if (c) {
+        chip.textContent = c.kind === 'same' ? `Already under “${nm(c.id)}”` : c.kind === 'invalid' ? 'Can’t move into its own branch' : 'Release to cancel';
+        chip.className = 'chip k-none';
+      }
+    }
+    overlay.innerHTML = '';
+    if (c && c.kind === 'rebase' && DRAG && DRAG.w) {
+      const t = L!.pos.get(c.id)!, w = DRAG.w;
+      const x1 = t.x + t.w, y1 = t.y, x2 = w.x + 16 / VP.s, y2 = w.y, dx = Math.max(20, (x2 - x1) * 0.5);
+      overlay.innerHTML = `<path d="M${x1} ${y1} C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}" fill="none" stroke="var(--imap-rb)" stroke-width="2" stroke-dasharray="5 4"/>`;
+    }
+    if (c && DRAG && DRAG.p) { chip.style.left = (DRAG.p.x + 18) + 'px'; chip.style.top = (DRAG.p.y + 18) + 'px'; }
+  }
+  function clearDragUI(): void { if (card) { card.remove(); card = null; } const d = DRAG; DRAG = null; paintIndicators(); DRAG = d; }
+  function endNodeDrag(d: Drag): void {
+    DRAG = d; clearTimeout(d.armT); clearDragUI(); DRAG = null;
+    const c = d.cand!, id = d.id!;
+    if (c.kind === 'rebase') {
+      stage({ kind: 'move', node: id, parent: c.id === ROOT ? null : c.id });
+    } else if (c.kind === 'slot') {
+      const s = c.slot, parent = s.parent === ROOT ? null : s.parent;
+      const cur = LIVE.nodes.get(id);
+      stage(cur && cur.parent === parent ? { kind: 'reorder', node: id, order: s.order } : { kind: 'move', node: id, parent, order: s.order });
+    } else if (c.kind === 'merge' && d.armed) { render(false); openMerge(id, c.id); return; }
+    else if (c.kind === 'merge') toast('Hold over a node for a moment to merge');
+    render();
+  }
+
+  // fork drag
+  function startFork(): void {
+    card = document.createElement('div'); card.className = 'dragcard fork'; card.innerHTML = '<span class="n">New intent</span>';
+    world.appendChild(card);
+  }
+  function moveFork(p: { x: number; y: number }): void {
+    const d = DRAG!; const w = toWorld(p), s = L!.pos.get(d.src!)!;
+    card!.style.left = w.x + 'px'; card!.style.top = (w.y - card!.offsetHeight / 2) + 'px';
+    let over: string | null = null;
+    for (const [id, r] of L!.pos) if (inR(w, bodyR(r, 0), 2)) { over = id; break; }
+    d.over = over; d.w = w;
+    const x1 = s.x + s.w, y1 = s.y, x2 = w.x, y2 = w.y, dx = Math.max(20, (x2 - x1) * 0.5);
+    overlay.innerHTML = `<path d="M${x1} ${y1} C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}" fill="none" stroke="${over ? 'var(--imap-edge-ghost)' : 'var(--imap-ink)'}" stroke-width="1.8" stroke-dasharray="5 4"/>`;
+    chip.textContent = over ? 'Drop on empty space to fork' : `Release to fork from “${nm(d.src)}”`;
+    chip.className = 'chip ' + (over ? 'k-none' : 'k-fork');
+    chip.style.left = (p.x + 18) + 'px'; chip.style.top = (p.y + 18) + 'px';
+  }
+  function endFork(d: Drag): void {
+    if (card) { card.remove(); card = null; } overlay.innerHTML = ''; chip.className = 'chip';
+    const s = L!.pos.get(d.src!)!;
+    if (d.over || !d.w || Math.hypot(d.w.x - (s.x + s.w), d.w.y - s.y) < 30) { if (d.over) toast('Drop on empty space to fork'); return; }
+    startPending('fork', d.src!);
+  }
+
+  // ── editing: rename / create / fork naming ─────────────────────────────
+  function pickColor(parent: string | null): string {
+    const st = LIVE, used = new Set([...st.nodes.values()].filter((x) => x.parent === parent && !x.archived).map((x) => x.color));
+    if (parent) { const pc = st.nodes.get(parent)?.color; if (pc) used.add(pc); }
+    return INTENT_COLORS.find((c) => !used.has(c)) || INTENT_COLORS[st.nodes.size % INTENT_COLORS.length];
+  }
+  function startPending(kind: 'fork' | 'create', parent: string | null): void {
+    if (isPast()) { toast(RO_MSG); return; }
+    if (EDIT) commitEdit();
+    PENDING = { id: newIntentId(), kind, parent: parent || null, color: pickColor(parent || null) };
+    EDIT = { id: PENDING.id, pending: true }; SEL = null;
+    render();
+  }
+  function startRename(id: string): void { if (isPast()) return; if (EDIT) commitEdit(); EDIT = { id }; SEL = id; render(false); }
+  function onEditKey(e: KeyboardEvent): void {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); commitEdit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+  }
+  function currentInput(): (HTMLInputElement & { _skipBlur?: boolean }) | null {
+    return EDIT ? (els.get(EDIT.id)?.querySelector('input') ?? null) : null;
+  }
+  function commitEdit(): void {
+    if (!EDIT) return;
+    const inp = currentInput(); const v = cleanName(inp ? inp.value : '');
+    const ed = EDIT, pd = PENDING; EDIT = null; PENDING = null;
+    if (inp) inp._skipBlur = true;
+    if (ed.pending && pd) {
+      if (!v) { render(); return; }
+      const now = Date.now();
+      const spec = { node: pd.id, name: v, parent: pd.parent, color: pd.color, order: now, createdAt: now };
+      stage(pd.kind === 'fork' ? { kind: 'fork', ...spec } : { kind: 'create', ...spec });
+      SEL = pd.id; render(false); return;
+    }
+    const x = LIVE.nodes.get(ed.id);
+    if (x && v && v !== x.name) stage({ kind: 'rename', node: ed.id, name: v });
+    else render(false);
+  }
+  function cancelEdit(): void { const inp = currentInput(); if (inp) inp._skipBlur = true; EDIT = null; PENDING = null; render(); }
+  const forkbar = document.createElement('div'); forkbar.className = 'forkbar'; world.appendChild(forkbar);
+  forkbar.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  function placeForkbar(): void {
+    if (!PENDING || !EDIT || isPast() || !L || !L.pos.get(PENDING.id)) { forkbar.style.display = 'none'; return; }
+    const p = L.pos.get(PENDING.id)!; forkbar.style.display = 'flex';
+    forkbar.style.left = p.x + 'px'; forkbar.style.top = (p.y + p.h / 2 + 7) + 'px';
+    forkbar.innerHTML = `<span class="kbd">↵</span> create · <span class="kbd">esc</span> cancel${PENDING.kind === 'fork' ? ` · forks from ${esc(nm(PENDING.parent))}` : ''}`;
+  }
+
+  // ── merge confirmation bubble ──────────────────────────────────────────
+  function openMerge(src: string, dst: string): void {
+    const s = LIVE.nodes.get(src)!, kids = [...LIVE.nodes.values()].filter((x) => x.parent === src && !x.archived);
+    const el = document.createElement('div'); el.className = 'pop';
+    el.innerHTML = `<h5>Merge “${esc(s.name)}” into “${esc(nm(dst))}”?</h5><p>${s.n} filed meeting${s.n === 1 ? '' : 's'} move to ${esc(nm(dst))}.${kids.length ? ` Its ${kids.length} sub-intent${kids.length > 1 ? 's' : ''} move under ${esc(nm(dst))} too.` : ''} ${esc(s.name)} is archived and remembers where it went.</p><div class="row"><button class="btn" data-a="cancel">Cancel <span class="kbd">esc</span></button><button class="btn pri" data-a="ok">Merge <span class="kbd">↵</span></button></div>`;
+    el.addEventListener('mousedown', (e) => { e.stopPropagation(); const b = (e.target as HTMLElement).closest('button'); if (!b) return; if (b.dataset.a === 'ok') confirmMerge(); else cancelMerge(); });
+    cv.appendChild(el);
+    BUBBLE = { src, dst, el }; render(false);
+    const t = L!.pos.get(dst)!, a = toScr(t.x + t.w, t.y - t.h / 2);
+    let left = a.x + 18, top = a.y - 14;
+    if (left + 320 > cv.clientWidth) left = Math.max(8, toScr(t.x, 0).x - 330);
+    top = Math.max(8, Math.min(cv.clientHeight - el.offsetHeight - 8, top));
+    el.style.left = left + 'px'; el.style.top = top + 'px';
+  }
+  function closeBubble(): void { if (BUBBLE) BUBBLE.el.remove(); BUBBLE = null; }
+  function cancelMerge(): void { closeBubble(); render(false); toast('Merge cancelled'); }
+  function confirmMerge(): void {
+    if (!BUBBLE) return;
+    const { src, dst } = BUBBLE; closeBubble();
+    const srcEl = els.get(src);
+    if (srcEl) srcEl.classList.add('fading');
+    setTimeout(() => {
+      if (!stage({ kind: 'merge', node: src, into: dst })) return;
+      const de = els.get(dst); if (de) { de.classList.remove('pulse'); void de.offsetWidth; de.classList.add('pulse'); }
+    }, 280);
+  }
+
+  // ── colour palette ─────────────────────────────────────────────────────
+  function openPalette(id: string, anchor: HTMLElement): void {
+    closePalette();
+    const x = LIVE.nodes.get(id); if (!x) return;
+    const el = document.createElement('div'); el.className = 'palette';
+    el.innerHTML = INTENT_COLORS.map((c) => `<button data-c="${c}" style="--ic:${c}" class="${c === x.color ? 'on' : ''}" title="${c}"></button>`).join('');
+    el.addEventListener('mousedown', (e) => {
+      e.stopPropagation(); e.preventDefault();
+      const b = (e.target as HTMLElement).closest('button'); if (!b) return;
+      closePalette();
+      if (b.dataset.c && b.dataset.c !== x.color) stage({ kind: 'color', node: id, color: b.dataset.c });
+    });
+    root.appendChild(el);
+    const r = anchor.getBoundingClientRect(), rr = root.getBoundingClientRect();
+    el.style.left = Math.max(8, r.left - rr.left - 60) + 'px'; el.style.top = (r.bottom - rr.top + 6) + 'px';
+    PALETTE = el;
+  }
+  function closePalette(): void { if (PALETTE) PALETTE.remove(); PALETTE = null; }
+
+  // ── writing ────────────────────────────────────────────────────────────
+  /** Every edit goes here. */
+  function stage(op: Body): boolean {
+    if (!opValid(LIVE, op)) { toast('That change no longer applies'); render(); return false; }
+    const d = opDesc(LIVE, op).plain;
+    void send(() => host.applyGroup([op]), d);
+    return true;
+  }
+  async function send(fn: () => Promise<Result>, okMsg: string): Promise<boolean> {
+    if (BUSY) return false;
+    BUSY = true;
+    try {
+      const r = await fn();
+      if (!r.ok) { toast(r.error); render(); return false; }
+      toast(okMsg);
+      return true;
+    } finally { BUSY = false; }
+  }
+  function undo(): void {
+    if (isPast()) { toast(RO_MSG); return; }
+    if (!data.canUndo) { toast('Nothing to undo'); return; }
+    void send(host.undo, 'Undone');
+  }
+  function redo(): void {
+    if (isPast()) { toast(RO_MSG); return; }
+    if (!data.canRedo) { toast('Nothing to redo'); return; }
+    void send(host.redo, 'Redone');
+  }
+  function archive(id: string | null): void {
+    if (isPast() || !id) return;
+    if (!LIVE.nodes.get(id)) return;
+    stage({ kind: 'archive', node: id });
+    SEL = null; render(false);
+  }
+  function unarchive(id: string | null): void {
+    if (isPast() || !id) return;
+    stage({ kind: 'unarchive', node: id });
+  }
+
+  // ── header ─────────────────────────────────────────────────────────────
+  function renderHeader(): void {
+    const st = LIVE, all = [...st.nodes.values()], act = all.filter((x) => !effArchived(st, x.id)).length;
+    const sel = SEL ? LIVE.nodes.get(SEL) : undefined;
+    const selLive = !!sel && !effArchived(LIVE, sel.id);
+    const selArch = !!sel && sel.archived && !sel.mergedInto;
+    const qFocused = document.activeElement?.classList.contains('q');
+    const pos = qFocused ? (document.activeElement as HTMLInputElement).selectionStart : null;
+    sh.innerHTML = `<h2>Intents</h2><span class="m">${act} active · ${all.length - act} archived</span><div class="sp"></div>
+      <input class="q" placeholder="Find intent…" value="${esc(QUERY)}">
+      ${selLive ? '<button class="btn" data-b="color">Color</button><button class="btn" data-b="archive">Archive <span class="kbd">⌫</span></button>' : ''}
+      ${selArch ? '<button class="btn" data-b="unarchive">Unarchive</button>' : ''}
+      <button class="btn" data-b="undo" ${data.canUndo ? '' : 'disabled'} title="Undo (⌘Z) · Redo (⇧⌘Z)">Undo <span class="kbd">⌘Z</span></button>
+      <button class="btn ${SHOW_ARCH ? 'on' : ''}" data-b="arch">Show archived</button><button class="btn pri" data-b="new">+ Intent</button>`;
+    wireHeader();
+    if (qFocused) { const nq = sh.querySelector('.q') as HTMLInputElement; nq.focus(); nq.setSelectionRange(pos, pos); }
+  }
+  function wireHeader(): void {
+    const qi = sh.querySelector('.q') as HTMLInputElement | null;
+    if (qi) {
+      qi.oninput = () => { QUERY = qi.value.trim().toLowerCase(); render(false); };
+      qi.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Escape') { QUERY = ''; qi.value = ''; render(false); qi.blur(); root.focus(); } };
+    }
+  }
+  sh.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
+    if (!b || b.disabled) return;
+    headerAction(b.dataset.b || '', b);
+  });
+  function headerAction(a: string, b: HTMLElement): void {
+    switch (a) {
+      case 'new': startPending('create', null); break;
+      case 'undo': undo(); break;
+      case 'archive': archive(SEL); break;
+      case 'unarchive': unarchive(SEL); break;
+      case 'color': if (SEL) openPalette(SEL, b); break;
+      case 'arch': SHOW_ARCH = !SHOW_ARCH; if (!SHOW_ARCH && SEL && effArchived(LIVE, SEL)) SEL = null; render(); break;
+    }
+  }
+
+  // ── keyboard (root only) ───────────────────────────────────────────────
+  const onKey = (e: KeyboardEvent): void => {
+    const tag = (e.target as HTMLElement).tagName;
+    if (BUBBLE) {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); confirmMerge(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelMerge(); }
+      return;
+    }
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement).isContentEditable) return;
+    if (handleKey(e)) { e.preventDefault(); e.stopPropagation(); }
+  };
+  function handleKey(e: KeyboardEvent): boolean {
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.key.toLowerCase() === 'z') { if (e.shiftKey) redo(); else undo(); return true; }
+    if (mod || e.altKey) return false;
+    if (PALETTE && e.key === 'Escape') { closePalette(); return true; }
+    if (e.key === 'Enter' && SEL && !effArchived(LIVE, SEL)) { startRename(SEL); return true; }
+    if ((e.key === 'Backspace' || e.key === 'Delete') && SEL && !effArchived(LIVE, SEL)) { archive(SEL); return true; }
+    if (e.key === 'Escape' && SEL) { SEL = null; render(false); return true; }
+    return false;
+  }
+  root.addEventListener('keydown', onKey);
+
+  // ── misc ───────────────────────────────────────────────────────────────
+  let toastT = 0;
+  function toast(msg: string): void {
+    toastEl.textContent = msg; toastEl.classList.add('on');
+    clearTimeout(toastT); toastT = window.setTimeout(() => toastEl.classList.remove('on'), 2600);
+  }
+  const ro = new ResizeObserver(() => { if (!fitted && cv.clientWidth) { fitted = true; fit(); } renderExtras(); });
+  ro.observe(root);
+
+  // test / inspection hooks (browser harness only)
+  if (document.documentElement.dataset.harness === '1') {
+    const plain = (st: St) => Object.fromEntries([...st.nodes.values()].map((x) => [x.id, { name: x.name, parent: x.parent, archived: x.archived, n: x.n, mergedInto: x.mergedInto, color: x.color, order: x.order }]));
+    (window as unknown as { __imap: unknown }).__imap = {
+      live: () => plain(LIVE), applied: () => plain(BASE), view: () => plain(viewState()),
+      ops: () => data.sorted.length, isHistory: () => isPast(),
+      idByName: (n: string) => [...LIVE.nodes.values()].find((x) => x.name === n && !x.archived)?.id,
+      busy: () => !!(ANIM || DRAG || BUSY),
+      nodeRect: (id: string) => { const r = els.get(id)?.getBoundingClientRect(); return r && { x: r.left, y: r.top, w: r.width, h: r.height }; },
+      laneRect: (id: string) => {
+        const r = L?.lanes.get(id); if (!r || !L) return null; const c = cv.getBoundingClientRect();
+        const a = toScr(r.x0, r.y0), b = toScr(r.x1, r.y1); const p = L.pos.get(id)!;
+        return { x0: a.x + c.left, y0: a.y + c.top, x1: b.x + c.left, y1: b.y + c.top, gapX1: toScr(L.colX[p.d + 1], 0).x + c.left, nodeY: toScr(0, p.y).y + c.top };
+      },
+      slotRects: () => (L ? L.slots.map((s) => { const c = cv.getBoundingClientRect(); const a = toScr(s.x0, s.y0), b = toScr(s.x1, s.y1); return { parent: s.parent, before: s.before, after: s.after, x: (a.x + b.x) / 2 + c.left, y: (a.y + b.y) / 2 + c.top }; }) : []),
+      indicators: () => ({ rebase: indR.style.display === 'block', slot: indS.style.display === 'block', merge: indM.style.display === 'block', chip: chip.className.replace('chip', '').trim(), chipText: chip.textContent }),
+      bubble: () => BUBBLE && { src: BUBBLE.src, dst: BUBBLE.dst, text: BUBBLE.el.innerText },
+    };
+  }
+
+  applyVP(); render(false);
+  requestAnimationFrame(() => { if (!fitted && cv.clientWidth) { fitted = true; fit(); } });
+
+  return {
+    update(d: MapData) { data = d; recompute(); render(); },
+    destroy() {
+      destroyed = true;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      root.removeEventListener('keydown', onKey);
+      ro.disconnect();
+      if (ANIM) cancelAnimationFrame(ANIM);
+      clearTimeout(toastT);
+      root.innerHTML = '';
+    },
+  };
+}

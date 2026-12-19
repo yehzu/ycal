@@ -25,6 +25,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { UpdateOverlay } from './components/UpdateOverlay';
 import { SearchPalette } from './components/SearchPalette';
 import { NotesView } from './components/NotesView';
+import { IntentsView } from './components/IntentsView';
 import { useIntents } from './intents';
 import { stripIntentsPlaceholder } from '@shared/recorderPrompt';
 import { FreshCtx, IntentCtx, IntentPage } from './components/IntentsUI';
@@ -413,6 +414,10 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     now: today,
   });
   const intentUi = useMemo(() => ({ store: intents, openIntent }), [intents, openIntent]);
+  // The intents tab is hidden with zero intents; leave it if the last one goes.
+  useEffect(() => {
+    if (view === 'intents' && !intents.hasIntents) setView('month');
+  }, [view, intents.hasIntents]);
 
   // Persist the four UI slices on change. Skip the initial render so we
   // don't redundantly write the just-loaded values back to disk.
@@ -784,6 +789,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           onPickerOpen={() => setAcctPickerOpen((o) => !o)}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenSearch={() => setSearchOpen(true)}
+          showIntents={intents.hasIntents}
         />
 
         {store.configured === false && (
@@ -852,6 +858,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
                 onOpenEvent={(e, el) => setPopover({ event: e, rect: el.getBoundingClientRect() })}
                 now={today}
               />
+            ) : view === 'intents' ? (
+              <IntentsView store={intents} />
             ) : view === 'notes' ? (
               <NotesView
                 selectedId={notesNoteId}

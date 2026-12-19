@@ -17,6 +17,7 @@ import {
   type GuessHistoryItem, type Intent, type IntentCommand, type IntentState,
   type InboxRow, type ResolvedAssignment,
 } from '@shared/intents';
+import type { IntentOpBody } from '@shared/intentOps';
 import { dedupEvents } from '@shared/dedup';
 import { calKey } from './store';
 import { type CalRoles, isExcludedFromAgenda } from './calRoles';
@@ -51,6 +52,10 @@ export interface IntentsStore {
   hasIntents: boolean;
   since: number | null;
   run: (cmd: IntentCommand) => Promise<{ ok: true; id?: string } | { ok: false; error: string }>;
+  /** Op-log writes from the intents tab: one Apply = one group op. */
+  applyGroup: (ops: IntentOpBody[]) => Promise<{ ok: true } | { ok: false; error: string }>;
+  undo: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  redo: () => Promise<{ ok: true } | { ok: false; error: string }>;
   /** The last refused command (item 14), cleared by the next success / dismiss. */
   error: string | null;
   clearError: () => void;
@@ -100,6 +105,13 @@ export function useIntents(p: Inputs): IntentsStore {
     return { ok: false as const, error: r.error };
   }, []);
   const clearError = useCallback(() => setError(null), []);
+  const settle = useCallback((r: { ok: true; state: IntentState } | { ok: false; error: string }) => {
+    if (r.ok) { setState(r.state); return { ok: true as const }; }
+    return { ok: false as const, error: r.error };
+  }, []);
+  const applyGroup = useCallback(async (ops: IntentOpBody[]) => settle(await window.ycal.intentsApplyGroup(ops)), [settle]);
+  const undo = useCallback(async () => settle(await window.ycal.intentsUndo()), [settle]);
+  const redo = useCallback(async () => settle(await window.ycal.intentsRedo()), [settle]);
 
   const intents = useMemo(() => intentsFromFile(state.intents), [state.intents]);
   const active = useMemo(() => activeIntents(intents), [intents]);
@@ -217,10 +229,10 @@ export function useIntents(p: Inputs): IntentsStore {
   }, [hasIntents, events, state.assign, state.alias, since, windowStart, nowMin, guessesFor, notesById]);
 
   return useMemo(() => ({
-    state, intents, active, byId, hasIntents, since, run, error, clearError,
+    state, intents, active, byId, hasIntents, since, run, applyGroup, undo, redo, error, clearError,
     events, olderEvents, olderFrom, loadOlder, windowStart,
     unfiled, filed, freshIds, resolve, guessesFor, isLive,
-  }), [state, intents, active, byId, hasIntents, since, run, error, clearError,
+  }), [state, intents, active, byId, hasIntents, since, run, applyGroup, undo, redo, error, clearError,
     events, olderEvents, olderFrom, loadOlder, windowStart,
     unfiled, filed, freshIds, resolve, guessesFor, isLive]);
 }

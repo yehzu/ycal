@@ -4,6 +4,10 @@
 
 import { applyIntentCommand, emptyLww, type IntentCommand, type IntentState } from '../../src/shared/intents';
 import { seedDemoIntents } from '../../src/shared/demoData';
+import {
+  bodySkips, importOpsFromLww, parseOpId, redoTarget, replayIntents, replayOps, undoTarget, unionOps,
+  writeBackLww, type IntentHistory, type IntentOp, type IntentOpBody,
+} from '../../src/shared/intentOps';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -11,6 +15,34 @@ type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 // with main's YCAL_DEMO_DATA mode). ?intents=empty starts with none.
 function seedIntents(demo: Json, empty: boolean): IntentState {
   return empty ? { intents: emptyLww(), assign: emptyLww() } : seedDemoIntents(demo);
+}
+
+// The intent op log (T-743) in memory: a fictional history from June to the
+// demo's "now", ending in exactly the demo tree, so the intents tab's
+// timeline has something to show. Tree state is always the replay.
+function seedOps(demo: Json): IntentOp[] {
+  if (!demo) return [];
+  const at = (m: number, d: number, h = 10) => new Date(2026, m - 1, d, h).getTime();
+  const c = demo.createdAt as number;
+  const I = (id: string) => (demo.intents as Json[]).find((x) => x.id === id);
+  const spec = (id: string, over: Json = {}) => ({ node: id, name: I(id)?.name ?? id, parent: I(id)?.parent ?? null, color: I(id)?.color ?? '#8a6d4f', order: 0, createdAt: c, ...over });
+  const snap = ['work', 'personal', 'family', 'body'].map((id, k) => ({ id, name: I(id).name, parent: I(id).parent, color: I(id).color, archived: false, order: k, createdAt: c }));
+  const bodies: Array<[number, IntentOpBody]> = [
+    [at(6, 1, 9), { kind: 'snapshot', intents: snap }],
+    [at(7, 6), { kind: 'fork', ...spec('asurada', { order: 1 }) }],
+    [at(7, 20), { kind: 'create', ...spec('tool', { name: 'Tooling budget', parent: 'work', color: '#8a6d4f', order: 9 }) }],
+    [at(8, 3), { kind: 'fork', ...spec('gonexus', { name: 'Platform', order: 2 }) }],
+    [at(8, 17), { kind: 'create', ...spec('ceo', { parent: 'personal', order: 5 }) }],
+    [at(9, 1), { kind: 'create', ...spec('sdlc', { order: 3 }) }],
+    [at(9, 15), { kind: 'fork', ...spec('sdlc-agents', { order: 1 }) }],
+    [at(9, 29), { kind: 'fork', ...spec('sdlc-adopt', { order: 2 }) }],
+    [at(10, 13), { kind: 'create', ...spec('oncall', { name: 'On-call rotation', parent: 'gonexus', color: '#b0605a', order: 1 }) }],
+    [at(10, 27), { kind: 'merge', node: 'tool', into: 'sdlc' }],
+    [at(11, 9), { kind: 'move', node: 'ceo', parent: 'work', order: 4 }],
+    [at(11, 20), { kind: 'archive', node: 'oncall' }],
+    [at(12, 2), { kind: 'rename', node: 'gonexus', name: 'GoNexus' }],
+  ];
+  return bodies.map(([t, b], k) => ({ ...b, id: `seed:${k + 1}`, t }) as IntentOp);
 }
 
 async function boot(): Promise<void> {
@@ -43,8 +75,24 @@ async function boot(): Promise<void> {
   if (weekParam === 'monday' || weekParam === 'sunday') ui = { ...ui, weekStart: weekParam };
   let rhythm: Json = data.rhythm;
   let overlay: Json = { version: 1, notes: {}, updatedAt: 0 };
-  let intents: IntentState = seedIntents(data.intentsDemo, new URLSearchParams(location.search).get('intents') === 'empty');
+  const emptyIntents = new URLSearchParams(location.search).get('intents') === 'empty';
+  let intents: IntentState = seedIntents(data.intentsDemo, emptyIntents);
   const intentListeners = new Set<(s: IntentState) => void>();
+  let ops: IntentOp[] = emptyIntents ? [] : unionOps([seedOps(data.intentsDemo)]);
+  let seq = 0;
+  let seenT = ops.reduce((m, o) => Math.max(m, o.t), 0);
+  const materialize = (): IntentState => {
+    const st = replayOps(ops);
+    const lww = writeBackLww(intents.intents, st, Math.max(Date.now(), seenT + 1), 0) ?? intents.intents;
+    intents = { ...intents, intents: lww, alias: { ...st.alias } };
+    for (const fn of intentListeners) fn(intents);
+    return intents;
+  };
+  const append = (bodies: IntentOpBody[]): void => {
+    for (const b of bodies) { seenT = Math.max(Date.now(), seenT + 1); ops = unionOps([ops, [{ ...b, id: `harness:${++seq}`, t: seenT } as IntentOp]]); }
+  };
+  if (ops.length) intents = { ...intents, intents: { version: 1, entries: {}, updatedAt: 0 } };
+  if (ops.length) materialize();
   const ok = <T extends object>(v: T) => Promise.resolve({ ok: true, ...v });
 
   const impl: Record<string, (...a: Json[]) => unknown> = {
@@ -104,8 +152,45 @@ async function boot(): Promise<void> {
       const c = cmd.type === 'create' && !cmd.id ? { ...cmd, id: 'int_' + Math.random().toString(36).slice(2, 12) } : cmd;
       const r = applyIntentCommand(intents, c, Date.now());
       if (!r.ok) return Promise.resolve(r);
-      intents = r.state;
+      // Settings keeps immediate-apply: tree edits become ops (here via the
+      // import rule), assignments stay LWW.
+      const imports = importOpsFromLww(r.state.intents, replayOps(ops));
+      intents = { ...intents, assign: r.state.assign, intents: r.state.intents };
+      if (imports.length) { seenT = Math.max(Date.now(), seenT + 1); ops = unionOps([ops, imports.map((o) => ({ ...o, t: seenT }))]); }
+      materialize();
       return Promise.resolve({ ok: true, state: intents, ...(c.type === 'create' ? { id: c.id } : {}) });
+    },
+    intentsApplyGroup: (bodies: IntentOpBody[]) => {
+      if (!Array.isArray(bodies) || !bodies.length) return Promise.resolve({ ok: false, error: 'nothing to apply' });
+      const group: IntentOpBody = { kind: 'group', ops: bodies };
+      const skips = bodySkips(ops, group, Math.max(Date.now(), seenT + 1));
+      if (skips.length) return Promise.resolve({ ok: false, error: `cannot apply: ${skips.map((x) => `#${(x.sub ?? 0) + 1} ${x.kind} (${x.reason})`).join(', ')}` });
+      append([group]);
+      return Promise.resolve({ ok: true, state: materialize() });
+    },
+    intentsUndo: (target?: string) => {
+      const id = target ?? undoTarget(ops);
+      if (!id) return Promise.resolve({ ok: false, error: 'nothing to undo' });
+      append([{ kind: 'undo', target: id }]);
+      return Promise.resolve({ ok: true, state: materialize() });
+    },
+    intentsRedo: () => {
+      const id = redoTarget(ops);
+      if (!id) return Promise.resolve({ ok: false, error: 'nothing to redo' });
+      append([{ kind: 'undo', target: id }]);
+      return Promise.resolve({ ok: true, state: materialize() });
+    },
+    intentsHistory: (index?: number) => {
+      const all = replayOps(ops);
+      const skipped = new Set(all.skipped.map((x) => x.id));
+      const idx = typeof index === 'number' ? Math.max(-1, Math.min(ops.length - 1, index)) : ops.length - 1;
+      const at = replayOps(ops, idx);
+      const history: IntentHistory = {
+        ops: ops.map((op) => ({ id: op.id, t: op.t, kind: op.kind, device: parseOpId(op.id).device, reverted: all.reverted.has(op.id), skipped: skipped.has(op.id), op })),
+        index: idx, intents: replayIntents(at), alias: at.alias,
+        canUndo: undoTarget(ops) !== null, canRedo: redoTarget(ops) !== null,
+      };
+      return Promise.resolve({ ok: true, history });
     },
     onIntentsChanged: (fn: (s: IntentState) => void) => { intentListeners.add(fn); return () => intentListeners.delete(fn); },
     glossaryGet: () => Promise.resolve({ version: 1, entries: [], updatedAt: 0 }),

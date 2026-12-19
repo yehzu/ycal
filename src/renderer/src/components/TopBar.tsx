@@ -28,18 +28,20 @@ interface Props {
   onPickerOpen: () => void;
   onOpenSettings: () => void;
   onOpenSearch: () => void;
+  /** The intents tab exists only once an intent does (zero intents = the 0.8.57 look). */
+  showIntents?: boolean;
 }
 
 const VIEW_LABEL: Record<ViewMode, string> = {
-  month: 'month', week: 'week', day: 'day', notes: 'notes',
+  month: 'month', week: 'week', day: 'day', notes: 'notes', intents: 'intents',
 };
 const VIEW_KEY: Record<ViewMode, string> = {
-  month: 'S', week: 'D', day: 'F', notes: '',
+  month: 'S', week: 'D', day: 'F', notes: '', intents: '',
 };
 
 export function TopBar({
   view, setView, anchor, setAnchor, goToToday, loading, online, lastSyncAt, syncError,
-  accounts, accountsActive, onPickerOpen, onOpenSettings, onOpenSearch,
+  accounts, accountsActive, onPickerOpen, onOpenSettings, onOpenSearch, showIntents = false,
 }: Props) {
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
   const mod = isMac ? '⌘' : '⌃';
@@ -107,7 +109,9 @@ export function TopBar({
       </div>
       <div className="b-bar-r">
         <div className="b-seg no-drag" role="tablist">
-          {(['month', 'week', 'day', 'notes'] as const).map((v) => (
+          {(showIntents
+            ? ['month', 'week', 'day', 'notes', 'intents'] as const
+            : ['month', 'week', 'day', 'notes'] as const).map((v) => (
             <button
               key={v}
               role="tab"
