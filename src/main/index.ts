@@ -113,6 +113,26 @@ protocol.registerSchemesAsPrivileged([
   { scheme: MEDIA_SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
 ]);
 
+// Traffic lights sit in the renderer's top bar (`.b-bar` in redesign.css:
+// 52px tall including its 1px bottom rule, items vertically centred). Keep
+// these in step with that CSS.
+//   Electron 33 links the macOS 14 SDK, so each button frame is 14x16pt
+//   with the 12pt circle centred in it, and `trafficLightPosition` is the
+//   close button frame's top-left corner.
+//   y: bar content is 52 - 1 = 51pt tall, centred items sit on 25.5pt; the
+//      month title's cap height measures 25pt (SF sits 0.5pt high at 17px).
+//      floor((51 - 16) / 2) = 17 -> circle centre 17 + 8 = 25pt.
+//      (hiddenInset's default y is 11 -> centre 19pt, 6pt above the title.)
+//   x: 12 is hiddenInset's default, unchanged: circles at 13-25, 33-45,
+//      53-65pt. The bar's left gutter (`.b-brand` padding-left) clears 65.
+const TOP_BAR_HEIGHT = 52;
+const TOP_BAR_RULE = 1;
+const TRAFFIC_LIGHT_FRAME_HEIGHT = 16;
+const TRAFFIC_LIGHT_POSITION = {
+  x: 12,
+  y: Math.floor((TOP_BAR_HEIGHT - TOP_BAR_RULE - TRAFFIC_LIGHT_FRAME_HEIGHT) / 2), // 17
+};
+
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1480,
@@ -120,6 +140,7 @@ function createWindow(): BrowserWindow {
     minWidth: 1100,
     minHeight: 720,
     titleBarStyle: 'hiddenInset',
+    trafficLightPosition: TRAFFIC_LIGHT_POSITION,
     backgroundColor: '#f4ede0',
     vibrancy: 'under-window',
     visualEffectState: 'followWindow',

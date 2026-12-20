@@ -73,25 +73,35 @@ button { font-family: inherit; }
   -webkit-app-region: drag; user-select: none; position: relative; z-index: 20;
 }
 .b-bar .no-drag, .b-bar button { -webkit-app-region: no-drag; }
+/* Spacing (pt, visible ink). The traffic lights are placed by main's
+   TRAFFIC_LIGHT_POSITION {12, 17}: circles at x 13-25, 33-45, 53-65, centred
+   on the title's cap height (y 25).
+     lights -> title 12.5 (title text at 76) · title -> dropdown 7.5 (gap 4)
+     dropdown -> ‹ at least 19.5 (the nav is pinned right, so this grows for
+     short month names) · ‹ -> Today -> › 17 each side (26px buttons, 6px
+     Today padding) · › -> column rule 10 (padding-right 0).
+   The budget is the 340px column: "September 2026" + dropdown + the nav fill
+   it with the boxes touching, so the title cannot start further right
+   without shrinking a hit area. */
 .b-brand {
   width: 340px; flex: none; display: flex; align-items: center; justify-content: space-between;
-  /* 78px clears the macOS traffic lights (hiddenInset title bar). */
-  padding: 0 14px 0 78px; border-right: 1px solid var(--b-line); position: relative;
+  padding: 0 0 0 76px; border-right: 1px solid var(--b-line); position: relative;
 }
 .b-ym {
   appearance: none; border: 0; background: none; cursor: pointer; color: var(--ink);
-  display: inline-flex; align-items: center; gap: 6px;
+  display: inline-flex; align-items: center; gap: 4px;
   font: 600 17px/1 var(--b-font); letter-spacing: .02em;
-  padding: 6px 8px; margin-left: -8px; border-radius: 7px; white-space: nowrap;
+  padding: 6px; margin-left: -6px; border-radius: 7px; white-space: nowrap;
 }
 .b-ym svg { color: var(--ink-mute); }
 .b-ym:hover { background: var(--b-line2); }
 .b-nav { display: flex; align-items: center; gap: 0; }
+.b-nav .b-ico { width: 26px; }
 .b-nav .b-ico:first-child svg { transform: rotate(90deg); }
 .b-nav .b-ico:last-child svg { transform: rotate(-90deg); }
 .b-today {
   appearance: none; border: 0; background: none; cursor: pointer; color: var(--ink-soft);
-  height: 28px; padding: 0 10px; border-radius: 6px; font-size: 13px;
+  height: 28px; padding: 0 6px; border-radius: 6px; font-size: 13px;
 }
 .b-today:hover { background: var(--b-line2); }
 .b-bar-r { flex: 1; display: flex; align-items: center; gap: 6px; padding: 0 18px; min-width: 0; }
@@ -118,7 +128,7 @@ button { font-family: inherit; }
 
 /* year/month picker */
 .b-ymp {
-  position: absolute; left: 66px; top: 48px; z-index: 60; width: 300px;
+  position: absolute; left: 70px; top: 48px; z-index: 60; width: 300px;
   background: #fff; border-radius: 10px; box-shadow: var(--b-shadow); padding: 12px;
 }
 .b-ymy {
@@ -557,14 +567,7 @@ button.b-dot:hover { transform: scale(1.25); }
 .tv-event.short .et { flex: none; }
 /* narrow multi-line events stack in a column: the name must not grow */
 .tv-event.narrow:not(.short):not(.tiny) .en { flex: none; }
-/* English month names are wider than the prototype's: keep the brand
-   segment inside 340px */
-.b-brand { padding-right: 6px; }
-.b-ym { padding: 6px 6px; margin-left: -6px; }
-.b-today { padding: 0 6px; }
 .popover.b-pop .pp-btn { text-transform: none; letter-spacing: normal; }
-.b-brand { padding-left: 72px; }
-.b-nav .b-ico { width: 26px; }
 
 /* Tooltips inside the scrolling calendar list must stay inside it: one that
    hangs below or past the right edge makes the list grow scrollbars on hover,
