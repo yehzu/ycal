@@ -31,6 +31,21 @@ function readDisk(): DiskShape {
   }
 }
 
+// Whether the accounts file can be trusted as "the accounts there are".
+// No file = signed out (true). A file that does not parse, or has an
+// unknown version, reads as zero accounts above — but that is not "no
+// accounts", so callers that would act on an empty account list (the Notes
+// list dropping Drive rows) must treat it as unknown.
+export function accountsFileReadable(): boolean {
+  const f = FILE();
+  if (!existsSync(f)) return true;
+  try {
+    return (JSON.parse(readFileSync(f, 'utf-8')) as DiskShape).version === 1;
+  } catch {
+    return false;
+  }
+}
+
 function writeDisk(d: DiskShape): void {
   const f = FILE();
   mkdirSync(path.dirname(f), { recursive: true });

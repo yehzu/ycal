@@ -19,6 +19,7 @@ import {
 } from '@shared/intents';
 import type { CarryRequest, IntentOpBody } from '@shared/intentOps';
 import { dedupEvents } from '@shared/dedup';
+import { olderIntentEvents, windowIntentEvents } from './intentEvents';
 import { calKey } from './store';
 import { type CalRoles, isExcludedFromAgenda } from './calRoles';
 
@@ -166,16 +167,16 @@ export function useIntents(p: Inputs): IntentsStore {
   const events = useMemo(() => {
     if (!hasIntents) return NO_EVENTS;
     // The calendar's copy wins (item 4): it is the freshest view of any
-    // event both hold.
-    const out = new Map<string, CalendarEvent>();
-    for (const e of calendarEvents) if (!isExcludedFromAgenda(e, p.calRoles)) out.set(e.id, e);
-    for (const e of visibleFilter(ownEvents)) if (!out.has(e.id)) out.set(e.id, e);
-    return [...out.values()];
-  }, [hasIntents, ownEvents, calendarEvents, visibleFilter, p.calRoles]);
-  const olderEvents = useMemo(
-    () => (olderRaw.length ? visibleFilter(olderRaw).filter((e) => !events.some((x) => x.id === e.id)) : NO_EVENTS),
-    [olderRaw, visibleFilter, events],
-  );
+    // event both hold. Ad-hoc recordings (no calendar event) join as
+    // synthetic events so they file like any meeting.
+    return windowIntentEvents(
+      calendarEvents.filter((e) => !isExcludedFromAgenda(e, p.calRoles)), visibleFilter(ownEvents), p.notes, windowStart);
+  }, [hasIntents, ownEvents, calendarEvents, visibleFilter, p.calRoles, p.notes, windowStart]);
+  const olderEvents = useMemo(() => {
+    if (!hasIntents || (olderFrom === null && !olderRaw.length)) return NO_EVENTS;
+    const out = olderIntentEvents(visibleFilter(olderRaw), events, p.notes, olderFrom, windowStart);
+    return out.length ? out : NO_EVENTS;
+  }, [hasIntents, olderRaw, visibleFilter, events, p.notes, olderFrom, windowStart]);
 
   const notesById = useMemo(
     () => (hasIntents ? new Map(p.notes.map((n) => [n.eventId, n])) : NO_NOTES),

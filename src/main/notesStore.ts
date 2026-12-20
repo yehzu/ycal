@@ -25,6 +25,9 @@
 // That split is deliberate: reprocessing a recording regenerates the base
 // note without ever clobbering the user's corrections.
 
+import { recordingDurationSec, transcriptEndSec } from '@shared/recordingDuration';
+import { isAdhocRecordingId } from '@shared/noteEvent';
+import { accountsFileReadable } from './tokenStore';
 import { demoNote, demoNotes, isDemoMode } from './demoData';
 import { parseIntentGuesses } from '@shared/intents';
 import fs from 'node:fs';
@@ -758,7 +761,12 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
     const meta = readCachedMeta(r.eventId);
     // Filename stamp first (immutable); meta can be clobbered by reprocess.
     const at = startedAt ?? meta?.startedAt ?? r.modifiedAt;
-    byEvent.set(r.eventId, buildLocalSummary(r, meta?.title || title, at, entries));
+    // r.modifiedAt is the .m4a's own mtime (listRecentRecordings stats the audio file).
+    const durationSec = recordingDurationSec({
+      startedAt: at, transcriptEndSec: transcriptEndSec(readFileSafe(r.transcriptFile)), audioMtimeMs: r.modifiedAt,
+      metaStartedAt: meta?.startedAt, metaEndsAt: meta?.endsAt, adhoc: isAdhocRecordingId(r.eventId),
+    });
+    byEvent.set(r.eventId, buildLocalSummary(r, meta?.title || title, at, entries, durationSec));
   }
   return byEvent;
 }
@@ -770,20 +778,44 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
 // blocking the whole list behind a multi-account network round-trip.
 export function listNotesLocal(): MeetingNoteSummary[] {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
-  if (isDemoMode()) return demoNotes();
+  if (isDemoMode()) return demoNotes().filter((n) => !(n as { driveOnly?: boolean }).driveOnly);
   return [...buildLocalNotes().values()].sort(sortByStart);
 }
 
 // Full list: local ∪ Drive archives, deduped by eventId. Awaits the network.
 export async function listNotes(): Promise<MeetingNoteSummary[]> {
-  // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
-  if (isDemoMode()) return demoNotes();
+  return (await listNotesWithRemote()).notes;
+}
+
+// The same list, plus whether every account's Drive archive list was read.
+// `remoteComplete: false` = some Drive rows may be missing (offline, a
+// token without the scope, …): a caller holding an earlier full list must
+// not drop rows on the strength of this one.
+//
+// Demo mode (YCAL_DEMO_DATA, unpackaged only — never Google) simulates the
+// Drive round trip so the two-phase refresh is visible; YCAL_DEMO_DRIVE_FAIL=1
+// simulates a failed Drive read (local rows only), =after-first lets the
+// first read succeed so there is a full list to keep.
+let demoFullReads = 0;
+export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary[]; remoteComplete: boolean }> {
+  if (isDemoMode()) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const fail = process.env.YCAL_DEMO_DRIVE_FAIL;
+    if (fail === '1' || (fail === 'after-first' && demoFullReads++ > 0)) return { notes: listNotesLocal(), remoteComplete: false };
+    return { notes: demoNotes(), remoteComplete: true };
+  }
   const byEvent = buildLocalNotes();
 
   // Drive archives (cross-Mac). Fill gaps + enrich titles. Network —
-  // tolerate failure so the list still shows local notes when offline.
+  // tolerate failure so the list still shows local notes when offline,
+  // and say so (remoteComplete) so the renderer keeps what it had.
+  // A corrupt accounts file lists no accounts, which must not read as
+  // "Drive has nothing" (signed out entirely is a real empty list).
+  let remoteComplete = accountsFileReadable();
   let archives: Awaited<ReturnType<typeof listAllMeetingArchives>> = [];
-  try { archives = await listAllMeetingArchives(); } catch { /* offline */ }
+  try {
+    archives = await listAllMeetingArchives({ onAccountError: () => { remoteComplete = false; } });
+  } catch { remoteComplete = false; }
   const glossaryEntries = getGlossary().entries;
   for (const a of archives) {
     const existing = byEvent.get(a.eventId);
@@ -797,6 +829,9 @@ export async function listNotes(): Promise<MeetingNoteSummary[]> {
       existing.hasSummary = existing.hasSummary || a.has.summary;
       const remoteAt = a.modifiedAt ? Date.parse(a.modifiedAt) : NaN;
       if (Number.isFinite(remoteAt)) existing.updatedAt = Math.max(existing.updatedAt ?? 0, remoteAt);
+      // The local row measured its own audio; the archive only fills a gap
+      // (its meta end is the scheduled stop, not the real one).
+      if (!existing.durationSec) existing.durationSec = driveDurationSec(a);
       continue;
     }
     // Same status rule as a local row, from the cached copy when this Mac
@@ -814,8 +849,7 @@ export async function listNotes(): Promise<MeetingNoteSummary[]> {
       title: (a.meta?.title || 'Untitled meeting').trim(),
       date: localDateStr(at),
       startedAt: at,
-      durationSec: a.meta?.endsAt && a.meta?.startedAt
-        ? Math.round((a.meta.endsAt - a.meta.startedAt) / 1000) : 0,
+      durationSec: driveDurationSec(a),
       status: sig.status,
       updatedAt: a.modifiedAt ? Date.parse(a.modifiedAt) || null : null,
       speakerInitials: sig.speakerInitials,
@@ -830,7 +864,7 @@ export async function listNotes(): Promise<MeetingNoteSummary[]> {
     });
   }
 
-  return [...byEvent.values()].sort((x, y) => (y.startedAt ?? 0) - (x.startedAt ?? 0));
+  return { notes: [...byEvent.values()].sort((x, y) => (y.startedAt ?? 0) - (x.startedAt ?? 0)), remoteComplete };
 }
 
 // Speaker initials + pending-term count + base status for a list row, from
@@ -878,11 +912,21 @@ function readCachedArchiveText(eventId: string, file: 'transcript.txt' | 'note.j
   return readFileSafe(cachedArchivePath(eventId, file));
 }
 
+// A Drive-only row: the cached transcript when this Mac opened the note
+// before, else the scheduled span for a calendar meeting, else 0.
+function driveDurationSec(a: { eventId: string; meta?: { startedAt?: number; endsAt?: number } | null }): number {
+  return recordingDurationSec({
+    startedAt: null, transcriptEndSec: transcriptEndSec(readCachedArchiveText(a.eventId, 'transcript.txt')),
+    metaStartedAt: a.meta?.startedAt, metaEndsAt: a.meta?.endsAt, adhoc: isAdhocRecordingId(a.eventId),
+  });
+}
+
 function buildLocalSummary(
   r: ReturnType<typeof listRecentRecordings>[number],
   title: string | null,
   at: number | null,
   entries: GlossaryEntry[],
+  durationSec = 0,
 ): MeetingNoteSummary {
   // Speaker initials + term count from cheap local reads.
   const noteFile = r.audioFile.replace(/\.m4a$/, '.note.json');
@@ -903,7 +947,7 @@ function buildLocalSummary(
     title: (title || 'Untitled meeting').trim(),
     date: localDateStr(at),
     startedAt: at,
-    durationSec: 0,
+    durationSec,
     status,
     updatedAt,
     speakerInitials,

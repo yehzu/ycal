@@ -22,6 +22,7 @@ import { mdInline } from '../mdInline';
 import { planIntentResummarize, type ResumPlan } from '../intentResummarize';
 import type { ResummarizeBatchStatus } from '@shared/resummarizeBatch';
 import { legacyActionDone, toggleActionDone } from '@shared/noteActionDone';
+import { isAdhocRecordingId, noteAsEvent } from '@shared/noteEvent';
 
 // ── context (calendar views + popover read it; null = feature off) ────────
 
@@ -311,6 +312,18 @@ export function IntentInbox({
       // stay reachable from the Notes view and the intent pages.
       if (!(at >= store.windowStart)) continue;
       seen.add(n.eventId);
+      if (isAdhocRecordingId(n.eventId)) {
+        // An ad-hoc recording (no calendar event) older than the inbox start
+        // is still an event row, so it can be filed like any meeting. A
+        // calendar meeting's note keeps its note row (Enter opens it).
+        const e = noteAsEvent(n);
+        const view: IntentRowView = {
+          event: e, assignment: store.resolve(e), endMs: Date.parse(e.end), startMs: Date.parse(e.start),
+          guesses: [], fresh: false, note: n, count: 1,
+        };
+        items.push({ at, row: { kind: 'event', key: 'e:' + n.eventId, view } });
+        continue;
+      }
       items.push({ at, row: { kind: 'note', key: 'n:' + n.eventId, note: n } });
     }
     items.sort((a, b) => b.at - a.at);
@@ -321,7 +334,7 @@ export function IntentInbox({
       if (last && last.label === label) last.rows.push(it.row); else groups.push({ label, rows: [it.row] });
     }
     return groups;
-  }, [store.unfiled, store.filed, store.windowStart, notes.summaries, now]);
+  }, [store.unfiled, store.filed, store.windowStart, store.resolve, notes.summaries, now]);
 
   const unfiledRows: Row[] = useMemo(
     () => store.unfiled.map((v) => ({ kind: 'event' as const, key: 'e:' + v.event.id, view: v })),
