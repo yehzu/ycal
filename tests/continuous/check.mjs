@@ -39,6 +39,8 @@ const C = await load('src/shared/continuousRecording.ts');
 const M = await load('src/main/recordingMerge.ts');
 const GC = await load('src/main/gapCutFiles.ts');
 const B2B = await load('src/shared/backToBack.ts');
+const P = await load('src/shared/activeMeetPresence.ts');
+const SFB = await load('src/main/startFailureBook.ts');
 const SRC = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
 
 let pass = 0, fail = 0;
@@ -807,17 +809,28 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   {
     // graceSplit (default off): a Meet signal back inside the grace as
     // another meeting — another room code, or another code-like title.
-    const urlBack = C.judgeGraceReturnKeys(['tcb-hwaf-dzn'], 'xyz-abcd-efg', ['room:tcb-hwaf-dzn'], ['room:xyz-abcd-efg'], { micInCall: true });
-    const titleBack = C.judgeGraceReturnKeys(['tcb-hwaf-dzn'], C.signalMeetCode(undefined, 'Meet - xyz abcd efg'), ['room:tcb-hwaf-dzn'], ['title:xyz abcd efg'], { micInCall: true });
+    // Codes, keys and facts built as the recorder builds them (graceFactsFor).
+    const back = ({ session, codes, sessionKeys, urlCode, title, source = 'title' }) => {
+      const backCode = C.signalMeetCode(urlCode, title);
+      const facts = C.graceFactsFor({ urlCode, title, backCode, session, micInCall: true, backLeftRecently: false });
+      return C.judgeGraceReturnKeys(codes, backCode, sessionKeys, P.resumeKeys(urlCode, title, source), facts);
+    };
+    const linkSession = { roomUnconfirmed: false, meetCodeFromTitle: false };   // its room came from a link
+    const titleSession = { roomUnconfirmed: false, meetCodeFromTitle: true };   // its room came from its title
+    const urlBack = back({ session: linkSession, codes: ['tcb-hwaf-dzn'], sessionKeys: ['room:tcb-hwaf-dzn'], urlCode: 'xyz-abcd-efg', title: 'Meet - xyz-abcd-efg', source: 'chrome' });
+    // A spaced NAME that reads like a code proves no other room for a link-confirmed segment.
+    const nameBack = back({ session: linkSession, codes: ['tcb-hwaf-dzn'], sessionKeys: ['room:tcb-hwaf-dzn'], urlCode: undefined, title: 'Meet - xyz abcd efg' });
+    // A title-started segment, and a real other code comes back.
+    const titleBack = back({ session: titleSession, codes: ['tcb-hwaf-dzn'], sessionKeys: ['title:Meet - tcb-hwaf-dzn'], urlCode: undefined, title: 'Meet - xyz-abcd-efg' });
     let asked = 0;
     const judge = (v) => () => { asked++; return v; };
     const offs = [undefined, {}, { autoMerge: true, gapCut: true }, { graceSplit: false }, { graceSplit: 'true' }];
     const offVerdicts = offs.flatMap((raw) => [C.gateGraceSplit(raw, judge(urlBack)), C.gateGraceSplit(raw, judge(titleBack))]);
     check('J graceSplit off (default, missing key): another room or another title back inside the grace continues the same segment; the split judgment is never asked',
       urlBack === 'split' && titleBack === 'split' && offVerdicts.every((v) => v === 'resume') && asked === 0, JSON.stringify({ urlBack, titleBack, offVerdicts, asked }));
-    check('J graceSplit on: the judgment decides, as before',
+    check('J graceSplit on: the judgment decides — another room by link splits; a title-started segment + another real code splits; a link-confirmed segment + a spaced name-like title resumes',
       C.gateGraceSplit({ graceSplit: true }, judge(urlBack)) === 'split' && C.gateGraceSplit({ graceSplit: true }, judge(titleBack)) === 'split'
-      && C.gateGraceSplit({ graceSplit: true }, judge('resume')) === 'resume' && asked === 3);
+      && nameBack === 'resume' && C.gateGraceSplit({ graceSplit: true }, judge(nameBack)) === 'resume' && asked === 3, JSON.stringify({ urlBack, titleBack, nameBack, asked }));
   }
   check('J tripwire: the grace split is reached only through gateGraceSplit; it is the only grace-meet-changed stop',
     /if \(s && s\.state === 'recording' && gateGraceSplit\(ui\.recorderContinuous, \(\) => judgeGraceReturnKeys\(/.test(SRC)
@@ -987,7 +1000,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3c: a failed title-code start arms the cooldown; a link-code failure blocks the room',
     C.startFailureAction(true) === 'cooldown' && C.startFailureAction(false) === 'block-room');
   check('L3c tripwire: a failed start is recorded per meeting, never in the global cooldown',
-    /const failed = noteStartFailure\(startFailures\.get\(fKey\), Date\.now\(\)\);\s*if \(!manual\) \{\s*startFailures\.set\(fKey, failed\.rec\);/.test(SRC)
+    /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual \}\);/.test(SRC)
     && !/startFailureAction\(status\.meetCodeFromTitle === true\) === 'cooldown'\) \{\s*lastActiveMeetStopAt/.test(SRC));
   // other-browser meeting (no mic probe): detector present → extends past 1 h; probe for the title code says "not found"
   const J = (o) => C.judgeScheduledEnd({ trigger: 'activeMeet', room: undefined, meetCode: 'tcb-hwaf-dzn', micInCall: null, detectorInMeet: true, graceActive: false,
@@ -1006,9 +1019,9 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     (SRC.match(/meetFailureGate\(signal, signalCode\)/g) || []).length === 2
     && /const fGate = meetFailureGate\(signal, signalCode\);/.test(SRC)
     && /startFailed: startHeldByFailures\(signalCode !== undefined && failedMeetCodes\.has\(signalCode\), meetFailureGate\(signal, signalCode\)\),/.test(SRC)
-    && (SRC.match(/startFailureGate\(/g) || []).length === 1);
+    && /return failureBook\.gate\(meetFailureKey\(signal, signalCode\), Date\.now\(\)\);/.test(SRC) && !/startFailureGate\(/.test(SRC));
   check('L3e tripwire: a manual start clears the meeting\'s start-failure record as well as the room block',
-    /if \(manualCode\) failedMeetCodes\.delete\(manualCode\);\n  startFailures\.delete\(failureKey\(manualCode, event\.title\)\);/.test(SRC));
+    /if \(manualCode\) failedMeetCodes\.delete\(manualCode\);\n  failureBook\.manualDoOver\(event\.id, failureKey\(manualCode, event\.title\)\);/.test(SRC));
   check('L3 tripwire: the flag is set at start, kept across a relaunch', /meetCodeFromTitle: \(meetCode && titleCodeEvents\.has\(ev\.id\)\) \|\| undefined,/.test(SRC)
     && /meetCodeFromTitle: s\.meetCodeFromTitle === true,/.test(SRC) && /if \(meta\.meetCodeFromTitle === true\) meetCodeFromTitle = true;/.test(SRC));
   // 4. no orphan segment.json for a discarded empty recording
@@ -1115,9 +1128,9 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && C.failureKey(null, 'Weekly sync') === C.failureKey(null, 'Meet - Weekly sync') && C.failureKey(null, 'Weekly sync') !== C.failureKey(null, 'Standup')
     && C.startFailureGate(undefined, t0, CD) === 'allow');
   check('B3 tripwire: the signal path gates on this meeting\'s record; leaving clears it; notify only on first',
-    /return startFailureGate\(startFailures\.get\(key\), Date\.now\(\), ACTIVE_MEET_COOLDOWN_MS, failureKeyCapped\(key\)\);/.test(SRC)
+    /return failureBook\.gate\(meetFailureKey\(signal, signalCode\), Date\.now\(\)\);/.test(SRC)
     && /const fGate = meetFailureGate\(signal, signalCode\);/.test(SRC)
-    && /if \(startFailures\.size > 0\) startFailures\.clear\(\);/.test(SRC) && /if \(manual \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
+    && /failureBook\.clearOnLeave\(\);/.test(SRC) && /if \(manual \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
   // B4
   check('B4 tripwire: a code the tab probe confirmed is not title-derived; stale entries pruned',
     /const confirmed = code \?\? signal\.roomCode \?\? null;[\s\S]{0,120}const fromTitle = !confirmed && !!roomCode;/.test(SRC)
@@ -1131,11 +1144,11 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const failN = (n, key, recs = new Map(), at = t0) => { for (let i = 0; i < n; i++) recs.set(key, C.noteStartFailure(recs.get(key), at + i * (CD + 1000)).rec); return recs; };
   const gate = (recs, key, now) => C.startFailureGate(recs.get(key), now, CD, C.failureKeyCapped(key));
   // ① A Meet app window names the app, the same for every meeting.
-  const pwa = (micHeldSince) => C.signalFailureKey({ urlCode: undefined, title: 'com.google.meet', source: 'bundle', micHeldSince });
+  const pwa = (micSession) => C.signalFailureKey({ urlCode: undefined, title: 'com.google.meet', source: 'bundle', micSession });
   {
     const recs = failN(3, pwa(t0));
-    check('O①: two Meet-app meetings (each its own mic session) keep separate failure records; the first giving up does not hold back the next',
-      pwa(t0) !== pwa(t0 + 40 * MIN) && gate(recs, pwa(t0), t0 + 20 * MIN) === 'blocked' && gate(recs, pwa(t0 + 40 * MIN), t0 + 40 * MIN) === 'allow');
+    check('O①: two Meet-app meetings (each its own mic session) keep separate failure records; a Meet-app key never gives up',
+      pwa(t0) !== pwa(t0 + 40 * MIN) && gate(recs, pwa(t0), t0 + 20 * MIN) === 'allow' && gate(recs, pwa(t0 + 40 * MIN), t0 + 40 * MIN) === 'allow');
     const na = pwa(null);
     const recsNa = failN(3, na);
     check('O①: a Meet-app key with no mic session never gives up (it would hold back every later meeting); it still cools down',
@@ -1144,8 +1157,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('O①: room, browser-title and probe keys are unchanged (and capped)',
       C.signalFailureKey({ urlCode: 'abc-defg-hij', title: 'x', source: 'chrome' }) === 'room:abc-defg-hij'
       && C.signalFailureKey({ urlCode: undefined, title: 'Meet - Weekly sync', source: 'title' }) === C.failureKey(null, 'Meet - Weekly sync')
-      && C.signalFailureKey({ urlCode: 'abc-defg-hij', title: 'com.google.meet', source: 'bundle', micHeldSince: null }) === 'room:abc-defg-hij'
-      && C.failureKeyCapped('room:abc-defg-hij') && C.failureKeyCapped(C.failureKey(null, 'Weekly sync')) && C.failureKeyCapped(pwa(t0)));
+      && C.signalFailureKey({ urlCode: 'abc-defg-hij', title: 'com.google.meet', source: 'bundle', micSession: null }) === 'room:abc-defg-hij'
+      && C.failureKeyCapped('room:abc-defg-hij') && C.failureKeyCapped(C.failureKey(null, 'Weekly sync')) && !C.failureKeyCapped(pwa(t0)));
   }
   // ② A title-only signal that picked a calendar event with its own code:
   // the event's key and the signal's key differ, so the start must record
@@ -1161,8 +1174,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('O② tripwire: the auto start hands the signal key to startRecording, which records under it; the gate reads the same key',
     /void startRecording\(event, \{ activeMeet: true, failureKey: meetFailureKey\(signal, signalCode\) \}\);/.test(SRC)
     && /const fKey = opts\.failureKey \?\? failureKey\(meetCode, ev\.title\);/.test(SRC)
-    && /const key = meetFailureKey\(signal, signalCode\);\s*return startFailureGate\(/.test(SRC)
-    && /return signalFailureKey\(\{ urlCode: signalCode, title: signal\.title, source: signal\.source, micHeldSince: signal\.micHeldSince \}\);/.test(SRC)
+    && /return failureBook\.gate\(meetFailureKey\(signal, signalCode\), Date\.now\(\)\);/.test(SRC)
+    && /return failureBook\.keyFor\(\{ urlCode: signalCode, title: signal\.title, source: signal\.source \}\);/.test(SRC)
     && (SRC.match(/const fKey = /g) || []).length === 1);
   // ③ A start that works wipes the count.
   {
@@ -1173,10 +1186,10 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('O③: after a start that worked, two later failures do not give up (count starts over)', gate(recs, key, t0 + 60 * MIN) === 'allow' && recs.get(key).count === 2);
   }
   check('O③ tripwire: a started recording clears its failure record; a manual do-over clears the auto key it was recorded under',
-    /status\.audioFile = stdout\.trim\(\) \|\| undefined;\s*pushStatus\(\);[\s\S]{0,200}if \(startFailures\.delete\(fKey\)\)/.test(SRC)
-    && /const autoKey = failureKeyByEventId\.get\(event\.id\);\s*if \(autoKey !== undefined\) \{\s*startFailures\.delete\(autoKey\);/.test(SRC)
-    && /startFailures\.set\(fKey, failed\.rec\);\s*failureKeyByEventId\.set\(ev\.id, fKey\);/.test(SRC)
-    && /failureKeyByEventId\.clear\(\);/.test(SRC));
+    /status\.audioFile = stdout\.trim\(\) \|\| undefined;\s*pushStatus\(\);[\s\S]{0,200}if \(failureBook\.noteStarted\(ev\.id, fKey\)\)/.test(SRC)
+    && /failureBook\.manualDoOver\(event\.id, failureKey\(manualCode, event\.title\)\);/.test(SRC)
+    && /failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual \}\);/.test(SRC)
+    && /failureBook\.clearOnLeave\(\);/.test(SRC));
   // ④
   check('O④ tripwire: adopting the room code rewrites the meta, so roomUnconfirmed=false survives a relaunch',
     /roomUnconfirmed\.delete\(s\.eventId\);\s*\/\/[^\n]*\n\s*persistRecordingMeta\(s\);\s*rlog\(`\$\{s\.eventId\} started from a window title/.test(SRC));
@@ -1219,9 +1232,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       && B2B.leftRecently(left, null, NOW) === false && B2B.leftRecently(new Map([['a', NOW - B2B.MEET_SWITCH_BACK_TTL_MS]]), 'a', NOW) === false);
   }
   check('O⑥⑦ tripwire: the grace split hands judgeGraceReturnKeys the guessed / confirmed / mic / left-room facts',
-    /signalCodeGuessed: backCode !== null && !signalRoomCode\(signal\),/.test(SRC)
-    && /sessionCodeConfirmed: !!s && !roomUnconfirmed\.has\(id\) && s\.meetCodeFromTitle !== true,/.test(SRC)
-    && /micInCall: signal\.micInCall,\s*backLeftRecently: leftRecently\(meetSwitchLeftCodes, backCode, Date\.now\(\)\),/.test(SRC)
+    /const graceFacts = graceFactsFor\(\{\s*urlCode: signalRoomCode\(signal\), title: signal\.title, backCode,\s*session: s \? \{ roomUnconfirmed: roomUnconfirmed\.has\(id\), meetCodeFromTitle: s\.meetCodeFromTitle === true \} : null,/.test(SRC)
+    && /micInCall: signal\.micInCall,\s*backLeftRecently: leftRecently\(meetSwitchLeftCodes, backCode, Date\.now\(\)\),\s*\}\);/.test(SRC)
     && /if \(leftRecently\(leftCodes, signalCode, now\)\) return false;/.test(fs.readFileSync(path.join(ROOT, 'src/shared/backToBack.ts'), 'utf8')));
 }
 
@@ -1545,6 +1557,201 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       && read(`${rec}.transcript.txt`).includes('in meet-b'), again.refused);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// ── Q. closing PR: stop-rule leftovers after PR #26 ①–⑤ ─────────────────
+{
+  const CD = 3 * MIN;
+  const t0 = Date.parse('2026-12-21T02:00:00Z');
+  const newBook = () => SFB.createStartFailureBook({ cooldownMs: CD });
+  const app = { urlCode: undefined, title: 'com.google.meet', source: 'bundle' };
+  // ① A Meet app's key follows a mic session that outlives a short mic gap.
+  {
+    let m = C.appMicSession(null, t0, t0);
+    const steps = [m.id];
+    m = C.appMicSession(m, null, t0 + 30_000); steps.push(m?.id);              // probe answered null
+    m = C.appMicSession(m, t0 + 60_000, t0 + 60_000); steps.push(m?.id);      // held again, new micHeldSince
+    m = C.appMicSession(m, t0 + 60_000, t0 + 5 * MIN); steps.push(m?.id);     // still held
+    const quiet = C.appMicSession(m, null, t0 + 5 * MIN + C.APP_MIC_GAP_MS);  // not held for the whole gap
+    const after = C.appMicSession(m, t0 + 5 * MIN + C.APP_MIC_GAP_MS, t0 + 5 * MIN + C.APP_MIC_GAP_MS);
+    check('Q①: appMicSession keeps its id across a short mic gap; a gap ≥ APP_MIC_GAP_MS (10 min) ends it — a new id, or none while the mic stays off',
+      eq(steps, [t0, t0, t0, t0]) && quiet === null && after.id === t0 + 5 * MIN + C.APP_MIC_GAP_MS && C.APP_MIC_GAP_MS === 10 * MIN
+      && C.appMicSession(null, null, t0) === null, JSON.stringify({ steps, quiet, after }));
+  }
+  {
+    // Two meetings in the Meet app, driven through the book as the recorder does.
+    const b = newBook();
+    const at = (ms, micHeldSince) => { b.observe({ source: 'bundle', micHeldSince }, ms); return b.keyFor(app); };
+    const k1 = at(t0, t0);
+    const f1 = b.noteFailure({ eventId: 'meet-1', key: k1, now: t0, manual: false });
+    const kGap = at(t0 + 40_000, null);                       // mic released while muted
+    const kBack = at(t0 + 4 * MIN, t0 + 4 * MIN);             // mic back: the detector's micHeldSince changed
+    const f2 = b.noteFailure({ eventId: 'meet-2', key: kBack, now: t0 + 4 * MIN, manual: false });
+    check('Q①: one Meet-app call with a short mic gap keeps its key — the count goes on, no second notification',
+      k1 === `app:bundle:${t0}` && kGap === k1 && kBack === k1 && f1.notify && !f2.notify && f2.count === 2, JSON.stringify({ k1, kGap, kBack, f2 }));
+    b.noteFailure({ eventId: 'meet-3', key: k1, now: t0 + 8 * MIN, manual: false });
+    const third = b.gate(k1, t0 + 20 * MIN);
+    at(t0 + 9 * MIN, null);
+    const kNext = at(t0 + 30 * MIN, t0 + 30 * MIN);           // next meeting after a long gap
+    check('Q①: after a long mic gap the next Meet-app meeting has its own key; three failures never block a Meet-app key',
+      third === 'allow' && kNext !== k1 && b.gate(kNext, t0 + 30 * MIN) === 'allow', JSON.stringify({ third, kNext }));
+    b.clearOnLeave();
+    check('Q①: leaving the Meet clears the mic session (no session yet → na)', b.keyFor(app) === 'app:bundle:na' && b.record(k1) === undefined);
+    const tab = newBook();
+    tab.observe({ source: 'title', micHeldSince: t0 }, t0);
+    check('Q①: browser-tab and room keys do not use the mic session',
+      tab.keyFor({ urlCode: undefined, title: 'Meet - Weekly sync', source: 'title' }) === C.failureKey(null, 'Weekly sync')
+      && tab.keyFor({ urlCode: 'abc-defg-hij', title: 'x', source: 'chrome' }) === 'room:abc-defg-hij');
+  }
+  {
+    // Back-to-back in the Meet app (mira): the first meeting fails more than
+    // three times; the second joins within 5 min — the same mic session.
+    const b = newBook();
+    const at = (ms, micHeldSince) => { b.observe({ source: 'bundle', micHeldSince }, ms); return b.keyFor(app); };
+    let now = t0;
+    const k = at(now, t0);
+    const notes = [];
+    for (let n = 1; n <= 4; n++) {                            // four failures, each at the earliest allowed retry
+      for (let guard = 0; b.gate(k, now) !== 'allow' && guard < 7200; guard++) now += 1000;   // ≤ 2 h, so a block fails the check instead of hanging
+      at(now, t0);                                            // the detector keeps reporting the held mic
+      notes.push(b.noteFailure({ eventId: `meet-a${n}`, key: k, now, manual: false }).notify);
+    }
+    const lastFail = now;
+    at(lastFail + 60_000, null);                              // first meeting ends: mic let go
+    const k2 = at(lastFail + 4 * MIN, lastFail + 4 * MIN);     // second meeting joins within 5 min
+    const wait = b.retryAfterMs(k2);
+    const before = b.gate(k2, lastFail + wait - 1000);
+    const due = b.gate(k2, lastFail + wait);
+    const n5 = b.noteFailure({ eventId: 'meet-b1', key: k2, now: lastFail + wait, manual: false });
+    check('Q①: Meet app back-to-back — after the first meeting fails 4×, the second (within 5 min, same session) is tried again when the next wait runs out; one notification in all',
+      k2 === k && wait === 6 * MIN && before === 'cooldown' && due === 'allow' && eq(notes, [true, false, false, false]) && n5.notify === false,
+      JSON.stringify({ k, k2, wait, before, due, notes }));
+  }
+  check('Q① tripwire: every inMeet signal advances the mic session; the key comes from the book',
+    /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,200}failureBook\.observe\(signal, Date\.now\(\)\);/.test(SRC)
+    && /return failureBook\.keyFor\(\{ urlCode: signalCode, title: signal\.title, source: signal\.source \}\);/.test(SRC)
+    && !/micHeldSince: signal\.micHeldSince \}\)/.test(SRC));
+  // ② A key that never gives up backs off; one failed row per key.
+  {
+    const b = newBook();
+    const na = b.keyFor(app);
+    const waits = [];
+    let now = t0;
+    for (let n = 1; n <= 8; n++) {
+      b.noteFailure({ eventId: `meet-${n}`, key: na, now, manual: false });
+      let w = CD;                                // smallest wait that the gate lets through, in CD steps of 1 s
+      for (let guard = 0; b.gate(na, now + w) !== 'allow' && guard < 7200; guard++) w += 1000;
+      waits.push(w / MIN);
+      now += w;
+    }
+    check('Q②: a Meet-app key never gives up but backs off after three failures — 3, 3, 3, 6, 12, 24, 30, 30 min',
+      na === 'app:bundle:na' && eq(waits, [3, 3, 3, 6, 12, 24, 30, 30]) && b.retryAfterMs(na) === 30 * MIN, JSON.stringify(waits));
+    const capped = newBook();
+    for (let n = 0; n < 3; n++) capped.noteFailure({ eventId: `e${n}`, key: 'room:abc-defg-hij', now: t0 + n * CD, manual: false });
+    check('Q②: a capped key still gives up after three (no backoff in its place)', capped.gate('room:abc-defg-hij', t0 + 10 * 60 * MIN) === 'blocked'
+      && C.startFailureBackoffMs(1, CD) === CD && C.startFailureBackoffMs(4, CD) === 2 * CD);
+  }
+  {
+    const b = newBook();
+    const rows = new Map();
+    const fail = (eventId, key, manual = false) => {
+      rows.set(eventId, { state: 'failed' });
+      const r = b.noteFailure({ eventId, key, now: t0, manual });
+      SFB.pruneFailedRow(rows, r.dropRow);
+    };
+    fail('meet-1', 'app:bundle:na');
+    fail('meet-2', 'app:bundle:na');
+    fail('meet-3', 'room:abc-defg-hij');
+    fail('meet-4', 'app:bundle:na');
+    check('Q②: a failed start drops the earlier failed row of the same key — one row per key, other keys untouched', eq([...rows.keys()], ['meet-3', 'meet-4']));
+    rows.set('meet-4', { state: 'recording' });   // e.g. a later start of that event took the row
+    fail('meet-5', 'app:bundle:na');
+    fail('cal-1', 'room:abc-defg-hij', true);     // a manual failure is the user's own: kept, and not tracked
+    fail('meet-6', 'room:abc-defg-hij');
+    check('Q②: a row that is no longer failed is not dropped; a manual failure row is kept',
+      eq([...rows.keys()], ['meet-4', 'meet-5', 'cal-1', 'meet-6']) && rows.get('meet-4').state === 'recording', JSON.stringify([...rows.keys()]));
+  }
+  check('Q② tripwire: a failed start drops the earlier failed row, then pushes the status; the log names the real wait',
+    /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual \}\);[\s\S]{0,300}if \(pruneFailedRow\(recordings, failed\.dropRow\)\)[^\n]*\n\s*pushStatus\(\);/.test(SRC)
+    && /retry after \$\{failureBook\.retryAfterMs\(meetFailureKey\(signal, signalCode\)\) \/ 1000\}s/.test(SRC));
+  // ③ The keys a recording is known by survive a relaunch.
+  {
+    // Started from a title-only signal, attributed to a calendar event (code
+    // abc-defg-hij, a guess); then the real room xyz-wxyz-xyz was adopted.
+    const keys = ['title:Meet - Weekly sync', 'room:xyz-wxyz-xyz'];
+    const meta = JSON.parse(JSON.stringify({ meetCode: 'abc-defg-hij', roomUnconfirmed: false, meetKeys: C.recordingKeysForMeta(keys) }));
+    const restored = C.recordingKeysFromMeta(meta.meetKeys);
+    const graceBack = (sessionKeys) => {
+      const codes = C.graceSessionCodes(meta.meetCode, sessionKeys, meta.roomUnconfirmed, false);
+      const urlCode = 'xyz-wxyz-xyz', title = 'Meet - Weekly sync';
+      const backCode = C.signalMeetCode(urlCode, title);
+      const facts = C.graceFactsFor({ urlCode, title, backCode, session: { roomUnconfirmed: meta.roomUnconfirmed, meetCodeFromTitle: false }, micInCall: true, backLeftRecently: false });
+      return C.gateGraceSplit({ graceSplit: true }, () => C.judgeGraceReturnKeys(codes, backCode, sessionKeys, P.resumeKeys(urlCode, title, 'chrome'), facts));
+    };
+    check('Q③: after a relaunch the restored keys (incl. the adopted room) make the real room\'s grace return a resume; without them it split the meeting',
+      eq(restored, keys) && graceBack(restored) === 'resume' && graceBack([]) === 'split', JSON.stringify({ restored, with: graceBack(restored), without: graceBack([]) }));
+    check('Q③: meta keys — missing / malformed → none, duplicates once',
+      eq(C.recordingKeysFromMeta(undefined), []) && eq(C.recordingKeysFromMeta('room:x'), []) && eq(C.recordingKeysFromMeta(['room:a', 3, null, '', 'room:a']), ['room:a'])
+      && eq(C.recordingKeysForMeta(undefined), []));
+  }
+  check('Q③ tripwire: the meta carries the recording\'s keys (rewritten on adoption) and recovery restores them',
+    /meetKeys: recordingKeysForMeta\(activeMeetKeysByEventId\.get\(s\.eventId\)\),/.test(SRC)
+    && /const meetKeys = recordingKeysFromMeta\(meta\.meetKeys\);\s*if \(meetKeys\.length > 0\) activeMeetKeysByEventId\.set\(eventId, meetKeys\);/.test(SRC)
+    && /activeMeetKeysByEventId\.set\(s\.eventId, sessionKeys\);[\s\S]{0,200}persistRecordingMeta\(s\);/.test(SRC));
+  // ④ A code is guessed only when it came from a meeting NAME.
+  {
+    const f = (urlCode, title) => C.graceFactsFor({ urlCode, title, backCode: C.signalMeetCode(urlCode, title), session: { roomUnconfirmed: false, meetCodeFromTitle: false }, micInCall: true, backLeftRecently: false });
+    check('Q④: guessed — a spaced / cased name reads like a code; not guessed — a canonical hyphenated code in the title, a URL / probe code, no code',
+      f(undefined, 'Meet - Eng Team Hub').signalCodeGuessed === true && f(undefined, 'Meet - xyz abcd efg').signalCodeGuessed === true
+      && f(undefined, 'Meet - abc-defg-hij').signalCodeGuessed === false && f(undefined, 'abc-defg-hij').signalCodeGuessed === false
+      && f('abc-defg-hij', 'Meet - Eng Team Hub').signalCodeGuessed === false && f(undefined, 'Meet - Weekly sync').signalCodeGuessed === false);
+    // A link-confirmed segment; the tab comes back title-only as another real room.
+    const codes = ['tcb-hwaf-dzn'], sessionKeys = ['room:tcb-hwaf-dzn'];
+    const title = 'Meet - xyz-wxyz-xyz';
+    const backCode = C.signalMeetCode(undefined, title);
+    const facts = f(undefined, title);
+    check('Q④: a link-confirmed segment + a real hyphenated code in a title-only signal is another meeting (split), not a guess',
+      C.judgeGraceReturnKeys(codes, backCode, sessionKeys, P.resumeKeys(undefined, title, 'title'), facts) === 'split'
+      && facts.sessionCodeConfirmed === true
+      && C.graceFactsFor({ urlCode: undefined, title, backCode, session: null, micInCall: true, backLeftRecently: false }).sessionCodeConfirmed === false);
+  }
+  check('Q④ tripwire: the recorder builds the grace facts only through graceFactsFor',
+    (SRC.match(/graceFactsFor\(/g) || []).length === 1 && !/signalCodeGuessed:/.test(SRC));
+  // ⑤ The bookkeeping, driven through the module meetRecorder calls.
+  {
+    const b = newBook();
+    // A title-only signal ("Meet - Weekly sync") picked a calendar event with its own code.
+    const sig = { urlCode: undefined, title: 'Meet - Weekly sync', source: 'title' };
+    const key = b.keyFor(sig);
+    const eventKey = C.failureKey('abc-defg-hij', 'Weekly sync');
+    const gates = [];
+    let now = t0;
+    for (let n = 0; n < 3; n++) {
+      gates.push(b.gate(key, now));
+      b.noteFailure({ eventId: 'cal-1', key, now, manual: false });
+      gates.push(b.gate(key, now + CD - 1));
+      now += CD;
+    }
+    check('Q⑤: a title-only signal that picked a calendar event fails 3× → blocked under the signal key (the event\'s own key is never the one held)',
+      eq(gates, ['allow', 'cooldown', 'allow', 'cooldown', 'allow', 'blocked']) && b.gate(key, now + 60 * MIN) === 'blocked'
+      && b.record(eventKey) === undefined && key !== eventKey, JSON.stringify(gates));
+    b.manualDoOver('cal-1', eventKey);
+    check('Q⑤: a manual do-over of that event clears the auto key it failed under', b.gate(key, now) === 'allow' && b.record(key) === undefined);
+    b.noteFailure({ eventId: 'meet-9', key, now, manual: false });
+    b.noteFailure({ eventId: 'meet-10', key, now: now + CD, manual: false });
+    const cleared = b.noteStarted('meet-11', key);
+    b.noteFailure({ eventId: 'meet-12', key, now: now + 2 * CD, manual: false });
+    b.noteFailure({ eventId: 'meet-13', key, now: now + 3 * CD, manual: false });
+    check('Q⑤: a start that works resets the count — two later failures do not give up', cleared && b.record(key).count === 2 && b.gate(key, now + 4 * CD) === 'allow');
+    const m = b.noteFailure({ eventId: 'cal-2', key: 'room:qqq-wwww-eee', now, manual: true });
+    check('Q⑤: a manual failure notifies but is not recorded', m.notify && b.record('room:qqq-wwww-eee') === undefined);
+    b.noteFailure({ eventId: 'meet-14', key: 'room:abc-defg-hij', now, manual: false });
+    b.clearOnLeave();
+    check('Q⑤: leaving clears every record', b.record(key) === undefined && b.record('room:abc-defg-hij') === undefined && b.gate(key, now) === 'allow');
+  }
+  check('Q⑤ tripwire: meetRecorder keeps no start-failure state of its own — it calls startFailureBook only',
+    !/\bstartFailures\b|failureKeyByEventId|noteStartFailure\(|startFailureGate\(|signalFailureKey\(/.test(SRC)
+    && /const failureBook = createStartFailureBook\(\{ cooldownMs: ACTIVE_MEET_COOLDOWN_MS \}\);/.test(SRC));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

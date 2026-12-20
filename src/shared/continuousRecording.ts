@@ -945,9 +945,37 @@ export function judgeGraceReturnKeys(
   return 'split';
 }
 
+/**
+ * The facts a grace return is judged on (judgeGraceReturnKeys), built the one
+ * way the recorder builds them. The signal's code is a GUESS only when it was
+ * read off a meeting NAME: no URL / probe code, and the title (once "Meet - "
+ * is stripped) is not already a room code written the canonical way
+ * (`abc-defg-hij`). "Meet - abc-defg-hij" names its room; "Meet - Eng Team
+ * Hub" only reads like one.
+ */
+export function graceFactsFor(input: {
+  /** The signal's room code from a URL or the tab probe (signalRoomCode). */
+  urlCode: string | null | undefined;
+  title: string | null | undefined;
+  /** The code the grace return is judged on (signalMeetCode). */
+  backCode: string | null;
+  /** The segment in its grace, if it still has a status row. */
+  session: { roomUnconfirmed: boolean; meetCodeFromTitle: boolean } | null;
+  micInCall: boolean | null | undefined;
+  backLeftRecently: boolean;
+}): GraceReturnFacts {
+  const stripped = (input.title ?? '').replace(/^.*Meet\s*[-–]\s*/, '').trim();
+  return {
+    signalCodeGuessed: input.backCode !== null && !input.urlCode && bareMeetCode(stripped) === null,
+    sessionCodeConfirmed: !!input.session && !input.session.roomUnconfirmed && !input.session.meetCodeFromTitle,
+    micInCall: input.micInCall,
+    backLeftRecently: input.backLeftRecently,
+  };
+}
+
 /** What a grace return knows beyond codes and keys (judgeGraceReturnKeys). */
 export interface GraceReturnFacts {
-  /** The signal's code was read off a meeting NAME (signalMeetCode's fallback: no URL, no hyphenated code). */
+  /** The signal's code was read off a meeting NAME (graceFactsFor: no URL / probe code, title not a canonical `abc-defg-hij`). */
   signalCodeGuessed?: boolean;
   /** This segment's room came from a link or the tab, not from a title. */
   sessionCodeConfirmed?: boolean;
@@ -955,6 +983,19 @@ export interface GraceReturnFacts {
   micInCall?: boolean | null;
   /** The returning room is one a hand-over left within MEET_SWITCH_BACK_TTL_MS (leftRecently). */
   backLeftRecently?: boolean;
+}
+
+/**
+ * The keys a recording is known by (its start keys, plus a room adopted
+ * later — judgeCodeAdoption), as the meta sidecar stores them, and back.
+ * Without them a relaunch mid-meeting knows only the guessed event code, and
+ * the grace return of the adopted room would split the same meeting.
+ */
+export function recordingKeysForMeta(keys: readonly string[] | undefined): string[] {
+  return [...new Set((keys ?? []).filter((k) => typeof k === 'string' && k.length > 0))];
+}
+export function recordingKeysFromMeta(raw: unknown): string[] {
+  return Array.isArray(raw) ? recordingKeysForMeta(raw.filter((k): k is string => typeof k === 'string')) : [];
 }
 
 // ── B3: start failures, per meeting ─────────────────────────────────────
@@ -972,32 +1013,69 @@ export interface StartFailureRecord { count: number; lastAt: number }
  * gate and the start-failure record use, so they cannot disagree. A room
  * code (URL, probe, or a code-like title) keys by room; a browser tab title
  * keys by that title. A Meet app window (source 'proc' / 'bundle') carries
- * the app's name, the same for every meeting: it keys by the mic session
- * (micHeldSince) instead, so one meeting's failures do not hold back the
- * next; with no mic session to go by the key says nothing about which
- * meeting it is (failureKeyCapped).
+ * the app's name, the same for every meeting: it keys by the app's mic
+ * session (appMicSession — it outlives a short mic gap) instead, so one
+ * meeting's failures do not hold back the next; with no mic session to go
+ * by the key says nothing about which meeting it is (failureKeyCapped).
  */
 export function signalFailureKey(input: {
   urlCode: string | null | undefined;
   title: string | null | undefined;
   source: string | null | undefined;
-  micHeldSince?: number | null;
+  /** The Meet app's mic session id (appMicSession), if any. */
+  micSession?: number | null;
 }): string {
   const code = signalMeetCode(input.urlCode, input.title);
   if (code) return failureKey(code, input.title);
-  if (input.source === 'proc' || input.source === 'bundle') {
-    return `app:${input.source}:${input.micHeldSince ?? 'na'}`;
+  if (isMeetAppSource(input.source)) {
+    return `app:${input.source}:${input.micSession ?? 'na'}`;
   }
   return failureKey(null, input.title);
 }
 
+/** A Meet app window (its "title" is the app's name), not a browser tab. */
+export function isMeetAppSource(source: string | null | undefined): boolean {
+  return source === 'proc' || source === 'bundle';
+}
+
+/**
+ * A mic gap shorter than this keeps a Meet app's mic session: a probe that
+ * answered null / false, or the mic released while muted, is still the same
+ * meeting.
+ */
+export const APP_MIC_GAP_MS = 10 * 60_000;
+
+export interface AppMicSession { id: number; lastHeldAt: number }
+
+/**
+ * One step of a Meet app's mic session, per signal. The id is the first
+ * micHeldSince seen; it is kept while the mic comes back within `gapMs` of
+ * when it was last seen held. Only after the mic was not held for `gapMs`
+ * or more does a new id start (or, with the mic still not held, none).
+ */
+export function appMicSession(
+  prev: AppMicSession | null,
+  micHeldSince: number | null | undefined,
+  now: number,
+  gapMs: number = APP_MIC_GAP_MS,
+): AppMicSession | null {
+  if (micHeldSince == null) {
+    return prev && now - prev.lastHeldAt < gapMs ? prev : null;
+  }
+  if (prev && micHeldSince - prev.lastHeldAt < gapMs) return { id: prev.id, lastHeldAt: now };
+  return { id: micHeldSince, lastHeldAt: now };
+}
+
 /**
  * May START_FAILURE_MAX failures give up on this key until the Meet is left?
- * Not for a Meet app key with no mic session: it would hold back every
- * later meeting in the app. Such a key still cools down between attempts.
+ * Only a key that names one meeting for sure (room: / title:). A Meet app
+ * key (app:*, a mic session or none) can span back-to-back meetings while
+ * the app stays open, so giving up on it would leave the next meeting
+ * unrecorded: it never gives up, it backs off (startFailureBackoffMs) and
+ * keeps trying until the Meet is left.
  */
 export function failureKeyCapped(key: string): boolean {
-  return !(key.startsWith('app:') && key.endsWith(':na'));
+  return !key.startsWith('app:');
 }
 
 export const START_FAILURE_MAX = 3;
@@ -1017,7 +1095,22 @@ export function noteStartFailure(prev: StartFailureRecord | undefined, now: numb
 export function startFailureGate(rec: StartFailureRecord | undefined, now: number, cooldownMs: number, capped = true): 'allow' | 'cooldown' | 'blocked' {
   if (!rec) return 'allow';
   if (capped && rec.count >= START_FAILURE_MAX) return 'blocked';
-  return now - rec.lastAt < cooldownMs ? 'cooldown' : 'allow';
+  return now - rec.lastAt < startFailureBackoffMs(rec.count, cooldownMs) ? 'cooldown' : 'allow';
+}
+
+/** The longest an uncapped key waits between attempts (startFailureBackoffMs). */
+export const START_FAILURE_BACKOFF_MAX_MS = 30 * 60_000;
+
+/**
+ * How long after its last failure a meeting waits before the next attempt.
+ * Up to START_FAILURE_MAX failures: the cooldown. A key that never gives up
+ * (failureKeyCapped false) then backs off — the cooldown doubled per further
+ * failure (3, 6, 12, 24 min…), at most START_FAILURE_BACKOFF_MAX_MS — so a
+ * call it cannot record is not retried every few minutes for its whole length.
+ */
+export function startFailureBackoffMs(count: number, cooldownMs: number): number {
+  const extra = Math.max(0, count - START_FAILURE_MAX);
+  return Math.min(cooldownMs * 2 ** Math.min(extra, 20), Math.max(cooldownMs, START_FAILURE_BACKOFF_MAX_MS));
 }
 
 /**
