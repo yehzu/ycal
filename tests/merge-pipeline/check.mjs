@@ -38,12 +38,15 @@ fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { re
 // clean run. A summary-only run (YCAL_SUMMARY_ONLY=1) leaves the transcript as
 // it is and summarizes whatever is there, saying which transcript it read.
 const CTL = path.join(HOME, 'post-meet.ctl');
+const RUNS = path.join(HOME, 'post-meet.runs');
 fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
 audio="$1"; base="\${audio%.m4a}"
+echo "$(basename "$base") summaryOnly=\${YCAL_SUMMARY_ONLY:-0}" >> '${RUNS}'
 if [ "$YCAL_SUMMARY_ONLY" != "1" ]; then
   printf '[00:01] Me: re-transcribed %s\\n' "$(basename "$base")" > "$base.transcript.txt"
 fi
-if [ "$(cat '${CTL}' 2>/dev/null)" = "fail-summary" ]; then
+ctl="$(cat '${CTL}' 2>/dev/null)"
+if [ "$ctl" = "fail-summary" ] || { [ "$ctl" = "fail-full-summary" ] && [ "$YCAL_SUMMARY_ONLY" != "1" ]; }; then
   echo "claude: API Error 529 overloaded" >&2; exit 1
 fi
 first=$(head -1 "$base.transcript.txt")
@@ -107,15 +110,23 @@ const M = await import('data:text/javascript;base64,' + Buffer.from((await esbui
   alias: { '@shared': path.join(ROOT, 'src/shared') },
 })).outputFiles[0].text).toString('base64'));
 
+// Never run against the real folders: everything below writes under HOME.
+if (os.homedir() !== HOME || MR.recordingsDir() !== REC) {
+  console.error(`STOP: HOME not switched (homedir=${os.homedir()}, recordingsDir=${MR.recordingsDir()})`);
+  process.exit(2);
+}
+
 let pass = 0, fail = 0;
 function check(name, ok, detail = '') {
   if (ok) { pass++; console.log(`ok       ${name}`); }
   else { fail++; console.error(`FAIL     ${name}${detail ? `\n  ${detail}` : ''}`); }
 }
 const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const uploads = () => (globalThis.__ycalUploads ||= []);
 const notes = () => (globalThis.__ycalNotes ||= []);
-const reset = () => { uploads().length = 0; notes().length = 0; fs.rmSync(CTL, { force: true }); };
+const reset = () => { uploads().length = 0; notes().length = 0; fs.rmSync(CTL, { force: true }); fs.rmSync(RUNS, { force: true }); };
+const runs = () => read(RUNS).split('\n').filter(Boolean);
 const TZ = -new Date().getTimezoneOffset();
 const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
 // A finished take on disk: audio, own transcript and summary, segment info.
@@ -152,7 +163,9 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   check('1: that upload carries the merged transcript and a summary of it (never the one-segment summary)',
     u.length === 1 && u[0].transcript?.startsWith('[merged transcript of ') && /summary of: \[merged transcript of /.test(u[0].summary ?? ''),
     JSON.stringify({ t: u[0]?.transcript?.slice(0, 60), s: u[0]?.summary }));
-  check('1: the merge is marked summarized', info(p)?.summarized === true);
+  check('1: the merge is marked summarized; post-meet.sh ran twice — the full re-process, then the merged summary-only run',
+    info(p)?.summarized === true && eq(runs(), ['2026-12-18_1000__Weekly__cal-1 summaryOnly=0', '2026-12-18_1000__Weekly__cal-1 summaryOnly=1'])
+    && !fs.existsSync(`${p}.summary-pending.json`) && !fs.existsSync(`${p}.post-pending.json`), JSON.stringify(runs()));
 }
 
 // ── 2. the merged summary fails, a retry succeeds → uploaded and summarized ─
@@ -228,6 +241,23 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
     n.length === 1 && n[0].title === 'yCal · merged summary failed' && /one part's summary/.test(n[0].body ?? '') && JSON.parse(read(marker)).gaveUp === true,
     JSON.stringify({ n, marker: read(marker).slice(0, 200) }));
   fs.rmSync(CTL, { force: true });
+}
+
+// ── 6. the re-process's own summary step fails: the merged summary still runs ─
+{
+  reset(); clean();
+  const p = take('2026-12-18_1600__Weekly__cal-6', 'cal-6', '16:00', '16:30');
+  take('2026-12-18_1632__Weekly__cal-6', 'cal-6', '16:32', '16:50');
+  M.mergeSegmentsFor({ dir: REC, eventIds: ['2026-12-18_1600__Weekly__cal-6', '2026-12-18_1632__Weekly__cal-6'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+  M.markMergeSummarized(p);
+  fs.writeFileSync(CTL, 'fail-full-summary');
+  await MR.reprocessRecording('cal-6', `${p}.m4a`, 'Weekly', 'acct-six').catch(() => {});
+  const done = await until(() => info(p)?.summarized === true);
+  await new Promise((r) => setTimeout(r, 300));
+  const merged = uploads().filter((x) => /summary of: \[merged transcript of /.test(x.summary ?? ''));
+  check('6: the re-process\'s own summary failed → the merged summary still ran, landed (summarized, uploaded with the account) and cleared the pending marker',
+    done && merged.length === 1 && merged[0].accountId === 'acct-six' && !fs.existsSync(`${p}.summary-pending.json`),
+    JSON.stringify({ done, uploads: uploads().map((x) => ({ a: x.accountId, s: x.summary })), marker: fs.existsSync(`${p}.summary-pending.json`) }));
 }
 
 fs.rmSync(stubDir, { recursive: true, force: true });
