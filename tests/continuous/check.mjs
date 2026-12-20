@@ -383,7 +383,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   fs.rmSync(dir2, { recursive: true, force: true });
   fs.rmSync(dir, { recursive: true, force: true });
 
-  check('D tripwire: auto-merge only after a fresh transcription', /if \(!summaryOnly && !explicit && !background\) autoMergeAfter\(eventId, audioFile\);/.test(SRC));
+  check('D tripwire: auto-merge only after a fresh transcription', /if \(!summaryOnly && !explicit && !background\) gateAutoMerge\(/.test(SRC));
   check('D tripwire: refusal logged as one line', /rlog\(`merge\(\$\{eventId\}\) not merged — \$\{plan\.refused\}/.test(SRC));
   check('D tripwire: notesStore skips gap markers',
     /if \(GAP_LINE_RE\.test\(line\) \|\| line\.startsWith\('\[merged transcript of '\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
@@ -783,6 +783,92 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const un3 = M.unmergeSegments(dir, 'cal-9', { intents });
   check('I3 unmerge after rebuild: carried intent removed, every segment shown', un3.ok && !m.has('e|cal-9') && M.hiddenMergedSegments(dir).size === 0 && eq(m.get('e|meet-1'), { ids: ['i-x'] }));
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ── J. opt-in toggles: autoMerge / gapCut (default off) ─────────────────
+{
+  check('J: both toggles default off', eq(C.TOGGLE_DEFAULTS, { autoMerge: false, gapCut: false }) && eq(C.resolveToggles(undefined), { autoMerge: false, gapCut: false })
+    && eq(C.resolveToggles({ autoMerge: 'yes', gapCut: 1 }), { autoMerge: false, gapCut: false }));
+  const spy = () => { const f = () => { f.calls += 1; return 'ran'; }; f.calls = 0; return f; };
+  let f = spy();
+  check('J autoMerge off (unset): the merge is never called', C.gateAutoMerge(undefined, f) === undefined && C.gateAutoMerge({ mergeGapMinutes: 20 }, f) === undefined && f.calls === 0);
+  check('J autoMerge on: called once', C.gateAutoMerge({ autoMerge: true }, f) === 'ran' && f.calls === 1);
+  f = spy();
+  check('J autoMerge on but mergeGapMinutes 0: not called', C.gateAutoMerge({ autoMerge: true, mergeGapMinutes: 0 }, f) === undefined && f.calls === 0);
+  f = spy();
+  check('J gapCut off (unset): the cut copy is never built', C.gateGapCut(undefined, false, f) === undefined && C.gateGapCut({ gapCutMinutes: 10 }, false, f) === undefined && f.calls === 0);
+  check('J gapCut on, summary-only run: not built', C.gateGapCut({ gapCut: true }, true, f) === undefined && f.calls === 0);
+  check('J gapCut on, transcribing: built once', C.gateGapCut({ gapCut: true }, false, f) === 'ran' && f.calls === 1);
+  check('J tripwire: postProcess builds the cut copy only through gateGapCut', /transcribeCopy = \(await gateGapCut\(getUiSettings\(\)\.recorderContinuous, summaryOnly,\s*\(\) => prepareTranscribeCopy\(eventId, audioFile\)\)\) \?\? null;/.test(SRC)
+    && (SRC.match(/prepareTranscribeCopy\(/g) || []).length === 2 && !/YCAL_TRANSCRIBE_AUDIO = [^;]*\n(?![\s\S]{0,0})/.test('') );
+  check('J tripwire: auto-merge only through gateAutoMerge', /gateAutoMerge\(getUiSettings\(\)\.recorderContinuous, \(\) => autoMergeAfter\(eventId, audioFile\)\)/.test(SRC)
+    && (SRC.match(/autoMergeAfter\(/g) || []).length === 2);
+  check('J: stop rules do not read the toggles', !/judgeScheduledEnd[\s\S]{0,40}autoMerge|nextSilence[\s\S]{0,40}gapCut/.test(SRC)
+    && !fs.readFileSync(path.join(ROOT, 'src/shared/continuousRecording.ts'), 'utf8').slice(0, fs.readFileSync(path.join(ROOT, 'src/shared/continuousRecording.ts'), 'utf8').indexOf('// ── D.')).match(/silenceStopEligible[\s\S]*?resolveToggles/));
+}
+
+// ── K. toggles off, no merge records: the Notes list as main computes it ─
+{
+  const RD = await load('src/shared/recordingDuration.ts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-k-'));
+  // Several takes: two of one calendar event, an ad-hoc one, one without transcript.
+  const takes = [
+    ['2026-12-18_1000__Weekly__cal-1', '[00:05] Me: a\n[40:10] SPK1: end\n', 'audio-small'],
+    ['2026-12-18_1045__Weekly__cal-1', '[00:07] Me: b\n[1:02:03] SPK2: end\n', 'audio-much-larger-take'],
+    ['2026-12-18_1300__tcb-hwaf-dzn__meet-2026-12-18T05-00-00-000Z', '[00:01] Other: x\n[12:00] Me: y\n', 'audio'],
+    ['2026-12-18_1500__Retro__cal-9', null, 'audio'],
+  ];
+  const t0 = new Date('2026-12-18T09:00:00Z');
+  for (const [stem, text, audio] of takes) {
+    fs.writeFileSync(path.join(dir, `${stem}.m4a`), audio);
+    fs.utimesSync(path.join(dir, `${stem}.m4a`), t0, t0);
+    if (text) fs.writeFileSync(path.join(dir, `${stem}.transcript.txt`), text);
+    M.writeSegmentInfo(path.join(dir, `${stem}.m4a`), { eventId: stem.split('__').pop(), title: 'x', meetCode: null, startedAt: 0, endedAt: 0, reason: 'x' });
+  }
+  const recents = takes.map(([stem]) => ({ baseName: stem, eventId: stem.split('__').pop(), audioFile: path.join(dir, `${stem}.m4a`), sizeBytes: fs.statSync(path.join(dir, `${stem}.m4a`)).size,
+    transcriptFile: fs.existsSync(path.join(dir, `${stem}.transcript.txt`)) ? path.join(dir, `${stem}.transcript.txt`) : null, modifiedAt: t0.getTime() }));
+  const readT = (f) => (f ? fs.readFileSync(f, 'utf8') : null);
+  const startOf = (stem) => Date.parse(`${stem.slice(0, 10)}T${stem.slice(11, 13)}:${stem.slice(13, 15)}:00Z`);
+  // main (#24) without #23: largest take per event id; duration from transcript.txt / mtime.
+  const mainRows = () => {
+    const best = new Map();
+    for (const r of recents) { const p = best.get(r.eventId); if (!p || r.sizeBytes > p.sizeBytes) best.set(r.eventId, r); }
+    return [...best.values()].map((r) => ({ id: r.eventId, stem: r.baseName, dur: RD.recordingDurationSec({ startedAt: startOf(r.baseName), transcriptEndSec: RD.transcriptEndSec(readT(r.transcriptFile)), audioMtimeMs: r.modifiedAt, adhoc: r.eventId.startsWith('meet-') }) }));
+  };
+  // this branch: the same, through supersededTakes / hiddenEventIds / mergeAwareDuration.
+  const branchRows = () => {
+    const hidden = M.supersededTakes(dir);
+    const best = new Map();
+    for (const r of recents) { if (hidden.has(r.baseName)) continue; const p = best.get(r.eventId); if (!p || r.sizeBytes > p.sizeBytes) best.set(r.eventId, r); }
+    return [...best.values()].filter((r) => !M.hiddenEventIds(dir).has(r.eventId)).map((r) => {
+      const merged = M.mergeAwareDuration(r.audioFile);
+      const tEnd = merged && 'seconds' in merged ? merged.seconds : RD.transcriptEndSec(merged ? merged.transcriptText : readT(r.transcriptFile));
+      return { id: r.eventId, stem: r.baseName, dur: RD.recordingDurationSec({ startedAt: startOf(r.baseName), transcriptEndSec: tEnd, audioMtimeMs: r.modifiedAt, adhoc: r.eventId.startsWith('meet-') }) };
+    });
+  };
+  check('K: no merge records → hasMergeRecords false, nothing superseded or hidden', !M.hasMergeRecords(dir) && M.supersededTakes(dir).size === 0 && M.hiddenEventIds(dir).size === 0
+    && takes.every(([stem]) => M.mergeAwareDuration(path.join(dir, `${stem}.m4a`)) === null));
+  check('K: Notes rows and durations identical to main\'s logic', eq(branchRows(), mainRows()), JSON.stringify({ branch: branchRows(), main: mainRows() }));
+  fs.rmSync(dir, { recursive: true, force: true });
+  {
+    const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-k2-'));
+    for (const [id, f, t] of [['meet-1', '0900', '0930'], ['meet-2', '0932', '1000']]) {
+      const b = path.join(d2, `2026-12-18_${f}__abc-defg-hij__${id}`);
+      fs.writeFileSync(`${b}.m4a`, 'a'); fs.writeFileSync(`${b}.transcript.txt`, '[00:01] Me: x\n');
+      M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'abc-defg-hij', meetCode: null, startedAt: Date.parse(`2026-12-18T${f.slice(0, 2)}:${f.slice(2)}:00Z`), endedAt: Date.parse(`2026-12-18T${t.slice(0, 2)}:${t.slice(2)}:00Z`), reason: 'x' });
+    }
+    const deps = { drive: { accountIds: () => [], archive: async () => null }, localHostname: 'h' };
+    const runs = [
+      await M.mergeForCli({ dir: d2, eventIds: ['meet-1', 'meet-2'], overlayNotes: {}, dryRun: true }, deps),
+      await M.mergeForCli({ dir: d2, eventIds: ['meet-1', 'nope'], overlayNotes: {} }, deps),
+      await M.mergeForCli({ dir: d2, eventIds: ['meet-1', 'meet-2'], overlayNotes: {}, into: { eventId: 'cal-x' } }, deps),
+      await M.mergeForCli({ dir: d2, eventIds: ['meet-1', 'meet-2'], overlayNotes: {} }, deps),
+    ];
+    check('K: every merge run — dry-run, refused, --into refused, real — starts with the experimental line',
+      runs.every((r) => r.text.startsWith('Experimental feature — run with --dry-run first.\n')), runs.map((r) => r.text.split('\n')[0]).join(' | '));
+    fs.rmSync(d2, { recursive: true, force: true });
+    check('K tripwire: the busy refusal carries it too', /text: `\$\{EXPERIMENTAL_LINE\}\\nstill recording \/ processing/.test(SRC));
+  }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

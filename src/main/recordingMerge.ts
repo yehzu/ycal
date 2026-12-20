@@ -356,6 +356,18 @@ export function formatMergePlan(plan: MergePlan, opts: { previewLines?: number; 
   return lines.join('\n') + '\n';
 }
 
+/**
+ * Any merge on this Mac at all? Without one, every merge-aware path in the
+ * Notes list returns exactly what 0.8.62 / main computed.
+ */
+export function hasMergeRecords(dir: string): boolean {
+  try { return fs.readdirSync(dir).some((n) => n.endsWith('.merge.json') || n.endsWith('.merged-into.json')); }
+  catch { return false; }
+}
+
+/** Shown on every `ycal recordings merge` run, dry-run included. */
+export const EXPERIMENTAL_LINE = 'Experimental feature — run with --dry-run first.';
+
 /** File stems of takes a merge hid (`--into` members, retired primaries). */
 export function hiddenMergedSegments(dir: string): Set<string> {
   const out = new Set<string>();
@@ -375,6 +387,7 @@ export function hiddenMergedSegments(dir: string): Set<string> {
  * meeting — the row is the primary's, whatever the takes' sizes).
  */
 export function supersededTakes(dir: string): Set<string> {
+  if (!hasMergeRecords(dir)) return new Set();
   const out = hiddenMergedSegments(dir);
   for (const s of loadSegments(dir)) {
     const m = readJson(`${s.base}.merged-into.json`);
@@ -385,6 +398,7 @@ export function supersededTakes(dir: string): Set<string> {
 
 /** Event ids whose every local take is hidden (their Drive row is hidden too). */
 export function hiddenEventIds(dir: string): Set<string> {
+  if (!hasMergeRecords(dir)) return new Set();
   const hidden = hiddenMergedSegments(dir);
   const byId = new Map<string, boolean>();
   for (const s of loadSegments(dir)) byId.set(s.eventId, (byId.get(s.eventId) ?? true) && hidden.has(s.key));
@@ -495,7 +509,7 @@ export async function mergeForCli(
   opts: Omit<MergeOptions, 'gapMinutes'> & { eventIds: string[] },
   deps: { drive: IntoDrive; localHostname: string; log?: (line: string) => void; intents?: IntentsPort },
 ): Promise<{ ok: boolean; text: string; plan: MergePlan | null }> {
-  const head = opts.dryRun ? 'DRY RUN — nothing written\n' : '';
+  const head = `${EXPERIMENTAL_LINE}\n` + (opts.dryRun ? 'DRY RUN — nothing written\n' : '');
   let remoteLine = '';
   if (opts.into) {
     const verdict = judgeIntoRemote({

@@ -87,11 +87,11 @@ import {
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import {
-  bareMeetCode, cutSelectExpr, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
+  bareMeetCode, cutSelectExpr, gateAutoMerge, gateGapCut, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
-import { type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
+import { EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -2914,7 +2914,7 @@ export async function mergeRecordingsCli(
     return r && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading');
   });
   if (busy.length > 0 && !opts.dryRun) {
-    return { ok: false, text: `still recording / processing: ${busy.join(', ')} — try again when it is done\n` };
+    return { ok: false, text: `${EXPERIMENTAL_LINE}\nstill recording / processing: ${busy.join(', ')} — try again when it is done\n` };
   }
   const res = await mergeForCli({
     dir: recordingsDir(), eventIds, dryRun: opts.dryRun, force: opts.force,
@@ -3056,10 +3056,11 @@ async function postProcess(
         }
         if (summaryOnly) envExtras.YCAL_SUMMARY_ONLY = '1';
         // Long silent stretches are cut from what whisper hears (B').
-        if (!summaryOnly) {
-          transcribeCopy = await prepareTranscribeCopy(eventId, audioFile);
-          if (transcribeCopy) envExtras.YCAL_TRANSCRIBE_AUDIO = transcribeCopy.file;
-        }
+        // Opt-in (recorderContinuous.gapCut, default off): off, nothing below
+        // runs and post-meet.sh decodes the recording as in 0.8.62.
+        transcribeCopy = (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
+          () => prepareTranscribeCopy(eventId, audioFile))) ?? null;
+        if (transcribeCopy) envExtras.YCAL_TRANSCRIBE_AUDIO = transcribeCopy.file;
         // Intents: the user's intent list for the summary to guess from
         // (same claude call, no extra one). Only when intents exist — with
         // none, no file and the prompt is unchanged.
@@ -3217,7 +3218,8 @@ async function postProcess(
     // its neighbours (one merged transcript + one summary-only run). Not
     // after a Re-summarize / Reprocess / background retry — a merge's own
     // summary run must not trigger another merge.
-    if (!summaryOnly && !explicit && !background) autoMergeAfter(eventId, audioFile);
+    // Opt-in (recorderContinuous.autoMerge, default off).
+    if (!summaryOnly && !explicit && !background) gateAutoMerge(getUiSettings().recorderContinuous, () => autoMergeAfter(eventId, audioFile));
     if (!background) {
       const n = new Notification({
         title: 'yCal · meeting notes ready',

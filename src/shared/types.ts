@@ -298,6 +298,8 @@ export interface UiSettings {
     silenceDb?: number;
     graceMinutes?: number;
     mergeGapMinutes?: number;
+    autoMerge?: boolean;
+    gapCut?: boolean;
   };
 }
 

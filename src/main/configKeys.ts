@@ -233,6 +233,17 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     patch: (_s, v) => ({ ui: { recorderVoiceprint: { enabled: v as boolean } } }),
   },
   ...(([
+    ['autoMerge', 'Merge the segments of one Meet into one transcript + summary after each recording (off: nothing merges by itself; `ycal recordings merge` still works).'],
+    ['gapCut', 'Cut silent stretches ≥ recorderContinuous.gapCutMinutes from what is transcribed (off: the whole recording is transcribed, as before).'],
+  ] as const).map(([field, description]): ConfigKeyDef => ({
+    key: `recorderContinuous.${field}`,
+    type: 'boolean',
+    default: false,
+    description,
+    read: (s) => s.ui.recorderContinuous?.[field],
+    patch: (_s, v) => ({ ui: { recorderContinuous: { [field]: v as boolean } } }),
+  }))),
+  ...(([
     ['silenceMinutes', 'Consecutive minutes with both channels (mic + system) under recorderContinuous.silenceDb that stop an auto-detected ad-hoc Meet, or a calendar meeting past its scheduled end (never manual, room or prompt sessions).'],
     ['gapCutMinutes', 'Silent stretches at least this long are cut from the copy fed to transcription and marked [gap …] in the transcript; the recording is untouched (0 = off).'],
     ['silenceDb', 'Per-channel mean level (dB) under which a minute counts as silent.'],

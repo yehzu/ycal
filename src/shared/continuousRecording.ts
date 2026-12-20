@@ -46,6 +46,37 @@ export const CONTINUOUS_LIMITS: Record<keyof ContinuousSettings, { min: number; 
 };
 
 /** Defaults for anything missing or out of range (a synced value from a bad edit). */
+/**
+ * The two opt-in post-processing features. Both default OFF: with them off
+ * a recording is transcribed and summarized exactly as in 0.8.62 (no
+ * silencedetect, no cut copy, no remap) and nothing merges by itself. The
+ * stop rules (continuous recording, grace, silence stop) don't depend on them.
+ */
+export interface ContinuousToggles {
+  /** Merge the segments of one Meet after each recording's post-processing. */
+  autoMerge: boolean;
+  /** Cut silent stretches ≥ gapCutMinutes from the copy fed to transcription. */
+  gapCut: boolean;
+}
+export const TOGGLE_DEFAULTS: ContinuousToggles = { autoMerge: false, gapCut: false };
+
+export function resolveToggles(raw: Partial<ContinuousToggles> | null | undefined): ContinuousToggles {
+  return { autoMerge: raw?.autoMerge === true, gapCut: raw?.gapCut === true };
+}
+
+/** Run the auto-merge only when it is switched on (and not turned off by a 0 gap). */
+export function gateAutoMerge<T>(raw: (Partial<ContinuousToggles> & { mergeGapMinutes?: number }) | null | undefined, run: () => T): T | undefined {
+  if (!resolveToggles(raw).autoMerge) return undefined;
+  if (resolveContinuous(raw as Partial<ContinuousSettings>).mergeGapMinutes <= 0) return undefined;
+  return run();
+}
+
+/** Build the gap-cut transcription copy only when gapCut is on and this run transcribes. */
+export function gateGapCut<T>(raw: Partial<ContinuousToggles> | null | undefined, summaryOnly: boolean, run: () => T): T | undefined {
+  if (summaryOnly || !resolveToggles(raw).gapCut) return undefined;
+  return run();
+}
+
 export function resolveContinuous(raw: Partial<ContinuousSettings> | null | undefined): ContinuousSettings {
   const out = { ...CONTINUOUS_DEFAULTS };
   for (const k of Object.keys(CONTINUOUS_DEFAULTS) as Array<keyof ContinuousSettings>) {
