@@ -128,6 +128,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('B tripwire: per-channel volumedetect from the last 60 s',
     SRC.includes("'-sseof', '-60'") && SRC.includes('[0:a:0]asplit[x][y];[x]pan=mono|c0=c0,volumedetect[l];[y]pan=mono|c0=c1,volumedetect[r]'));
   check('B tripwire: levels logged every minute with both channels', /rlog\(`levels\(\$\{eventId\}\) micDb=\$\{fmt\(micDb\)\} sysDb=\$\{fmt\(sysDb\)\} silentMin=/.test(SRC));
+  check('B tripwire: silence stop only under the activeMeet trigger', /if \(verdict\.stop && getUiSettings\(\)\.recordingTrigger === 'activeMeet'\)/.test(SRC));
   check('B tripwire: manual recordings are not silence-stopped', /if \(!status\.manual\) void checkSilence\(/.test(SRC));
   check('B tripwire: silence-timeout trims before the silence gates',
     SRC.indexOf("reason === 'silence-timeout' && silentMin") > 0 && SRC.indexOf("reason === 'silence-timeout' && silentMin") < SRC.indexOf('silenceGate(${eventId})'));

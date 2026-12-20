@@ -233,7 +233,7 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     patch: (_s, v) => ({ ui: { recorderVoiceprint: { enabled: v as boolean } } }),
   },
   ...(([
-    ['silenceMinutes', 'Auto recordings stop after this many consecutive minutes with both channels (mic + system) under recorderContinuous.silenceDb.'],
+    ['silenceMinutes', 'Auto recordings stop after this many consecutive minutes with both channels (mic + system) under recorderContinuous.silenceDb (activeMeet trigger only).'],
     ['silenceDb', 'Per-channel mean level (dB) under which a minute counts as silent.'],
     ['graceMinutes', 'An auto recording keeps going this long after the Meet signal is lost; a signal back within it continues the same file.'],
     ['mergeGapMinutes', 'Segments of one Meet on one day with gaps up to this many minutes are merged into one transcript + summary (0 = no auto-merge).'],

@@ -590,7 +590,9 @@ async function checkSilence(eventId: string, audioFile: string): Promise<void> {
     silenceRun.set(eventId, verdict.silentMin);
     const fmt = (d: number | null): string => (d === null ? 'null' : d.toFixed(1));
     rlog(`levels(${eventId}) micDb=${fmt(micDb)} sysDb=${fmt(sysDb)} silentMin=${verdict.silentMin}/${cfg.silenceMinutes} thresholdDb=${cfg.silenceDb}`);
-    if (verdict.stop) {
+    // Calendar trigger: the event's end is the contract and a stop there is
+    // final (skipped), so a quiet stretch must not end it — levels are logged only.
+    if (verdict.stop && getUiSettings().recordingTrigger === 'activeMeet') {
       rlog(`levels(${eventId}) both channels under ${cfg.silenceDb} dB for ${verdict.silentMin} min — stopping (silence-timeout)`);
       silenceStopMinutes.set(eventId, verdict.silentMin);
       void stopRecording(eventId, 'silence-timeout');
