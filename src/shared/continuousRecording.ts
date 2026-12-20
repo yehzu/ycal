@@ -928,9 +928,33 @@ export function judgeGraceReturnKeys(
   signalCode: string | null,
   sessionKeys: readonly string[],
   signalKeys: readonly string[],
+  opts: GraceReturnFacts = {},
 ): 'resume' | 'split' {
   if (signalKeys.some((k) => sessionKeys.includes(k))) return 'resume';
-  return judgeGraceReturn(sessionCodes, signalCode);
+  // A detector outage can bring the same call back title-only: a meeting
+  // NAME such as "Eng Team Hub" reads like a code but proves no other room,
+  // and a segment whose room came from a link or the tab has no title key
+  // to match it against. Not split.
+  if (opts.signalCodeGuessed && opts.sessionCodeConfirmed) return 'resume';
+  const verdict = judgeGraceReturn(sessionCodes, signalCode);
+  if (verdict !== 'split') return verdict;
+  // The same two checks as a back-to-back hand-over (switchWorthProbing):
+  // the browser must hold the mic, and the room must not be one this Mac
+  // just left — a still-open tab of the last meeting is not a move.
+  if (opts.micInCall !== true || opts.backLeftRecently === true) return 'resume';
+  return 'split';
+}
+
+/** What a grace return knows beyond codes and keys (judgeGraceReturnKeys). */
+export interface GraceReturnFacts {
+  /** The signal's code was read off a meeting NAME (signalMeetCode's fallback: no URL, no hyphenated code). */
+  signalCodeGuessed?: boolean;
+  /** This segment's room came from a link or the tab, not from a title. */
+  sessionCodeConfirmed?: boolean;
+  /** The returning signal's micInCall. */
+  micInCall?: boolean | null;
+  /** The returning room is one a hand-over left within MEET_SWITCH_BACK_TTL_MS (leftRecently). */
+  backLeftRecently?: boolean;
 }
 
 // ── B3: start failures, per meeting ─────────────────────────────────────
@@ -942,6 +966,39 @@ export function failureKey(code: string | null | undefined, title: string | null
 }
 
 export interface StartFailureRecord { count: number; lastAt: number }
+
+/**
+ * The failure key of an auto-start signal — the one key both the auto-start
+ * gate and the start-failure record use, so they cannot disagree. A room
+ * code (URL, probe, or a code-like title) keys by room; a browser tab title
+ * keys by that title. A Meet app window (source 'proc' / 'bundle') carries
+ * the app's name, the same for every meeting: it keys by the mic session
+ * (micHeldSince) instead, so one meeting's failures do not hold back the
+ * next; with no mic session to go by the key says nothing about which
+ * meeting it is (failureKeyCapped).
+ */
+export function signalFailureKey(input: {
+  urlCode: string | null | undefined;
+  title: string | null | undefined;
+  source: string | null | undefined;
+  micHeldSince?: number | null;
+}): string {
+  const code = signalMeetCode(input.urlCode, input.title);
+  if (code) return failureKey(code, input.title);
+  if (input.source === 'proc' || input.source === 'bundle') {
+    return `app:${input.source}:${input.micHeldSince ?? 'na'}`;
+  }
+  return failureKey(null, input.title);
+}
+
+/**
+ * May START_FAILURE_MAX failures give up on this key until the Meet is left?
+ * Not for a Meet app key with no mic session: it would hold back every
+ * later meeting in the app. Such a key still cools down between attempts.
+ */
+export function failureKeyCapped(key: string): boolean {
+  return !(key.startsWith('app:') && key.endsWith(':na'));
+}
 
 export const START_FAILURE_MAX = 3;
 
@@ -957,9 +1014,9 @@ export function noteStartFailure(prev: StartFailureRecord | undefined, now: numb
  * After START_FAILURE_MAX failures: 'blocked' until the user leaves the
  * meeting (the record is dropped when the Meet signal drops).
  */
-export function startFailureGate(rec: StartFailureRecord | undefined, now: number, cooldownMs: number): 'allow' | 'cooldown' | 'blocked' {
+export function startFailureGate(rec: StartFailureRecord | undefined, now: number, cooldownMs: number, capped = true): 'allow' | 'cooldown' | 'blocked' {
   if (!rec) return 'allow';
-  if (rec.count >= START_FAILURE_MAX) return 'blocked';
+  if (capped && rec.count >= START_FAILURE_MAX) return 'blocked';
   return now - rec.lastAt < cooldownMs ? 'cooldown' : 'allow';
 }
 
