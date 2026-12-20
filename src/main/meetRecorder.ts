@@ -62,7 +62,7 @@ import {
   onMeetChange, probeMeetCodeOpen, probeRoomTabs, startMeetDetector, stopMeetDetector,
 } from './meetDetector';
 import { rlog, rtrace } from './recorderLog';
-import { MIC_USAGE_BIN } from './micUsage';
+import { MIC_USAGE_BIN, probeBrowserMic } from './micUsage';
 import {
   ACTIVE_MEET_IDLE_THRESHOLD_SECS, ACTIVE_MEET_RESUME_WINDOW_MS, type PresenceSample,
   isResumingMeet, judgeActiveMeetPresence, resumeKeys,
@@ -87,7 +87,9 @@ import {
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import {
-  bareMeetCode, cutSelectExpr, gateAutoMerge, gateGapCut, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
+  bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
+  resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys, gateGraceSplit,
+  failureKey, noteStartFailure, startFailureGate, startHeldByFailures, type StartFailureRecord, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
@@ -286,6 +288,12 @@ const skipped = new Set<string>();
 // `inMeet=false` transition (user actually left) and on manual start
 // (explicit do-over).
 const failedMeetCodes = new Set<string>();
+// Synthetic events whose meetCode came from a bare-code tab title → when
+// minted (pruned after 10 min: a pick that never started leaves no entry).
+const titleCodeEvents = new Map<string, number>();
+// Start failures per meeting (failureKey): cooldown / give-up for THAT
+// meeting only. Dropped when the Meet signal drops (startFailureGate).
+const startFailures = new Map<string, StartFailureRecord>();
 // Events that have crossed event.start while the user has
 // "confirmBeforeStart" on. We've shown a notification; the user hasn't
 // clicked yet. Keep the event payload so the notification's action
@@ -961,8 +969,11 @@ export async function startRecordingManual(event: CalendarEvent): Promise<void> 
   }
   // Manual start is an explicit do-over — clear the per-room block so
   // the active-Meet detector can retry this room before the user leaves.
+  // An ad-hoc Meet's failures are held per meeting (startFailures), so the
+  // do-over clears that record as well.
   const manualCode = extractMeetCode(event.meetUrl);
   if (manualCode) failedMeetCodes.delete(manualCode);
+  startFailures.delete(failureKey(manualCode, event.title));
   await startRecording(event, { manual: true });
 }
 
@@ -1145,6 +1156,7 @@ function recoverInFlightRecordings(): void {
     let manual = false;
     let room: RecordingStatus['room'];
     let meetCode: string | undefined;
+    let meetCodeFromTitle = false;
     try {
       const meta = JSON.parse(fs.readFileSync(path.join(STATE_DIR, `${eventId}.meta.json`), 'utf8'));
       if (typeof meta.title === 'string' && meta.title.trim()) title = meta.title;
@@ -1158,6 +1170,9 @@ function recoverInFlightRecordings(): void {
       // mic-closed signal — the very stop room mode exists to prevent.
       if (meta.room === 'tab' || meta.room === 'prompt') room = meta.room;
       if (typeof meta.meetCode === 'string' && meta.meetCode) meetCode = meta.meetCode;
+      if (meta.meetCodeFromTitle === true) meetCodeFromTitle = true;
+      // The grace split must not treat a guessed event code as known after a relaunch.
+      if (meta.roomUnconfirmed === true) roomUnconfirmed.add(eventId);
       const info: RoomSessionInfo = {};
       if (typeof meta.eventEndsAt === 'number') info.eventEndsAt = meta.eventEndsAt;
       if (meta.origin === 'tab' || meta.origin === 'prompt') info.origin = meta.origin;
@@ -1184,6 +1199,7 @@ function recoverInFlightRecordings(): void {
       manual: manual || undefined,
       room,
       meetCode,
+      meetCodeFromTitle: meetCodeFromTitle || undefined,
       // The overrun cap still counts from the event's real end.
       originalEndsAt: recoveredOriginalEndsAt({ room, eventEndsAt: roomSessions.get(eventId)?.eventEndsAt }),
     };
@@ -1318,7 +1334,9 @@ async function tick(): Promise<void> {
         // still there. Up to the total cap; silence ends a forgotten tab.
         // An unanswered probe (null) is unknown, not gone: while the detector
         // still reports the Meet it extends (judgePresenceOverrun).
-        const present = decision === 'probe' && s.meetCode ? await probeMeetCodeOpen(s.meetCode) : sig.inMeet;
+        const present = decision === 'probe' && s.meetCode
+          ? targetedProbeFor(await probeMeetCodeOpen(s.meetCode), s.meetCodeFromTitle === true)
+          : sig.inMeet;
         if (s.state !== 'recording') continue;   // stopped while the probe ran
         const verdict = judgePresenceOverrun({
           present, detectorInMeet: getMeetSignal().inMeet, startedAt: s.startedAt, endsAt: s.endsAt, extendMs: OVERRUN_EXTEND_MS, maxMs: ACTIVE_MEET_MAX_SECS * 1000,
@@ -1433,7 +1451,32 @@ async function handleMeetSignal(
   if (!scriptsInstalled()) return;
 
   if (signal.inMeet) {
+    const backCode = signalMeetCode(signalRoomCode(signal), signal.title);
+    // Set when a grace split below ends a segment: the new meeting's start is
+    // attributed by THIS code (resolveHandOffCode), never "nearest event".
+    let graceSplitCode: string | null = null;
     for (const [id, lost] of signalLostSince) {
+      const s = recordings.get(id);
+      // An unconfirmed room's event code is only a guess (graceSessionCodes).
+      const codes = s ? graceSessionCodes(s.meetCode, activeMeetKeysByEventId.get(id) ?? [], roomUnconfirmed.has(id), s.meetCodeFromTitle === true) : [];
+      // Same meeting by its resume keys (room / title, as at its start) →
+      // resume, even if a meeting NAME reads like a code (judgeGraceReturnKeys).
+      const sameKeys = resumeKeys(signalRoomCode(signal), signal.title, signal.source);
+      // Opt-in (recorderContinuous.graceSplit, default off): off, the segment
+      // always continues, as in 0.8.63 (gateGraceSplit).
+      if (s && s.state === 'recording' && gateGraceSplit(ui.recorderContinuous, () => judgeGraceReturnKeys(codes, backCode, activeMeetKeysByEventId.get(id) ?? [], sameKeys)) === 'split') {
+        // A clearly different meeting (both room codes known, and they
+        // differ): end this segment; the start below records the new one.
+        rlog(`grace(${id}) ended — the Meet signal came back as another meeting (${backCode}, was ${codes.join(',')}) | ${signalFields(signal)}`);
+        signalLostSince.delete(id);
+        // As handOverRecording does: remember the room left, so selecting its
+        // still-open tab does not hand straight back (switchWorthProbing).
+        for (const c of codes) meetSwitchLeftCodes.set(c, Date.now());
+        await stopRecording(id, 'grace-meet-changed', { handOver: true });
+        lastActiveMeetStopAt = 0;
+        graceSplitCode = backCode;
+        continue;
+      }
       rlog(`grace(${id}) recovered after ${Math.round((Date.now() - lost.since) / 1000)}s — Meet signal back, same file continues | ${signalFields(signal)}`);
     }
     signalLostSince.clear();
@@ -1481,7 +1524,10 @@ async function handleMeetSignal(
     // of the mic. Then that recording ends here, so each meeting gets its
     // own file and notes, and this one starts (evaluateMeetSwitch).
     // (A hand-over from tick() counts only if the signal is still that room.)
-    let handOffCode = opts.handOffCode !== undefined && opts.handOffCode === signalCode ? signalCode : undefined;
+    // (A grace split's code is taken as is, even when it came from the title
+    // and the URL gave no code.) The segment it stopped is 'processing' now,
+    // so blocksNewRecording skips it in the loop below.
+    let handOffCode = resolveHandOffCode({ graceSplitCode, optsCode: opts.handOffCode, signalCode });
     for (const s of recordings.values()) {
       if (!blocksNewRecording(s.state)) continue;
       const verdict = await evaluateMeetSwitch(s, signal, signalCode, startKeys);
@@ -1505,6 +1551,14 @@ async function handleMeetSignal(
     // to drop before recording this Meet again (see LATCHING_STOP_REASONS).
     if (activeMeetLatched) {
       logMeetSkip(meetKey, 'latched', `the last recording of this Meet ended by cap / manual stop; leave + rejoin to record again. room=${signalCode ?? 'n/a'}`);
+      return;
+    }
+    // This meeting's own failure record (startFailureGate): other Meets are
+    // not held back by it.
+    const fGate = meetFailureGate(signal, signalCode);
+    if (fGate !== 'allow') {
+      logMeetSkip(meetKey, fGate === 'blocked' ? 'start failed 3 times' : 'start failed — cooling down',
+        fGate === 'blocked' ? 'leave + rejoin to retry' : `retry after ${ACTIVE_MEET_COOLDOWN_MS / 1000}s`);
       return;
     }
     if (signalCode && failedMeetCodes.has(signalCode)) {
@@ -1710,7 +1764,8 @@ async function handleMeetSignal(
       }
 
       if (s.meetCode) {
-        const stillOpen = await probeMeetCodeOpen(s.meetCode);
+        // A code from a tab title: "not found" is unknown (another browser).
+        const stillOpen = targetedProbeFor(await probeMeetCodeOpen(s.meetCode), s.meetCodeFromTitle === true);
         if (s.state !== 'recording') continue;   // stopped while the probe ran
         if (s.room === 'tab' && stillOpen !== null) {
           // No detector debounce covers a room session (the signal was
@@ -1731,6 +1786,31 @@ async function handleMeetSignal(
           continue;
         }
         if (stillOpen === true) {
+          // The tab is confirmed open: whatever grace was running is over —
+          // a later lost signal starts a fresh one.
+          // Before the cap (original end + 60 min, 0.8.62's ceiling) the
+          // open tab is enough.
+          // Counted from the calendar event's real end, not a rolled-forward one (tabOnlyCapBase).
+          if (judgeTabOnlyOverrun({ now, originalEnd: tabOnlyCapBase(roomSessions.get(id)?.eventEndsAt, s.originalEndsAt, s.endsAt), micInCall: signal.micInCall }) === 'stop') {
+            // Past it: this signal can't tell whether the browser holds the
+            // mic (the detector only asks when it finds a Meet tab), so ask;
+            // not held / unknown → the usual grace first (tabOnlyPastCap).
+            const micHeld = await probeBrowserMic();
+            if (s.state !== 'recording') continue;
+            const graceMs = resolveContinuous(getUiSettings().recorderContinuous).graceMinutes * 60_000;
+            const action = tabOnlyPastCap({ micHeld, lostSince: signalLostSince.get(id)?.since ?? null, now, graceMs });
+            if (action === 'keep') {
+              if (signalLostSince.delete(id)) rlog(`grace(${id}) cleared — browser holds the mic`);
+              console.log(`[yCal recorder] inMeet=false ignored for ${id} — past the tab-only cap but the browser holds the mic`);
+              continue;
+            }
+            if (holdForGrace(s, signal, 'tick-endsAt-reached', now, `open, mic=${micHeld ?? 'unknown'}`)) continue;
+            rlog(`overrun(${id}) only the tab is open (no Meet signal, mic ${micHeld === false ? 'not held' : 'unknown'}) past the scheduled end + 60 min and the grace — stopping`);
+            void stopRecording(id, 'tick-endsAt-reached');
+            stoppedAny = true;
+            continue;
+          }
+          if (signalLostSince.delete(id)) rlog(`grace(${id}) cleared — tab for ${s.meetCode} confirmed open`);
           console.log(`[yCal recorder] inMeet=false ignored for ${id} — meet code ${s.meetCode} still open in browser`);
           continue;
         }
@@ -1764,6 +1844,7 @@ async function handleMeetSignal(
     // confirmed it). Forget any room-codes we'd blocked from earlier
     // failed starts so the next rejoin gets a fresh try.
     if (failedMeetCodes.size > 0) failedMeetCodes.clear();
+    if (startFailures.size > 0) startFailures.clear();
     // A call just ended with its tab left open, and no room session took it
     // over above: those rooms are closed to room mode like any other ended
     // recording. This is the entry stopRecording() cannot cover — the
@@ -1789,6 +1870,12 @@ async function handleMeetSignal(
 
 // The room a signal is about: from its URL, or — for a window-title signal —
 // the room the detector resolved for it.
+// This Meet's own start-failure gate. One key for every reader (the
+// auto-start gate and the back-to-back hand-over), so they cannot disagree.
+function meetFailureGate(signal: MeetSignal, signalCode: string | undefined): 'allow' | 'cooldown' | 'blocked' {
+  return startFailureGate(startFailures.get(failureKey(signalMeetCode(signalCode, signal.title), signal.title)), Date.now(), ACTIVE_MEET_COOLDOWN_MS);
+}
+
 function signalRoomCode(signal: MeetSignal): string | undefined {
   return extractMeetCode(signal.title) ?? signal.roomCode ?? undefined;
 }
@@ -1834,7 +1921,9 @@ async function evaluateMeetSwitch(
     signalCode,
     micInCall: signal.micInCall,
     latched: activeMeetLatched,
-    startFailed: signalCode !== undefined && failedMeetCodes.has(signalCode),
+    // An ad-hoc Meet's failed starts live in startFailures, not
+    // failedMeetCodes: both hold a hand-over back (startHeldByFailures).
+    startFailed: startHeldByFailures(signalCode !== undefined && failedMeetCodes.has(signalCode), meetFailureGate(signal, signalCode)),
     sessionCodes,
     manual: s.manual === true,
     leftCodes: meetSwitchLeftCodes,
@@ -2110,6 +2199,8 @@ function persistRecordingMeta(s: RecordingStatus): void {
       manual: s.manual === true,
       room: s.room ?? null,
       meetCode: s.meetCode ?? null,
+      meetCodeFromTitle: s.meetCodeFromTitle === true,
+      roomUnconfirmed: roomUnconfirmed.has(s.eventId),
       ...roomSessions.get(s.eventId),
     }));
   } catch (e) {
@@ -2197,12 +2288,20 @@ function synthesizeMeetEvent(signal: MeetSignal): CalendarEvent {
   // A title-only signal ("Meet - abc-defg-hij") leaves the code as the
   // title: keep it as the room code too, so the overrun / merge rules and the
   // log know which room this is.
-  const roomCode = code ?? bareMeetCode(title);
+  // A code the tab probe confirmed (signal.roomCode) is not title-derived.
+  const confirmed = code ?? signal.roomCode ?? null;
+  const roomCode = confirmed ?? bareMeetCode(title);
+  const fromTitle = !confirmed && !!roomCode;
   const meetUrl = roomCode ? `https://meet.google.com/${roomCode}` : '';
   const now = new Date();
   const end = new Date(now.getTime() + 60 * 60_000);  // 1h cap; overrun extension rolls this forward when the room is still open
   return {
-    id: `meet-${now.toISOString().replace(/[:.]/g, '-')}`,
+    id: (() => {
+      const id = `meet-${now.toISOString().replace(/[:.]/g, '-')}`;
+      for (const [k, at] of titleCodeEvents) if (now.getTime() - at > 10 * 60_000) titleCodeEvents.delete(k);
+      if (fromTitle) titleCodeEvents.set(id, now.getTime());
+      return id;
+    })(),
     accountId: '',
     calendarId: '',
     start: now.toISOString(),
@@ -2447,9 +2546,11 @@ async function startRecording(
     originalEndsAt,
     accountId: ev.accountId || undefined,
     meetCode,
+    meetCodeFromTitle: (meetCode && titleCodeEvents.has(ev.id)) || undefined,
     manual: manual || undefined,
     room: opts.room,
   };
+  titleCodeEvents.delete(ev.id);
   recordings.set(ev.id, status);
   roomSessions.set(ev.id, Number.isFinite(eventEnd) ? { eventEndsAt: eventEnd } : {});
   rememberMeet(resumeKeys(meetCode, null, null));
@@ -2517,14 +2618,28 @@ async function startRecording(
     // We acquired the blocker just above; release it since the recording
     // never actually started.
     releasePowerSaveBlocker();
-    notify('yCal · recording failed to start', message.slice(0, 140));
+    const fKey = failureKey(meetCode, ev.title);
+    const failed = noteStartFailure(startFailures.get(fKey), Date.now());
+    if (!manual) startFailures.set(fKey, failed.rec);
+    // Notified once per meeting, not on every retry.
+    if (manual || failed.notify) notify('yCal · recording failed to start', message.slice(0, 140));
     skipped.add(ev.id);
     // Block re-entry for this exact meet room until the user leaves +
     // rejoins. Without this, active-Meet mode would mint a new
     // synthetic eventId every 10s and stack up another Failed row each
     // time. The set is cleared on inMeet=false (real exit) and on
     // manual start.
-    if (meetCode) failedMeetCodes.add(meetCode);
+    // A code read off a tab title doesn't block the room: normal cooldown
+    // and retry apply (blocksFailedRoom).
+    // An ad-hoc (synthetic) event's code never blocks the room, whatever its
+    // source: it retries under the per-meeting cooldown (blocksFailedRoom).
+    const adHocEvent = ev.id.startsWith('meet-') && !ev.accountId;
+    if (meetCode && blocksFailedRoom(status.meetCodeFromTitle === true, adHocEvent)) failedMeetCodes.add(meetCode);
+    // Not blocked → arm the cooldown, or the next poll (a fresh synthetic id
+    // every ~10s) would fail and notify again (startFailureAction).
+    if (!manual && startFailureAction(status.meetCodeFromTitle === true, adHocEvent) === 'cooldown') {
+      rlog(`startRecording(${ev.id}) failed (${failed.rec.count}/${START_FAILURE_MAX}) for ${fKey} — ${failed.rec.count >= START_FAILURE_MAX ? 'no more retries until this Meet is left' : `no retry of this meeting for ${ACTIVE_MEET_COOLDOWN_MS / 1000}s`}`);
+    }
   }
 }
 
@@ -2674,6 +2789,8 @@ async function stopRecording(
       if (st.size < MIN_AUDIO_BYTES) {
         console.log(`[yCal recorder] discarding empty recording (${st.size}B) ${audioFile}`);
         try { fs.unlinkSync(audioFile); } catch { /* */ }
+        // Its segment.json goes with it — no orphan sidecar for a file that is gone.
+        try { fs.unlinkSync(audioFile.replace(/\.m4a$/, '.segment.json')); } catch { /* */ }
         // Surface this as a visible failure instead of silently dropping
         // the row. Empty recordings used to vanish from the popover with
         // no explanation — the user just saw "yCal was recording" with no

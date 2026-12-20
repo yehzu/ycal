@@ -235,6 +235,7 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
   ...(([
     ['autoMerge', 'Merge the segments of one Meet into one transcript + summary after each recording (off: nothing merges by itself; `ycal recordings merge` still works).'],
     ['gapCut', 'Cut silent stretches ≥ recorderContinuous.gapCutMinutes from what is transcribed (off: the whole recording is transcribed, as before).'],
+    ['graceSplit', 'End the segment when the Meet signal comes back inside the grace as a clearly different meeting (off: the same file always continues, as before).'],
   ] as const).map(([field, description]): ConfigKeyDef => ({
     key: `recorderContinuous.${field}`,
     type: 'boolean',

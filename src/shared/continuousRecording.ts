@@ -57,11 +57,27 @@ export interface ContinuousToggles {
   autoMerge: boolean;
   /** Cut silent stretches ≥ gapCutMinutes from the copy fed to transcription. */
   gapCut: boolean;
+  /**
+   * End the segment when the Meet signal comes back inside the grace as a
+   * clearly different meeting. Off: the same file always continues, exactly
+   * as 0.8.63 does on a grace return.
+   */
+  graceSplit: boolean;
 }
-export const TOGGLE_DEFAULTS: ContinuousToggles = { autoMerge: false, gapCut: false };
+export const TOGGLE_DEFAULTS: ContinuousToggles = { autoMerge: false, gapCut: false, graceSplit: false };
 
 export function resolveToggles(raw: Partial<ContinuousToggles> | null | undefined): ContinuousToggles {
-  return { autoMerge: raw?.autoMerge === true, gapCut: raw?.gapCut === true };
+  return { autoMerge: raw?.autoMerge === true, gapCut: raw?.gapCut === true, graceSplit: raw?.graceSplit === true };
+}
+
+/**
+ * A Meet signal back inside the grace: split only when graceSplit is on and
+ * the judgment says split. Off (the default, or the key missing), the
+ * judgment is never asked and the answer is always 'resume'.
+ */
+export function gateGraceSplit(raw: Partial<ContinuousToggles> | null | undefined, judge: () => 'resume' | 'split'): 'resume' | 'split' {
+  if (!resolveToggles(raw).graceSplit) return 'resume';
+  return judge();
 }
 
 /** Run the auto-merge only when it is switched on (and not turned off by a 0 gap). */
@@ -749,4 +765,211 @@ export function describeIntentCarry(c: IntentCarry, targetId: string): string {
     case 'series-unknown': return `not carried: ${targetId}'s series can't be determined (${c.why}), so a series rule can't be ruled out; segment intents left as they are: ${list(c.segments)}`;
     case 'conflict': return `segments disagree — nothing carried, decide by hand: ${list(c.segments)}`;
   }
+}
+
+// ── Stop-rule follow-ups (after 0.8.63) ────────────────────────────────
+
+/** 0.8.62's ceiling for a meeting kept alive by an open tab alone. */
+export const TAB_ONLY_OVERRUN_MAX_MS = 60 * 60_000;
+
+/**
+ * The signal handler found the recording's tab still open while the
+ * detector reports no Meet. Before the scheduled end, or while the browser
+ * still holds the mic (strong presence), keep. With the open tab as the ONLY
+ * evidence, keep only up to the original end + TAB_ONLY_OVERRUN_MAX_MS — the
+ * cap 0.8.63 had dropped, which let a forgotten tab run to the silence stop
+ * or the 4 h cap.
+ */
+/**
+ * The end the tab-only cap counts from: the calendar event's REAL end when it
+ * is known. A start near or after that end rolls endsAt / originalEndsAt
+ * forward (initialEnds), which would push the cap to ~end + 120 min.
+ */
+export function tabOnlyCapBase(
+  eventEndsAt: number | null | undefined,
+  originalEndsAt: number | null | undefined,
+  endsAt: number | null | undefined,
+): number | null {
+  if (eventEndsAt != null && Number.isFinite(eventEndsAt)) return eventEndsAt;
+  if (originalEndsAt != null && Number.isFinite(originalEndsAt)) return originalEndsAt;
+  return endsAt != null && Number.isFinite(endsAt) ? endsAt : null;
+}
+
+export function judgeTabOnlyOverrun(input: {
+  now: number;
+  originalEnd: number | null | undefined;
+  micInCall: boolean | null | undefined;
+  maxMs?: number;
+}): 'keep' | 'stop' {
+  if (input.micInCall === true) return 'keep';
+  if (input.originalEnd == null || !Number.isFinite(input.originalEnd)) return 'keep';
+  return input.now >= input.originalEnd + (input.maxMs ?? TAB_ONLY_OVERRUN_MAX_MS) ? 'stop' : 'keep';
+}
+
+/**
+ * A targeted tab probe's answer for a recording whose room code was taken
+ * from the tab TITLE (synthesizeMeetEvent): "not found" only means no Chrome
+ * / Arc tab carries that URL — the meeting may be in another browser — so it
+ * is unknown, not gone. A code from the event's Meet link keeps its answer.
+ */
+export function targetedProbeFor(probe: boolean | null, codeFromTitle: boolean): boolean | null {
+  return codeFromTitle && probe === false ? null : probe;
+}
+
+/** May a failed start block this room code until the user leaves? Not for a code read off a tab title. */
+export function blocksFailedRoom(codeFromTitle: boolean, adHoc = false): boolean {
+  // Only a calendar event's own code blocks the room. An ad-hoc (synthetic)
+  // event's code — read off the title, or handed over by the tab probe —
+  // goes through the per-meeting cooldown + START_FAILURE_MAX retries.
+  return !codeFromTitle && !adHoc;
+}
+
+/**
+ * What a failed start leaves behind, so a persistent failure (mic permission
+ * denied…) can't retry — and notify — on every detector poll. A calendar /
+ * URL room is blocked until leave + rejoin; a title-derived room isn't
+ * blocked, so it arms the active-Meet cooldown instead (startRecording has
+ * already zeroed it for the attempt).
+ */
+export function startFailureAction(codeFromTitle: boolean, adHoc = false): 'block-room' | 'cooldown' {
+  return blocksFailedRoom(codeFromTitle, adHoc) ? 'block-room' : 'cooldown';
+}
+
+/**
+ * The Meet code a detector signal names: the room in its URL, else a title
+ * that is a room code once "Meet - " is stripped (`tcb-hwaf-dzn`,
+ * `tcb hwaf dzn`). Anything else — a meeting subject, "Presenting…" — names
+ * no code.
+ */
+export function signalMeetCode(urlCode: string | null | undefined, title: string | null | undefined): string | null {
+  if (urlCode) return urlCode.toLowerCase();
+  const t = (title ?? '').replace(/^.*Meet\s*[-–]\s*/, '').trim();
+  return codeFromTitle(t);
+}
+
+/**
+ * The Meet signal came back while a recording was in its grace. Is it the
+ * same meeting? Only when BOTH codes are known and differ is it another
+ * meeting ('split': end this segment, record the new one). A title change
+ * — before / after joining, screen sharing, "Meet - code" vs the bare code,
+ * a presenting tab — names no code or the same one, and resumes.
+ */
+/**
+ * The rooms a recording is KNOWN to be in, for the grace split. A start from a
+ * title-only signal is attributed to the nearest calendar event (roomUnconfirmed);
+ * that event's Meet code is a guess, not proof of the room, so it must not make a
+ * returning signal look like a different meeting. Only room keys actually seen
+ * for this session, or a code read off its own title (meetCodeFromTitle), count then.
+ */
+export function graceSessionCodes(
+  meetCode: string | null | undefined,
+  startKeys: readonly string[],
+  unconfirmed: boolean,
+  codeFromTitle = false,
+): string[] {
+  const codes = new Set<string>();
+  // A code read off this session's own title is the room itself, not a guess.
+  if (meetCode && (!unconfirmed || codeFromTitle)) codes.add(meetCode);
+  for (const k of startKeys) if (k.startsWith('room:')) codes.add(k.slice('room:'.length));
+  return [...codes];
+}
+
+export function judgeGraceReturn(sessionCodes: readonly string[], signalCode: string | null): 'resume' | 'split' {
+  if (!signalCode || sessionCodes.length === 0) return 'resume';
+  return sessionCodes.map((c) => c.toLowerCase()).includes(signalCode.toLowerCase()) ? 'resume' : 'split';
+}
+
+/**
+ * Which room the next start is attributed to (pickEventForActiveMeet's
+ * room lookup instead of "nearest calendar event"):
+ *  - a grace split just ended the previous segment because the signal came
+ *    back as another meeting: the code that split decided on (from the URL,
+ *    or a title that is a code even when the URL gave none) — "nearest
+ *    event" could hand back the meeting just left;
+ *  - tick()'s hand-over: its code, only while the signal is still that room;
+ *  - otherwise none.
+ */
+export function resolveHandOffCode(input: {
+  graceSplitCode: string | null | undefined;
+  optsCode: string | undefined;
+  signalCode: string | undefined;
+}): string | undefined {
+  if (input.graceSplitCode) return input.graceSplitCode;
+  return input.optsCode !== undefined && input.optsCode === input.signalCode ? input.signalCode : undefined;
+}
+
+/**
+ * The tab-only branch PAST its cap (original end + TAB_ONLY_OVERRUN_MAX_MS).
+ * The detector only probes the mic when it finds a Meet tab, so an
+ * inMeet=false signal can't say whether the browser still holds the mic:
+ * the recorder asks itself (`micHeld`). Held → keep (toward the 4 h cap).
+ * Not held, or unknown → the same grace as any lost signal; stop only once
+ * it has run out with the tab still the only evidence.
+ */
+export function tabOnlyPastCap(input: {
+  micHeld: boolean | null;
+  lostSince: number | null;
+  now: number;
+  graceMs: number;
+}): 'keep' | 'enter' | 'hold' | 'stop' {
+  if (input.micHeld === true) return 'keep';
+  const v = judgeSignalLoss(input);
+  return v === 'wait' ? 'hold' : v;
+}
+
+/**
+ * B2: the grace split's codes can be wrong — a 3-4-3-letter meeting NAME
+ * ("Eng Team Hub") reads as a room code. If the returning signal's resume
+ * keys (room code / `title:` key, as resumeKeys forms them) match a key the
+ * session started with, it is the same meeting: resume, whatever the codes say.
+ */
+export function judgeGraceReturnKeys(
+  sessionCodes: readonly string[],
+  signalCode: string | null,
+  sessionKeys: readonly string[],
+  signalKeys: readonly string[],
+): 'resume' | 'split' {
+  if (signalKeys.some((k) => sessionKeys.includes(k))) return 'resume';
+  return judgeGraceReturn(sessionCodes, signalCode);
+}
+
+// ── B3: start failures, per meeting ─────────────────────────────────────
+
+/** The meeting a start (or a signal) is about: its room code, else its normalized title. */
+export function failureKey(code: string | null | undefined, title: string | null | undefined): string {
+  if (code) return `room:${code.toLowerCase()}`;
+  return `title:${normalizeMeetTitle((title ?? '').replace(/^.*Meet\s*[-–]\s*/, ''))}`;
+}
+
+export interface StartFailureRecord { count: number; lastAt: number }
+
+export const START_FAILURE_MAX = 3;
+
+/** Record one more failure; notify only on the first. */
+export function noteStartFailure(prev: StartFailureRecord | undefined, now: number): { rec: StartFailureRecord; notify: boolean } {
+  const count = (prev?.count ?? 0) + 1;
+  return { rec: { count, lastAt: now }, notify: count === 1 };
+}
+
+/**
+ * May this meeting be started again? Only this meeting is held back — other
+ * Meets start normally. Within the cooldown after a failure: 'cooldown'.
+ * After START_FAILURE_MAX failures: 'blocked' until the user leaves the
+ * meeting (the record is dropped when the Meet signal drops).
+ */
+export function startFailureGate(rec: StartFailureRecord | undefined, now: number, cooldownMs: number): 'allow' | 'cooldown' | 'blocked' {
+  if (!rec) return 'allow';
+  if (rec.count >= START_FAILURE_MAX) return 'blocked';
+  return now - rec.lastAt < cooldownMs ? 'cooldown' : 'allow';
+}
+
+/**
+ * Would an auto start of this Meet be refused right now because of its own
+ * failed starts? True for a room blocked by a failed calendar-event start,
+ * and for a meeting cooling down or given up on (startFailureGate) — the
+ * path an ad-hoc Meet takes. Back-to-back switching asks this so it never
+ * stops a running recording to hand over to a Meet that will not start.
+ */
+export function startHeldByFailures(roomBlocked: boolean, gate: 'allow' | 'cooldown' | 'blocked'): boolean {
+  return roomBlocked || gate !== 'allow';
 }
