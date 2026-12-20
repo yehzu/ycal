@@ -58,7 +58,7 @@ import {
   cachedArchivePath,
 } from './meetingArchive';
 import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './meetRecorder';
-import { hiddenEventIds, mergeAwareDuration, supersededTakes } from './recordingMerge';
+import { betterNoteTake, hasMergeRecords, hiddenEventIds, mergeAwareDuration, supersededTakes } from './recordingMerge';
 import { GAP_LINE_RE } from '@shared/continuousRecording';
 
 
@@ -516,10 +516,13 @@ function localSourcesFor(eventId: string): NoteSources | null {
   // Largest audio == the actual meeting (2026-06-05 "Troika cum Yeh": a
   // 4-min, 4 MB re-record was hiding a ~3h, 222 MB capture, so opening the
   // note showed an almost-empty document).
+  // A merge's primary beats the event's other takes (betterNoteTake): a
+  // larger take the merge left out must not hide the merged note.
   const superseded = supersededTakes(recordingsDir());
+  const merges = hasMergeRecords(recordingsDir());
   const rec = recents
     .filter((r) => r.eventId === eventId && !superseded.has(r.baseName))
-    .sort((a, b) => b.sizeBytes - a.sizeBytes)[0];
+    .reduce<(typeof recents)[number] | null>((best, r) => (!best || betterNoteTake(r, best, merges) ? r : best), null);
   if (!rec) return null;
   const noteFile = rec.audioFile.replace(/\.m4a$/, '.note.json');
   const { startedAt, title } = parseBaseName(rec.baseName);
@@ -750,23 +753,25 @@ const sortByStart = (a: MeetingNoteSummary, b: MeetingNoteSummary): number =>
 // Local recordings on this Mac → summary map. Pure disk reads, no network.
 function buildLocalNotes(): Map<string, MeetingNoteSummary> {
   const byEvent = new Map<string, MeetingNoteSummary>();
-  // Track the winning audio size per event so the list row mirrors the
-  // largest-wins rule in localSourcesFor — otherwise a short throwaway
-  // re-record could supply the row while the opened note shows the full
-  // capture (or vice-versa), an inconsistency that read as "no recording".
-  const winnerSize = new Map<string, number>();
+  // Track the winning take per event so the list row mirrors the
+  // largest-wins rule in localSourcesFor (betterNoteTake) — otherwise a
+  // short throwaway re-record could supply the row while the opened note
+  // shows the full capture (or vice-versa), an inconsistency that read as
+  // "no recording".
+  const winner = new Map<string, { audioFile: string; sizeBytes: number }>();
   const entries = getGlossary().entries;
   let recents: ReturnType<typeof listRecentRecordings> = [];
   try { recents = listRecentRecordings(500); } catch { /* none */ }
   const hidden = supersededTakes(recordingsDir());
+  const merges = hasMergeRecords(recordingsDir());
   for (const r of recents) {
     if (!r.eventId) continue;
     // Merged into a calendar event (`ycal recordings merge --into`): the
     // event's row carries the note; files kept, `unmerge` shows it again.
     if (hidden.has(r.baseName)) continue;
-    const prev = winnerSize.get(r.eventId);
-    if (prev !== undefined && prev >= r.sizeBytes) continue;
-    winnerSize.set(r.eventId, r.sizeBytes);
+    const prev = winner.get(r.eventId);
+    if (prev && !betterNoteTake(r, prev, merges)) continue;
+    winner.set(r.eventId, r);
     const { startedAt, title } = parseBaseName(r.baseName);
     const meta = readCachedMeta(r.eventId);
     // Filename stamp first (immutable); meta can be clobbered by reprocess.
