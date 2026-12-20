@@ -651,8 +651,7 @@ export function rebuildMergeAfterReprocess(
   // under them, as for any re-processed note — rebuilt, or the other
   // segments' speech would be missing from the merged note.
   if (!own) {
-    const lineEdits = overlayHasEdits(opts.overlayNotes[owner.eventId])
-      .filter((f) => f === 'segHtml' || f === 'segSpeakers' || f === 'transcriptTouchedAt');
+    const lineEdits = perLineEdits(opts.overlayNotes[owner.eventId]);
     if (lineEdits.length > 0) {
       return {
         ok: false, editedNotes: [{ eventId: owner.eventId, fields: lineEdits }], segments: [], gaps: [], primary: owner, merged: '',
@@ -712,9 +711,23 @@ export function markMergeSummarizedIfMerged(primaryBase: string): boolean {
  * transcript + a one-segment summary) is left to that run, which uploads the
  * merged transcript with the merged summary.
  */
-export function reprocessFollowUp(rebuilt: MergePlan | null, audioFile: string): { mergedSummary: SegmentFile | null; uploadNow: boolean } {
-  if (!rebuilt?.written || !rebuilt.primary) return { mergedSummary: null, uploadNow: true };
-  return { mergedSummary: rebuilt.primary, uploadNow: rebuilt.primary.base !== audioFile.replace(/\.m4a$/, '') };
+export function reprocessFollowUp(
+  rebuilt: MergePlan | null,
+  audioFile: string,
+  accountId?: string,
+): { mergedSummary: SegmentFile | null; uploadNow: boolean; mergedAccountId: string | undefined } {
+  if (!rebuilt?.written || !rebuilt.primary) return { mergedSummary: null, uploadNow: true, mergedAccountId: undefined };
+  const self = rebuilt.primary.base === audioFile.replace(/\.m4a$/, '');
+  // The upload this run skips (uploadNow false) goes out with the merged
+  // summary: it keeps the account this run already knows. Without it the
+  // upload looks the event up, and a cancelled or deleted event has no
+  // account to find — the note would never reach Drive, retries included.
+  return { mergedSummary: rebuilt.primary, uploadNow: !self, mergedAccountId: self ? accountId : undefined };
+}
+
+/** The per-line hand edits of a note (keyed by line number: a changed transcript moves them). */
+export function perLineEdits(overlay: Record<string, unknown> | undefined): string[] {
+  return overlayHasEdits(overlay).filter((f) => f === 'segHtml' || f === 'segSpeakers' || f === 'transcriptTouchedAt');
 }
 
 /**

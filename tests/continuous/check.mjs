@@ -1326,7 +1326,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     // successful script — and before a merge rebuild reads the transcript.
     const fin = SRC.slice(SRC.indexOf('scriptStartedAt = Date.now();'));
     check("O2 tripwire: remap in finally, success or not, then the merge rebuild, then the copy deleted",
-      /\} finally \{[\s\S]{0,400}if \(transcribeCopy && scriptStartedAt > 0\) \{\s*try \{\s*remapCutTranscriptFile\(audioFile, transcribeCopy\.cuts, \{ since: scriptStartedAt,[\s\S]{0,600}rebuildMergeAfterReprocess\([\s\S]{0,1200}if \(transcribeCopy\) \{ try \{ fs\.unlinkSync\(transcribeCopy\.file\)/.test(fin)
+      /\} finally \{[\s\S]{0,400}if \(transcribeCopy && scriptStartedAt > 0\) \{\s*try \{\s*remapCutTranscriptFile\(audioFile, transcribeCopy\.cuts, \{ since: scriptStartedAt,[\s\S]{0,1000}rebuildMergeAfterReprocess\([\s\S]{0,2400}if \(transcribeCopy\) \{ try \{ fs\.unlinkSync\(transcribeCopy\.file\)/.test(fin)
       && !/scriptOk = true;[\s\S]{0,300}remapCutTranscript/.test(fin));
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1406,9 +1406,9 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('P4 --into: rebuilt from the members, no own copies made', p2?.written === true && read(`${rec}.transcript.txt`).includes('B transcribed again') && !read(`${rec}.transcript.txt`).includes('only the first audio')
       && !fs.existsSync(`${rec}.segment-transcript.txt`) && JSON.parse(read(`${rec}.merge.json`)).into === true);
     check('P4 tripwire: postProcess adopts a fresh transcription of a merge record (summary or not), then runs the merged summary',
-      /\} finally \{[\s\S]{0,900}if \(!summaryOnly && scriptStartedAt > 0\) \{\s*try \{\s*reprocessedMerge = rebuildMergeAfterReprocess\(audioFile, \{ since: scriptStartedAt, summaryOk: scriptOk,/.test(SRC)
+      /\} finally \{[\s\S]{0,900}if \(!summaryOnly && scriptStartedAt > 0\) \{\s*try \{\s*const overlayNotes = getNotesOverlayFile\(\)\.notes as unknown as Record<string, Record<string, unknown>>;\s*reprocessedMerge = rebuildMergeAfterReprocess\(audioFile, \{ since: scriptStartedAt, summaryOk: scriptOk, overlayNotes \}\);/.test(SRC)
       && /scriptStartedAt = Date\.now\(\);\s*const stdout = await execScript\([\s\S]{0,250}\);\s*scriptOk = true;/.test(SRC)
-      && /const follow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\);\s*if \(follow\.mergedSummary\) \{[\s\S]{0,120}void summarizeMerge\(primary\)/.test(SRC));
+      && /const follow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile, accountId\);\s*if \(follow\.mergedSummary\) \{[\s\S]{0,120}void summarizeMerge\(primary, follow\.mergedAccountId\)/.test(SRC));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
@@ -1698,12 +1698,24 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     const bB = mk(dir, 'meet-b', '09:32', '10:00');
     const plan = plainMerge(dir, ['meet-a', 'meet-b']);
     const fu = (p, f) => M.reprocessFollowUp(p, f);
-    check('Rc/Rd: no merge rebuilt → nothing to run, upload as always', eq(fu(null, `${bA}.m4a`), { mergedSummary: null, uploadNow: true })
-      && eq(fu({ ...plan, written: false }, `${bA}.m4a`), { mergedSummary: null, uploadNow: true }));
+    check('Rc/Rd: no merge rebuilt → nothing to run, upload as always', eq(fu(null, `${bA}.m4a`), { mergedSummary: null, uploadNow: true, mergedAccountId: undefined })
+      && eq(fu({ ...plan, written: false }, `${bA}.m4a`), { mergedSummary: null, uploadNow: true, mergedAccountId: undefined }));
     const forA = fu(plan, `${bA}.m4a`);
     check('Rd: the primary re-processed → the merged summary runs, its own upload is left to that run', forA.mergedSummary?.key === path.basename(bA) && forA.uploadNow === false);
     const forB = fu(plan, `${bB}.m4a`);
     check('Rc: a member re-processed → the merged summary of its primary runs; the member uploads its own files', forB.mergedSummary?.key === path.basename(bA) && forB.uploadNow === true);
+    // codex P2 on #29: the upload this run skips goes out with the merged
+    // summary. A calendar recording whose event was cancelled or deleted has
+    // no account to look up, so the account this run knows must ride along.
+    const cancelled = M.reprocessFollowUp(plan, `${bA}.m4a`, 'acct-owner');
+    check('Rd: the primary of a cancelled event re-processed with its account → the deferred upload (the merged summary run) keeps that account',
+      cancelled.uploadNow === false && cancelled.mergedAccountId === 'acct-owner');
+    check('Rd: a member re-processed → it uploads with its own account now; the primary\'s merged summary looks its account up as before',
+      M.reprocessFollowUp(plan, `${bB}.m4a`, 'acct-member').mergedAccountId === undefined && M.reprocessFollowUp(plan, `${bB}.m4a`, 'acct-member').uploadNow === true);
+    // mira (3): a merged summary that failed is retried as a summary-only run
+    // (the pending marker); that run never rebuilds, so it uploads itself.
+    check('Rc/Rd: retry success → upload — a summary-only retry never rebuilds, so nothing defers its upload',
+      M.reprocessFollowUp(null, `${bA}.m4a`, 'acct-owner').uploadNow === true);
     // A summary-only run that succeeded on a merged record is the merged summary:
     // the retry sweep's success closes a merge left `summarized: false`.
     check('Rc: summary-only success on a rebuilt merge → summarized', info(bA).summarized === false && M.markMergeSummarizedIfMerged(bA) === true && info(bA).summarized === true);
@@ -1714,13 +1726,22 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('Rc: not a merge → nothing', M.markMergeSummarizedIfMerged(bB) === false && !fs.existsSync(`${bB}.merge.json`));
     const post = SRC.slice(SRC.indexOf('async function postProcess('), SRC.indexOf('// ── Helpers ──'));
     check('Rc tripwire: the merged summary after a re-process runs from postProcess\'s outer finally (success or failure)',
-      /\} finally \{\s*\/\/[^\n]*\n[\s\S]{0,400}const follow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\);\s*if \(follow\.mergedSummary\) \{[\s\S]{0,200}void summarizeMerge\(primary\)/.test(post)
+      /\} finally \{\s*\/\/[^\n]*\n[\s\S]{0,400}const follow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile, accountId\);\s*if \(follow\.mergedSummary\) \{[\s\S]{0,200}void summarizeMerge\(primary, follow\.mergedAccountId\)/.test(post)
       && (post.match(/summarizeMerge\(/g) || []).length === 1, (post.match(/summarizeMerge\(/g) || []).length);
     check('Rc tripwire: a summary-only success marks a merged record summarized',
       /clearSummaryPending\(audioFile\);\s*if \(summaryOnly\) markMergeSummarizedIfMerged\(audioFile\.replace\(\/\\\.m4a\$\/, ''\)\);/.test(post));
     check('Rd tripwire: the success path\'s upload is skipped when the merged summary will upload',
       /const uploadedKinds = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\)\.uploadNow \? await uploadArtifacts\(\{/.test(post));
-    check('Rc tripwire: summary-only / background runs never rebuild (no loop)', /if \(!summaryOnly && scriptStartedAt > 0\) \{\s*try \{\s*reprocessedMerge = rebuildMergeAfterReprocess/.test(post));
+    check('Rd tripwire: summarizeMerge hands the account to resummarizeRecording (its upload and pending marker carry it)',
+      /async function summarizeMerge\(primary: \{ eventId: string; audioFile: string; title: string; base: string \}, accountId\?: string\)/.test(SRC)
+      && /await resummarizeRecording\(primary\.eventId, primary\.audioFile, primary\.title, accountId\);/.test(SRC)
+      && /accountId: accountId \?\? null, summaryOnly, explicit/.test(SRC));
+    check('Rc/Rd tripwire: the success path uploads unless a merged summary will (summary-only runs never rebuild, so they upload)',
+      /const uploadedKinds = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\)\.uploadNow \? await uploadArtifacts\(\{/.test(post)
+      && /if \(!summaryOnly && scriptStartedAt > 0\) \{/.test(post));
+    check('Ra tripwire: the primary re-processed with per-line edits → rebuilt, one log line says they may move',
+      /perLineEdits\(overlayNotes\[reprocessedMerge\.primary\.eventId\]\)[\s\S]{0,40}: \[\];\s*if \(lineEdits\.length > 0\) rlog\(`postProcess\(\$\{eventId\}\) merged note/.test(post));
+    check('Rc tripwire: summary-only / background runs never rebuild (no loop)', /if \(!summaryOnly && scriptStartedAt > 0\) \{\s*try \{\s*const overlayNotes = [^\n]*\n\s*reprocessedMerge = rebuildMergeAfterReprocess/.test(post));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
