@@ -791,6 +791,17 @@ export function blocksFailedRoom(codeFromTitle: boolean): boolean {
 }
 
 /**
+ * What a failed start leaves behind, so a persistent failure (mic permission
+ * denied…) can't retry — and notify — on every detector poll. A calendar /
+ * URL room is blocked until leave + rejoin; a title-derived room isn't
+ * blocked, so it arms the active-Meet cooldown instead (startRecording has
+ * already zeroed it for the attempt).
+ */
+export function startFailureAction(codeFromTitle: boolean): 'block-room' | 'cooldown' {
+  return blocksFailedRoom(codeFromTitle) ? 'block-room' : 'cooldown';
+}
+
+/**
  * The Meet code a detector signal names: the room in its URL, else a title
  * that is a room code once "Meet - " is stripped (`tcb-hwaf-dzn`,
  * `tcb hwaf dzn`). Anything else — a meeting subject, "Presenting…" — names

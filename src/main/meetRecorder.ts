@@ -87,7 +87,7 @@ import {
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import {
-  bareMeetCode, blocksFailedRoom, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
+  bareMeetCode, blocksFailedRoom, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
   resolveHandOffCode, signalMeetCode, targetedProbeFor, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
@@ -2574,6 +2574,12 @@ async function startRecording(
     // A code read off a tab title doesn't block the room: normal cooldown
     // and retry apply (blocksFailedRoom).
     if (meetCode && blocksFailedRoom(status.meetCodeFromTitle === true)) failedMeetCodes.add(meetCode);
+    // Not blocked → arm the cooldown, or the next poll (a fresh synthetic id
+    // every ~10s) would fail and notify again (startFailureAction).
+    if (!manual && startFailureAction(status.meetCodeFromTitle === true) === 'cooldown') {
+      lastActiveMeetStopAt = Date.now();
+      rlog(`startRecording(${ev.id}) failed for a title-derived room — no retry for ${ACTIVE_MEET_COOLDOWN_MS / 1000}s`);
+    }
   }
 }
 

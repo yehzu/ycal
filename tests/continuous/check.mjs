@@ -901,6 +901,10 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3b: code from the event link, probe "not found" → gone (unchanged)', C.targetedProbeFor(false, false) === false);
   check('L3b: open / unknown pass through', C.targetedProbeFor(true, true) === true && C.targetedProbeFor(null, false) === null);
   check('L3a: a failed start blocks a link code, not a title code', C.blocksFailedRoom(false) === true && C.blocksFailedRoom(true) === false);
+  check('L3c: a failed title-code start arms the cooldown; a link-code failure blocks the room',
+    C.startFailureAction(true) === 'cooldown' && C.startFailureAction(false) === 'block-room');
+  check('L3c tripwire: a failed auto start of a title-derived room sets lastActiveMeetStopAt',
+    /if \(!manual && startFailureAction\(status\.meetCodeFromTitle === true\) === 'cooldown'\) \{\s*lastActiveMeetStopAt = Date\.now\(\);/.test(SRC));
   // other-browser meeting (no mic probe): detector present → extends past 1 h; probe for the title code says "not found"
   const J = (o) => C.judgeScheduledEnd({ trigger: 'activeMeet', room: undefined, meetCode: 'tcb-hwaf-dzn', micInCall: null, detectorInMeet: true, graceActive: false,
     startedAt: end - H, endsAt: end, extendMs: 15 * MIN, maxMs: 4 * H, ...o });
