@@ -81,6 +81,8 @@ T.check('context, unfiled: the guessing ask is kept verbatim', blk.includes('In 
 T.check('context, unfiled: no "already filed" line', !/already filed/.test(blk));
 T.check('context: the decisions / action-items rule (relevant to the goal, worth following up, omit the rest, never fabricate)',
   /keep only items relevant to that goal and worth following up; omit the rest/.test(blk) && /Never fabricate/.test(blk) && /When no intent with a goal fits, keep the usual rules/.test(blk));
+T.check('context: the goal filter covers open questions and follow-ups too, and forbids moving omitted items',
+  [blk, filedBlk].every((b) => b.includes('"## Open questions"') && b.includes('"## Follow-ups for me"') && b.includes('"openQuestions"') && b.includes('"followups"') && b.includes('do not move an omitted item into another section')));
 T.check('context, filed: says so explicitly, with the path', filedBlk.includes('This meeting is already filed under: pipe — Work › AI-centric SDLC › Agent pipeline. Treat that as its intent; do not guess another.'));
 T.check('context, filed: JSON intents pinned to the filed ids, no guessing ask', filedBlk.includes('"intents": [{"id": "pipe"}]') && !/most likely first/.test(filedBlk));
 T.check('context, filed under unknown / archived ids only: falls back to the guessing flow',
