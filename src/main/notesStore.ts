@@ -25,7 +25,8 @@
 // That split is deliberate: reprocessing a recording regenerates the base
 // note without ever clobbering the user's corrections.
 
-import { recordingDurationSec } from '@shared/recordingDuration';
+import { recordingDurationSec, transcriptEndSec } from '@shared/recordingDuration';
+import { isAdhocRecordingId } from '@shared/noteEvent';
 import { accountsFileReadable } from './tokenStore';
 import { demoNote, demoNotes, isDemoMode } from './demoData';
 import { parseIntentGuesses } from '@shared/intents';
@@ -760,8 +761,10 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
     const meta = readCachedMeta(r.eventId);
     // Filename stamp first (immutable); meta can be clobbered by reprocess.
     const at = startedAt ?? meta?.startedAt ?? r.modifiedAt;
+    // r.modifiedAt is the .m4a's own mtime (listRecentRecordings stats the audio file).
     const durationSec = recordingDurationSec({
-      startedAt: at, metaStartedAt: meta?.startedAt, metaEndsAt: meta?.endsAt, audioMtimeMs: r.modifiedAt,
+      startedAt: at, transcriptEndSec: transcriptEndSec(readFileSafe(r.transcriptFile)), audioMtimeMs: r.modifiedAt,
+      metaStartedAt: meta?.startedAt, metaEndsAt: meta?.endsAt, adhoc: isAdhocRecordingId(r.eventId),
     });
     byEvent.set(r.eventId, buildLocalSummary(r, meta?.title || title, at, entries, durationSec));
   }
@@ -826,9 +829,9 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
       existing.hasSummary = existing.hasSummary || a.has.summary;
       const remoteAt = a.modifiedAt ? Date.parse(a.modifiedAt) : NaN;
       if (Number.isFinite(remoteAt)) existing.updatedAt = Math.max(existing.updatedAt ?? 0, remoteAt);
-      // The archive's meta knows the real start / end; prefer it.
-      const fromMeta = recordingDurationSec({ startedAt: null, metaStartedAt: a.meta?.startedAt, metaEndsAt: a.meta?.endsAt });
-      if (fromMeta > 0) existing.durationSec = fromMeta;
+      // The local row measured its own audio; the archive only fills a gap
+      // (its meta end is the scheduled stop, not the real one).
+      if (!existing.durationSec) existing.durationSec = driveDurationSec(a);
       continue;
     }
     // Same status rule as a local row, from the cached copy when this Mac
@@ -846,7 +849,7 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
       title: (a.meta?.title || 'Untitled meeting').trim(),
       date: localDateStr(at),
       startedAt: at,
-      durationSec: recordingDurationSec({ startedAt: null, metaStartedAt: a.meta?.startedAt, metaEndsAt: a.meta?.endsAt }),
+      durationSec: driveDurationSec(a),
       status: sig.status,
       updatedAt: a.modifiedAt ? Date.parse(a.modifiedAt) || null : null,
       speakerInitials: sig.speakerInitials,
@@ -907,6 +910,15 @@ function rowSignals(
 // in step. Null when not cached.
 function readCachedArchiveText(eventId: string, file: 'transcript.txt' | 'note.json'): string | null {
   return readFileSafe(cachedArchivePath(eventId, file));
+}
+
+// A Drive-only row: the cached transcript when this Mac opened the note
+// before, else the scheduled span for a calendar meeting, else 0.
+function driveDurationSec(a: { eventId: string; meta?: { startedAt?: number; endsAt?: number } | null }): number {
+  return recordingDurationSec({
+    startedAt: null, transcriptEndSec: transcriptEndSec(readCachedArchiveText(a.eventId, 'transcript.txt')),
+    metaStartedAt: a.meta?.startedAt, metaEndsAt: a.meta?.endsAt, adhoc: isAdhocRecordingId(a.eventId),
+  });
 }
 
 function buildLocalSummary(

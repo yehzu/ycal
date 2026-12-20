@@ -108,12 +108,26 @@ async function refresh(shown, local, full) {
   const D = await import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({
     entryPoints: [path.join(ROOT, 'src/shared/recordingDuration.ts')], bundle: true, format: 'esm', platform: 'node', write: false,
   })).outputFiles[0].text).toString('base64'));
-  const t0 = Date.parse('2026-12-17T09:50:00Z');
-  check('duration: recorder meta start/end wins', D.recordingDurationSec({ startedAt: t0, metaStartedAt: t0, metaEndsAt: t0 + 900e3, audioMtimeMs: t0 + 5e3 }) === 900);
-  check('duration: no meta → audio last write minus start', D.recordingDurationSec({ startedAt: t0, audioMtimeMs: t0 + 1200e3 }) === 1200);
-  check('duration: nothing known → 0, never a guess', D.recordingDurationSec({ startedAt: t0 }) === 0);
-  check('duration: negative or > 12 h is unknown', D.recordingDurationSec({ startedAt: t0, audioMtimeMs: t0 - 5e3 }) === 0
-    && D.recordingDurationSec({ startedAt: t0, metaStartedAt: t0, metaEndsAt: t0 + 13 * 3600e3, audioMtimeMs: t0 + 600e3 }) === 600);
+  // Real shapes from M5's recorder.log: meta endsAt is the SCHEDULED stop
+  // (start + 1 h for an ad-hoc Meet), not when the recording stopped.
+  const st = Date.parse('2026-12-20T01:58:26.812Z');
+  const sched = st + 3600e3;
+  check('ad-hoc stopped at 48 min (meta endsAt = start+1h): audio time wins → 48 min, not 60',
+    D.recordingDurationSec({ startedAt: st, audioMtimeMs: Date.parse('2026-12-20T02:46:48Z'), metaStartedAt: st, metaEndsAt: sched, adhoc: true }) === 2901);
+  check('ad-hoc that ran 65 min (meta endsAt = start+1h): 65 min',
+    D.recordingDurationSec({ startedAt: st, audioMtimeMs: st + 65 * 60e3, metaStartedAt: st, metaEndsAt: sched, adhoc: true }) === 3900);
+  check('transcript end wins over a later audio write (e.g. a merge rewrote the m4a)',
+    D.recordingDurationSec({ startedAt: st, transcriptEndSec: 2870, audioMtimeMs: st + 5 * 3600e3, metaStartedAt: st, metaEndsAt: sched, adhoc: true }) === 2870);
+  check('Drive-only ad-hoc with no transcript cache: 0, never the scheduled hour',
+    D.recordingDurationSec({ startedAt: null, metaStartedAt: st, metaEndsAt: sched, adhoc: true }) === 0);
+  check('Drive-only calendar meeting with no cache: the scheduled span',
+    D.recordingDurationSec({ startedAt: null, metaStartedAt: st, metaEndsAt: st + 1800e3, adhoc: false }) === 1800);
+  check('negative or > 12 h is unknown',
+    D.recordingDurationSec({ startedAt: st, audioMtimeMs: st - 5e3, adhoc: true }) === 0
+    && D.recordingDurationSec({ startedAt: st, audioMtimeMs: st + 13 * 3600e3, adhoc: true }) === 0);
+  check('transcriptEndSec reads the last [MM:SS] / [H:MM:SS]',
+    D.transcriptEndSec('[00:05] Me: hi\n[47:50] Other: bye\n') === 2870
+    && D.transcriptEndSec('[0:59:58] Me: a\n[1:02:03] SPK1: b') === 3723 && D.transcriptEndSec('') === null);
 }
 
 // tokenStore.accountsFileReadable, for real against a scratch userData
@@ -152,8 +166,14 @@ async function refresh(shown, local, full) {
     /onAccountError: \(\) => \{ remoteComplete = false; \}/.test(store) && /catch \{ remoteComplete = false; \}/.test(store));
   check('a corrupt accounts file starts listNotesWithRemote as incomplete',
     /let remoteComplete = accountsFileReadable\(\);/.test(store));
-  check('local rows carry a real duration (recordingDurationSec), Drive meta fills it on merge',
-    /buildLocalSummary\(r, meta\?\.title \|\| title, at, entries, durationSec\)/.test(store) && /if \(fromMeta > 0\) existing\.durationSec = fromMeta;/.test(store));
+  check('local rows: duration from transcript / .m4a mtime; Drive only fills a missing one',
+    /buildLocalSummary\(r, meta\?\.title \|\| title, at, entries, durationSec\)/.test(store)
+    && /transcriptEndSec: transcriptEndSec\(readFileSafe\(r\.transcriptFile\)\), audioMtimeMs: r\.modifiedAt/.test(store)
+    && /if \(!existing\.durationSec\) existing\.durationSec = driveDurationSec\(a\);/.test(store));
+  const rec = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
+  const lr = rec.slice(rec.indexOf('export function listRecentRecordings('), rec.indexOf('export function recordingsDir('));
+  check('RecentRecording.modifiedAt is the .m4a\'s own mtime (stat of audioFile)',
+    /const st = fs\.statSync\(audioFile\);/.test(lr) && /modifiedAt: st\.mtimeMs/.test(lr) && (lr.match(/statSync\(/g) || []).length === 1);
   check('the NotesList IPC answer carries remoteComplete',
     /const \{ notes, remoteComplete \} = await listNotesWithRemote\(\);\s*return \{ ok: true as const, notes, remoteComplete \}/.test(idx));
 }
