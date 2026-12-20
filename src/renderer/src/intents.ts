@@ -19,6 +19,7 @@ import {
 } from '@shared/intents';
 import type { CarryRequest, IntentOpBody } from '@shared/intentOps';
 import { dedupEvents } from '@shared/dedup';
+import { noteOnlyEvents } from '@shared/noteEvent';
 import { calKey } from './store';
 import { type CalRoles, isExcludedFromAgenda } from './calRoles';
 
@@ -170,8 +171,10 @@ export function useIntents(p: Inputs): IntentsStore {
     const out = new Map<string, CalendarEvent>();
     for (const e of calendarEvents) if (!isExcludedFromAgenda(e, p.calRoles)) out.set(e.id, e);
     for (const e of visibleFilter(ownEvents)) if (!out.has(e.id)) out.set(e.id, e);
+    // Recordings with no calendar event (ad-hoc Meets) file like any meeting.
+    for (const e of noteOnlyEvents(p.notes, new Set(out.keys()), windowStart)) out.set(e.id, e);
     return [...out.values()];
-  }, [hasIntents, ownEvents, calendarEvents, visibleFilter, p.calRoles]);
+  }, [hasIntents, ownEvents, calendarEvents, visibleFilter, p.calRoles, p.notes, windowStart]);
   const olderEvents = useMemo(
     () => (olderRaw.length ? visibleFilter(olderRaw).filter((e) => !events.some((x) => x.id === e.id)) : NO_EVENTS),
     [olderRaw, visibleFilter, events],

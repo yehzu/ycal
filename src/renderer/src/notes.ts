@@ -12,6 +12,7 @@ import type {
   MeetingNote, MeetingNoteSummary, NoteOverlay, NotesOverlayFile,
 } from '@shared/types';
 import { diffNoteOverlay } from '@shared/notesOverlayMerge';
+import { refreshNotesList } from './notesListRefresh';
 
 const EMPTY_OVERLAY: NotesOverlayFile = { version: 1, notes: {}, updatedAt: 0 };
 // Auto-refresh throttle for focus / visibility / remote-overlay triggers —
@@ -84,23 +85,14 @@ export function useMeetingNotes(): NotesStore {
     lastRefreshAt.current = Date.now();
     setLoading(true);
     try {
-      // Phase 1 — local-only, instant paint. No Drive network in the way.
-      const local = await window.ycal.notesListLocal();
-      if (local.ok) {
-        setSummaries(local.notes);
-        setError(null);
-        setLoading(false);    // page is usable now; Drive merges in below
-      }
-      // Phase 2 — full list incl. cross-Mac Drive archives. Replaces the
-      // local set once the network round-trip returns (superset of phase 1).
-      const full = await window.ycal.notesList();
-      if (full.ok) {
-        setSummaries(full.notes);
-        refetchStale(full.notes);
-        setError(null);
-      } else if (!local.ok) {
-        setError(full.error);
-      }
+      await refreshNotesList({
+        listLocal: () => window.ycal.notesListLocal(),
+        listFull: () => window.ycal.notesList(),
+        update: setSummaries,
+        onLocalReady: () => setLoading(false),   // page is usable now; Drive merges in below
+        onFull: refetchStale,
+        onError: setError,
+      });
     } finally {
       setLoading(false);
     }

@@ -770,14 +770,15 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
 // blocking the whole list behind a multi-account network round-trip.
 export function listNotesLocal(): MeetingNoteSummary[] {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
-  if (isDemoMode()) return demoNotes();
+  if (isDemoMode()) return demoNotes().filter((n) => !(n as { driveOnly?: boolean }).driveOnly);
   return [...buildLocalNotes().values()].sort(sortByStart);
 }
 
 // Full list: local ∪ Drive archives, deduped by eventId. Awaits the network.
 export async function listNotes(): Promise<MeetingNoteSummary[]> {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
-  if (isDemoMode()) return demoNotes();
+  // The Drive round trip is simulated so the two-phase refresh is visible.
+  if (isDemoMode()) { await new Promise((r) => setTimeout(r, 1500)); return demoNotes(); }
   const byEvent = buildLocalNotes();
 
   // Drive archives (cross-Mac). Fill gaps + enrich titles. Network —

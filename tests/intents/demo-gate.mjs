@@ -58,7 +58,12 @@ check('shift: pinned now becomes the real now (to the minute)', new Date(sh.now)
 check('shift: the just-ended meeting still ended 20 min before now (red dot)',
   realNow - Date.parse(rh.end) === 20 * 60_000);
 check('shift: all-day events stay at midnight', sh.events.filter((e) => e.allDay).every((e) => e.start.endsWith('T00:00:00')));
-check('shift: note dates follow their meetings', sh.notes.every((n) => n.date === sh.events.find((e) => e.id === n.eventId).start.slice(0, 10)));
+check('shift: note dates follow their meetings', sh.notes.every((n) => {
+  const ev = sh.events.find((e) => e.id === n.eventId);
+  // An ad-hoc recording has no event: its date follows its own start.
+  if (!ev) return n.eventId.startsWith('meet-') && n.date === new Date(n.startedAt).toLocaleDateString('sv-SE');
+  return n.date === ev.start.slice(0, 10);
+}));
 const seed = D.seedDemoIntents(sh.intentsDemo);
 const since = I.inboxSince(seed.intents, seed.assign);
 check('seed: intents created 4 days before now (Backfill has work to do)', realNow - since === 4 * 86_400_000);
