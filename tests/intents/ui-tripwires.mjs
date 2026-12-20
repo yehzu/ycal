@@ -122,5 +122,13 @@ check('review 8: empty-draft ⌘Z only targets a step applied from this tab, wit
   /TAB_APPLIED\.push\(r\.id\)/.test(map) && /\[\.\.\.TAB_APPLIED\]\.reverse\(\)\.find/.test(map) && /Nothing to undo · ⌘Z here undoes steps applied from this tab/.test(map));
 check('review 8: the IPC undo carries the target', /intentsUndo\(target\)/.test(hook));
 check('review 10: the fork-carry popover is clamped into the visible canvas', /function placeForkbar\(\)[\s\S]{0,900}cv\.getBoundingClientRect\(\)[\s\S]{0,600}forkbar\.style\.transform = `translate/.test(map));
+// Re-summarize / to-do wiring (behaviour in resummarize-batch.mjs, action-done.mjs).
+const rec = src('src/main/meetRecorder.ts');
+const nv = src('src/renderer/src/components/NotesView.tsx');
+check('batch: main wires the batch to the SUMMARY-ONLY entry (resummarizeRecording), never reprocessRecording',
+  /createResummarizeBatch\(\{\s*resummarize: \(it\) => resummarizeRecording\(/.test(rec) && !/createResummarizeBatch\(\{[\s\S]{0,300}reprocessRecording/.test(rec));
+check('batch: the intent page queues through the main batch, not per-meeting IPC calls', /recorderResummarizeBatch\(p\.run\)/.test(ui) && !/recorderResummarize\(m\)/.test(ui));
+check('to-do: effectiveNote applies actionDone (no frozen list); both tick paths use toggleActionDone',
+  /applyActionDone\(base\.actions, e\.actionDone\)/.test(nv) && /toggleActionDone\(c, base\.actions, a\)/.test(nv) && /toggleActionDone\(c, base\.actions, t\.a\)/.test(ui));
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

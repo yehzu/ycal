@@ -143,6 +143,13 @@ export interface Intent {
   description?: string;
 }
 
+/** goal / description as read from a synced file: same cleaning, cap and placeholder rule as a write. */
+function readText(v: unknown, field: 'goal' | 'description'): string {
+  if (typeof v !== 'string') return '';
+  const t = field === 'goal' ? cleanName(v).slice(0, INTENT_GOAL_MAX).trim() : cleanText(v).slice(0, INTENT_DESCRIPTION_MAX).trim();
+  return PLACEHOLDER_RE.test(t) ? '' : t;
+}
+
 /** Text fields (0.8.61): not written by create, so a create stays byte-identical to 0.8.58. */
 export const INTENT_GOAL_MAX = 200;
 export const INTENT_DESCRIPTION_MAX = 2000;
@@ -167,8 +174,11 @@ export function intentsFromFile(raw: unknown): Intent[] {
     const color = val(f, ikey(id, 'color'));
     const order = val(f, ikey(id, 'order'));
     const createdAt = val(f, ikey(id, 'createdAt'));
-    const goal = val(f, tkey(id, 'goal'));
-    const description = val(f, tkey(id, 'description'));
+    // Synced values are re-checked on read with the write rules (another
+    // Mac, or a hand-edited file, may carry anything): over-long text is
+    // cut to the limit, text with a __PLACEHOLDER__ is dropped.
+    const goal = readText(val(f, tkey(id, 'goal')), 'goal');
+    const description = readText(val(f, tkey(id, 'description')), 'description');
     out.push({
       id,
       name,
@@ -177,8 +187,8 @@ export function intentsFromFile(raw: unknown): Intent[] {
       archived: val(f, ikey(id, 'archived')) === true,
       order: typeof order === 'number' ? order : 0,
       createdAt: typeof createdAt === 'number' ? createdAt : 0,
-      ...(typeof goal === 'string' && goal.trim() ? { goal } : {}),
-      ...(typeof description === 'string' && description.trim() ? { description } : {}),
+      ...(goal ? { goal } : {}),
+      ...(description ? { description } : {}),
     });
   }
   // A parent that vanished, or a cycle (concurrent moves on two Macs),
@@ -852,6 +862,18 @@ function contextLines(intents: readonly Intent[], id: string): string[] {
     }
   }
   return out;
+}
+
+/**
+ * The block for one recording's summary (main's post-processing): the
+ * event's assignment — its own entry, else its series rule found through the
+ * Google instance id — decides "already filed". Tested by prompt-context.mjs.
+ */
+export function intentPromptBlockForEvent(state: IntentState, eventId: string): string {
+  const filed = resolveAssignment(state.assign, eventId, seriesIdFromEventId(eventId), state.alias);
+  return buildIntentPromptBlock(intentsFromFile(state.intents), {
+    filedIds: filed.state === 'filed' ? filed.ids : null,
+  });
 }
 
 /**

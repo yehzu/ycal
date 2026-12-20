@@ -24,6 +24,7 @@ import {
 import type { NotesStore } from '../notes';
 import { useGlossary, type GlossaryStore } from '../glossary';
 import { mdInline } from '../mdInline';
+import { applyActionDone, toggleActionDone } from '@shared/noteActionDone';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
 const NT_STATUS: Record<NoteStatus, { label: string; dot: string }> = {
@@ -208,7 +209,7 @@ export function effectiveNote(base: MeetingNote, ov: NoteOverlay | undefined): E
     status: e.status ?? base.status,
     summary: pickArr(e.summary, base.summary),
     decisions: pickArr(e.decisions, base.decisions),
-    actions: pickArr(e.actions, base.actions),
+    actions: e.actions && e.actions.length ? e.actions : applyActionDone(base.actions, e.actionDone),
     speakers,
     segments,
     terms: base.terms,
@@ -608,6 +609,8 @@ function NoteDoc({
   const removeListItem = (k: 'summary' | 'decisions', i: number): void =>
     setField(k, note[k].filter((_, j) => j !== i));
   const setActions = (arr: NoteAction[]): void => setField('actions', arr);
+  // A tick records only the done state (@shared/noteActionDone).
+  const toggleDone = (a: NoteAction): void => P((c) => toggleActionDone(c, base.actions, a));
 
   const setSegHtml = (segId: string, html: string): void =>
     P((c) => ({
@@ -1141,7 +1144,7 @@ function NoteDoc({
             {note.actions.map((a) => (
               <li key={a.id} className={'nt-action' + (a.done ? ' done' : '')}>
                 <button className={'nt-checkbox' + (a.done ? ' on' : '')} aria-label="Toggle done"
-                  onClick={() => setActions(note.actions.map((x) => x.id === a.id ? { ...x, done: !x.done } : x))} />
+                  onClick={() => toggleDone(a)} />
                 <Editable className="tx" html={mdInline(a.text)} placeholder="Action…"
                   onCommit={(v) => { const t = htmlToInline(v); setActions(t ? note.actions.map((x) => x.id === a.id ? { ...x, text: t } : x) : note.actions.filter((x) => x.id !== a.id)); }} />
                 <Editable className="nt-owner" text={a.owner || ''} placeholder="unassigned" singleLine

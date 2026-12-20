@@ -84,10 +84,19 @@ T.check('description keeps lines (CRLF normalised, trailing spaces and blank run
   const disk = JSON.parse(S.cloud.disk.get('intents.json'));
   T.check('store: written as LWW entries in intents.json', disk.entries['i|w|goal'].v === 'Ship it' && disk.entries['i|w|description'].v === 'Two\nlines');
   const h = S.getIntentHistory();
-  const last = h.entries[h.entries.length - 1];
-  T.check('store: each edit is a history entry with the changed key', h.entries.length === 3 && last.changes.some((c) => c.key === 'i|w|description' && c.next === 'Two\nlines'));
-  clock += 1000; const u = S.undoIntentOp();
-  T.check('store: undo restores the previous description (none)', u.ok && !('description' in I.intentsFromFile(u.state.intents).find((i) => i.id === 'w')), u);
+  T.check('store: goal / description edits write NO history entry (only the create is there)', h.entries.length === 1 && h.entries[0].ops?.[0]?.kind === 'create', h.entries.map((e) => e.kind));
+  // Item 2: an edit after an Apply must not take the Apply's undo slot, and must not clear redo.
+  clock += 1000; const g = S.applyIntentGroup([{ kind: 'rename', node: 'w', name: 'Work (applied)' }]);
+  clock += 1000; S.runIntentCommand({ type: 'goal', id: 'w', goal: 'Edited after the Apply' });
+  clock += 1000; const u = S.undoIntentOp(g.id);
+  const afterUndo = I.intentsFromFile(u.ok ? u.state.intents : S.getIntentState().intents).find((i) => i.id === 'w');
+  T.check('store: after Apply + goal edit, ⌘Z still undoes that Apply (and keeps the goal)', u.ok && afterUndo.name === 'Work' && afterUndo.goal === 'Edited after the Apply', u);
+  clock += 1000; S.runIntentCommand({ type: 'description', id: 'w', description: 'Edited while redo is pending' });
+  T.check('store: a goal / description edit does not clear the redo stack', S.getIntentHistory().canRedo === true);
+  clock += 1000; const rd = S.redoIntentOp();
+  T.check('store: redo still re-applies the Apply', rd.ok && I.intentsFromFile(rd.state.intents).find((i) => i.id === 'w').name === 'Work (applied)', rd);
+  T.check('store: the timeline gets no marker for the text edits (entries = create, apply, undo, redo)',
+    JSON.stringify(S.getIntentHistory().entries.map((e) => e.kind)) === JSON.stringify(['command', 'group', 'undo', 'redo']));
   // Peer file with a newer goal is ingested.
   const P = await loadStore('mac-gd000002');
   P.cloud.disk.set('intents.json', S.cloud.disk.get('intents.json')); P.ingestRemoteIntents('intents.json', S.cloud.disk.get('intents.json'));
@@ -105,13 +114,19 @@ T.check('description keeps lines (CRLF normalised, trailing spaces and blank run
   ];
   const note = (id, o = {}) => [id, { id, hasSummary: true, hasTranscript: true, accountId: 'acc', ...o }];
   const notesById = new Map([note('e1'), note('e2'), note('e3', { hasTranscript: false }), note('e4', { hasSummary: false }), note('e5')]);
-  const bases = { e1: { audioFile: '/r/e1.m4a', title: 'Ok meeting (edited)' }, e2: { audioFile: null }, e3: { audioFile: '/r/e3.m4a' }, e4: { audioFile: '/r/e4.m4a' } };
-  const p = R.planIntentResummarize(past, notesById, bases, (id) => (id === 'e1' ? '  focus on X ' : undefined));
+  // What the page hands the plan: the EFFECTIVE note (edited title, context, hand-edit flag) per loaded note.
+  const notes = {
+    e1: { audioFile: '/r/e1.m4a', title: 'Edited title', extraContext: '  focus on X ', handEdited: true },
+    e2: { audioFile: null, title: 'Other Mac' }, e3: { audioFile: '/r/e3.m4a', title: 'No transcript' }, e4: { audioFile: '/r/e4.m4a', title: 'No notes' },
+  };
+  const p = R.planIntentResummarize(past, notesById, (id) => notes[id], { isChild: (id) => id === 'e1', isOlder: (id) => id === 'e1' });
   T.check('plan: only the meeting with notes + local audio + transcript runs', p.run.length === 1 && p.run[0].eventId === 'e1' && p.run[0].audioFile === '/r/e1.m4a');
-  T.check('plan: the run carries the note\'s reprocess context and account', p.run[0].extraContext === 'focus on X' && p.run[0].accountId === 'acc' && p.run[0].title === 'Ok meeting (edited)');
+  T.check('plan: the run sends the EDITED title (not the event\'s), the context and the account', p.run[0].title === 'Edited title' && p.run[0].title !== past[0].title
+    && p.run[0].extraContext === 'focus on X' && p.run[0].accountId === 'acc');
   T.check('plan: skipped with reasons (no local audio / no transcript / not loaded)',
     JSON.stringify(p.skipped.map((s) => [s.eventId, s.reason])) === JSON.stringify([['e2', 'no local audio on this Mac'], ['e3', 'no transcript'], ['e5', 'note not loaded on this Mac']]));
   T.check('plan: meetings without notes are neither run nor listed', ![...p.run, ...p.skipped].some((x) => x.eventId === 'e4' || x.eventId === 'e6'));
+  T.check('plan: counts child-intent / older / hand-edited meetings for the confirm', p.fromChildren === 1 && p.older === 1 && p.handEdited === 1);
 }
 
 T.done();

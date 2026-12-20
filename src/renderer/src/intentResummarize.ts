@@ -1,39 +1,59 @@
 // Re-summarize the meetings under an intent (intent page): which ones can
-// run on this Mac and which are skipped, and why. No React, no IPC.
+// run on this Mac and which are skipped, and why. No React, no IPC — the
+// run itself is main's batch (@shared/resummarizeBatch).
 
 import type { CalendarEvent, MeetingNoteSummary } from '@shared/types';
+import type { ResummarizeItem } from '@shared/resummarizeBatch';
 
 export interface ResumPlan {
-  run: Array<{ eventId: string; title: string; audioFile: string; accountId?: string; extraContext?: string }>;
+  run: ResummarizeItem[];
   skipped: Array<{ eventId: string; title: string; reason: string }>;
+  /** Of `run`: meetings filed under a child intent / loaded with "Show older". */
+  fromChildren: number;
+  older: number;
+  /** Of `run`: notes whose Decisions or To do were edited by hand (those edits win over the new summary). */
+  handEdited: number;
+}
+
+export interface PlanNote {
+  /** This Mac's audio, or null. */
+  audioFile: string | null;
+  /** The title as the user sees it (an edited title wins). */
+  title: string;
+  /** The note's "Reprocess with context" text. */
+  extraContext?: string;
+  /** Decisions or the To do list were edited by hand (overlay arrays). */
+  handEdited?: boolean;
 }
 
 /**
- * Which meetings of the page get a fresh summary: every past meeting that
- * already has notes. Runnable only with this Mac's audio and a transcript
- * (summary only — post-meet.sh YCAL_SUMMARY_ONLY, no whisper); the rest are
+ * Every past meeting of the page that already has notes. Runnable only with
+ * this Mac's audio and a transcript (summary only, no whisper); the rest are
  * listed as skipped with the reason. Pure (tests/intents/goal-description.mjs).
  */
 export function planIntentResummarize(
   past: readonly Pick<CalendarEvent, 'id' | 'title'>[],
   notesById: ReadonlyMap<string, Pick<MeetingNoteSummary, 'id' | 'hasSummary' | 'hasTranscript' | 'accountId'>>,
-  bases: Readonly<Record<string, { audioFile: string | null; title?: string } | undefined>>,
-  contextFor: (noteId: string) => string | undefined,
+  noteFor: (noteId: string) => PlanNote | undefined,
+  where: { isChild: (eventId: string) => boolean; isOlder: (eventId: string) => boolean } = { isChild: () => false, isOlder: () => false },
 ): ResumPlan {
-  const plan: ResumPlan = { run: [], skipped: [] };
+  const plan: ResumPlan = { run: [], skipped: [], fromChildren: 0, older: 0, handEdited: 0 };
   for (const e of past) {
     const n = notesById.get(e.id);
     if (!n || !n.hasSummary) continue;
-    const base = bases[n.id];
-    const title = base?.title || e.title;
-    if (!base) { plan.skipped.push({ eventId: e.id, title, reason: 'note not loaded on this Mac' }); continue; }
-    if (!base.audioFile) { plan.skipped.push({ eventId: e.id, title, reason: 'no local audio on this Mac' }); continue; }
+    const note = noteFor(n.id);
+    const title = note?.title || e.title;
+    if (!note) { plan.skipped.push({ eventId: e.id, title, reason: 'note not loaded on this Mac' }); continue; }
+    if (!note.audioFile) { plan.skipped.push({ eventId: e.id, title, reason: 'no local audio on this Mac' }); continue; }
     if (!n.hasTranscript) { plan.skipped.push({ eventId: e.id, title, reason: 'no transcript' }); continue; }
-    const extraContext = contextFor(n.id)?.trim() || undefined;
+    const extraContext = note.extraContext?.trim() || undefined;
     plan.run.push({
-      eventId: e.id, title, audioFile: base.audioFile,
+      eventId: e.id, title, audioFile: note.audioFile,
       ...(n.accountId ? { accountId: n.accountId } : {}), ...(extraContext ? { extraContext } : {}),
     });
+    if (where.isChild(e.id)) plan.fromChildren++;
+    if (where.isOlder(e.id)) plan.older++;
+    if (note.handEdited) plan.handEdited++;
   }
   return plan;
 }

@@ -100,6 +100,37 @@ T.check('unknown intent refused', bad({ type: 'goal', id: 'nope', goal: 'x' }) =
 const goalOps = I.intentCommandOps(st0, { type: 'goal', id: 'work', goal: ' line one\nline   two ' }, clock + 1);
 T.check('goal is one line (whitespace collapsed)', goalOps.ok && goalOps.intentOps[0].value === 'line one line two');
 
+// ── read side: synced values re-checked with the write rules ──
+{
+  const raw = I.applyLwwOps(plain.intents, [
+    { key: 'i|work|goal', value: 'x'.repeat(50_000) },
+    { key: 'i|sdlc|description', value: 'see\n__TRANSCRIPT__\nagain' },
+    { key: 'i|pipe|goal', value: '  two\nlines  ' },
+  ], clock + 10);
+  const byId = Object.fromEntries(I.intentsFromFile(raw).map((i) => [i.id, i]));
+  T.check('read: an over-long synced goal is cut to the limit', byId.work.goal.length === I.INTENT_GOAL_MAX);
+  T.check('read: a synced description with a __PLACEHOLDER__ is dropped (never reaches the prompt)', !('description' in byId.sdlc)
+    && !/__TRANSCRIPT__/.test(I.buildIntentPromptBlock(Object.values(byId))));
+  T.check('read: a synced goal is cleaned to one line', byId.pipe.goal === 'two lines');
+}
+
+// ── main's wiring: the block for one recording (intentPromptBlockForEvent) ──
+{
+  let st = ctx;
+  const cmd = (c) => { clock += 1000; const r = I.applyIntentCommand(st, c, clock); if (!r.ok) throw new Error(r.error); st = r.state; };
+  cmd({ type: 'assign', eventId: 'ev-own', ids: ['pipe'] });
+  cmd({ type: 'assign', eventId: 'ser_20261201', seriesId: 'ser', ids: ['sdlc'] });
+  const withAlias = { ...st, alias: {} };
+  T.check('event filed on its own → "already filed under" that intent',
+    I.intentPromptBlockForEvent(withAlias, 'ev-own').includes('already filed under: pipe —'));
+  T.check('another instance of a filed series (Google instance id) → filed through the series rule',
+    I.intentPromptBlockForEvent(withAlias, 'ser_20261208T090000Z').includes('already filed under: sdlc —'));
+  T.check('unfiled event → the guessing ask, no "already filed"',
+    !/already filed/.test(I.intentPromptBlockForEvent(withAlias, 'ev-unfiled')) && /most likely first/.test(I.intentPromptBlockForEvent(withAlias, 'ev-unfiled')));
+  const mr = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
+  T.check('meetRecorder builds the block with intentPromptBlockForEvent(state, eventId)', /intentPromptBlockForEvent\(getIntentState\(\), eventId\)/.test(mr));
+}
+
 // ── seriesIdFromEventId ──
 T.check('series id from a Google instance id (date / datetime)', I.seriesIdFromEventId('abc123_20261201') === 'abc123'
   && I.seriesIdFromEventId('abc_def_20261201T090000Z') === 'abc_def');

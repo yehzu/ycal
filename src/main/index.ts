@@ -70,6 +70,7 @@ import {
 import {
   diagnoseDetection, getMeetSignal, listRecentRecordings, listRecordings,
   recordingsDir, reprocessRecording, resummarizeRecording, safeRecordingPath, startMeetRecorder,
+  enqueueResummarizeBatch, cancelResummarizeBatch, resummarizeBatchStatus,
   startRecordingManual, stopMeetRecorder, stopRecordingManual,
 } from './meetRecorder';
 import {
@@ -727,6 +728,12 @@ function registerIpc() {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
   });
+  ipcMain.handle(IPC.RecorderResummarizeBatch, (_e, items: unknown) => {
+    if (!Array.isArray(items)) return { ok: false as const, error: 'invalid batch' };
+    return { ok: true as const, ...enqueueResummarizeBatch(items as Parameters<typeof enqueueResummarizeBatch>[0]) };
+  });
+  ipcMain.handle(IPC.RecorderResummarizeBatchCancel, () => ({ ok: true as const, cancelled: cancelResummarizeBatch() }));
+  ipcMain.handle(IPC.RecorderResummarizeBatchStatus, () => resummarizeBatchStatus());
   ipcMain.handle(IPC.RecorderGetPeople, () => {
     try {
       const body = loadPeopleText();

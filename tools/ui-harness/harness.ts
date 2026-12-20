@@ -2,6 +2,7 @@
 // the real renderer entry. Writes (settings, overlay edits, rhythm drags)
 // stay in memory for the session; nothing reaches disk or Google.
 
+import { createResummarizeBatch } from '../../src/shared/resummarizeBatch';
 import { applyIntentCommand, applyLwwOps, emptyLww, type IntentCommand, type IntentState } from '../../src/shared/intents';
 import { seedDemoIntents } from '../../src/shared/demoData';
 import {
@@ -116,6 +117,13 @@ async function boot(): Promise<void> {
     return Promise.resolve({ ok: true, state: emit(), ...(notice ? { notice } : {}) });
   };
   const ok = <T extends object>(v: T) => Promise.resolve({ ok: true, ...v });
+  const batchListeners = new Set<(s: Json) => void>();
+  const batch = createResummarizeBatch({
+    resummarize: () => new Promise((r) => setTimeout(r, 700)),
+    waitForegroundIdle: () => Promise.resolve(),
+    isProcessing: () => false,
+    onStatus: (st) => { for (const fn of batchListeners) fn(st); },
+  });
 
   const impl: Record<string, (...a: Json[]) => unknown> = {
     isConfigured: () => Promise.resolve(true),
@@ -170,6 +178,11 @@ async function boot(): Promise<void> {
     },
     voiceprintReject: () => Promise.resolve({ ok: true }),
     recorderResummarize: () => new Promise((r) => setTimeout(() => r({ ok: true }), 600)),
+    // The intent page's batch: the real @shared/resummarizeBatch with a fake 700 ms summary per item.
+    recorderResummarizeBatch: (items: Json[]) => Promise.resolve({ ok: true, ...batch.enqueue(items) }),
+    recorderResummarizeBatchCancel: () => Promise.resolve({ ok: true, cancelled: batch.cancel() }),
+    recorderResummarizeBatchStatus: () => Promise.resolve(batch.status()),
+    onRecorderResummarizeBatchChanged: (fn: (s: Json) => void) => { batchListeners.add(fn); return () => batchListeners.delete(fn); },
     intentsGet: () => Promise.resolve(intents),
     intentsCommand: (cmd: IntentCommand) => {
       const c = cmd.type === 'create' && !cmd.id ? { ...cmd, id: 'int_' + Math.random().toString(36).slice(2, 12) } : cmd;
