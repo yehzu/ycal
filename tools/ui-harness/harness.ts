@@ -75,6 +75,7 @@ async function boot(): Promise<void> {
   if (weekParam === 'monday' || weekParam === 'sunday') ui = { ...ui, weekStart: weekParam };
   // ?theme=dark — dark mode; ?audio=1 — every other demo note gets a fake
   // local audio path (Re-summarize then has meetings to run; the run is a stub).
+  const latencyMs = Number(new URLSearchParams(location.search).get('latency')) || 0;
   const themeParam = new URLSearchParams(location.search).get('theme');
   if (themeParam === 'dark' || themeParam === 'light') ui = { ...ui, theme: themeParam };
   if (new URLSearchParams(location.search).get('audio') === '1') {
@@ -193,7 +194,10 @@ async function boot(): Promise<void> {
       const changes = diffChanges('i', before, r.state.intents, touchedKeys(before, r.state.intents));
       // As in main (intentsStore TREE_COMMANDS): goal / description are never history entries.
       if (changes.length && c.type !== 'goal' && c.type !== 'description') record({ kind: 'command', changes });
-      return Promise.resolve({ ok: true, state: emit(), ...(c.type === 'create' ? { id: c.id } : {}) });
+      // ?latency=<ms>: the push arrives first, the invoke resolves later (an IPC round trip).
+      const st = emit();
+      const res = { ok: true, state: st, ...(c.type === 'create' ? { id: c.id } : {}) };
+      return latencyMs ? new Promise((r) => setTimeout(() => r(res), latencyMs)) : Promise.resolve(res);
     },
     intentsApplyGroup: (bodies: IntentOpBody[], carry?: CarryRequest[]) => {
       if (!Array.isArray(bodies) || !bodies.length) return Promise.resolve({ ok: false, error: 'nothing to apply' });

@@ -73,10 +73,16 @@ export interface MapHost {
   applyGroup: (ops: Body[], carry?: CarryRequest[]) => Promise<Result>;
   undo: (target?: string) => Promise<Result>;
   redo: () => Promise<Result>;
+  /** Selection changed by the user (click, Esc, rename, archive…). Not called for a history view clearing it. */
+  onSelect?: (id: string | null) => void;
+  /** History playback entered (true) / left (false). */
+  onPast?: (past: boolean) => void;
 }
 
 export interface MapHandle {
   update: (d: MapData) => void;
+  /** Set the selection from outside (the side panel's ×), without calling onSelect. */
+  select: (id: string | null) => void;
   destroy: () => void;
 }
 
@@ -255,6 +261,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   let BASE: St = toSt(nowState(), data);   // last applied state
   let LIVE: St = BASE;                                  // what the canvas edits
   let SEL: string | null = null;
+  let STALE = false;   // a render was skipped while hidden
   let EDIT: { id: string; pending?: boolean } | null = null;
   let PENDING: { id: string; kind: 'fork' | 'create'; parent: string | null; color: string; cands: CarryCand[]; bring: string[] } | null = null;
   const DCARRY = new Map<string, CarryRequest[]>();   // fork node → meetings it brings (used while that fork is in DRAFT)
@@ -335,10 +342,12 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     });
     DROWS.forEach((r, k) => { r.drop = dropSet(k); for (const j of r.drop) if (j !== k) DROWS[j].deps.push(k + 1); });
     DRAFT_IDS = new Set(DRAFT.flatMap(opTouches));
-    if (SEL && !LIVE.nodes.get(SEL)) SEL = null;
+    if (SEL && !LIVE.nodes.get(SEL)) setSel(null);
   };
   const viewState = (): St => (VIEW && VIEW_ST ? VIEW_ST : LIVE);
   const isPast = (): boolean => !!VIEW;
+  // User-driven selection changes go through here so the side panel follows.
+  const setSel = (id: string | null): void => { if (SEL === id) return; SEL = id; host.onSelect?.(id); };
   const viewOp = (): IntentOp | null => (VIEW && VIEW.seq != null ? data.sorted[VIEW.seq] ?? null : null);
   /** The tree as it was after entry `idx` (walked back from now), with that moment's alias, assignments and meetings ended by `t`. */
   const stateAt = (idx: number, t = Infinity): St => {
@@ -487,6 +496,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
 
   function render(anim = true): void {
     if (destroyed) return;
+    // Hidden (the tab kept mounted under an intent page / another view):
+    // node sizes would measure 0 and the layout would collapse. Skip, and
+    // lay out again when the map is shown (ResizeObserver below).
+    if (root.offsetParent === null) { STALE = true; return; }
+    STALE = false;
     const st = viewState();
     const items = buildItems(st);
     const keep = new Set<string>();
@@ -643,14 +657,14 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       const id = nd.dataset.id!;
       if (isPast()) { DRAG = { mode: 'ro', sp: p }; e.preventDefault(); return; }
       if (nd.classList.contains('ghost')) {          // archived (Show archived): select only, for Unarchive
-        if (LIVE.nodes.get(id)?.archived) { SEL = id; render(false); }
+        if (LIVE.nodes.get(id)?.archived) { setSel(id); render(false); }
         e.preventDefault(); return;
       }
       if (hd) { DRAG = { mode: 'fork', src: id, sp: p, started: false }; e.preventDefault(); return; }
-      if (SEL !== id) { SEL = id; render(false); }
+      if (SEL !== id) { setSel(id); render(false); }
       DRAG = { mode: 'node', id, sp: p, started: false, sub: subtree(id) }; e.preventDefault(); return;
     }
-    if (SEL) { SEL = null; render(false); }
+    if (SEL) { setSel(null); render(false); }
     DRAG = { mode: 'pan', sp: p, tx0: VP.tx, ty0: VP.ty }; cv.classList.add('panning'); e.preventDefault();
   };
   const onMove = (e: MouseEvent): void => {
@@ -793,10 +807,10 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (isPast()) { toast(RO_MSG); return; }
     if (EDIT) commitEdit();
     PENDING = { id: newIntentId(), kind, parent: parent || null, color: pickColor(parent || null), cands: kind === 'fork' && parent ? carryCands(parent) : [], bring: [] };
-    EDIT = { id: PENDING.id, pending: true }; SEL = null;
+    EDIT = { id: PENDING.id, pending: true }; setSel(null);
     render();
   }
-  function startRename(id: string): void { if (isPast()) return; if (EDIT) commitEdit(); EDIT = { id }; SEL = id; render(false); }
+  function startRename(id: string): void { if (isPast()) return; if (EDIT) commitEdit(); EDIT = { id }; setSel(id); render(false); }
   function onEditKey(e: KeyboardEvent): void {
     e.stopPropagation();
     if (e.key === 'Enter') { e.preventDefault(); commitEdit(); }
@@ -817,7 +831,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       const spec = { node: pd.id, name: v, parent: pd.parent, color: pd.color, order: now, createdAt: now };
       if (pd.kind === 'fork' && pd.parent && pd.bring.length) DCARRY.set(pd.id, pd.bring.map((key) => ({ key, from: pd.parent!, to: pd.id })));
       stage(pd.kind === 'fork' ? { kind: 'fork', ...spec } : { kind: 'create', ...spec });
-      SEL = pd.id; render(false); return;
+      setSel(pd.id); render(false); return;
     }
     const x = LIVE.nodes.get(ed.id);
     if (x && v && v !== x.name) stage({ kind: 'rename', node: ed.id, name: v });
@@ -1057,7 +1071,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (isPast() || !id) return;
     if (!LIVE.nodes.get(id)) return;
     stage({ kind: 'archive', node: id });
-    SEL = null; render(false);
+    setSel(null); render(false);
   }
   /** One click: clear mergedInto (and unarchive) on every alias-cycle node, as one Apply. */
   function resolveCycles(): void {
@@ -1148,7 +1162,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       case 'unarchive': unarchive(SEL); break;
       case 'resolve': resolveCycles(); break;
       case 'color': if (SEL) openPalette(SEL, b); break;
-      case 'arch': SHOW_ARCH = !SHOW_ARCH; if (!SHOW_ARCH && SEL && effArchived(LIVE, SEL)) SEL = null; render(); break;
+      case 'arch': SHOW_ARCH = !SHOW_ARCH; if (!SHOW_ARCH && SEL && effArchived(LIVE, SEL)) setSel(null); render(); break;
     }
   }
 
@@ -1287,9 +1301,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   }
   function setView(v: { idx: number; x: number; seq: number | null; t: number }): void {
     if (EDIT) cancelEdit(); if (BUBBLE) closeBubble(); closeDialog(); closePalette();
+    const was = !!VIEW;
     VIEW = v; VIEW_ST = stateAt(v.idx, v.t); SEL = null; render(true);
+    if (!was) host.onPast?.(true);
   }
-  function backToNow(): void { if (!VIEW) return; VIEW = null; VIEW_ST = null; render(true); }
+  function backToNow(): void { if (!VIEW) return; VIEW = null; VIEW_ST = null; render(true); host.onPast?.(false); }
   function stepMarker(dir: number): void {
     if (!TL) return; const ms = TL.markers;
     if (!VIEW) { if (dir < 0 && ms.length) viewAtMarker(ms[ms.length - 1].seq); return; }
@@ -1346,7 +1362,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (PALETTE && e.key === 'Escape') { closePalette(); return true; }
     if (e.key === 'Enter' && SEL && !effArchived(LIVE, SEL)) { startRename(SEL); return true; }
     if ((e.key === 'Backspace' || e.key === 'Delete') && SEL && !effArchived(LIVE, SEL)) { archive(SEL); return true; }
-    if (e.key === 'Escape' && SEL) { SEL = null; render(false); return true; }
+    if (e.key === 'Escape' && SEL) { setSel(null); render(false); return true; }
     return false;
   }
   root.addEventListener('keydown', onKey);
@@ -1357,7 +1373,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     toastEl.textContent = msg; toastEl.classList.add('on');
     clearTimeout(toastT); toastT = window.setTimeout(() => toastEl.classList.remove('on'), 2600);
   }
-  const ro = new ResizeObserver(() => { if (!fitted && cv.clientWidth) { fitted = true; fit(); } renderExtras(); });
+  const ro = new ResizeObserver(() => {
+    if (STALE && root.offsetParent !== null) render(false);
+    if (!fitted && cv.clientWidth) { fitted = true; fit(); }
+    renderExtras();
+  });
   ro.observe(root);
 
   // test / inspection hooks (browser harness only)
@@ -1384,6 +1404,8 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       wkbars: () => tlSvg.querySelectorAll('.wkbar').length,
       idByName: (n: string) => [...LIVE.nodes.values()].find((x) => x.name === n && !x.archived)?.id,
       busy: () => !!(ANIM || DRAG || BUSY),
+      sel: () => SEL,
+      editing: () => EDIT && { ...EDIT },
       nodeRect: (id: string) => { const r = els.get(id)?.getBoundingClientRect(); return r && { x: r.left, y: r.top, w: r.width, h: r.height }; },
       laneRect: (id: string) => {
         const r = L?.lanes.get(id); if (!r || !L) return null; const c = cv.getBoundingClientRect();
@@ -1411,6 +1433,10 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       recompute();
       if (VIEW) VIEW_ST = stateAt(VIEW.idx, VIEW.t);
       render();
+    },
+    select(id: string | null) {
+      if (SEL === id) return;
+      SEL = id && LIVE.nodes.get(id) ? id : null; render(false);
     },
     destroy() {
       destroyed = true;

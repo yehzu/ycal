@@ -6,15 +6,36 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { entryOp, type HistoryEntry, type IntentHistory, type IntentOp } from '@shared/intentOps';
+import type { CalendarEvent, MeetingNoteSummary } from '@shared/types';
 import type { IntentsStore } from '../intents';
+import { IntentSidePanel } from './IntentSidePanel';
+import { PANEL_INIT, panelReduce, type PanelEvent, type PanelState } from '../intentPanelState';
 import { mountIntentsMap, type MapData, type MapEvent, type MapHandle } from './intentsMap';
 
-interface Props { store: IntentsStore }
+interface Props {
+  store: IntentsStore;
+  notes?: readonly MeetingNoteSummary[];
+  onOpenIntent?: (id: string) => void;
+  onOpenNote?: (eventId: string) => void;
+  onOpenEvent?: (e: CalendarEvent, el: HTMLElement) => void;
+}
+const NO_NOTES: MeetingNoteSummary[] = [];
 
 const NO_OPS: IntentOp[] = [];
 const NO_ENTRIES: HistoryEntry[] = [];
 
-export function IntentsView({ store }: Props) {
+export function IntentsView({ store, notes = NO_NOTES, onOpenIntent, onOpenNote, onOpenEvent }: Props) {
+  // Side panel: follows the map's selection (single click); × / Esc close it
+  // and clear the selection, so the canvas is never blocked.
+  const [panel, setPanel] = useState<PanelState>(PANEL_INIT);
+  const panelRef = useRef(panel); panelRef.current = panel;
+  const dispatch = (e: PanelEvent): void => {
+    const r = panelReduce(panelRef.current, e);
+    panelRef.current = r.state; setPanel(r.state);
+    if (r.engineSelect !== undefined) handleRef.current?.select(r.engineSelect);
+  };
+  const dispatchRef = useRef(dispatch); dispatchRef.current = dispatch;
+  const { selId, past } = panel;
   const rootRef = useRef<HTMLDivElement>(null);
   const handleRef = useRef<MapHandle | null>(null);
   const [hist, setHist] = useState<IntentHistory | null>(null);
@@ -60,11 +81,36 @@ export function IntentsView({ store }: Props) {
         applyGroup: (ops, carry) => hostRef.current.applyGroup(ops, carry),
         undo: (target) => hostRef.current.undo(target),
         redo: () => hostRef.current.redo(),
+        onSelect: (id) => dispatchRef.current({ type: 'select', id }),
+        onPast: (p) => dispatchRef.current({ type: 'past', past: p }),
       }, data);
     } else handleRef.current.update(data);
   }, [data, hist]);
 
   useEffect(() => () => { handleRef.current?.destroy(); handleRef.current = null; }, []);
 
-  return <div className="imap" ref={rootRef} tabIndex={-1} aria-label="Intents mind map" />;
+  const selIntent = selId ? store.byId.get(selId) : undefined;
+  // A class toggle, not a className prop: the engine owns other classes on this element (with-tl).
+  const open = !!selIntent;
+  useEffect(() => { rootRef.current?.classList.toggle('side-open', open); }, [open]);
+  const focusMap = (): void => rootRef.current?.focus({ preventScroll: true });
+  const close = (): void => { dispatch({ type: 'close' }); focusMap(); };
+  return (
+    <div className="imap-wrap">
+      <div className="imap" ref={rootRef} tabIndex={-1} aria-label="Intents mind map" />
+      {selIntent && (
+        <IntentSidePanel
+          store={store}
+          intent={selIntent}
+          readOnly={past}
+          notes={notes}
+          onClose={close}
+          onOpenPage={(id) => onOpenIntent?.(id)}
+          onOpenNote={(id) => onOpenNote?.(id)}
+          onOpenEvent={(e, el) => onOpenEvent?.(e, el)}
+          onFieldDone={focusMap}
+        />
+      )}
+    </div>
+  );
 }

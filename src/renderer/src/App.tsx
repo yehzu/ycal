@@ -240,6 +240,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     setSelectedEvent(null);
   }, []);
   useEffect(() => { setIntentPage(null); }, [view]);
+  const [mapVisited, setMapVisited] = useState(false);
+  useEffect(() => { if (view === 'intents') setMapVisited(true); }, [view]);
   const wasLoading = useRef(false);
   useEffect(() => {
     if (wasLoading.current && !store.loading) setLastSyncAt(new Date());
@@ -845,6 +847,21 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           />
 
           <main className="main">
+            {/* Once opened, the intents tab stays mounted (hidden) under every
+                other view and intent page, so a pending draft survives any
+                navigation away and back — "Open page →", a meeting opened from
+                the panel or a page, the view shortcuts (review item 3). */}
+            {store.accounts.length > 0 && intents.hasIntents && mapVisited && (
+              <div className="imap-host" style={view === 'intents' && !intentPage ? undefined : { display: 'none' }}>
+                <IntentsView
+                  store={intents}
+                  notes={notesStore.summaries}
+                  onOpenIntent={openIntent}
+                  onOpenNote={openNotesFor}
+                  onOpenEvent={(e, el) => setPopover({ event: e, rect: el.getBoundingClientRect() })}
+                />
+              </div>
+            )}
             {store.accounts.length === 0 ? (
               <EmptyState onSignIn={handleSignIn} configured={store.configured ?? true} />
             ) : intentPage ? (
@@ -852,15 +869,13 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
                 store={intents}
                 notes={notesStore}
                 intentId={intentPage.id}
-                backLabel={({ month: 'Month', week: 'Week', day: 'Day', notes: 'Notes' } as Record<string, string>)[view] ?? 'Back'}
+                backLabel={({ month: 'Month', week: 'Week', day: 'Day', notes: 'Notes', intents: 'Intents' } as Record<string, string>)[view] ?? 'Back'}
                 onBack={() => setIntentPage(null)}
                 onOpenNote={openNotesFor}
                 onOpenEvent={(e, el) => setPopover({ event: e, rect: el.getBoundingClientRect() })}
                 now={today}
               />
-            ) : view === 'intents' ? (
-              <IntentsView store={intents} />
-            ) : view === 'notes' ? (
+            ) : view === 'intents' ? null : view === 'notes' ? (
               <NotesView
                 selectedId={notesNoteId}
                 onSelectId={setNotesNoteId}
