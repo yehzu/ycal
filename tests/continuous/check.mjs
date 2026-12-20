@@ -1003,7 +1003,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3c: a failed title-code start arms the cooldown; a link-code failure blocks the room',
     C.startFailureAction(true) === 'cooldown' && C.startFailureAction(false) === 'block-room');
   check('L3c tripwire: a failed start is recorded per meeting, never in the global cooldown',
-    /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual \}\);/.test(SRC)
+    /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual: untracked \}\);/.test(SRC)
     && !/startFailureAction\(status\.meetCodeFromTitle === true\) === 'cooldown'\) \{\s*lastActiveMeetStopAt/.test(SRC));
   // other-browser meeting (no mic probe): detector present → extends past 1 h; probe for the title code says "not found"
   const J = (o) => C.judgeScheduledEnd({ trigger: 'activeMeet', room: undefined, meetCode: 'tcb-hwaf-dzn', micInCall: null, detectorInMeet: true, graceActive: false,
@@ -1133,7 +1133,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('B3 tripwire: the signal path gates on this meeting\'s record; leaving clears it; notify only on first',
     /return failureBook\.gate\(meetFailureKey\(signal, signalCode\), Date\.now\(\)\);/.test(SRC)
     && /const fGate = meetFailureGate\(signal, signalCode\);/.test(SRC)
-    && /failureBook\.clearOnLeave\(\);/.test(SRC) && /if \(manual \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
+    && /failureBook\.clearOnLeave\(\);/.test(SRC) && /if \(untracked \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
   // B4
   check('B4 tripwire: a code the tab probe confirmed is not title-derived; stale entries pruned',
     /const confirmed = code \?\? signal\.roomCode \?\? null;[\s\S]{0,120}const fromTitle = !confirmed && !!roomCode;/.test(SRC)
@@ -1191,7 +1191,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('O③ tripwire: a started recording clears its failure record; a manual do-over clears the auto key it was recorded under',
     /status\.audioFile = stdout\.trim\(\) \|\| undefined;\s*pushStatus\(\);[\s\S]{0,200}if \(failureBook\.noteStarted\(ev\.id, fKey\)\)/.test(SRC)
     && /failureBook\.manualDoOver\(event\.id, failureKey\(manualCode, event\.title\)\);/.test(SRC)
-    && /failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual \}\);/.test(SRC)
+    && /failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual: untracked \}\);/.test(SRC)
     && /failureBook\.clearOnLeave\(\);/.test(SRC));
   // ④
   check('O④ tripwire: adopting the room code rewrites the meta, so roomUnconfirmed=false survives a relaunch',
@@ -1675,7 +1675,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       eq([...rows.keys()], ['meet-4', 'meet-5', 'cal-1', 'meet-6']) && rows.get('meet-4').state === 'recording', JSON.stringify([...rows.keys()]));
   }
   check('Q② tripwire: a failed start drops the earlier failed row, then pushes the status; the log names the real wait',
-    /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual \}\);[\s\S]{0,300}if \(pruneFailedRow\(recordings, failed\.dropRow\)\)[^\n]*\n\s*pushStatus\(\);/.test(SRC)
+    /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual: untracked \}\);[\s\S]{0,300}if \(pruneFailedRow\(recordings, failed\.dropRow\)\)[^\n]*\n\s*pushStatus\(\);/.test(SRC)
     && /retry after \$\{failureBook\.retryAfterMs\(meetFailureKey\(signal, signalCode\)\) \/ 1000\}s/.test(SRC));
   // ③ The keys a recording is known by survive a relaunch.
   {
@@ -1905,8 +1905,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     const bB = mk(dir, 'meet-b', '09:32', '10:00');
     const plan = plainMerge(dir, ['meet-a', 'meet-b']);
     const fu = (p, f) => M.reprocessFollowUp(p, f);
-    check('Rc/Rd: no merge rebuilt → nothing to run, upload as always', eq(fu(null, `${bA}.m4a`), { mergedSummary: null, uploadNow: true, mergedAccountId: undefined })
-      && eq(fu({ ...plan, written: false }, `${bA}.m4a`), { mergedSummary: null, uploadNow: true, mergedAccountId: undefined }));
+    check('Rc/Rd: no merge rebuilt → nothing to run, upload as always', eq(fu(null, `${bA}.m4a`), { mergedSummary: null, uploadNow: true, mergedAccountId: undefined, heldForEdits: false })
+      && eq(fu({ ...plan, written: false }, `${bA}.m4a`), { mergedSummary: null, uploadNow: true, mergedAccountId: undefined, heldForEdits: false }));
     const forA = fu(plan, `${bA}.m4a`);
     check('Rd: the primary re-processed → the merged summary runs, its own upload is left to that run', forA.mergedSummary?.key === path.basename(bA) && forA.uploadNow === false);
     const forB = fu(plan, `${bB}.m4a`);
@@ -1919,10 +1919,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       cancelled.uploadNow === false && cancelled.mergedAccountId === 'acct-owner');
     check('Rd: a member re-processed → it uploads with its own account now; the primary\'s merged summary looks its account up as before',
       M.reprocessFollowUp(plan, `${bB}.m4a`, 'acct-member').mergedAccountId === undefined && M.reprocessFollowUp(plan, `${bB}.m4a`, 'acct-member').uploadNow === true);
-    // mira (3): a merged summary that failed is retried as a summary-only run
-    // (the pending marker); that run never rebuilds, so it uploads itself.
-    check('Rc/Rd: retry success → upload — a summary-only retry never rebuilds, so nothing defers its upload',
-      M.reprocessFollowUp(null, `${bA}.m4a`, 'acct-owner').uploadNow === true);
+    // A failed merged summary retried until it works, uploaded and marked:
+    // through the real recorder in tests/merge-pipeline (section 2).
     // A summary-only run that succeeded on a merged record is the merged summary:
     // the retry sweep's success closes a merge left `summarized: false`.
     check('Rc: summary-only success on a rebuilt merge → summarized', info(bA).summarized === false && M.markMergeSummarizedIfMerged(bA) === true && info(bA).summarized === true);
@@ -1938,13 +1936,13 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('Rc tripwire: a summary-only success marks a merged record summarized',
       /clearSummaryPending\(audioFile\);\s*if \(summaryOnly\) markMergeSummarizedIfMerged\(audioFile\.replace\(\/\\\.m4a\$\/, ''\)\);/.test(post));
     check('Rd tripwire: the success path\'s upload is skipped when the merged summary will upload',
-      /const uploadedKinds = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\)\.uploadNow \? await uploadArtifacts\(\{/.test(post));
+      /const nowFollow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\);[\s\S]{0,700}const uploadedKinds = nowFollow\.uploadNow \? await uploadArtifacts\(\{/.test(post));
     check('Rd tripwire: summarizeMerge hands the account to resummarizeRecording (its upload and pending marker carry it)',
       /async function summarizeMerge\(primary: \{ eventId: string; audioFile: string; title: string; base: string \}, accountId\?: string\)/.test(SRC)
       && /await resummarizeRecording\(primary\.eventId, primary\.audioFile, primary\.title, accountId\);/.test(SRC)
       && /accountId: accountId \?\? null, summaryOnly, explicit/.test(SRC));
     check('Rc/Rd tripwire: the success path uploads unless a merged summary will (summary-only runs never rebuild, so they upload)',
-      /const uploadedKinds = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\)\.uploadNow \? await uploadArtifacts\(\{/.test(post)
+      /const nowFollow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\);[\s\S]{0,700}const uploadedKinds = nowFollow\.uploadNow \? await uploadArtifacts\(\{/.test(post)
       && /if \(!summaryOnly && scriptStartedAt > 0\) \{/.test(post));
     check('Ra tripwire: the primary re-processed with per-line edits → rebuilt, one log line says they may move',
       /perLineEdits\(overlayNotes\[reprocessedMerge\.primary\.eventId\]\)[\s\S]{0,40}: \[\];\s*if \(lineEdits\.length > 0\) rlog\(`postProcess\(\$\{eventId\}\) merged note/.test(post));
@@ -2010,6 +2008,188 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('Rf: --into retiring B\'s merge releases C too', into.written && marker(iC) === null && into.released.includes(path.basename(iC)) && !fs.existsSync(`${iB}.merge.json`));
     fs.rmSync(dirI, { recursive: true, force: true });
   }
+}
+
+// ── S. PR H: start-failure leftovers after #28 ①–④ ─────────────────────
+{
+  const CD = 3 * MIN;
+  const t0 = Date.parse('2026-12-21T04:00:00Z');
+  const newBook = () => SFB.createStartFailureBook({ cooldownMs: CD });
+  const app = { urlCode: undefined, title: 'com.google.meet', source: 'bundle' };
+  // Drive rows the way startRecording does: a failed row, then prune what noteFailure drops.
+  const driver = (b) => {
+    const rows = new Map();
+    const fail = (eventId, key, now, manual = false) => {
+      rows.set(eventId, { state: 'failed' });
+      const r = b.noteFailure({ eventId, key, now, manual });
+      SFB.pruneFailedRow(rows, r.dropRow);
+      return r;
+    };
+    return { rows, fail };
+  };
+  // ① Leaving forgets which row each key last failed on.
+  {
+    const b = newBook();
+    const { rows, fail } = driver(b);
+    fail('meet-1', 'room:abc-defg-hij', t0);
+    b.clearOnLeave();                                         // meeting 1 over
+    fail('meet-2', 'room:abc-defg-hij', t0 + 20 * MIN);       // same fixed room, next meeting
+    check('S①: a fixed room reused by the next meeting — its failure keeps the earlier meeting\'s failed row', eq([...rows.keys()], ['meet-1', 'meet-2']), JSON.stringify([...rows.keys()]));
+    const a = newBook();
+    const d = driver(a);
+    d.fail('meet-3', a.keyFor(app), t0);                      // Meet app, no mic session: app:bundle:na
+    a.clearOnLeave();
+    d.fail('meet-4', a.keyFor(app), t0 + 20 * MIN);
+    check('S①: two Meet-app calls both without a mic session — the second keeps the first one\'s failed row', eq([...d.rows.keys()], ['meet-3', 'meet-4']));
+  }
+  {
+    // codex on #28 (:85): an auto start of A fails, the user retries A by hand and that fails too.
+    const b = newBook();
+    const { rows, fail } = driver(b);
+    const key = 'title:Meet - Weekly sync';
+    fail('meet-A', key, t0);
+    b.manualDoOver('meet-A', C.failureKey(null, 'Weekly sync'));
+    fail('meet-A', key, t0 + MIN, true);                      // the manual attempt fails
+    fail('meet-B', key, t0 + 5 * MIN);                        // a later auto start under the same key
+    check('S①: a manual retry\'s failed row is not dropped by a later automatic failure of the same key',
+      eq([...rows.keys()], ['meet-A', 'meet-B']) && rows.get('meet-A').state === 'failed', JSON.stringify([...rows.keys()]));
+  }
+  // ② The same Meet-app call taking the mic: na → session key, one record.
+  {
+    const b = newBook();
+    const { rows, fail } = driver(b);
+    b.observe({ source: 'bundle', micHeldSince: null }, t0);
+    const kNa = b.keyFor(app);
+    const f1 = fail('meet-1', kNa, t0);
+    b.observe({ source: 'bundle', micHeldSince: t0 + MIN }, t0 + MIN);   // joined, mic now held
+    const kS = b.keyFor(app);
+    const gateAtOnce = b.gate(kS, t0 + MIN);
+    const f2 = fail('meet-2', kS, t0 + CD);
+    check('S②: na → app:bundle:<t> in one call carries the record — still in cooldown, count goes on, no second notification, one failed row',
+      kNa === 'app:bundle:na' && kS === `app:bundle:${t0 + MIN}` && gateAtOnce === 'cooldown' && f1.notify && !f2.notify && f2.count === 2
+      && b.record(kNa) === undefined && eq([...rows.keys()], ['meet-2']), JSON.stringify({ kS, gateAtOnce, f2, rows: [...rows.keys()] }));
+    // A manual do-over of meet-1 clears the record it moved to.
+    const m = newBook();
+    m.noteFailure({ eventId: 'meet-1', key: m.keyFor(app), now: t0, manual: false });
+    m.observe({ source: 'bundle', micHeldSince: t0 + MIN }, t0 + MIN);
+    const moved = m.keyFor(app);
+    m.manualDoOver('meet-1', 'title:whatever');
+    check('S②: after the move, a manual do-over of that event still clears its record', m.record(moved) === undefined, JSON.stringify(m.record(moved)));
+    // A mic session that only continues does not pull in a later na record.
+    const c = newBook();
+    c.observe({ source: 'bundle', micHeldSince: t0 }, t0);
+    const k1 = c.keyFor(app);
+    c.noteFailure({ eventId: 'meet-9', key: 'app:bundle:na', now: t0, manual: false });
+    c.observe({ source: 'bundle', micHeldSince: t0 }, t0 + MIN);
+    check('S②: only a first session takes over na — a running session is left alone', c.record(k1) === undefined && c.record('app:bundle:na')?.count === 1);
+  }
+  // ③ A 3-4-3 meeting NAME is not a canonical code.
+  {
+    const f = (title) => C.graceFactsFor({ urlCode: undefined, title, backCode: C.signalMeetCode(undefined, title), session: { roomUnconfirmed: false, meetCodeFromTitle: false }, micInCall: true, backLeftRecently: false });
+    check('S③: "Eng-Team-Hub" reads like a code but is a name — guessed; "abc-defg-hij" is canonical — not guessed',
+      f('Meet - Eng-Team-Hub').signalCodeGuessed === true && f('Meet - ENG-TEAM-HUB').signalCodeGuessed === true
+      && f('Meet - abc-defg-hij').signalCodeGuessed === false && C.isCanonicalMeetCode('abc-defg-hij') && !C.isCanonicalMeetCode('Abc-defg-hij'),
+      JSON.stringify({ a: f('Meet - Eng-Team-Hub'), b: f('Meet - abc-defg-hij') }));
+    // Through the grace judgment: a confirmed room, and the tab comes back as the meeting NAME "Eng-Team-Hub".
+    const codes = ['tcb-hwaf-dzn'], sessionKeys = ['room:tcb-hwaf-dzn'];
+    const title = 'Meet - Eng-Team-Hub';
+    const backCode = C.signalMeetCode(undefined, title);
+    const facts = f(title);
+    const verdict = C.gateGraceSplit({ graceSplit: true }, () => C.judgeGraceReturnKeys(codes, backCode, sessionKeys, P.resumeKeys(undefined, title, 'chrome'), facts));
+    const asCode = C.gateGraceSplit({ graceSplit: true }, () => C.judgeGraceReturnKeys(codes, backCode, sessionKeys, P.resumeKeys(undefined, title, 'chrome'), { ...facts, signalCodeGuessed: false }));
+    check('S③: graceSplit — a confirmed room\'s tab coming back as "Eng-Team-Hub" is not split off as another room (it was, read as a code)',
+      backCode === 'eng-team-hub' && verdict !== 'split' && asCode === 'split', JSON.stringify({ backCode, verdict, asCode }));
+  }
+  // ④ Starts the book does not gate: notified every time, nothing recorded.
+  {
+    const U = (manual, activeMeet) => C.untrackedStartFailure({ manual, activeMeet });
+    check('S④: only a detector-driven auto start is tracked — schedule / room-prompt / manual starts are not',
+      U(false, false) === true && U(true, false) === true && U(true, true) === true && U(false, true) === false);
+    // Calendar mode: two events in the same room fail, nothing ever leaves the Meet.
+    const b = newBook();
+    const notes = [];
+    for (const [id, at] of [['cal-1', t0], ['cal-2', t0 + 60 * MIN], ['cal-3', t0 + 120 * MIN]]) {
+      const untracked = U(false, false);
+      const r = b.noteFailure({ eventId: id, key: 'room:abc-defg-hij', now: at, manual: untracked });
+      notes.push(untracked || r.notify);
+    }
+    check('S④: calendar mode — every event that fails to start in a room is announced, and no record is left behind',
+      eq(notes, [true, true, true]) && b.record('room:abc-defg-hij') === undefined, JSON.stringify(notes));
+  }
+  check('S④ tripwire: startRecording decides tracked vs untracked by untrackedStartFailure and notifies on it',
+    /const untracked = untrackedStartFailure\(\{ manual, activeMeet: opts\.activeMeet === true \}\);\s*const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual: untracked \}\);/.test(SRC)
+    && /if \(untracked \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
+}
+
+// ── T. PR H: merge leftovers after #29 ⑥–⑦ ────────────────────────────
+{
+  const TZ = 480;
+  const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
+  const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+  const take = (dir, stem, id, from, to) => {
+    const b = path.join(dir, stem);
+    fs.writeFileSync(`${b}.m4a`, `audio ${stem}`);
+    fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: in ${stem}\n`);
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'Weekly', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
+    return b;
+  };
+  // ⑥ A hidden take of the same calendar event re-processed under per-line edits.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-th-'));
+    const p1 = take(dir, '2026-12-18_1000__Weekly__cal-1', 'cal-1', '10:00', '10:30');
+    const p2 = take(dir, '2026-12-18_1032__Weekly__cal-1', 'cal-1', '10:32', '10:57');
+    M.mergeSegmentsFor({ dir, eventIds: [path.basename(p1), path.basename(p2)], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    M.markMergeSummarized(p1);
+    const merged0 = read(`${p1}.transcript.txt`);
+    const since = Date.now() - 1000;
+    fs.writeFileSync(`${p2}.transcript.txt`, '[00:01] Me: second take again\n');
+    const plan = M.rebuildMergeAfterReprocess(`${p2}.m4a`, { since, summaryOk: true, overlayNotes: { 'cal-1': { segHtml: { g2: '<b>x</b>' } } }, tzOffsetMin: TZ });
+    const f = M.reprocessFollowUp(plan, `${p2}.m4a`, 'acct');
+    check('T⑥: a hidden take of the same event re-processed while the merged note has per-line edits → merge kept, and the take is NOT uploaded (Drive keeps the merged note)',
+      plan?.written === false && plan.reprocessed?.key === path.basename(p2) && f.heldForEdits === true && f.uploadNow === false && f.mergedSummary === null
+      && read(`${p1}.transcript.txt`) === merged0, JSON.stringify({ written: plan?.written, f }));
+    // Without per-line edits the merge is rebuilt and the member uploads as before.
+    const rebuilt = M.rebuildMergeAfterReprocess(`${p2}.m4a`, { since, summaryOk: true, overlayNotes: {}, tzOffsetMin: TZ });
+    const g = M.reprocessFollowUp(rebuilt, `${p2}.m4a`, 'acct');
+    check('T⑥: no per-line edits → rebuilt, the merged summary runs; nothing held', rebuilt?.written === true && g.heldForEdits === false && g.mergedSummary?.key === path.basename(p1));
+    fs.rmSync(dir, { recursive: true, force: true });
+    // A member of another event (ad-hoc meet-b under meet-a's merge) uploads under its OWN id — not held.
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-th2-'));
+    const a = take(dir2, '2026-12-18_0900__x__meet-a', 'meet-a', '09:00', '09:30');
+    const b = take(dir2, '2026-12-18_0932__x__meet-b', 'meet-b', '09:32', '10:00');
+    M.mergeSegmentsFor({ dir: dir2, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    fs.writeFileSync(`${b}.transcript.txt`, '[00:01] Me: B again\n');
+    const p3 = M.rebuildMergeAfterReprocess(`${b}.m4a`, { since: Date.now() - 1000, summaryOk: true, overlayNotes: { 'meet-a': { segHtml: { g2: 'y' } } }, tzOffsetMin: TZ });
+    const h = M.reprocessFollowUp(p3, `${b}.m4a`, 'acct');
+    check('T⑥: a member of a different event keeps uploading its own note under its own id', p3?.written === false && h.heldForEdits === false && h.uploadNow === true && !!a);
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+  // ⑦ The merged summary's retries run out: a notice of its own.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-tg-'));
+    const p1 = take(dir, '2026-12-18_1000__Weekly__cal-1', 'cal-1', '10:00', '10:30');
+    const p2 = take(dir, '2026-12-18_1032__Weekly__cal-1', 'cal-1', '10:32', '10:57');
+    M.mergeSegmentsFor({ dir, eventIds: [path.basename(p1), path.basename(p2)], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    const missing = M.mergedSummaryMissing(`${p1}.m4a`);
+    const n = M.summaryGaveUpNotice('Weekly', 6, missing);
+    M.markMergeSummarized(p1);
+    const after = M.mergedSummaryMissing(`${p1}.m4a`);
+    check('T⑦: a merge whose merged summary never landed → a merged-summary notice (says the note shows one part\'s summary); once summarized → no longer missing',
+      missing === true && n.title === 'yCal · merged summary failed' && /merged transcript is saved/.test(n.body) && /one part's summary/.test(n.body) && /Re-summarize/.test(n.body) && after === false,
+      JSON.stringify({ missing, n, after }));
+    const plain = M.summaryGaveUpNotice('Standup', 6, M.mergedSummaryMissing(path.join(dir, 'nope.m4a')));
+    fs.writeFileSync(`${p1}.merge.json`, JSON.stringify({ ...JSON.parse(read(`${p1}.merge.json`)), summarized: false }));
+    fs.writeFileSync(`${p1}.transcript.txt`, '[00:01] Me: own\n');
+    check('T⑦: not a merge, or transcript.txt not the merged one → the usual summary notice',
+      plain.title === 'yCal · summary failed' && /the transcript is saved/.test(plain.body) && M.mergedSummaryMissing(`${p1}.m4a`) === false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  check('T⑦ tripwire: the give-up notice is built from mergedSummaryMissing',
+    /const merged = mergedSummaryMissing\(audioFile\);[\s\S]{0,300}const notice = summaryGaveUpNotice\(title, next\.attempts, merged\);\s*notify\(notice\.title, notice\.body\);/.test(SRC));
+  const post = SRC.slice(SRC.indexOf('async function postProcess('), SRC.indexOf('// ── Helpers ──'));
+  check('T⑥ tripwire: postProcess skips the upload and tells the user when the take is held',
+    /const nowFollow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\);\s*if \(nowFollow\.heldForEdits\) \{[\s\S]{0,300}notify\('yCal · merged note kept'/.test(post)
+    && /const uploadedKinds = nowFollow\.uploadNow \? await uploadArtifacts\(\{/.test(post));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

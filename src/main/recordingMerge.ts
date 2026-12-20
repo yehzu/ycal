@@ -234,6 +234,11 @@ export interface MergePlan {
   /** Keys of segments an earlier merge of this primary held that this one no longer does (shown again). */
   released: string[];
   written: boolean;
+  /**
+   * rebuildMergeAfterReprocess only: the take that was re-processed, when the
+   * merge was left as it is for it (reprocessFollowUp holds its upload).
+   */
+  reprocessed?: SegmentFile;
 }
 
 export interface MergeOptions {
@@ -655,7 +660,7 @@ export function rebuildMergeAfterReprocess(
     if (lineEdits.length > 0) {
       return {
         ok: false, editedNotes: [{ eventId: owner.eventId, fields: lineEdits }], segments: [], gaps: [], primary: owner, merged: '',
-        upToDate: false, skipped: [], released: [], written: false,
+        upToDate: false, skipped: [], released: [], written: false, reprocessed: self,
         refused: `the merged note ${owner.eventId} has per-line transcript edits (${lineEdits.join(', ')}) — merge left as it is; unmerge and merge again to take in the new transcription`,
       };
     }
@@ -715,14 +720,48 @@ export function reprocessFollowUp(
   rebuilt: MergePlan | null,
   audioFile: string,
   accountId?: string,
-): { mergedSummary: SegmentFile | null; uploadNow: boolean; mergedAccountId: string | undefined } {
-  if (!rebuilt?.written || !rebuilt.primary) return { mergedSummary: null, uploadNow: true, mergedAccountId: undefined };
+): { mergedSummary: SegmentFile | null; uploadNow: boolean; mergedAccountId: string | undefined; heldForEdits: boolean } {
+  // A member of the same event re-processed while the merged note has
+  // per-line edits: the merge is left as it is (rebuildMergeAfterReprocess),
+  // so Drive — and the other Macs — keep the merged note. Uploading this
+  // segment alone under that event id would replace it there with one part.
+  if (rebuilt && !rebuilt.written && rebuilt.primary && rebuilt.reprocessed
+    && rebuilt.editedNotes.length > 0 && rebuilt.reprocessed.eventId === rebuilt.primary.eventId) {
+    return { mergedSummary: null, uploadNow: false, mergedAccountId: undefined, heldForEdits: true };
+  }
+  if (!rebuilt?.written || !rebuilt.primary) return { mergedSummary: null, uploadNow: true, mergedAccountId: undefined, heldForEdits: false };
   const self = rebuilt.primary.base === audioFile.replace(/\.m4a$/, '');
   // The upload this run skips (uploadNow false) goes out with the merged
   // summary: it keeps the account this run already knows. Without it the
   // upload looks the event up, and a cancelled or deleted event has no
   // account to find — the note would never reach Drive, retries included.
-  return { mergedSummary: rebuilt.primary, uploadNow: !self, mergedAccountId: self ? accountId : undefined };
+  return { mergedSummary: rebuilt.primary, uploadNow: !self, mergedAccountId: self ? accountId : undefined, heldForEdits: false };
+}
+
+/**
+ * A merged record whose merged summary has not been written: merge.json says
+ * `summarized: false` and transcript.txt is the merged one. Until a summary
+ * lands, Drive holds the merged transcript beside one segment's summary.
+ */
+export function mergedSummaryMissing(audioFile: string): boolean {
+  const base = audioFile.replace(/\.m4a$/, '');
+  const info = readJson(`${base}.merge.json`);
+  if (!info || info.summarized === true) return false;
+  try { return fs.readFileSync(`${base}.transcript.txt`, 'utf8').startsWith('[merged transcript of '); } catch { return false; }
+}
+
+/**
+ * What the user is told when the last automatic summary attempt failed. A
+ * merged record says it is the MERGED summary that is missing — the note
+ * shows the joined transcript under one part's summary until then.
+ */
+export function summaryGaveUpNotice(title: string, attempts: number, merged: boolean): { title: string; body: string } {
+  const name = title || 'Meeting';
+  return merged
+    ? { title: 'yCal · merged summary failed',
+      body: `${name} — the merged transcript is saved, but its summary failed ${attempts} times, so the note still shows one part's summary. Open the note and choose Re-summarize.` }
+    : { title: 'yCal · summary failed',
+      body: `${name} — the transcript is saved, but the summary failed ${attempts} times. Open the note and choose Re-summarize.` };
 }
 
 /** The per-line hand edits of a note (keyed by line number: a changed transcript moves them). */

@@ -355,8 +355,8 @@ truthy('postProcess: a background failure does not say "transcription failed"',
 truthy('postProcess: a background failure returns before re-uploading unchanged artifacts',
   failed.indexOf('if (background) return;') > 0 && failed.indexOf('if (background) return;') < failed.indexOf('uploadArtifacts('));
 const note = fn('noteSummaryFailure');
-truthy('the one notification: a background run whose last attempt failed, and it says "summary"',
-  /if \(background && verdict\.action === 'give-up'\) \{\s*notify\('yCal · summary failed'/.test(note)
+truthy('the one notification: a background run whose last attempt failed, and it says "summary" (merged summary for a merged record)',
+  /if \(background && verdict\.action === 'give-up'\) \{[\s\S]{0,400}const notice = summaryGaveUpNotice\(title, next\.attempts, merged\);\s*notify\(notice\.title, notice\.body\);/.test(note)
   && (note.match(/notify\(/g) ?? []).length === 1);
 truthy('the marker and recorder.log get the short reason, not the script\'s stderr',
   /error: reason \}/.test(note) && !/error: message/.test(note) && !/rlog\([^)]*message/.test(note));

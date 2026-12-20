@@ -89,14 +89,14 @@ import {
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import { createStartFailureBook, pruneFailedRow } from './startFailureBook';
 import {
-  bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
+  bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, untrackedStartFailure, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
   resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys, gateGraceSplit,
   failureKey, failureKeyCapped, graceFactsFor, recordingKeysForMeta, recordingKeysFromMeta, startHeldByFailures, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { busySelectors, perLineEdits, rebuildMergeAfterReprocess, EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, markMergeSummarizedIfMerged, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, writeSegmentInfo } from './recordingMerge';
+import { busySelectors, perLineEdits, rebuildMergeAfterReprocess, EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -2648,14 +2648,21 @@ async function startRecording(
     // We acquired the blocker just above; release it since the recording
     // never actually started.
     releasePowerSaveBlocker();
-    const failed = failureBook.noteFailure({ eventId: ev.id, key: fKey, now: Date.now(), manual });
+    // Only a detector-driven start is gated by the book, so only it is
+    // recorded and notified once per meeting. A start from the schedule or a
+    // room prompt is one attempt per event (skipped below stops a retry): it
+    // is notified every time and leaves no record — in calendar mode nothing
+    // would ever clear one, and every later failure of that room would go
+    // unannounced until a start worked (untrackedStartFailure).
+    const untracked = untrackedStartFailure({ manual, activeMeet: opts.activeMeet === true });
+    const failed = failureBook.noteFailure({ eventId: ev.id, key: fKey, now: Date.now(), manual: untracked });
     // One failed row per meeting: an earlier failed auto start under the
     // same key gives way to this one (a call retried for its whole length
     // would otherwise pile them up).
     if (pruneFailedRow(recordings, failed.dropRow)) rlog(`startRecording(${ev.id}) failed — earlier failed row ${failed.dropRow} for ${fKey} dropped`);
     pushStatus();
     // Notified once per meeting, not on every retry.
-    if (manual || failed.notify) notify('yCal · recording failed to start', message.slice(0, 140));
+    if (untracked || failed.notify) notify('yCal · recording failed to start', message.slice(0, 140));
     skipped.add(ev.id);
     // Block re-entry for this exact meet room until the user leaves +
     // rejoins. Without this, active-Meet mode would mint a new
@@ -3380,7 +3387,15 @@ async function postProcess(
     // A re-processed merge record: the merged summary run (below, in
     // finally) uploads the merged transcript with the merged summary — not
     // now, beside a summary of this segment alone.
-    const uploadedKinds = reprocessFollowUp(reprocessedMerge as MergePlan | null, audioFile).uploadNow ? await uploadArtifacts({
+    // A member held for the merged note's per-line edits: not uploaded at
+    // all — Drive and the other Macs keep the merged note (heldForEdits).
+    const nowFollow = reprocessFollowUp(reprocessedMerge as MergePlan | null, audioFile);
+    if (nowFollow.heldForEdits) {
+      rlog(`postProcess(${eventId}) re-processed segment not uploaded — merged note ${(reprocessedMerge as MergePlan | null)?.primary?.eventId} keeps its per-line edits on Drive`);
+      notify('yCal · merged note kept',
+        `${title || 'Meeting'} — this part was transcribed again, but the merged note has edits on its transcript lines, so it was left as it is. Unmerge and merge again to take in the new transcription.`);
+    }
+    const uploadedKinds = nowFollow.uploadNow ? await uploadArtifacts({
       eventId,
       title,
       accountId,
@@ -4044,8 +4059,11 @@ function noteSummaryFailure(
       : verdict.action === 'give-up' ? 'no automatic retries left' : 'retry due now'
   }`);
   if (background && verdict.action === 'give-up') {
-    notify('yCal · summary failed',
-      `${title || 'Meeting'} — the transcript is saved, but the summary failed ${next.attempts} times. Open the note and choose Re-summarize.`);
+    // A merged record names what is missing: the merged summary (mergedSummaryMissing).
+    const merged = mergedSummaryMissing(audioFile);
+    if (merged) rlog(`summary(${eventId}) merged summary gave up — merge.json stays summarized:false; Re-summarize the note to finish it`);
+    const notice = summaryGaveUpNotice(title, next.attempts, merged);
+    notify(notice.title, notice.body);
   }
 }
 
