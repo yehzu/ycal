@@ -129,6 +129,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('B: manual recording → never measured, never stopped', run(facts({ manual: true, adHoc: true }), Q(120)) === null
     && C.nextSilence({ facts: facts({ manual: true }), micDb: -90, sysDb: -90, silentMin: 500, settings: D, now: NOW }).measure === false
     && C.measuresLevels(facts({ manual: true })) === false);
+  check('B: silenceStopEligible itself refuses a manual recording (also an ad-hoc one past its end)',
+    C.silenceStopEligible(facts({ manual: true, adHoc: true }), NOW) === false && C.silenceStopEligible(facts({ manual: true }), NOW) === false);
   check('B: room session → never stopped', run(facts({ room: 'tab', adHoc: true }), Q(120)) === null);
   check('B: prompt-started session → never stopped', run(facts({ room: 'prompt' }), Q(120)) === null);
   check('B: mic quiet but system audio loud → never stops', run(facts({ adHoc: true }), Array(90).fill([-60, -30])) === null);
