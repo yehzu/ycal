@@ -1321,6 +1321,19 @@ __INTENTS__
 TMPL
 fi
 
+# A merged transcript (yCal's recordingMerge.ts; first line "[merged
+# transcript of N segments — …]") labels speakers per segment — S1·SPK1,
+# S2·SPK1 — and says they are not known to be one person. The template's
+# "same person throughout" would contradict it: reworded for a merged
+# transcript only, so every other prompt is byte for byte what it was.
+if head -n 1 "$transcript" 2>/dev/null | grep -q '^\[merged transcript of '; then
+  same_person='each [SPKn] consistently refers to the same person throughout.'
+  per_segment="the labels are per segment (S1·SPK1, S2·SPK1, …): a label is one person only within its own segment — S1·SPK1 and S2·SPK1 are NOT known to be the same person, so map each label on its own evidence and never carry a name from one segment's label to another's."
+  prompt_template="$(printf '%s\n' "$prompt_template" | awk -v o="$same_person" -v n="$per_segment" '
+    { i = index($0, o); if (i) $0 = substr($0, 1, i - 1) n substr($0, i + length(o)); print }')"
+  echo "[post-meet] merged transcript — speaker-mapping wording is per segment" >&2
+fi
+
 # === Meeting context block (Phase 3) ========================================
 # yCal writes <base>.context.json next to the audio when recording starts.
 # It carries the meeting title, the user's own identity (so "Me" in the

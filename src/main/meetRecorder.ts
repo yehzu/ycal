@@ -91,10 +91,11 @@ import {
   bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
   resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys, gateGraceSplit,
   failureKey, failureKeyCapped, signalFailureKey, noteStartFailure, startFailureGate, startHeldByFailures, type StartFailureRecord, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
-  parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
+  parseChannelLevels, parseSilences, planCuts, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
-import { EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
+import { remapCutTranscriptFile } from './gapCutFiles';
+import { busySelectors, rebuildMergeAfterReprocess, EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, type MergePlan, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -3060,10 +3061,8 @@ export async function mergeRecordingsCli(
   eventIds: string[],
   opts: { dryRun: boolean; force: boolean; into?: string; title?: string },
 ): Promise<{ text: string; ok: boolean }> {
-  const busy = eventIds.filter((id) => {
-    const r = recordings.get(id);
-    return r && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading');
-  });
+  // Selectors may be file stems; statuses are keyed by event id (busySelectors).
+  const busy = busySelectors(eventIds, recordingsDir(), [...recordings.values()]);
   if (busy.length > 0 && !opts.dryRun) {
     return { ok: false, text: `${EXPERIMENTAL_LINE}\nstill recording / processing: ${busy.join(', ')} — try again when it is done\n` };
   }
@@ -3101,6 +3100,13 @@ export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boo
       text += `re-summarize failed: ${e instanceof Error ? e.message : String(e)}\n`;
       return { ok: false, text };
     }
+  }
+  if (plan.reupload) {
+    // Its own note came back from the kept copy (no claude run): it replaces
+    // the merged one on Drive, as the re-summarize upload did.
+    const r = plan.reupload;
+    const kinds = await uploadArtifacts({ ...artifactsInputFor(r.audioFile, { eventId: r.eventId, title: r.title }), force: true });
+    text += kinds.length > 0 ? `restored note uploaded (${kinds.join(', ')})\n` : 'restored note not uploaded yet — kept pending, retried later (see recorder.log)\n';
   }
   return { ok: true, text };
 }
@@ -3140,6 +3146,8 @@ async function postProcess(
   // the finally block can hit them all.
   let glossaryRuntime: ReturnType<typeof buildRuntimeFiles> | null = null;
   let promptFile: string | undefined;
+  // Re-process of a merge record: the rebuilt merge (rebuildMergeAfterReprocess).
+  let reprocessedMerge: MergePlan | null = null;
   // User-supplied context (Notes view → "Reprocess with context"). Written
   // next to the audio so post-meet.sh can fold it into the summary prompt's
   // __CONTEXT__ block. Persisted (not temp) so a later re-run reuses it
@@ -3161,6 +3169,8 @@ async function postProcess(
       let voiceLibraryFile: string | null = null;
       let intentsBlockFile: string | null = null;
       let transcribeCopy: { file: string; cuts: Array<{ start: number; end: number }> } | null = null;
+      let scriptStartedAt = 0;
+      let scriptOk = false;
       const voicesSidecar = `${audioFile.replace(/\.m4a$/, '')}.voices.json`;
       let voiceprintOn = false;
       try {
@@ -3285,22 +3295,36 @@ async function postProcess(
         }
         const postTimeoutMs = postProcessTimeoutMs(audioFile);
         rlog(`postProcess(${eventId}) timeoutMin=${Math.round(postTimeoutMs / 60_000)} summaryOnly=${summaryOnly} audioBytes=${(() => { try { return fs.statSync(audioFile).size; } catch { return 0; } })()}`);
+        scriptStartedAt = Date.now();
         const stdout = await execScript([POST_SH, audioFile, title], {
           timeoutMs: postTimeoutMs,
           envExtras: Object.keys(envExtras).length > 0 ? envExtras : undefined,
           cwd: path.dirname(audioFile),
         });
-        if (transcribeCopy) {
-          // Back onto the recording's own timeline, with a [gap …] per cut.
-          const tPath = audioFile.replace(/\.m4a$/, '.transcript.txt');
-          try {
-            const text = fs.readFileSync(tPath, 'utf8');
-            fs.writeFileSync(tPath, remapCutTranscript(text, transcribeCopy.cuts, resolveOriginalStartedAt(eventId, audioFile), -new Date().getTimezoneOffset()));
-            fs.writeFileSync(audioFile.replace(/\.m4a$/, '.gaps.json'), JSON.stringify({ version: 1, cuts: transcribeCopy.cuts }, null, 2));
-          } catch (e) { rlog(`gapCut(${eventId}) remap failed: ${e instanceof Error ? e.message : String(e)}`); }
-        }
+        scriptOk = true;
         return { stdout, envExtras, diarizeWarning };
       } finally {
+        // Gap cut: back onto the recording's own timeline, with a [gap …]
+        // per cut — also when the summary step failed after transcribing,
+        // before the failure path uploads the transcript (gapCutFiles.ts).
+        if (transcribeCopy && scriptStartedAt > 0) {
+          try {
+            remapCutTranscriptFile(audioFile, transcribeCopy.cuts, { since: scriptStartedAt,
+              startedAtMs: resolveOriginalStartedAt(eventId, audioFile), tzOffsetMin: -new Date().getTimezoneOffset() });
+          } catch (e) { rlog(`gapCut(${eventId}) remap failed: ${e instanceof Error ? e.message : String(e)}`); }
+        }
+        // Re-process of a merge record (D): the fresh transcription is the
+        // primary's own again; the merge is rebuilt around it — also when
+        // the summary step failed (recordingMerge.ts#rebuildMergeAfterReprocess).
+        if (!summaryOnly && scriptStartedAt > 0) {
+          try {
+            reprocessedMerge = rebuildMergeAfterReprocess(audioFile, { since: scriptStartedAt, summaryOk: scriptOk,
+              overlayNotes: getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>> });
+            if (reprocessedMerge) {
+              rlog(`postProcess(${eventId}) re-processed a merge record — ${reprocessedMerge.written ? `merged transcript of ${reprocessedMerge.segments.length} segments rebuilt` : `not rebuilt: ${reprocessedMerge.refused}`}`);
+            }
+          } catch (e) { rlog(`postProcess(${eventId}) merge rebuild after re-process failed: ${e instanceof Error ? e.message : String(e)}`); }
+        }
         if (!background) { try { fs.unlinkSync(postPendingPath(audioFile)); } catch { /* */ } }
         if (transcribeCopy) { try { fs.unlinkSync(transcribeCopy.file); } catch { /* */ } }
         if (voiceLibraryFile) { try { fs.unlinkSync(voiceLibraryFile); } catch { /* */ } }
@@ -3371,6 +3395,15 @@ async function postProcess(
     // summary run must not trigger another merge.
     // Opt-in (recorderContinuous.autoMerge, default off).
     if (!summaryOnly && !explicit && !background) gateAutoMerge(getUiSettings().recorderContinuous, () => autoMergeAfter(eventId, audioFile));
+    // A re-processed merge record holds the rebuilt merged transcript and a
+    // summary of its own audio only: the merged summary runs again.
+    // (Assigned inside the queued section, which the compiler can't see.)
+    const rebuilt = reprocessedMerge as MergePlan | null;
+    if (rebuilt?.written && rebuilt.primary) {
+      const primary = rebuilt.primary;
+      void summarizeMerge(primary)
+        .catch((e) => rlog(`postProcess(${eventId}) merged summary of ${primary.eventId} after re-process failed — not marked merged: ${e instanceof Error ? e.message : String(e)}`));
+    }
     if (!background) {
       const n = new Notification({
         title: 'yCal · meeting notes ready',

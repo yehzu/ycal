@@ -37,6 +37,7 @@ async function load(entry) {
 
 const C = await load('src/shared/continuousRecording.ts');
 const M = await load('src/main/recordingMerge.ts');
+const GC = await load('src/main/gapCutFiles.ts');
 const B2B = await load('src/shared/backToBack.ts');
 const SRC = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
 
@@ -692,7 +693,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   M.mergeSegmentsFor({ dir, targetId: 'meet-2', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
   const naive = RD.recordingDurationSec({ startedAt: at('09:58'), transcriptEndSec: RD.transcriptEndSec(fs.readFileSync(`${base['meet-1']}.transcript.txt`, 'utf8')), adhoc: true });
   check('H plain merge: #24 reading transcript.txt alone would say the 2 h span', naive > 2 * 3600, String(naive));
-  check('H plain merge: primary still reports its own 48:10 (others listed with their own)', dur(base['meet-1'], at('09:58')) === 2890);
+  check('H plain merge: the merged note reads its segments\' recorded time together (49 + 68 + 19 min; others listed with their own)', dur(base['meet-1'], at('09:58')) === (49 + 68 + 19) * 60);
   check('H plain merge: the other segments unchanged', dur(base['meet-2'], at('10:50')) === 4050 && dur(base['meet-3'], at('12:01')) === 1120);
   check('H plain merge: no audio mtime touched', mtimes() === m0);
   // --into record: stands for all three, recorded time added up (gaps excluded).
@@ -862,7 +863,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const branchRows = () => {
     const hidden = M.supersededTakes(dir);
     const best = new Map();
-    for (const r of recents) { if (hidden.has(r.baseName)) continue; const p = best.get(r.eventId); if (!p || r.sizeBytes > p.sizeBytes) best.set(r.eventId, r); }
+    for (const r of recents) { if (hidden.has(r.baseName)) continue; const p = best.get(r.eventId); if (!p || M.betterNoteTake(r, p, M.hasMergeRecords(dir))) best.set(r.eventId, r); }
     return [...best.values()].filter((r) => !M.hiddenEventIds(dir).has(r.eventId)).map((r) => {
       const merged = M.mergeAwareDuration(r.audioFile);
       const tEnd = merged && 'seconds' in merged ? merged.seconds : RD.transcriptEndSec(merged ? merged.transcriptText : readT(r.transcriptFile));
@@ -1222,6 +1223,328 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && /sessionCodeConfirmed: !!s && !roomUnconfirmed\.has\(id\) && s\.meetCodeFromTitle !== true,/.test(SRC)
     && /micInCall: signal\.micInCall,\s*backLeftRecently: leftRecently\(meetSwitchLeftCodes, backCode, Date\.now\(\)\),/.test(SRC)
     && /if \(leftRecently\(leftCodes, signalCode, now\)\) return false;/.test(fs.readFileSync(path.join(ROOT, 'src/shared/backToBack.ts'), 'utf8')));
+}
+
+// ── P. merge follow-ups: retired primaries, conflicting manifests, ───────
+//      reprocess, summary backups, write order
+{
+  const TZ = 480;
+  const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
+  const mk = (dir, id, from, to, opts = {}) => {
+    const b = path.join(dir, `2026-12-18_${from.replace(':', '')}__tcb-hwaf-dzn__${id}`);
+    fs.writeFileSync(`${b}.m4a`, `audio ${id}`);
+    if (opts.transcript !== false) fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: in ${id}\n`);
+    if (opts.summary) {
+      fs.writeFileSync(`${b}.summary.md`, `## TL;DR\nown summary of ${id}\n`);
+      fs.writeFileSync(`${b}.note.json`, JSON.stringify({ summary: [`own note of ${id}`] }));
+    }
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'tcb-hwaf-dzn', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
+    return b;
+  };
+  const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+  const auto = (dir, target) => M.mergeSegmentsFor({ dir, targetId: target, gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
+
+  // 1. A retired primary stays part of the run: B+C, then A+B+C, then D.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-o1-'));
+    const bA = mk(dir, 'meet-a', '09:00', '09:30', { transcript: false });
+    const bB = mk(dir, 'meet-b', '09:32', '10:00');
+    mk(dir, 'meet-c', '10:02', '10:30');
+    const bD = mk(dir, 'meet-d', '10:32', '11:00', { transcript: false });
+    const first = auto(dir, 'meet-c');
+    fs.writeFileSync(`${bA}.transcript.txt`, '[00:01] Me: in meet-a\n');
+    const second = auto(dir, 'meet-a');
+    check('P1 setup: B+C, then A+B+C (B retired, hidden)', first.primary?.eventId === 'meet-b' && second.primary?.eventId === 'meet-a'
+      && M.hiddenMergedSegments(dir).has(path.basename(bB)));
+    fs.writeFileSync(`${bD}.transcript.txt`, '[00:01] Me: in meet-d\n');
+    const third = auto(dir, 'meet-d');
+    const t = read(`${bA}.transcript.txt`);
+    check('P1: D joins A+B+C — B\'s speech is still in the merged transcript, once', third.written
+      && eq(third.segments.map((x) => x.eventId), ['meet-a', 'meet-b', 'meet-c', 'meet-d']) && (t.match(/in meet-b/g) || []).length === 1 && t.includes('in meet-d'),
+      `${third.refused ?? ''} ${third.segments.map((x) => x.eventId)}\n${t}`);
+    check('P1: the retired primary stays hidden (its row was replaced) and nothing is released',
+      M.hiddenMergedSegments(dir).has(path.basename(bB)) && eq(third.released, []));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 5. A take belongs to one merge at a time; undo only removes its own markers.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-o5-'));
+    const bA = mk(dir, 'meet-a', '09:00', '09:30');
+    const bB = mk(dir, 'meet-b', '09:32', '10:00');
+    const bC = mk(dir, 'meet-c', '10:02', '10:30');
+    const snap = () => fs.readdirSync(dir).sort().map((n) => `${n}:${read(path.join(dir, n))}`).join('|');
+    const marker = (b) => (fs.existsSync(`${b}.merged-into.json`) ? JSON.parse(read(`${b}.merged-into.json`)) : null);
+    const into = (ids, ev, o = {}) => M.mergeSegmentsFor({ dir, eventIds: ids, gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, into: { eventId: ev }, ...o });
+    const e = into(['meet-a', 'meet-b'], 'cal-e');
+    const s0 = snap();
+    const f = into(['meet-b', 'meet-c'], 'cal-f');
+    check('P5: B is in E\'s merge → B+C into F is refused, nothing written', e.written && !f.ok && !f.written
+      && /meet-b \(.*\) already belongs to the merge of cal-e/.test(f.refused ?? '') && snap() === s0 && marker(bB)?.primary === 'cal-e', f.refused);
+    const plain = M.mergeSegmentsFor({ dir, eventIds: ['meet-b', 'meet-c'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    check('P5: …and so is a plain merge of B+C', !plain.ok && /already belongs to the merge of cal-e/.test(plain.refused ?? '') && snap() === s0);
+    const re = into(['meet-a', 'meet-b'], 'cal-e', { force: true });
+    check('P5: rebuilding E itself is not a conflict', re.ok && re.written && marker(bB)?.primary === 'cal-e');
+    // A state left by an earlier build: B's marker points at another merge
+    // although E still lists B. Undoing E must leave that marker alone.
+    fs.writeFileSync(`${bB}.merged-into.json`, JSON.stringify({ version: 1, primary: 'cal-f', primaryKey: '2026-12-18_0932__tcb-hwaf-dzn__cal-f', hidden: true }));
+    const dryUn = M.unmergeSegments(dir, 'cal-e', { dryRun: true });
+    const un = M.unmergeSegments(dir, 'cal-e');
+    check('P5 undo: only E\'s own markers removed (B\'s, owned by F, kept)', un.ok && marker(bA) === null && marker(bB)?.primary === 'cal-f'
+      && dryUn.lines.some((l) => /meet-b.*belongs to cal-f — left as it is/.test(l)), dryUn.lines.join('\n'));
+    // Plain merge A+B; a rebuild of it as A alone + C releases B only if B is still A's.
+    M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-c'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    fs.writeFileSync(`${bA}.merge.json`, JSON.stringify({ ...JSON.parse(read(`${bA}.merge.json`)), segments: [
+      ...JSON.parse(read(`${bA}.merge.json`)).segments, { key: path.basename(bB), eventId: 'meet-b' }] }));
+    const rebuilt = M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-c'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, force: true });
+    check('P5 rebuild: a dropped member whose marker another merge owns keeps it', rebuilt.written && marker(bB)?.primary === 'cal-f' && marker(bC)?.primary === 'meet-a');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. Gap cut: the transcript goes back on the recording's timeline even
+  //    when the summary step fails afterwards.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-o2-'));
+    const b = path.join(dir, '2026-12-18_1000__Weekly__meet-g');
+    fs.writeFileSync(`${b}.m4a`, 'x');
+    const t0 = Date.parse('2026-12-18T10:00:00+08:00');
+    const cuts = [{ start: 120, end: 1320 }];
+    const since = Date.now() - 1000;
+    fs.writeFileSync(`${b}.transcript.txt`, '[00:10] Me: before\n[03:05] Other: after\n');   // what whisper wrote, in cut-copy time
+    const done = GC.remapCutTranscriptFile(`${b}.m4a`, cuts, { since, startedAtMs: t0, tzOffsetMin: 480 });
+    check("O2: a transcript this run wrote is remapped and the cuts kept", done && read(`${b}.transcript.txt`) === '[0:00:10] Me: before\n[gap 10:02–10:22]\n[0:23:05] Other: after\n'
+      && eq(JSON.parse(read(`${b}.gaps.json`) || 'null')?.cuts, cuts));
+    const remapped = read(`${b}.transcript.txt`);
+    check("O2: an older transcript (not this run's) is left alone — never remapped twice",
+      !GC.remapCutTranscriptFile(`${b}.m4a`, cuts, { since: Date.now() + 60_000, startedAtMs: t0, tzOffsetMin: 480 }) && read(`${b}.transcript.txt`) === remapped);
+    check("O2: no transcript (transcription failed) → nothing written", !GC.remapCutTranscriptFile(path.join(dir, 'none.m4a'), cuts, { since, startedAtMs: t0, tzOffsetMin: 480 }));
+    // Wiring: the remap runs in the queued section's finally (before the cut
+    // copy is deleted, before the failure path uploads), not only after a
+    // successful script — and before a merge rebuild reads the transcript.
+    const fin = SRC.slice(SRC.indexOf('scriptStartedAt = Date.now();'));
+    check("O2 tripwire: remap in finally, success or not, then the merge rebuild, then the copy deleted",
+      /\} finally \{[\s\S]{0,400}if \(transcribeCopy && scriptStartedAt > 0\) \{\s*try \{\s*remapCutTranscriptFile\(audioFile, transcribeCopy\.cuts, \{ since: scriptStartedAt,[\s\S]{0,600}rebuildMergeAfterReprocess\([\s\S]{0,1200}if \(transcribeCopy\) \{ try \{ fs\.unlinkSync\(transcribeCopy\.file\)/.test(fin)
+      && !/scriptOk = true;[\s\S]{0,300}remapCutTranscript/.test(fin));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 3. The CLI's busy guard resolves file stems before asking the statuses
+  //    (keyed by event id) — a take still in post-processing is not merged.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-o3-'));
+    const mkTake = (stem, id) => { const b = path.join(dir, stem); fs.writeFileSync(`${b}.m4a`, 'x'); M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'Weekly', meetCode: null, startedAt: at('10:00'), endedAt: at('10:30'), reason: 'x' }); return b; };
+    const t1 = mkTake('2026-12-18_1000__Weekly__cal-1', 'cal-1');
+    const t2 = mkTake('2026-12-18_1045__Weekly__cal-1', 'cal-1');
+    mkTake('2026-12-18_1100__x__meet-z', 'meet-z');
+    const st = [{ eventId: 'cal-1', audioFile: `${t2}.m4a`, state: 'processing' }, { eventId: 'meet-z', state: 'done' }];
+    check('P3: a file stem naming the take in post-processing is busy; the other take of that event is not',
+      eq(M.busySelectors([path.basename(t1), path.basename(t2)], dir, st), [path.basename(t2)]));
+    check('P3: an event id whose take is busy is busy; finished ones are not', eq(M.busySelectors(['cal-1', 'meet-z'], dir, st), ['cal-1']));
+    check('P3: a status with no audio file matches by event id (stem resolved first)',
+      eq(M.busySelectors(['2026-12-18_1100__x__meet-z', 'meet-q'], dir, [{ eventId: 'meet-z', state: 'recording' }, { eventId: 'meet-q', state: 'uploading' }]), ['2026-12-18_1100__x__meet-z', 'meet-q']));
+    check('P3 tripwire: mergeRecordingsCli asks busySelectors with every status',
+      /const busy = busySelectors\(eventIds, recordingsDir\(\), \[\.\.\.recordings\.values\(\)\]\);\s*if \(busy\.length > 0 && !opts\.dryRun\)/.test(SRC));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 4. Re-process of a merge's primary: its new transcription becomes its
+  //    original, the merge is rebuilt and needs its summary again.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-o4-'));
+    const bA = mk(dir, 'meet-a', '09:00', '09:30', { summary: true });
+    mk(dir, 'meet-b', '09:32', '10:00');
+    M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    M.markMergeSummarized(bA);
+    const merged0 = read(`${bA}.transcript.txt`);
+    const info = () => JSON.parse(read(`${bA}.merge.json`));
+    // Nothing new on disk (the run failed before transcribing): nothing happens.
+    const since0 = Date.now() + 60_000;
+    check('P4: no fresh transcript → nothing adopted', M.rebuildMergeAfterReprocess(`${bA}.m4a`, { since: since0, summaryOk: false, overlayNotes: {}, tzOffsetMin: TZ }) === null
+      && read(`${bA}.transcript.txt`) === merged0 && read(`${bA}.segment-transcript.txt`) === '[00:01] Me: in meet-a\n');
+    // What post-meet.sh leaves after re-processing A alone (transcript + its summary).
+    const since = Date.now() - 1000;
+    fs.writeFileSync(`${bA}.transcript.txt`, '[00:02] Me: A transcribed again\n');
+    fs.writeFileSync(`${bA}.summary.md`, 'summary of A alone, v2\n'); fs.writeFileSync(`${bA}.note.json`, '{"summary":["A v2"]}');
+    const plan = M.rebuildMergeAfterReprocess(`${bA}.m4a`, { since, summaryOk: true, overlayNotes: {}, tzOffsetMin: TZ });
+    const t = read(`${bA}.transcript.txt`);
+    check('P4: the new transcription replaces the kept original', read(`${bA}.segment-transcript.txt`) === '[00:02] Me: A transcribed again\n');
+    check('P4: the merge is rebuilt from it (new A + B, not the old A)', plan?.written === true && t.includes('A transcribed again') && t.includes('in meet-b') && !t.includes('in meet-a'), t);
+    check('P4: the rebuilt merge is not summarized yet; up-to-date check agrees', info().summarized === false
+      && !M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, dryRun: true }).upToDate);
+    check('P4: the new own summary + note are the kept copies (unmerge restores those)', read(`${bA}.segment-summary.md`) === 'summary of A alone, v2\n' && read(`${bA}.segment-note.json`) === '{"summary":["A v2"]}');
+    // Summary step failed: transcript adopted, the (merged) summary on disk is not.
+    fs.writeFileSync(`${bA}.summary.md`, 'merged summary\n');
+    fs.writeFileSync(`${bA}.transcript.txt`, '[00:03] Me: A third time\n');
+    M.rebuildMergeAfterReprocess(`${bA}.m4a`, { since, summaryOk: false, overlayNotes: {}, tzOffsetMin: TZ });
+    check('P4: summary failed → transcript adopted, kept summary untouched', read(`${bA}.segment-transcript.txt`) === '[00:03] Me: A third time\n'
+      && read(`${bA}.segment-summary.md`) === 'summary of A alone, v2\n' && read(`${bA}.transcript.txt`).includes('in meet-b'));
+    // A merged transcript is never taken for the primary's own.
+    const before = read(`${bA}.segment-transcript.txt`);
+    fs.utimesSync(`${bA}.transcript.txt`, new Date(), new Date());
+    check('P4: a merged transcript.txt is never adopted as the original', M.rebuildMergeAfterReprocess(`${bA}.m4a`, { since, summaryOk: true, overlayNotes: {}, tzOffsetMin: TZ }) === null
+      && read(`${bA}.segment-transcript.txt`) === before);
+    // A member re-processed: its own transcript changed → the merge holding it is rebuilt.
+    M.markMergeSummarized(bA);
+    const bB = path.join(dir, '2026-12-18_0932__tcb-hwaf-dzn__meet-b');
+    check('P4 member: B\'s transcript not written by this run (older than its start) → nothing rebuilt',
+      M.rebuildMergeAfterReprocess(`${bB}.m4a`, { since: Date.now() + 60_000, summaryOk: true, overlayNotes: {}, tzOffsetMin: TZ }) === null && info().summarized === true);
+    fs.writeFileSync(`${bB}.transcript.txt`, '[00:04] Me: B transcribed again\n');
+    const pm = M.rebuildMergeAfterReprocess(`${bB}.m4a`, { since, summaryOk: true, overlayNotes: {}, tzOffsetMin: TZ });
+    check('P4 member: re-processing B rebuilds A\'s merge with B\'s new transcript', pm?.written === true && pm.primary?.eventId === 'meet-a'
+      && read(`${bA}.transcript.txt`).includes('B transcribed again') && read(`${bA}.transcript.txt`).includes('A third time') && info().summarized === false
+      && read(`${bB}.transcript.txt`) === '[00:04] Me: B transcribed again\n');
+    check('P4: not a merge record → null', M.rebuildMergeAfterReprocess(path.join(dir, 'nope.m4a'), { since, summaryOk: true, overlayNotes: {} }) === null);
+    // --into record: re-processing transcribes the first segment's audio into it — rebuilt from the members.
+    M.unmergeSegments(dir, 'meet-a');
+    M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, into: { eventId: 'cal-r', title: 'Plan' } });
+    const rec = path.join(dir, '2026-12-18_0900__Plan__cal-r');
+    fs.writeFileSync(`${rec}.transcript.txt`, '[00:02] Me: only the first audio\n');
+    const p2 = M.rebuildMergeAfterReprocess(`${rec}.m4a`, { since, summaryOk: true, overlayNotes: {}, tzOffsetMin: TZ });
+    check('P4 --into: rebuilt from the members, no own copies made', p2?.written === true && read(`${rec}.transcript.txt`).includes('B transcribed again') && !read(`${rec}.transcript.txt`).includes('only the first audio')
+      && !fs.existsSync(`${rec}.segment-transcript.txt`) && JSON.parse(read(`${rec}.merge.json`)).into === true);
+    check('P4 tripwire: postProcess adopts a fresh transcription of a merge record (summary or not), then runs the merged summary',
+      /\} finally \{[\s\S]{0,900}if \(!summaryOnly && scriptStartedAt > 0\) \{\s*try \{\s*reprocessedMerge = rebuildMergeAfterReprocess\(audioFile, \{ since: scriptStartedAt, summaryOk: scriptOk,/.test(SRC)
+      && /scriptStartedAt = Date\.now\(\);\s*const stdout = await execScript\([\s\S]{0,250}\);\s*scriptOk = true;/.test(SRC)
+      && /const rebuilt = reprocessedMerge as MergePlan \| null;\s*if \(rebuilt\?\.written && rebuilt\.primary\) \{[\s\S]{0,120}void summarizeMerge\(primary\)/.test(SRC));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 6. The primary's own summary + note.json are kept and restored, like its transcript.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-o6-'));
+    const bA = mk(dir, 'meet-a', '09:00', '09:30', { summary: true });
+    mk(dir, 'meet-b', '09:32', '10:00', { summary: true });
+    const own = { s: read(`${bA}.summary.md`), n: read(`${bA}.note.json`) };
+    M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    // what the merged summary run writes over the primary's own
+    fs.writeFileSync(`${bA}.summary.md`, '## TL;DR\nmerged summary\n'); fs.writeFileSync(`${bA}.note.json`, '{"summary":["merged"]}');
+    check('P6: merge backs up the primary\'s own summary and note.json', read(`${bA}.segment-summary.md`) === own.s && read(`${bA}.segment-note.json`) === own.n);
+    M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, force: true });
+    check('P6: a rebuild keeps the first backup (never backs up the merged summary)', read(`${bA}.segment-summary.md`) === own.s && read(`${bA}.segment-note.json`) === own.n);
+    const dryUn = M.unmergeSegments(dir, 'meet-a', { dryRun: true });
+    check('P6 dry-run unmerge: says it restores, writes nothing', dryUn.lines.some((l) => /restore meet-a's own summary/.test(l)) && read(`${bA}.summary.md`).includes('merged summary'));
+    const un = M.unmergeSegments(dir, 'meet-a');
+    check('P6 unmerge: own summary + note.json restored, no re-summarize needed, restored files re-uploaded', un.ok && read(`${bA}.summary.md`) === own.s && read(`${bA}.note.json`) === own.n
+      && un.resummarize === null && un.reupload?.eventId === 'meet-a' && !fs.existsSync(`${bA}.segment-summary.md`) && !fs.existsSync(`${bA}.segment-note.json`));
+    // A merge made before backups existed: unmerge re-summarizes, as it did.
+    M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    fs.rmSync(`${bA}.segment-summary.md`); fs.rmSync(`${bA}.segment-note.json`);
+    const un2 = M.unmergeSegments(dir, 'meet-a');
+    check('P6 unmerge without a backup: re-summarize as before', un2.ok && un2.resummarize?.eventId === 'meet-a' && un2.reupload === null);
+    fs.rmSync(dir, { recursive: true, force: true });
+    // Retired primary: B+C (B's merged summary), then A+B+C → B gets its own back.
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-o6b-'));
+    const rA = mk(dir2, 'meet-a', '09:00', '09:30', { transcript: false });
+    const rB = mk(dir2, 'meet-b', '09:32', '10:00', { summary: true });
+    mk(dir2, 'meet-c', '10:02', '10:30');
+    const ownB = read(`${rB}.summary.md`);
+    auto(dir2, 'meet-c');
+    fs.writeFileSync(`${rB}.summary.md`, 'merged B+C\n');
+    fs.writeFileSync(`${rA}.transcript.txt`, '[00:01] Me: in meet-a\n');
+    auto(dir2, 'meet-a');
+    check('P6 tripwire: the unmerge CLI uploads a restored note (no re-summarize)',
+      /if \(plan\.reupload\) \{[\s\S]{0,300}await uploadArtifacts\(\{ \.\.\.artifactsInputFor\(r\.audioFile, \{ eventId: r\.eventId, title: r\.title \}\), force: true \}\)/.test(SRC));
+    check('P6 retire: the earlier primary gets its own summary back', read(`${rB}.summary.md`) === ownB && !fs.existsSync(`${rB}.segment-summary.md`));
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+
+  // 7 + 9. Notes: the merged note is the event's row (not a larger take the
+  //    merge left out), and it reads as long as its segments together.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-o7-'));
+    const take = (stem, f, t, audio, text) => {
+      const b = path.join(dir, stem);
+      fs.writeFileSync(`${b}.m4a`, audio); if (text) fs.writeFileSync(`${b}.transcript.txt`, text);
+      M.writeSegmentInfo(`${b}.m4a`, { eventId: 'cal-1', title: 'Weekly', meetCode: null, startedAt: at(f), endedAt: at(t), reason: 'x' });
+      return b;
+    };
+    const t1 = take('2026-12-18_1000__Weekly__cal-1', '10:00', '10:30', 'a'.repeat(30), '[00:05] Me: first\n[29:50] SPK1: end\n');
+    const t2 = take('2026-12-18_1032__Weekly__cal-1', '10:32', '10:57', 'b'.repeat(25), '[00:07] Me: second\n[24:40] SPK1: end\n');
+    const t3 = take('2026-12-18_1100__Weekly__cal-1', '11:00', '11:40', 'c'.repeat(400), null);   // largest, transcription failed
+    const recents = [t1, t2, t3].map((b) => ({ baseName: path.basename(b), audioFile: `${b}.m4a`, sizeBytes: fs.statSync(`${b}.m4a`).size }));
+    const pick = (merges) => {
+      const sup = M.supersededTakes(dir);
+      return recents.filter((r) => !sup.has(r.baseName)).reduce((best, r) => (!best || M.betterNoteTake(r, best, merges) ? r : best), null)?.baseName;
+    };
+    check('P7 before any merge: the largest take wins, as on main (a failed long capture is not hidden)', pick(M.hasMergeRecords(dir)) === path.basename(t3));
+    const m = M.mergeSegmentsFor({ dir, eventIds: [path.basename(t1), path.basename(t2)], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    check('P7: after the merge the primary carries the row and the opened note, not the larger take without a transcript',
+      m.written && pick(M.hasMergeRecords(dir)) === path.basename(t1), pick(true));
+    check('P7 tripwire: the Notes list and the opened note both pick through betterNoteTake', (() => {
+      const ns = fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8');
+      return /\.reduce<[^>]+>\(\(best, r\) => \(!best \|\| betterNoteTake\(r, best, merges\) \? r : best\), null\)/.test(ns)
+        && /if \(prev && !betterNoteTake\(r, prev, merges\)\) continue;/.test(ns) && !/winnerSize/.test(ns);
+    })());
+    const d = M.mergeAwareDuration(`${t1}.m4a`);
+    check('P9: a merged note reads as long as its segments together (30 + 25 min)', d && d.seconds === 55 * 60, JSON.stringify(d));
+    M.unmergeSegments(dir, path.basename(t1));
+    check('P9: unmerged → its own transcript again (null: read transcript.txt)', M.mergeAwareDuration(`${t1}.m4a`) === null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 8. The merged summary's prompt agrees with the merged transcript's note
+  //    on speaker labels; every other prompt is unchanged.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-o8-'));
+    const stub = (name, body) => { const f = path.join(dir, name); fs.writeFileSync(f, body, { mode: 0o755 }); return f; };
+    const claude = stub('claude', `#!/bin/bash\ncat > "$PROMPT_OUT"\necho "## TL;DR"\necho "ok"\n`);
+    const whisper = stub('whisper', '#!/bin/bash\nexit 1\n');
+    const model = path.join(dir, 'model.bin'); fs.writeFileSync(model, 'x');
+    const promptFor = (name, text, extra = {}) => {
+      const b = path.join(dir, name);
+      fs.writeFileSync(`${b}.m4a`, 'x'); fs.writeFileSync(`${b}.transcript.txt`, text);
+      const out = path.join(dir, `${name}.prompt`);
+      const r = spawnSync('/bin/bash', [path.join(ROOT, 'tools/recording/post-meet.sh'), `${b}.m4a`, 'Weekly'], {
+        cwd: dir, encoding: 'utf8',
+        env: { PATH: process.env.PATH, HOME: dir, YCAL_SUMMARY_ONLY: '1', YCAL_CLAUDE_BIN: claude, YCAL_WHISPER_BIN: whisper, YCAL_WHISPER_MODEL: model, PROMPT_OUT: out, ...extra },
+      });
+      return { code: r.status, prompt: fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : '', err: r.stderr };
+    };
+    const SAME = 'each [SPKn] consistently refers to the same person throughout.';
+    const plain = promptFor('plain', '[00:01] SPK1: hello\n[00:05] SPK2: hi\n');
+    const merged = promptFor('merged', C.mergeTranscripts([
+      { segment: { eventId: 'meet-a', title: '', meetCode: null, startedAt: at('09:00'), endedAt: at('09:30') }, text: '[00:01] SPK1: hello\n' },
+      { segment: { eventId: 'meet-b', title: '', meetCode: null, startedAt: at('09:32'), endedAt: at('10:00') }, text: '[00:01] SPK1: again\n' },
+    ], TZ));
+    const outside = (p) => p.replace(/```[\s\S]*?```/, '```…```');   // the prompt minus the transcript itself
+    check('P8: a plain summary prompt is unchanged ("same person throughout")', plain.code === 0 && plain.prompt.includes(SAME), plain.err.slice(-400));
+    check('P8: the merged summary prompt says labels are per segment, never "the same person throughout"', merged.code === 0
+      && !merged.prompt.includes('same person throughout') && /per segment \(S1·SPK1, S2·SPK1, …\)[^\n]*S1·SPK1 and S2·SPK1 are NOT known to be the same person/.test(outside(merged.prompt)),
+      merged.err.slice(-400));
+    check('P8: …the rest of the merged prompt is the plain one', outside(merged.prompt).replace(/the labels are per segment \(S1·SPK1[^\n]*?another's\./, SAME) === outside(plain.prompt), outside(merged.prompt));
+    // A prompt file (custom template, or the default with a glossary) gets the same treatment.
+    const tmpl = path.join(dir, 'custom.txt');
+    fs.writeFileSync(tmpl, 'Notes for __TITLE__.\nWhen the transcript contains [SPK1]/[SPK2]/… labels, each [SPKn] consistently refers to the same person throughout.\n__CONTEXT__\n__TRANSCRIPT__\n');
+    const custom = promptFor('merged2', read(path.join(dir, 'merged.transcript.txt')), { YCAL_SUMMARY_PROMPT: tmpl });
+    check('P8: a prompt file with the sentence is corrected for a merged transcript too', custom.code === 0 && !custom.prompt.includes('same person throughout') && custom.prompt.includes('NOT known to be the same person'));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 10. Write order: the record before the merged transcript, so a quit
+  //     between the two never leaves a merged transcript unmerge refuses.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-o10-'));
+    const bA = mk(dir, 'meet-a', '09:00', '09:30');
+    mk(dir, 'meet-b', '09:32', '10:00');
+    const own = read(`${bA}.transcript.txt`);
+    fs.chmodSync(`${bA}.transcript.txt`, 0o444);   // the merged-transcript write fails (stands in for a quit)
+    let threw = false;
+    try { M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ }); } catch { threw = true; }
+    fs.chmodSync(`${bA}.transcript.txt`, 0o644);
+    const un = M.unmergeSegments(dir, 'meet-a');
+    check('P10 plain: stopped at the transcript write → the record is there, unmerge undoes it', threw && un.ok && read(`${bA}.transcript.txt`) === own
+      && !fs.existsSync(`${bA}.merge.json`) && !fs.existsSync(`${bA}.segment-transcript.txt`), un.refused);
+    // --into: stopped before the record's transcript → the same merge can be run again.
+    const rec = path.join(dir, '2026-12-18_0900__Plan__cal-x');
+    fs.mkdirSync(`${rec}.transcript.txt`);
+    threw = false;
+    try { M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, into: { eventId: 'cal-x', title: 'Plan' } }); } catch { threw = true; }
+    fs.rmdirSync(`${rec}.transcript.txt`);
+    const again = M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, into: { eventId: 'cal-x', title: 'Plan' }, force: true });
+    check('P10 --into: stopped half-way → the record is recognised, running it again completes it', threw && again.written && fs.existsSync(`${rec}.merge.json`)
+      && read(`${rec}.transcript.txt`).includes('in meet-b'), again.refused);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
