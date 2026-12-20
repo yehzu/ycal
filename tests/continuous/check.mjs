@@ -996,8 +996,12 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     /const micHeld = await probeBrowserMic\(\);[\s\S]{0,300}tabOnlyPastCap\(\{ micHeld, lostSince: signalLostSince\.get\(id\)\?\.since \?\? null, now, graceMs \}\)[\s\S]{0,500}if \(holdForGrace\(s, signal, 'tick-endsAt-reached'[\s\S]{0,300}stopRecording\(id, 'tick-endsAt-reached'\)/.test(open));
   // B2
   const codes = ['eng-team-hub'];
-  check('B2: a meeting NAME that reads as a code, same title key as the start → resume',
-    C.judgeGraceReturnKeys(codes, 'eng-team-hub', ['title:Meet - Eng Team Hub'], ['title:Meet - Eng Team Hub']) === 'resume');
+  // Session attributed to a calendar event with code abc-defg-hij; the same meeting's tab
+  // "Meet - Eng Team Hub" returns, and its NAME reads as code eng-team-hub.
+  const nameCode = C.signalMeetCode(null, 'Meet - Eng Team Hub');
+  check('B2: codes alone would split (the name reads as a code)', nameCode === 'eng-team-hub' && C.judgeGraceReturn(['abc-defg-hij'], nameCode) === 'split');
+  check('B2: same title key as at its start → resume',
+    C.judgeGraceReturnKeys(['abc-defg-hij'], nameCode, ['room:abc-defg-hij', 'title:Meet - Eng Team Hub'], ['title:Meet - Eng Team Hub']) === 'resume');
   check('B2: same session, a different 3-4-3 name comes back, no shared key → split (as before)',
     C.judgeGraceReturnKeys(codes, C.signalMeetCode(null, 'Meet - Ops Plan Day'), ['title:Meet - Eng Team Hub'], ['title:Meet - Ops Plan Day']) === 'split');
   check('B2: a shared room key → resume', C.judgeGraceReturnKeys(['abc-defg-hij'], 'zzz-zzzz-zzz', ['room:abc-defg-hij'], ['room:abc-defg-hij']) === 'resume');
