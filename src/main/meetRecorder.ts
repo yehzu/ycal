@@ -96,7 +96,7 @@ import {
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { busySelectors, rebuildMergeAfterReprocess, EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, type MergePlan, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
+import { busySelectors, perLineEdits, rebuildMergeAfterReprocess, EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, markMergeSummarizedIfMerged, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -3006,16 +3006,27 @@ function autoMergeAfter(eventId: string, audioFile: string): void {
 // The merged summary: waits (bounded) while the primary is still being
 // processed — a second merge right after the first used to fail here and
 // still count as merged — and only a finished summary marks the merge done.
-async function summarizeMerge(primary: { eventId: string; audioFile: string; title: string; base: string }): Promise<void> {
-  const deadline = Date.now() + 60 * 60_000;
-  while (isEventProcessing(primary.eventId)) {
-    if (Date.now() > deadline) throw new Error(`${primary.eventId} still processing after 60 min`);
-    await new Promise((r) => setTimeout(r, 5_000));
+// While it runs (waiting included) its primary is in mergeSummariesInFlight:
+// an unmerge then would be overwritten by it (recordingMerge.ts#unmergeBusy).
+const mergeSummariesInFlight = new Set<string>();
+async function summarizeMerge(primary: { eventId: string; audioFile: string; title: string; base: string }, accountId?: string): Promise<void> {
+  const key = path.basename(primary.base);
+  mergeSummariesInFlight.add(key);
+  try {
+    const deadline = Date.now() + 60 * 60_000;
+    while (isEventProcessing(primary.eventId)) {
+      if (Date.now() > deadline) throw new Error(`${primary.eventId} still processing after 60 min`);
+      await new Promise((r) => setTimeout(r, 5_000));
+    }
+    // accountId: the account a re-process of this primary already knew
+    // (reprocessFollowUp) — its upload, and a retry's, go there.
+    await resummarizeRecording(primary.eventId, primary.audioFile, primary.title, accountId);
+    const st = recordings.get(primary.eventId);
+    if (st?.state === 'failed') throw new Error(st.error ?? 'summary failed');
+    markMergeSummarized(primary.base);
+  } finally {
+    mergeSummariesInFlight.delete(key);
   }
-  await resummarizeRecording(primary.eventId, primary.audioFile, primary.title);
-  const st = recordings.get(primary.eventId);
-  if (st?.state === 'failed') throw new Error(st.error ?? 'summary failed');
-  markMergeSummarized(primary.base);
 }
 
 // The real Drive behind `--into`'s pre-check (recordingMerge.ts#checkIntoRemote):
@@ -3086,6 +3097,11 @@ export async function mergeRecordingsCli(
 
 /** `ycal recordings unmerge <primary-id> [--dry-run]` (cli.ts). */
 export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boolean }): Promise<{ text: string; ok: boolean }> {
+  // Not while a take of it is in the pipeline or its merged summary runs.
+  const busy = unmergeBusy(recordingsDir(), primaryId, [...recordings.values()], mergeSummariesInFlight);
+  if (busy.length > 0 && !opts.dryRun) {
+    return { ok: false, text: `still recording / processing: ${busy.join(', ')} — try again when it is done\n` };
+  }
   const plan = unmergeSegments(recordingsDir(), primaryId, { ...opts, intents: intentsPort });
   let text = (opts.dryRun ? 'DRY RUN — nothing changed\n' : '') + (plan.refused ? `REFUSED: ${plan.refused}\n` : plan.lines.join('\n') + '\n');
   if (!plan.ok || opts.dryRun) return { ok: plan.ok, text };
@@ -3316,10 +3332,16 @@ async function postProcess(
         // the summary step failed (recordingMerge.ts#rebuildMergeAfterReprocess).
         if (!summaryOnly && scriptStartedAt > 0) {
           try {
-            reprocessedMerge = rebuildMergeAfterReprocess(audioFile, { since: scriptStartedAt, summaryOk: scriptOk,
-              overlayNotes: getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>> });
+            const overlayNotes = getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>;
+            reprocessedMerge = rebuildMergeAfterReprocess(audioFile, { since: scriptStartedAt, summaryOk: scriptOk, overlayNotes });
             if (reprocessedMerge) {
               rlog(`postProcess(${eventId}) re-processed a merge record — ${reprocessedMerge.written ? `merged transcript of ${reprocessedMerge.segments.length} segments rebuilt` : `not rebuilt: ${reprocessedMerge.refused}`}`);
+              // The primary itself re-processed: rebuilt anyway (as any
+              // re-processed note, its transcript changed) — say that its
+              // per-line edits may now sit on other lines.
+              const lineEdits = reprocessedMerge.written && reprocessedMerge.primary?.base === audioFile.replace(/\.m4a$/, '')
+                ? perLineEdits(overlayNotes[reprocessedMerge.primary.eventId]) : [];
+              if (lineEdits.length > 0) rlog(`postProcess(${eventId}) merged note ${reprocessedMerge.primary!.eventId} has per-line edits (${lineEdits.join(', ')}) — after this re-process they may sit on other lines`);
             }
           } catch (e) { rlog(`postProcess(${eventId}) merge rebuild after re-process failed: ${e instanceof Error ? e.message : String(e)}`); }
         }
@@ -3346,6 +3368,7 @@ async function postProcess(
     const transcript = audioFile.replace(/\.m4a$/, '.transcript.txt');
     // The summary step succeeded: nothing left for retryPendingSummaries.
     clearSummaryPending(audioFile);
+    if (summaryOnly) markMergeSummarizedIfMerged(audioFile.replace(/\.m4a$/, ''));
     const status = recordings.get(eventId);
     if (status) {
       status.state = 'uploading';
@@ -3354,7 +3377,10 @@ async function postProcess(
       pushStatus();
     }
 
-    const uploadedKinds = await uploadArtifacts({
+    // A re-processed merge record: the merged summary run (below, in
+    // finally) uploads the merged transcript with the merged summary — not
+    // now, beside a summary of this segment alone.
+    const uploadedKinds = reprocessFollowUp(reprocessedMerge as MergePlan | null, audioFile).uploadNow ? await uploadArtifacts({
       eventId,
       title,
       accountId,
@@ -3364,7 +3390,7 @@ async function postProcess(
       startedAt: status?.startedAt ?? Date.now(),
       endsAt: status?.endsAt,
       force: explicit,
-    });
+    }) : [];
 
     // Quiet-failure guard: if speaker separation was requested but the
     // transcript came back with no [SPKn] labels, diarization fell over
@@ -3393,15 +3419,6 @@ async function postProcess(
     // summary run must not trigger another merge.
     // Opt-in (recorderContinuous.autoMerge, default off).
     if (!summaryOnly && !explicit && !background) gateAutoMerge(getUiSettings().recorderContinuous, () => autoMergeAfter(eventId, audioFile));
-    // A re-processed merge record holds the rebuilt merged transcript and a
-    // summary of its own audio only: the merged summary runs again.
-    // (Assigned inside the queued section, which the compiler can't see.)
-    const rebuilt = reprocessedMerge as MergePlan | null;
-    if (rebuilt?.written && rebuilt.primary) {
-      const primary = rebuilt.primary;
-      void summarizeMerge(primary)
-        .catch((e) => rlog(`postProcess(${eventId}) merged summary of ${primary.eventId} after re-process failed — not marked merged: ${e instanceof Error ? e.message : String(e)}`));
-    }
     if (!background) {
       const n = new Notification({
         title: 'yCal · meeting notes ready',
@@ -3452,7 +3469,18 @@ async function postProcess(
     });
     if (status) { status.uploadedKinds = uploaded; pushStatus(); }
   } finally {
+    // A re-process rebuilt a merge (rebuildMergeAfterReprocess): it holds the
+    // rebuilt merged transcript and a summary of one segment (or, the summary
+    // step failed, an older one) — the merged summary runs again either way.
+    // Its failure leaves the primary's summary-pending marker (bounded
+    // retries); a summary-only run never rebuilds, so nothing loops.
     // (Assigned inside the queued section, which the compiler can't see.)
+    const follow = reprocessFollowUp(reprocessedMerge as MergePlan | null, audioFile, accountId);
+    if (follow.mergedSummary) {
+      const primary = follow.mergedSummary;
+      void summarizeMerge(primary, follow.mergedAccountId)
+        .catch((e) => rlog(`postProcess(${eventId}) merged summary of ${primary.eventId} after re-process failed — not marked merged: ${e instanceof Error ? e.message : String(e)}`));
+    }
     const runtime = glossaryRuntime as ReturnType<typeof buildRuntimeFiles> | null;
     if (runtime) {
       try { runtime.cleanup(); } catch { /* best-effort */ }

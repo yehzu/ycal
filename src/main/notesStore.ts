@@ -777,9 +777,10 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
     // Filename stamp first (immutable); meta can be clobbered by reprocess.
     const at = startedAt ?? meta?.startedAt ?? r.modifiedAt;
     // r.modifiedAt is the .m4a's own mtime (listRecentRecordings stats the audio file).
-    // A merged recording's transcript.txt spans several segments: read its own
+    // A merged recording's transcript.txt spans several segments: read its own,
+    // plus the takes this list leaves out — each minute counted once
     // (recordingMerge.ts#mergeAwareDuration).
-    const merged = mergeAwareDuration(r.audioFile);
+    const merged = mergeAwareDuration(r.audioFile, hidden);
     const tEnd = merged && 'seconds' in merged ? merged.seconds
       : transcriptEndSec(merged ? merged.transcriptText : readFileSafe(r.transcriptFile));
     const durationSec = recordingDurationSec({
