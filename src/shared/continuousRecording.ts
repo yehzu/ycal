@@ -405,9 +405,13 @@ export function codeFromTitle(title: string | null | undefined): string | null {
  */
 export function sameMeet(a: SegmentInfo, b: SegmentInfo): boolean {
   if (a.eventId !== b.eventId && !isAdHocId(a.eventId) && !isAdHocId(b.eventId)) return false;
-  const ka = a.meetCode || codeFromTitle(a.title);
-  const kb = b.meetCode || codeFromTitle(b.title);
-  return !!ka && ka === kb;
+  const ka = meetKey(a);
+  return !!ka && ka === meetKey(b);
+}
+
+/** The room a segment is of: its code, or a title that is a code; null = unknown. */
+export function meetKey(s: SegmentInfo): string | null {
+  return s.meetCode || codeFromTitle(s.title);
 }
 
 /**
@@ -421,10 +425,46 @@ export function titleFromSafeName(safe: string): string {
 }
 
 /**
+ * A merge never holds two different calendar events. A gap-linked run that
+ * reaches two of them (an ad-hoc take of the same room between calX and
+ * calY) is cut between each such pair at the LARGEST gap: an ad-hoc segment
+ * goes with the side it is closer to. When the largest gap is tied, the
+ * segments between the tied gaps belong to neither side (left alone).
+ * Returns the pieces, in order; segments belonging to neither are left out.
+ */
+export function splitAtCalendarEvents(chain: readonly SegmentInfo[]): SegmentInfo[][] {
+  const cuts = new Set<number>();          // cut AFTER index j
+  const dropped = new Set<number>();
+  const cal = chain.map((s, k) => (isAdHocId(s.eventId) ? -1 : k)).filter((k) => k >= 0);
+  for (let c = 1; c < cal.length; c++) {
+    const p = cal[c - 1];
+    const q = cal[c];
+    if (chain[p].eventId === chain[q].eventId) continue;
+    const gaps: number[] = [];
+    for (let j = p; j < q; j++) gaps.push(Math.max(0, chain[j + 1].startedAt - chain[j].endedAt));
+    const max = Math.max(...gaps);
+    const first = p + gaps.indexOf(max);
+    const last = p + gaps.lastIndexOf(max);
+    cuts.add(first);
+    cuts.add(last);
+    for (let k = first + 1; k <= last; k++) dropped.add(k);
+  }
+  const pieces: SegmentInfo[][] = [];
+  let cur: SegmentInfo[] = [];
+  chain.forEach((s, k) => {
+    if (!dropped.has(k)) cur.push(s);
+    if (cuts.has(k)) { if (cur.length) pieces.push(cur); cur = []; }
+  });
+  if (cur.length) pieces.push(cur);
+  return pieces;
+}
+
+/**
  * The run of segments `targetId` belongs to: same Meet, same local day,
  * chained by gaps ≤ gapMs (the gap = next start − previous end; overlaps
- * count as 0). Manual recordings never join. Sorted by start; a single
- * segment means nothing to merge.
+ * count as 0), never spanning two different calendar events
+ * (splitAtCalendarEvents). Manual recordings never join. Sorted by start; a
+ * single segment means nothing to merge.
  */
 export function planMergeGroup(
   targetId: string,
@@ -435,15 +475,21 @@ export function planMergeGroup(
   const target = all.find((s) => s.eventId === targetId);
   if (!target || target.manual) return target ? [target] : [];
   const day = localDay(target.startedAt, tzOffsetMin);
+  // Every take of this room that day — calendar events included, so that the
+  // split below sees both sides of an ad-hoc segment whichever one we start
+  // from; splitAtCalendarEvents then keeps two calendar events apart.
+  const key = meetKey(target);
+  if (!key) return [target];
   const pool = all
-    .filter((s) => !s.manual && sameMeet(s, target) && localDay(s.startedAt, tzOffsetMin) === day)
+    .filter((s) => !s.manual && meetKey(s) === key && localDay(s.startedAt, tzOffsetMin) === day)
     .sort((a, b) => a.startedAt - b.startedAt);
   const i = pool.findIndex((s) => s.eventId === targetId);
   let lo = i;
   let hi = i;
   while (lo > 0 && pool[lo].startedAt - pool[lo - 1].endedAt <= gapMs) lo -= 1;
   while (hi < pool.length - 1 && pool[hi + 1].startedAt - pool[hi].endedAt <= gapMs) hi += 1;
-  return pool.slice(lo, hi + 1);
+  const piece = splitAtCalendarEvents(pool.slice(lo, hi + 1)).find((g) => g.includes(target));
+  return piece ?? [target];
 }
 
 /** Validate an explicit (CLI) selection: one Meet... or not; report gaps. */

@@ -449,8 +449,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('E --into: Drive unreachable → refused unless --force', !R({ state: 'error', error: 'offline' }).ok && R({ state: 'error', error: 'offline' }, { force: true }).ok);
   check('E --into: this Mac\'s own earlier --into → rebuild allowed', R({ state: 'exists', hostname: 'mac-a', uploadedAt: null }, { ownLocalInto: true }).ok
     && !R({ state: 'exists', hostname: 'mac-a', uploadedAt: null }).ok);
-  check('E tripwire: --into checks Drive before writing, also for --dry-run',
-    /if \(opts\.into\) \{[\s\S]{0,200}judgeIntoRemote\(\{ remote: await remoteIntoCheck\(opts\.into\)[\s\S]{0,500}if \(!verdict\.ok\) \{[\s\S]{0,300}return \{ ok: false[\s\S]{0,800}const plan = mergeSegmentsFor\(/.test(SRC));
+  check('E tripwire: mergeRecordingsCli goes through mergeForCli with the real Drive (behaviour in F1)',
+    /const res = await mergeForCli\(\{[\s\S]{0,400}\}, \{ drive: intoDrive,/.test(SRC) && /archive: async \(eventId, accountId\) => \{\s*const arch = await listMeetingArchive\(eventId, accountId\);/.test(SRC));
   const dryUn = M.unmergeSegments(dir, 'cal123', { dryRun: true });
   check('E unmerge dry-run: plan only', dryUn.ok && M.hiddenMergedSegments(dir).size === 3);
   const un = M.unmergeSegments(dir, 'cal123');
@@ -464,6 +464,84 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   fs.rmSync(dir, { recursive: true, force: true });
   check('E tripwire: Notes list hides merged-into segments (local + Drive rows)',
     (fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8').match(/hidden(Merged)?\.has\((r|a)\.eventId\)\) continue;/g) || []).length === 2);
+}
+
+// ── F. round-2 review: --into wiring, calendar boundaries, re-merge ─────
+{
+  const TZ = 480;
+  const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
+  const mk = (dir, id, from, to, title, opts = {}) => {
+    const b = path.join(dir, `2026-12-18_${from.replace(':', '')}__${title.replace(/ /g, '-')}__${id}`);
+    fs.writeFileSync(`${b}.m4a`, `audio ${id}`);
+    if (opts.transcript !== false) fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: in ${id}\n`);
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title, meetCode: opts.code ?? null, startedAt: at(from), endedAt: at(to), reason: 'x' });
+    return b;
+  };
+
+  // 1. --into through the wiring layer (mergeForCli + checkIntoRemote), Drive faked.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-f1-'));
+  for (const [id, f, t] of [['meet-1', '09:58', '10:47'], ['meet-2', '10:50', '11:58'], ['meet-3', '12:01', '12:20']]) mk(dir, id, f, t, 'tcb-hwaf-dzn');
+  const snap = () => fs.readdirSync(dir).sort().map((n) => `${n}:${fs.statSync(path.join(dir, n)).size}`).join('|');
+  const s0 = snap();
+  const offline = { accountIds: () => ['acct-a'], archive: async () => { throw new Error('getaddrinfo ENOTFOUND www.googleapis.com'); } };
+  const half = { accountIds: () => ['acct-a', 'acct-b'], archive: async (_e, id) => { if (id === 'acct-b') throw new Error('invalid_grant'); return null; } };
+  const empty = { accountIds: () => ['acct-a'], archive: async () => null };
+  const base = { dir, eventIds: ['meet-1', 'meet-2', 'meet-3'], overlayNotes: {}, tzOffsetMin: TZ, into: { eventId: 'cal-10am', title: 'Design review' } };
+  const deps = (drive) => ({ drive, localHostname: 'mac-a' });
+  check('F1: Drive lookup throws → checkIntoRemote says "error", not "none"', (await M.checkIntoRemote('cal-10am', offline)).state === 'error');
+  check('F1: one account unreachable, the other empty → still "error"', (await M.checkIntoRemote('cal-10am', half)).state === 'error');
+  check('F1: no account signed in → "error"', (await M.checkIntoRemote('cal-10am', { accountIds: () => [], archive: async () => null })).state === 'error');
+  const dry = await M.mergeForCli({ ...base, dryRun: true }, deps(offline));
+  check('F1: offline --into --dry-run reports "could not be checked" and REFUSED', !dry.ok && /Drive could not be checked/.test(dry.text) && /REFUSED/.test(dry.text) && !/no note on Drive/.test(dry.text), dry.text);
+  const real = await M.mergeForCli({ ...base }, deps(offline));
+  check('F1: offline --into writes nothing', !real.ok && real.plan === null && snap() === s0);
+  const halfRes = await M.mergeForCli({ ...base }, deps(half));
+  check('F1: partly reachable Drive also refuses, nothing written', !halfRes.ok && snap() === s0);
+  const forced = await M.mergeForCli({ ...base, dryRun: true, force: true }, deps(offline));
+  check('F1: --force overrides "could not be checked" (dry-run shows it)', forced.ok && /--force given/.test(forced.text));
+  const ok = await M.mergeForCli({ ...base }, deps(empty));
+  check('F1: every account answered, nothing there → merge goes ahead', ok.ok && ok.plan?.written === true && /no note on Drive/.test(ok.text));
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // 2. A chain never holds two different calendar events.
+  const S = (id, f, t) => ({ eventId: id, title: 'x', meetCode: 'abc-defg-hij', startedAt: at(f), endedAt: at(t) });
+  const ids = (g) => g.map((x) => x.eventId);
+  const near = [S('calX', '09:00', '09:30'), S('meet-a', '09:32', '09:50'), S('calY', '09:55', '10:30')];
+  check('F2: ad-hoc between calX and calY goes to the closer side (calX, 2 min vs 5 min)', eq(ids(C.planMergeGroup('meet-a', near, 20 * MIN, TZ)), ['calX', 'meet-a']));
+  check('F2: …and calY is not pulled in from its side either', eq(ids(C.planMergeGroup('calY', near, 20 * MIN, TZ)), ['calY']));
+  const tie = [S('calX', '09:00', '09:30'), S('meet-a', '09:33', '09:50'), S('calY', '09:53', '10:30')];
+  check('F2: equal gaps → the ad-hoc segment joins neither', eq(ids(C.planMergeGroup('meet-a', tie, 20 * MIN, TZ)), ['meet-a'])
+    && eq(ids(C.planMergeGroup('calX', tie, 20 * MIN, TZ)), ['calX']));
+  const many = [S('calX', '09:00', '09:30'), S('meet-a', '09:31', '09:40'), S('meet-b', '09:50', '10:00'), S('calY', '10:01', '10:30')];
+  check('F2: several ad-hoc segments split at the largest gap', eq(ids(C.planMergeGroup('meet-a', many, 20 * MIN, TZ)), ['calX', 'meet-a'])
+    && eq(ids(C.planMergeGroup('meet-b', many, 20 * MIN, TZ)), ['meet-b', 'calY']));
+  check('F2: the same calendar event on both sides is not split', eq(ids(C.planMergeGroup('meet-a', [S('calX', '09:00', '09:30'), S('meet-a', '09:32', '09:50'), S('calX', '09:52', '10:00')], 20 * MIN, TZ)), ['calX', 'meet-a', 'calX']));
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-f2-'));
+  mk(dir2, 'calX', '09:00', '09:30', 'Weekly', { code: 'abc-defg-hij' }); mk(dir2, 'meet-a', '09:32', '09:50', 'abc-defg-hij', { code: 'abc-defg-hij' }); mk(dir2, 'calY', '09:55', '10:30', 'Weekly', { code: 'abc-defg-hij' });
+  const explicit = M.mergeSegmentsFor({ dir: dir2, eventIds: ['calX', 'meet-a', 'calY'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, dryRun: true });
+  check('F2: an explicit CLI merge of two calendar events is refused', !explicit.ok && /two different calendar events/.test(explicit.refused ?? ''));
+  fs.rmSync(dir2, { recursive: true, force: true });
+
+  // 3. A re-merge replaces the earlier merge instead of adding a second note.
+  const dir3 = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-f3-'));
+  const bA = mk(dir3, 'meet-a', '09:00', '09:30', 'tcb-hwaf-dzn', { transcript: false });
+  const bB = mk(dir3, 'meet-b', '09:32', '10:00', 'tcb-hwaf-dzn');
+  const bC = mk(dir3, 'meet-c', '10:02', '10:30', 'tcb-hwaf-dzn');
+  const first = M.mergeSegmentsFor({ dir: dir3, targetId: 'meet-c', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
+  check('F3: first merge (A has no transcript yet) → primary B', first.written && first.primary.eventId === 'meet-b' && fs.existsSync(`${bB}.merge.json`));
+  fs.writeFileSync(`${bA}.transcript.txt`, '[00:01] Me: in meet-a\n');
+  const second = M.mergeSegmentsFor({ dir: dir3, targetId: 'meet-a', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
+  const mergeFiles = fs.readdirSync(dir3).filter((n) => n.endsWith('.merge.json'));
+  check('F3: re-merge → one merge result (primary A), B\'s earlier merge retired', second.written && second.primary.eventId === 'meet-a'
+    && eq(mergeFiles, [path.basename(`${bA}.merge.json`)]), mergeFiles.join(','));
+  check('F3: B gets its own transcript back and is hidden (its summary is the old merged one)',
+    fs.readFileSync(`${bB}.transcript.txt`, 'utf8') === '[00:01] Me: in meet-b\n' && !fs.existsSync(`${bB}.segment-transcript.txt`)
+    && M.hiddenMergedSegments(dir3).has('meet-b') && JSON.parse(fs.readFileSync(`${bC}.merged-into.json`, 'utf8')).primary === 'meet-a');
+  check('F3: the new merged transcript holds all three, B\'s text once', (() => {
+    const t = fs.readFileSync(`${bA}.transcript.txt`, 'utf8');
+    return (t.match(/in meet-b/g) || []).length === 1 && t.includes('in meet-a') && t.includes('in meet-c');
+  })());
+  fs.rmSync(dir3, { recursive: true, force: true });
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

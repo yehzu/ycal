@@ -41,7 +41,7 @@ import { findEventAccount, listAccountSummaries, listAllCalendars, listEvents } 
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, isDiarizeVenvReady } from './recorderSetup';
-import { deleteMeetingArchive, findAccountForArchive, listAllMeetingArchives, listMeetingArchive, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { deleteMeetingArchive, listAllMeetingArchives, listMeetingArchive, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { listAccounts } from './tokenStore';
 import {
   applyGlossaryToSummaryPrompt, buildRuntimeFiles, getEffectiveEntries,
@@ -87,11 +87,11 @@ import {
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import {
-  type IntoRemote, bareMeetCode, cutSelectExpr, judgeIntoRemote, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
+  bareMeetCode, cutSelectExpr, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
-import { formatMergePlan, intoRecordIsOurs, markMergeSummarized, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
+import { type IntoDrive, markMergeSummarized, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -2868,20 +2868,16 @@ async function summarizeMerge(primary: { eventId: string; audioFile: string; tit
   markMergeSummarized(primary.base);
 }
 
-// `--into <calendarEventId>`: before anything is written, look on Drive. A
-// note for that event that this Mac did not make by an earlier --into of
-// its own (another Mac's recording) is never overwritten unless --force.
-async function remoteIntoCheck(intoId: string): Promise<IntoRemote> {
-  try {
-    const acct = await findAccountForArchive(intoId);
-    if (!acct) return { state: 'none' };
-    const arch = await listMeetingArchive(intoId, acct);
-    if (!arch || (!arch.has.transcript && !arch.has.summary)) return { state: 'none' };
-    return { state: 'exists', hostname: arch.meta?.hostname ?? null, uploadedAt: arch.meta?.uploadedAt ?? null };
-  } catch (e) {
-    return { state: 'error', error: e instanceof Error ? e.message : String(e) };
-  }
-}
+// The real Drive behind `--into`'s pre-check (recordingMerge.ts#checkIntoRemote):
+// every signed-in account is asked, and an account that could not be asked
+// is reported as such — never read as "no note there".
+const intoDrive: IntoDrive = {
+  accountIds: () => listAccounts().map((a) => a.id),
+  archive: async (eventId, accountId) => {
+    const arch = await listMeetingArchive(eventId, accountId);
+    return arch ? { has: arch.has, meta: arch.meta ? { hostname: arch.meta.hostname, uploadedAt: arch.meta.uploadedAt } : null } : null;
+  },
+};
 
 /** `ycal recordings merge <id...> [--dry-run] [--force]` (cli.ts). */
 export async function mergeRecordingsCli(
@@ -2895,26 +2891,14 @@ export async function mergeRecordingsCli(
   if (busy.length > 0 && !opts.dryRun) {
     return { ok: false, text: `still recording / processing: ${busy.join(', ')} — try again when it is done\n` };
   }
-  let remoteLine = '';
-  if (opts.into) {
-    const ownLocal = intoRecordIsOurs(recordingsDir(), opts.into);
-    const verdict = judgeIntoRemote({ remote: await remoteIntoCheck(opts.into), localHostname: os.hostname(), ownLocalInto: ownLocal, force: opts.force });
-    remoteLine = `drive    ${verdict.detail}\n`;
-    if (!verdict.ok) {
-      if (!opts.dryRun) rlog(`merge(cli) --into ${opts.into} refused — ${verdict.detail}`);
-      return { ok: false, text: (opts.dryRun ? 'DRY RUN — nothing written\n' : '') + remoteLine + `REFUSED: ${verdict.detail}\n` };
-    }
-  }
-  const plan = mergeSegmentsFor({
-    dir: recordingsDir(), eventIds, gapMinutes: Number.MAX_SAFE_INTEGER,
-    overlayNotes: getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>,
-    dryRun: opts.dryRun, force: opts.force,
+  const res = await mergeForCli({
+    dir: recordingsDir(), eventIds, dryRun: opts.dryRun, force: opts.force,
     into: opts.into ? { eventId: opts.into, title: opts.title } : undefined,
-  });
-  let text = (opts.dryRun ? 'DRY RUN — nothing written\n' : '') + remoteLine + formatMergePlan(plan);
-  if (!opts.dryRun && plan.refused) rlog(`merge(cli) not merged — ${plan.refused}`);
-  if (plan.written && plan.primary) {
-    rlog(`merge(cli) merged ${plan.segments.length} segments into ${plan.primary.eventId}${opts.force ? ' (--force)' : ''}`);
+    overlayNotes: getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>,
+  }, { drive: intoDrive, localHostname: os.hostname(), log: (line) => rlog(line) });
+  let text = res.text;
+  const plan = res.plan;
+  if (plan?.written && plan.primary) {
     text += `\nmerged transcript written to ${plan.primary.base}.transcript.txt; summarizing (one summary-only run)…\n`;
     try {
       await summarizeMerge(plan.primary);
@@ -2924,7 +2908,7 @@ export async function mergeRecordingsCli(
       return { ok: false, text };
     }
   }
-  return { ok: plan.ok || (opts.dryRun && plan.segments.length > 1), text };
+  return { ok: res.ok, text };
 }
 
 /** `ycal recordings unmerge <primary-id> [--dry-run]` (cli.ts). */

@@ -29,7 +29,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  type SegmentInfo, describeGroup, mergeTranscripts, overlayHasEdits, planMergeGroup,
+  type IntoRemote, type SegmentInfo, describeGroup, isAdHocId, judgeIntoRemote, mergeTranscripts, overlayHasEdits, planMergeGroup,
 } from '@shared/continuousRecording';
 
 export interface SegmentFile extends SegmentInfo {
@@ -170,6 +170,10 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
   if (group.length < 2) {
     return { ...empty, segments: group, skipped, refused: `fewer than two segments with a transcript${skipped.length ? ` (no transcript yet: ${skipped.map((s) => s.eventId).join(', ')})` : ''}` };
   }
+  const calendarIds = [...new Set(group.filter((s) => !isAdHocId(s.eventId)).map((s) => s.eventId))];
+  if (calendarIds.length > 1) {
+    return { ...empty, segments: group, skipped, refused: `a merge never holds two different calendar events (${calendarIds.join(', ')})` };
+  }
   const { gaps } = describeGroup(group);
   if (opts.into && group.some((s) => s.eventId === opts.into!.eventId)) {
     return { ...empty, segments: group, refused: `--into ${opts.into.eventId} is one of the segments` };
@@ -227,6 +231,7 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
       gaps,
     }, null, 2));
     for (const s of group) {
+      retireEarlierMerge(s);
       fs.writeFileSync(`${s.base}.merged-into.json`, JSON.stringify({ version: 1, primary: primary.eventId, audio: path.basename(primary.audioFile), hidden: true }, null, 2));
     }
     plan.written = true;
@@ -245,10 +250,30 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
     gaps,
   }, null, 2));
   for (const s of group.slice(1)) {
-    fs.writeFileSync(`${s.base}.merged-into.json`, JSON.stringify({ version: 1, primary: primary.eventId, audio: path.basename(primary.audioFile) }, null, 2));
+    // A segment that was the primary of an earlier, smaller merge holds that
+    // merge's note: it is replaced by this one, not shown beside it.
+    const retired = retireEarlierMerge(s);
+    fs.writeFileSync(`${s.base}.merged-into.json`, JSON.stringify({
+      version: 1, primary: primary.eventId, audio: path.basename(primary.audioFile), ...(retired ? { hidden: true, replaced: true } : {}),
+    }, null, 2));
   }
   plan.written = true;
   return plan;
+}
+
+/**
+ * A re-merge that takes in the primary of an earlier merge undoes that
+ * merge's files on it (its own transcript back, merge.json gone) so only the
+ * new merge's note remains. true = there was one. Its summary is still the
+ * old merged one, which is why the caller hides it.
+ */
+function retireEarlierMerge(seg: SegmentFile): boolean {
+  const info = readJson(`${seg.base}.merge.json`);
+  if (!info || info.into === true) return false;
+  const keep = `${seg.base}.segment-transcript.txt`;
+  if (fs.existsSync(keep)) { fs.copyFileSync(keep, `${seg.base}.transcript.txt`); fs.rmSync(keep); }
+  fs.rmSync(`${seg.base}.merge.json`, { force: true });
+  return true;
 }
 
 /** Human-readable plan for the CLI and the log. */
@@ -340,4 +365,67 @@ export function markMergeSummarized(primaryBase: string): void {
 /** Does this Mac hold a `--into` record (made by its own earlier merge) for that event? */
 export function intoRecordIsOurs(dir: string, eventId: string): boolean {
   return loadSegments(dir).some((x) => x.eventId === eventId && readJson(`${x.base}.merge.json`)?.into === true);
+}
+
+/** What `--into` needs from Drive; meetRecorder wires the real one, tests a fake. */
+export interface IntoDrive {
+  accountIds(): string[];
+  /** The archive for this event in that account's appdata, null if none. Throws when Drive can't be asked. */
+  archive(eventId: string, accountId: string): Promise<{
+    has: { transcript: boolean; summary: boolean };
+    meta: { hostname?: string; uploadedAt?: string } | null;
+  } | null>;
+}
+
+/**
+ * Ask every account. "Checked, nothing there" only when every account
+ * answered; one account that could not be asked (offline, expired token)
+ * makes it "couldn't check" — the note could be in exactly that account.
+ */
+export async function checkIntoRemote(eventId: string, drive: IntoDrive): Promise<IntoRemote> {
+  let ids: string[];
+  try { ids = drive.accountIds(); } catch (e) { return { state: 'error', error: e instanceof Error ? e.message : String(e) }; }
+  if (ids.length === 0) return { state: 'error', error: 'no Google account signed in' };
+  const errors: string[] = [];
+  for (const id of ids) {
+    try {
+      const arch = await drive.archive(eventId, id);
+      if (arch && (arch.has.transcript || arch.has.summary)) {
+        return { state: 'exists', hostname: arch.meta?.hostname ?? null, uploadedAt: arch.meta?.uploadedAt ?? null };
+      }
+    } catch (e) {
+      errors.push(`${id}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return errors.length > 0 ? { state: 'error', error: errors.join('; ') } : { state: 'none' };
+}
+
+/**
+ * Everything `ycal recordings merge` does short of the summary run: the
+ * Drive pre-check for `--into` (refuses on "exists" and on "couldn't check"
+ * unless --force; --dry-run shows the answer), then mergeSegmentsFor.
+ */
+export async function mergeForCli(
+  opts: Omit<MergeOptions, 'gapMinutes'> & { eventIds: string[] },
+  deps: { drive: IntoDrive; localHostname: string; log?: (line: string) => void },
+): Promise<{ ok: boolean; text: string; plan: MergePlan | null }> {
+  const head = opts.dryRun ? 'DRY RUN — nothing written\n' : '';
+  let remoteLine = '';
+  if (opts.into) {
+    const verdict = judgeIntoRemote({
+      remote: await checkIntoRemote(opts.into.eventId, deps.drive),
+      localHostname: deps.localHostname,
+      ownLocalInto: intoRecordIsOurs(opts.dir, opts.into.eventId),
+      force: opts.force === true,
+    });
+    remoteLine = `drive    ${verdict.detail}\n`;
+    if (!verdict.ok) {
+      if (!opts.dryRun) deps.log?.(`merge(cli) --into ${opts.into.eventId} refused — ${verdict.detail}`);
+      return { ok: false, text: head + remoteLine + `REFUSED: ${verdict.detail}\n`, plan: null };
+    }
+  }
+  const plan = mergeSegmentsFor({ ...opts, gapMinutes: Number.MAX_SAFE_INTEGER });
+  if (!opts.dryRun && plan.refused) deps.log?.(`merge(cli) not merged — ${plan.refused}`);
+  if (plan.written && plan.primary) deps.log?.(`merge(cli) merged ${plan.segments.length} segments into ${plan.primary.eventId}${opts.force ? ' (--force)' : ''}`);
+  return { ok: plan.ok || (opts.dryRun === true && plan.segments.length > 1), text: head + remoteLine + formatMergePlan(plan), plan };
 }
