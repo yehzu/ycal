@@ -150,8 +150,9 @@ check('panel: every user selection change goes through setSel → host.onSelect;
   && /host\.onSelect\?\.\(id\)/.test(map));
 check('panel: Esc on the canvas deselects (closes it); history mode reported via onPast', /if \(e\.key === 'Escape' && SEL\) \{ setSel\(null\)/.test(map)
   && /host\.onPast\?\.\(true\)/.test(map) && /host\.onPast\?\.\(false\)/.test(map));
-check('panel: the shell follows onSelect, × clears the engine selection, history → readOnly',
-  /onSelect: \(id\) => setSelId\(id\)/.test(ivw) && /handleRef\.current\?\.select\(null\)/.test(ivw) && /readOnly=\{past\}/.test(ivw));
+check('panel: the shell routes onSelect / onPast through panelReduce and pushes engineSelect back into the map',
+  /onSelect: \(id\) => dispatchRef\.current\(\{ type: 'select', id \}\)/.test(ivw) && /onPast: \(p\) => dispatchRef\.current\(\{ type: 'past', past: p \}\)/.test(ivw)
+  && /handleRef\.current\?\.select\(r\.engineSelect\)/.test(ivw) && /readOnly=\{past\}/.test(ivw));
 check('panel: outside the map root (its keys never reach the engine), side-open toggled as a class (engine owns with-tl)',
   /<div className="imap" ref=\{rootRef\}[^>]*\/>\s*\{selIntent && \(\s*<IntentSidePanel/.test(ivw) && /classList\.toggle\('side-open', open\)/.test(ivw));
 check('panel: the canvas shrinks by the panel width so Fit / zoom stay visible', /\.imap\.side-open \.cv \{ margin-right: var\(--isp-w\); \}/.test(mapCss));
@@ -159,9 +160,12 @@ check('panel: goal / description through the same commands as the intent page; r
   /type: 'goal', id: intent\.id, goal: v/.test(panel) && /type: 'description', id: intent\.id, description: v/.test(panel) && /if \(!readOnly\) setDraft\(value\)/.test(panel));
 check('panel: Esc closes, Open page, recent meeting opens its note or the event', /e\.key === 'Escape' && tag !== 'INPUT' && tag !== 'TEXTAREA'\) \{[^}]*onClose\(\)/.test(panel)
   && /Open page →/.test(panel) && /noteIds\.has\(e\.id\) \? onOpenNote\(e\.id\) : onOpenEvent\(e, ev\.currentTarget\)/.test(panel));
-check('panel: chip pluralises and uses the map node hour format', /event\{past\.length === 1 \? '' : 's'\}/.test(panel) && /Math\.round\(hours\) >= 1/.test(panel));
+check('panel: chip pluralises, map-node hour format, counted with panelCounts', /event\{counts\.own === 1 \? '' : 's'\}/.test(panel) && /Math\.round\(hours\) >= 1/.test(panel) && /panelCounts\(/.test(panel));
 check('panel: no open to-dos chip', !/to-dos?/i.test(panel));
-check('panel: the map stays mounted under an intent page opened from it (draft survives)', /view === 'intents' && \(\s*<div className="imap-host" style=\{intentPage \? \{ display: 'none' \} : undefined\}>/.test(app));
+check('panel: once opened, the map stays mounted (hidden) under every other view / page (draft survives)',
+  /intents\.hasIntents && mapVisited && \(\s*<div className="imap-host" style=\{view === 'intents' && !intentPage \? undefined : \{ display: 'none' \}\}>/.test(app)
+  && /if \(root\.offsetParent === null\) \{ STALE = true; return; \}/.test(map) && /if \(STALE && root\.offsetParent !== null\) render\(false\)/.test(map));
+check('panel: a saved / cancelled field hands focus back to the map', /onFieldDone=\{focusMap\}/.test(ivw) && /if \(!a \|\| a === document\.body\) onDone\(\)/.test(panel));
 check('panel css: no hard-coded white', !/#fff\b|#ffffff/i.test(mapCss));
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

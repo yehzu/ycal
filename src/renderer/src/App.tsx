@@ -240,6 +240,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     setSelectedEvent(null);
   }, []);
   useEffect(() => { setIntentPage(null); }, [view]);
+  const [mapVisited, setMapVisited] = useState(false);
+  useEffect(() => { if (view === 'intents') setMapVisited(true); }, [view]);
   const wasLoading = useRef(false);
   useEffect(() => {
     if (wasLoading.current && !store.loading) setLastSyncAt(new Date());
@@ -845,10 +847,12 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           />
 
           <main className="main">
-            {/* The intents tab stays mounted under an intent page opened from its
-                side panel, so a pending draft survives "Open page →" and Back. */}
-            {store.accounts.length > 0 && view === 'intents' && (
-              <div className="imap-host" style={intentPage ? { display: 'none' } : undefined}>
+            {/* Once opened, the intents tab stays mounted (hidden) under every
+                other view and intent page, so a pending draft survives any
+                navigation away and back — "Open page →", a meeting opened from
+                the panel or a page, the view shortcuts (review item 3). */}
+            {store.accounts.length > 0 && intents.hasIntents && mapVisited && (
+              <div className="imap-host" style={view === 'intents' && !intentPage ? undefined : { display: 'none' }}>
                 <IntentsView
                   store={intents}
                   notes={notesStore.summaries}

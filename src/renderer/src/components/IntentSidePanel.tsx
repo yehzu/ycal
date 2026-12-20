@@ -11,26 +11,32 @@ import {
 } from '@shared/intents';
 import type { IntentsStore } from '../intents';
 import { MONTH_SHORT } from '../dates';
+import { handleFieldKey, panelCounts } from '../intentPanelState';
 
 const RECENT = 4;
 
-function Field({ label, value, multiline, readOnly, placeholder, max, onSave }: {
+function Field({ label, value, multiline, readOnly, placeholder, max, onSave, onDone }: {
   label: string; value: string; multiline?: boolean; readOnly: boolean; placeholder: string; max: number;
   onSave: (v: string) => Promise<string | null>;
+  /** After a save / cancel: focus goes back to the map if it was left on nothing (review item 7). */
+  onDone: () => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { setDraft(null); setErr(null); }, [value, readOnly]);
+  const done = (): void => {
+    requestAnimationFrame(() => { const a = document.activeElement; if (!a || a === document.body) onDone(); });
+  };
   const commit = async (): Promise<void> => {
     if (draft === null) return;
-    if (draft.trim() === value.trim()) { setDraft(null); return; }
+    if (draft.trim() === value.trim()) { setDraft(null); done(); return; }
     const e = await onSave(draft);
-    if (e) setErr(e); else { setDraft(null); setErr(null); }
+    if (e) setErr(e); else { setDraft(null); setErr(null); done(); }
   };
-  const key = (e: React.KeyboardEvent): void => {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(null); setErr(null); }
-    else if (e.key === 'Enter' && (!multiline || e.metaKey || e.ctrlKey)) { e.preventDefault(); void commit(); }
-  };
+  const key = (e: React.KeyboardEvent): void => handleFieldKey(e, !!multiline, {
+    commit: () => { void commit(); },
+    cancel: () => { setDraft(null); setErr(null); done(); },
+  });
   const Tag = multiline ? 'textarea' : 'input';
   return (
     <div className="isp-f">
@@ -64,7 +70,7 @@ function Field({ label, value, multiline, readOnly, placeholder, max, onSave }: 
 }
 
 export function IntentSidePanel({
-  store, intent, readOnly, notes, onClose, onOpenPage, onOpenNote, onOpenEvent,
+  store, intent, readOnly, notes, onClose, onOpenPage, onOpenNote, onOpenEvent, onFieldDone,
 }: {
   store: IntentsStore;
   intent: Intent;
@@ -74,6 +80,7 @@ export function IntentSidePanel({
   onOpenPage: (id: string) => void;
   onOpenNote: (eventId: string) => void;
   onOpenEvent: (e: CalendarEvent, el: HTMLElement) => void;
+  onFieldDone: () => void;
 }) {
   const ref = useRef<HTMLElement>(null);
   const { events, olderEvents, resolve, intents, byId } = store;
@@ -87,7 +94,13 @@ export function IntentSidePanel({
     }).sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
   }, [events, olderEvents, resolve, intents, intent.id]);
   // Whole hours, omitted under 1h — the same format as the map node's meta (metaText).
-  const hours = past.reduce((s, e) => s + Math.max(0, Date.parse(e.end) - Date.parse(e.start)), 0) / 3_600_000;
+  // Counted like the map node (filed directly under this intent); the
+  // subtree count is shown separately when it differs.
+  const counts = useMemo(() => {
+    const sub = new Set([intent.id, ...descendantIds(intents, intent.id)]);
+    return panelCounts([...events, ...olderEvents], (e) => { const a = resolve(e); return a.state === 'filed' ? a.ids : null; }, intent.id, sub);
+  }, [events, olderEvents, resolve, intents, intent.id]);
+  const hours = counts.ownMin / 60;
   const noteIds = useMemo(() => new Set(notes.map((n) => n.eventId)), [notes]);
   const crumb = ancestorIds(intents, intent.id).map((id) => byId.get(id)?.name).filter(Boolean) as string[];
   const md = (iso: string): string => { const d = new Date(iso); return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`; };
@@ -114,11 +127,12 @@ export function IntentSidePanel({
         <button className="isp-x" title="Close (Esc)" aria-label="Close" onClick={onClose}>×</button>
       </div>
       <h3 className="isp-name"><i />{intent.name}{intent.archived && <span className="isp-arch">archived</span>}</h3>
-      <div className="isp-chips"><span className="isp-chip">{past.length} event{past.length === 1 ? '' : 's'}{Math.round(hours) >= 1 ? ` · ${Math.round(hours)}h` : ''}</span>
+      <div className="isp-chips"><span className="isp-chip" title="Meetings filed directly under this intent (as on the map)">{counts.own} event{counts.own === 1 ? '' : 's'}{Math.round(hours) >= 1 ? ` · ${Math.round(hours)}h` : ''}</span>
+        {counts.withSub > counts.own && <span className="isp-chip sub" title="Including meetings filed under child intents">{counts.withSub} with sub-intents</span>}
         {readOnly && <span className="isp-chip ro">Read-only while viewing history</span>}</div>
       <div className="isp-body">
-        <Field label="Goal" value={intent.goal ?? ''} readOnly={readOnly} placeholder="Add a goal" max={INTENT_GOAL_MAX} onSave={save('goal')} />
-        <Field label="Description" value={intent.description ?? ''} multiline readOnly={readOnly} placeholder="Add a description" max={INTENT_DESCRIPTION_MAX} onSave={save('description')} />
+        <Field label="Goal" value={intent.goal ?? ''} readOnly={readOnly} placeholder="Add a goal" max={INTENT_GOAL_MAX} onSave={save('goal')} onDone={onFieldDone} />
+        <Field label="Description" value={intent.description ?? ''} multiline readOnly={readOnly} placeholder="Add a description" max={INTENT_DESCRIPTION_MAX} onSave={save('description')} onDone={onFieldDone} />
         <div className="isp-f">
           <div className="isp-l">Recent</div>
           {past.length === 0 ? <div className="isp-v isp-empty">No meetings filed here yet.</div> : (

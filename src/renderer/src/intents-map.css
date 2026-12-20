@@ -213,6 +213,7 @@
 .isp-arch { font: 400 11px var(--sf-font); color: var(--ink-mute); border: 1px solid var(--rule-soft); border-radius: 8px; padding: 0 6px; }
 .isp-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 20px 14px; }
 .isp-chip { font-size: 11.5px; color: var(--ink-soft); background: color-mix(in srgb, var(--ic) 14%, transparent); border-radius: 10px; padding: 2px 9px; }
+.isp-chip.sub { background: var(--rule-faint); }
 .isp-chip.ro { background: var(--rule-faint); color: var(--ink-mute); }
 .isp-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px; border-top: 1px solid var(--rule-faint); display: flex; flex-direction: column; gap: 14px; }
 .isp-l { font: 600 11.5px var(--sf-font); color: var(--ink-mute); margin-bottom: 4px; }
@@ -224,7 +225,7 @@
 .isp-add { appearance: none; border: 0; background: none; padding: 0; cursor: pointer; font: 12.5px var(--sf-font); color: var(--ink-faint); }
 .isp-add:hover { color: var(--ink-soft); }
 .isp-in { width: 100%; box-sizing: border-box; border: 1px solid var(--rule-soft); border-radius: 6px; padding: 5px 8px; background: var(--paper-2); color: var(--ink); font: 13px/1.5 var(--sf-font); resize: vertical; outline: none; }
-.isp-err { font-size: 11.5px; color: var(--imap-mg, #c2412d); margin-top: 4px; }
+.isp-err { font-size: 11.5px; color: var(--c-err); margin-top: 4px; }
 .isp-rec { list-style: none; margin: 0; padding: 0; }
 .isp-rec li + li { border-top: 1px solid var(--rule-faint); }
 .isp-rec button { appearance: none; border: 0; background: none; cursor: pointer; width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 0; color: var(--ink); font: 13px var(--sf-font); text-align: left; }

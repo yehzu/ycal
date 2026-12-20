@@ -261,6 +261,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   let BASE: St = toSt(nowState(), data);   // last applied state
   let LIVE: St = BASE;                                  // what the canvas edits
   let SEL: string | null = null;
+  let STALE = false;   // a render was skipped while hidden
   let EDIT: { id: string; pending?: boolean } | null = null;
   let PENDING: { id: string; kind: 'fork' | 'create'; parent: string | null; color: string; cands: CarryCand[]; bring: string[] } | null = null;
   const DCARRY = new Map<string, CarryRequest[]>();   // fork node → meetings it brings (used while that fork is in DRAFT)
@@ -495,6 +496,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
 
   function render(anim = true): void {
     if (destroyed) return;
+    // Hidden (the tab kept mounted under an intent page / another view):
+    // node sizes would measure 0 and the layout would collapse. Skip, and
+    // lay out again when the map is shown (ResizeObserver below).
+    if (root.offsetParent === null) { STALE = true; return; }
+    STALE = false;
     const st = viewState();
     const items = buildItems(st);
     const keep = new Set<string>();
@@ -1367,7 +1373,11 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     toastEl.textContent = msg; toastEl.classList.add('on');
     clearTimeout(toastT); toastT = window.setTimeout(() => toastEl.classList.remove('on'), 2600);
   }
-  const ro = new ResizeObserver(() => { if (!fitted && cv.clientWidth) { fitted = true; fit(); } renderExtras(); });
+  const ro = new ResizeObserver(() => {
+    if (STALE && root.offsetParent !== null) render(false);
+    if (!fitted && cv.clientWidth) { fitted = true; fit(); }
+    renderExtras();
+  });
   ro.observe(root);
 
   // test / inspection hooks (browser harness only)
