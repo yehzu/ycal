@@ -1905,8 +1905,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     const bB = mk(dir, 'meet-b', '09:32', '10:00');
     const plan = plainMerge(dir, ['meet-a', 'meet-b']);
     const fu = (p, f) => M.reprocessFollowUp(p, f);
-    check('Rc/Rd: no merge rebuilt → nothing to run, upload as always', eq(fu(null, `${bA}.m4a`), { mergedSummary: null, uploadNow: true, mergedAccountId: undefined })
-      && eq(fu({ ...plan, written: false }, `${bA}.m4a`), { mergedSummary: null, uploadNow: true, mergedAccountId: undefined }));
+    check('Rc/Rd: no merge rebuilt → nothing to run, upload as always', eq(fu(null, `${bA}.m4a`), { mergedSummary: null, uploadNow: true, mergedAccountId: undefined, heldForEdits: false })
+      && eq(fu({ ...plan, written: false }, `${bA}.m4a`), { mergedSummary: null, uploadNow: true, mergedAccountId: undefined, heldForEdits: false }));
     const forA = fu(plan, `${bA}.m4a`);
     check('Rd: the primary re-processed → the merged summary runs, its own upload is left to that run', forA.mergedSummary?.key === path.basename(bA) && forA.uploadNow === false);
     const forB = fu(plan, `${bB}.m4a`);
@@ -1938,13 +1938,13 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('Rc tripwire: a summary-only success marks a merged record summarized',
       /clearSummaryPending\(audioFile\);\s*if \(summaryOnly\) markMergeSummarizedIfMerged\(audioFile\.replace\(\/\\\.m4a\$\/, ''\)\);/.test(post));
     check('Rd tripwire: the success path\'s upload is skipped when the merged summary will upload',
-      /const uploadedKinds = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\)\.uploadNow \? await uploadArtifacts\(\{/.test(post));
+      /const nowFollow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\);[\s\S]{0,700}const uploadedKinds = nowFollow\.uploadNow \? await uploadArtifacts\(\{/.test(post));
     check('Rd tripwire: summarizeMerge hands the account to resummarizeRecording (its upload and pending marker carry it)',
       /async function summarizeMerge\(primary: \{ eventId: string; audioFile: string; title: string; base: string \}, accountId\?: string\)/.test(SRC)
       && /await resummarizeRecording\(primary\.eventId, primary\.audioFile, primary\.title, accountId\);/.test(SRC)
       && /accountId: accountId \?\? null, summaryOnly, explicit/.test(SRC));
     check('Rc/Rd tripwire: the success path uploads unless a merged summary will (summary-only runs never rebuild, so they upload)',
-      /const uploadedKinds = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\)\.uploadNow \? await uploadArtifacts\(\{/.test(post)
+      /const nowFollow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\);[\s\S]{0,700}const uploadedKinds = nowFollow\.uploadNow \? await uploadArtifacts\(\{/.test(post)
       && /if \(!summaryOnly && scriptStartedAt > 0\) \{/.test(post));
     check('Ra tripwire: the primary re-processed with per-line edits → rebuilt, one log line says they may move',
       /perLineEdits\(overlayNotes\[reprocessedMerge\.primary\.eventId\]\)[\s\S]{0,40}: \[\];\s*if \(lineEdits\.length > 0\) rlog\(`postProcess\(\$\{eventId\}\) merged note/.test(post));
@@ -2121,6 +2121,77 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('S④ tripwire: startRecording decides tracked vs untracked by untrackedStartFailure and notifies on it',
     /const untracked = untrackedStartFailure\(\{ manual, activeMeet: opts\.activeMeet === true \}\);\s*const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual: untracked \}\);/.test(SRC)
     && /if \(untracked \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
+}
+
+// ── T. PR H: merge leftovers after #29 ⑥–⑦ ────────────────────────────
+{
+  const TZ = 480;
+  const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
+  const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+  const take = (dir, stem, id, from, to) => {
+    const b = path.join(dir, stem);
+    fs.writeFileSync(`${b}.m4a`, `audio ${stem}`);
+    fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: in ${stem}\n`);
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'Weekly', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
+    return b;
+  };
+  // ⑥ A hidden take of the same calendar event re-processed under per-line edits.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-th-'));
+    const p1 = take(dir, '2026-12-18_1000__Weekly__cal-1', 'cal-1', '10:00', '10:30');
+    const p2 = take(dir, '2026-12-18_1032__Weekly__cal-1', 'cal-1', '10:32', '10:57');
+    M.mergeSegmentsFor({ dir, eventIds: [path.basename(p1), path.basename(p2)], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    M.markMergeSummarized(p1);
+    const merged0 = read(`${p1}.transcript.txt`);
+    const since = Date.now() - 1000;
+    fs.writeFileSync(`${p2}.transcript.txt`, '[00:01] Me: second take again\n');
+    const plan = M.rebuildMergeAfterReprocess(`${p2}.m4a`, { since, summaryOk: true, overlayNotes: { 'cal-1': { segHtml: { g2: '<b>x</b>' } } }, tzOffsetMin: TZ });
+    const f = M.reprocessFollowUp(plan, `${p2}.m4a`, 'acct');
+    check('T⑥: a hidden take of the same event re-processed while the merged note has per-line edits → merge kept, and the take is NOT uploaded (Drive keeps the merged note)',
+      plan?.written === false && plan.reprocessed?.key === path.basename(p2) && f.heldForEdits === true && f.uploadNow === false && f.mergedSummary === null
+      && read(`${p1}.transcript.txt`) === merged0, JSON.stringify({ written: plan?.written, f }));
+    // Without per-line edits the merge is rebuilt and the member uploads as before.
+    const rebuilt = M.rebuildMergeAfterReprocess(`${p2}.m4a`, { since, summaryOk: true, overlayNotes: {}, tzOffsetMin: TZ });
+    const g = M.reprocessFollowUp(rebuilt, `${p2}.m4a`, 'acct');
+    check('T⑥: no per-line edits → rebuilt, the merged summary runs; nothing held', rebuilt?.written === true && g.heldForEdits === false && g.mergedSummary?.key === path.basename(p1));
+    fs.rmSync(dir, { recursive: true, force: true });
+    // A member of another event (ad-hoc meet-b under meet-a's merge) uploads under its OWN id — not held.
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-th2-'));
+    const a = take(dir2, '2026-12-18_0900__x__meet-a', 'meet-a', '09:00', '09:30');
+    const b = take(dir2, '2026-12-18_0932__x__meet-b', 'meet-b', '09:32', '10:00');
+    M.mergeSegmentsFor({ dir: dir2, eventIds: ['meet-a', 'meet-b'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    fs.writeFileSync(`${b}.transcript.txt`, '[00:01] Me: B again\n');
+    const p3 = M.rebuildMergeAfterReprocess(`${b}.m4a`, { since: Date.now() - 1000, summaryOk: true, overlayNotes: { 'meet-a': { segHtml: { g2: 'y' } } }, tzOffsetMin: TZ });
+    const h = M.reprocessFollowUp(p3, `${b}.m4a`, 'acct');
+    check('T⑥: a member of a different event keeps uploading its own note under its own id', p3?.written === false && h.heldForEdits === false && h.uploadNow === true && !!a);
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+  // ⑦ The merged summary's retries run out: a notice of its own.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-tg-'));
+    const p1 = take(dir, '2026-12-18_1000__Weekly__cal-1', 'cal-1', '10:00', '10:30');
+    const p2 = take(dir, '2026-12-18_1032__Weekly__cal-1', 'cal-1', '10:32', '10:57');
+    M.mergeSegmentsFor({ dir, eventIds: [path.basename(p1), path.basename(p2)], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+    const missing = M.mergedSummaryMissing(`${p1}.m4a`);
+    const n = M.summaryGaveUpNotice('Weekly', 6, missing);
+    M.markMergeSummarized(p1);
+    const after = M.mergedSummaryMissing(`${p1}.m4a`);
+    check('T⑦: a merge whose merged summary never landed → a merged-summary notice (says the note shows one part\'s summary); once summarized → no longer missing',
+      missing === true && n.title === 'yCal · merged summary failed' && /merged transcript is saved/.test(n.body) && /one part's summary/.test(n.body) && /Re-summarize/.test(n.body) && after === false,
+      JSON.stringify({ missing, n, after }));
+    const plain = M.summaryGaveUpNotice('Standup', 6, M.mergedSummaryMissing(path.join(dir, 'nope.m4a')));
+    fs.writeFileSync(`${p1}.merge.json`, JSON.stringify({ ...JSON.parse(read(`${p1}.merge.json`)), summarized: false }));
+    fs.writeFileSync(`${p1}.transcript.txt`, '[00:01] Me: own\n');
+    check('T⑦: not a merge, or transcript.txt not the merged one → the usual summary notice',
+      plain.title === 'yCal · summary failed' && /the transcript is saved/.test(plain.body) && M.mergedSummaryMissing(`${p1}.m4a`) === false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  check('T⑦ tripwire: the give-up notice is built from mergedSummaryMissing',
+    /const merged = mergedSummaryMissing\(audioFile\);[\s\S]{0,300}const notice = summaryGaveUpNotice\(title, next\.attempts, merged\);\s*notify\(notice\.title, notice\.body\);/.test(SRC));
+  const post = SRC.slice(SRC.indexOf('async function postProcess('), SRC.indexOf('// ── Helpers ──'));
+  check('T⑥ tripwire: postProcess skips the upload and tells the user when the take is held',
+    /const nowFollow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\);\s*if \(nowFollow\.heldForEdits\) \{[\s\S]{0,300}notify\('yCal · merged note kept'/.test(post)
+    && /const uploadedKinds = nowFollow\.uploadNow \? await uploadArtifacts\(\{/.test(post));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

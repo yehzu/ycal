@@ -96,7 +96,7 @@ import {
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { busySelectors, perLineEdits, rebuildMergeAfterReprocess, EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, markMergeSummarizedIfMerged, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, writeSegmentInfo } from './recordingMerge';
+import { busySelectors, perLineEdits, rebuildMergeAfterReprocess, EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -3387,7 +3387,15 @@ async function postProcess(
     // A re-processed merge record: the merged summary run (below, in
     // finally) uploads the merged transcript with the merged summary — not
     // now, beside a summary of this segment alone.
-    const uploadedKinds = reprocessFollowUp(reprocessedMerge as MergePlan | null, audioFile).uploadNow ? await uploadArtifacts({
+    // A member held for the merged note's per-line edits: not uploaded at
+    // all — Drive and the other Macs keep the merged note (heldForEdits).
+    const nowFollow = reprocessFollowUp(reprocessedMerge as MergePlan | null, audioFile);
+    if (nowFollow.heldForEdits) {
+      rlog(`postProcess(${eventId}) re-processed segment not uploaded — merged note ${(reprocessedMerge as MergePlan | null)?.primary?.eventId} keeps its per-line edits on Drive`);
+      notify('yCal · merged note kept',
+        `${title || 'Meeting'} — this part was transcribed again, but the merged note has edits on its transcript lines, so it was left as it is. Unmerge and merge again to take in the new transcription.`);
+    }
+    const uploadedKinds = nowFollow.uploadNow ? await uploadArtifacts({
       eventId,
       title,
       accountId,
@@ -4051,8 +4059,11 @@ function noteSummaryFailure(
       : verdict.action === 'give-up' ? 'no automatic retries left' : 'retry due now'
   }`);
   if (background && verdict.action === 'give-up') {
-    notify('yCal · summary failed',
-      `${title || 'Meeting'} — the transcript is saved, but the summary failed ${next.attempts} times. Open the note and choose Re-summarize.`);
+    // A merged record names what is missing: the merged summary (mergedSummaryMissing).
+    const merged = mergedSummaryMissing(audioFile);
+    if (merged) rlog(`summary(${eventId}) merged summary gave up — merge.json stays summarized:false; Re-summarize the note to finish it`);
+    const notice = summaryGaveUpNotice(title, next.attempts, merged);
+    notify(notice.title, notice.body);
   }
 }
 
