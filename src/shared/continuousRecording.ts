@@ -1068,11 +1068,14 @@ export function appMicSession(
 
 /**
  * May START_FAILURE_MAX failures give up on this key until the Meet is left?
- * Not for a Meet app key with no mic session: it would hold back every
- * later meeting in the app. Such a key still cools down between attempts.
+ * Only a key that names one meeting for sure (room: / title:). A Meet app
+ * key (app:*, a mic session or none) can span back-to-back meetings while
+ * the app stays open, so giving up on it would leave the next meeting
+ * unrecorded: it never gives up, it backs off (startFailureBackoffMs) and
+ * keeps trying until the Meet is left.
  */
 export function failureKeyCapped(key: string): boolean {
-  return !(key.startsWith('app:') && key.endsWith(':na'));
+  return !key.startsWith('app:');
 }
 
 export const START_FAILURE_MAX = 3;

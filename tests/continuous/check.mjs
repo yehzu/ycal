@@ -1147,8 +1147,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const pwa = (micSession) => C.signalFailureKey({ urlCode: undefined, title: 'com.google.meet', source: 'bundle', micSession });
   {
     const recs = failN(3, pwa(t0));
-    check('O①: two Meet-app meetings (each its own mic session) keep separate failure records; the first giving up does not hold back the next',
-      pwa(t0) !== pwa(t0 + 40 * MIN) && gate(recs, pwa(t0), t0 + 20 * MIN) === 'blocked' && gate(recs, pwa(t0 + 40 * MIN), t0 + 40 * MIN) === 'allow');
+    check('O①: two Meet-app meetings (each its own mic session) keep separate failure records; a Meet-app key never gives up',
+      pwa(t0) !== pwa(t0 + 40 * MIN) && gate(recs, pwa(t0), t0 + 20 * MIN) === 'allow' && gate(recs, pwa(t0 + 40 * MIN), t0 + 40 * MIN) === 'allow');
     const na = pwa(null);
     const recsNa = failN(3, na);
     check('O①: a Meet-app key with no mic session never gives up (it would hold back every later meeting); it still cools down',
@@ -1158,7 +1158,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       C.signalFailureKey({ urlCode: 'abc-defg-hij', title: 'x', source: 'chrome' }) === 'room:abc-defg-hij'
       && C.signalFailureKey({ urlCode: undefined, title: 'Meet - Weekly sync', source: 'title' }) === C.failureKey(null, 'Meet - Weekly sync')
       && C.signalFailureKey({ urlCode: 'abc-defg-hij', title: 'com.google.meet', source: 'bundle', micSession: null }) === 'room:abc-defg-hij'
-      && C.failureKeyCapped('room:abc-defg-hij') && C.failureKeyCapped(C.failureKey(null, 'Weekly sync')) && C.failureKeyCapped(pwa(t0)));
+      && C.failureKeyCapped('room:abc-defg-hij') && C.failureKeyCapped(C.failureKey(null, 'Weekly sync')) && !C.failureKeyCapped(pwa(t0)));
   }
   // ② A title-only signal that picked a calendar event with its own code:
   // the event's key and the signal's key differ, so the start must record
@@ -1590,11 +1590,11 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('Q①: one Meet-app call with a short mic gap keeps its key — the count goes on, no second notification',
       k1 === `app:bundle:${t0}` && kGap === k1 && kBack === k1 && f1.notify && !f2.notify && f2.count === 2, JSON.stringify({ k1, kGap, kBack, f2 }));
     b.noteFailure({ eventId: 'meet-3', key: k1, now: t0 + 8 * MIN, manual: false });
-    const blocked = b.gate(k1, t0 + 20 * MIN);
+    const third = b.gate(k1, t0 + 20 * MIN);
     at(t0 + 9 * MIN, null);
     const kNext = at(t0 + 30 * MIN, t0 + 30 * MIN);           // next meeting after a long gap
-    check('Q①: after a long mic gap the next Meet-app meeting has its own key and is not held back by the first one giving up',
-      blocked === 'blocked' && kNext !== k1 && b.gate(kNext, t0 + 30 * MIN) === 'allow', JSON.stringify({ blocked, kNext }));
+    check('Q①: after a long mic gap the next Meet-app meeting has its own key; three failures never block a Meet-app key',
+      third === 'allow' && kNext !== k1 && b.gate(kNext, t0 + 30 * MIN) === 'allow', JSON.stringify({ third, kNext }));
     b.clearOnLeave();
     check('Q①: leaving the Meet clears the mic session (no session yet → na)', b.keyFor(app) === 'app:bundle:na' && b.record(k1) === undefined);
     const tab = newBook();
@@ -1602,6 +1602,30 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('Q①: browser-tab and room keys do not use the mic session',
       tab.keyFor({ urlCode: undefined, title: 'Meet - Weekly sync', source: 'title' }) === C.failureKey(null, 'Weekly sync')
       && tab.keyFor({ urlCode: 'abc-defg-hij', title: 'x', source: 'chrome' }) === 'room:abc-defg-hij');
+  }
+  {
+    // Back-to-back in the Meet app (mira): the first meeting fails more than
+    // three times; the second joins within 5 min — the same mic session.
+    const b = newBook();
+    const at = (ms, micHeldSince) => { b.observe({ source: 'bundle', micHeldSince }, ms); return b.keyFor(app); };
+    let now = t0;
+    const k = at(now, t0);
+    const notes = [];
+    for (let n = 1; n <= 4; n++) {                            // four failures, each at the earliest allowed retry
+      for (let guard = 0; b.gate(k, now) !== 'allow' && guard < 7200; guard++) now += 1000;   // ≤ 2 h, so a block fails the check instead of hanging
+      at(now, t0);                                            // the detector keeps reporting the held mic
+      notes.push(b.noteFailure({ eventId: `meet-a${n}`, key: k, now, manual: false }).notify);
+    }
+    const lastFail = now;
+    at(lastFail + 60_000, null);                              // first meeting ends: mic let go
+    const k2 = at(lastFail + 4 * MIN, lastFail + 4 * MIN);     // second meeting joins within 5 min
+    const wait = b.retryAfterMs(k2);
+    const before = b.gate(k2, lastFail + wait - 1000);
+    const due = b.gate(k2, lastFail + wait);
+    const n5 = b.noteFailure({ eventId: 'meet-b1', key: k2, now: lastFail + wait, manual: false });
+    check('Q①: Meet app back-to-back — after the first meeting fails 4×, the second (within 5 min, same session) is tried again when the next wait runs out; one notification in all',
+      k2 === k && wait === 6 * MIN && before === 'cooldown' && due === 'allow' && eq(notes, [true, false, false, false]) && n5.notify === false,
+      JSON.stringify({ k, k2, wait, before, due, notes }));
   }
   check('Q① tripwire: every inMeet signal advances the mic session; the key comes from the book',
     /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,200}failureBook\.observe\(signal, Date\.now\(\)\);/.test(SRC)
@@ -1616,11 +1640,11 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     for (let n = 1; n <= 8; n++) {
       b.noteFailure({ eventId: `meet-${n}`, key: na, now, manual: false });
       let w = CD;                                // smallest wait that the gate lets through, in CD steps of 1 s
-      while (b.gate(na, now + w) !== 'allow') w += 1000;
+      for (let guard = 0; b.gate(na, now + w) !== 'allow' && guard < 7200; guard++) w += 1000;
       waits.push(w / MIN);
       now += w;
     }
-    check('Q②: app:*:na never gives up but backs off after three failures — 3, 3, 3, 6, 12, 24, 30, 30 min',
+    check('Q②: a Meet-app key never gives up but backs off after three failures — 3, 3, 3, 6, 12, 24, 30, 30 min',
       na === 'app:bundle:na' && eq(waits, [3, 3, 3, 6, 12, 24, 30, 30]) && b.retryAfterMs(na) === 30 * MIN, JSON.stringify(waits));
     const capped = newBook();
     for (let n = 0; n < 3; n++) capped.noteFailure({ eventId: `e${n}`, key: 'room:abc-defg-hij', now: t0 + n * CD, manual: false });
