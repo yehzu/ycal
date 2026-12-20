@@ -526,6 +526,18 @@ src/
     └── types.ts          # IPC contract
 ```
 
+### Intents tests
+
+`npm run test:intents` covers the intents data layer, the summary prompt and the side panel's logic; it needs nothing beyond `npm ci`.
+The side panel's in-browser checks (focus back on the map after saving a field, read-only history playback) run separately, because they drive the real renderer in headless Chrome and need `puppeteer-core`, which is not a dependency:
+
+```bash
+npm i --no-save puppeteer-core        # or point PUPPETEER_MODULE at an existing install
+npm run test:intents-ui
+```
+
+It uses the installed Google Chrome and a temporary profile; set `CHROME_PATH` if Chrome is elsewhere.
+
 ---
 
 ## Privacy & security notes

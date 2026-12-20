@@ -43,6 +43,10 @@ T.check('same text: each keeps its own state', effActions(twins, tw2)[0].done ==
 // Round 2 item 4: legacy frozen lists.
 const frozenTicksOnly = before.map((a, i) => (i === 1 ? { ...a, done: true } : { ...a }));
 T.check('legacy: a frozen list differing only in ticks converts to done-only records', JSON.stringify(D.legacyActionDone(frozenTicksOnly, before)) === JSON.stringify({ 'order team hoodies#0': true }));
+T.check('legacy: a case- or whitespace-only edit is a hand edit and does not convert',
+  D.legacyActionDone(frozenTicksOnly.map((a, i) => (i === 0 ? { ...a, text: a.text.toUpperCase() } : a)), before) === null
+  && D.legacyActionDone(frozenTicksOnly.map((a, i) => (i === 0 ? { ...a, text: a.text + '  ' } : a)), before) === null
+  && D.legacyActionDone(frozenTicksOnly.map((a, i) => (i === 0 ? { ...a, owner: (a.owner ?? 'me').toUpperCase() + ' ' } : a)), before) === null);
 T.check('legacy: a reworded / added / re-owned list does not convert', D.legacyActionDone([...frozenTicksOnly, act('x', 'New item')], before) === null
   && D.legacyActionDone(frozenTicksOnly.map((a, i) => (i === 0 ? { ...a, text: 'Write the runbook (edited)' } : a)), before) === null
   && D.legacyActionDone(frozenTicksOnly.map((a, i) => (i === 0 ? { ...a, owner: 'Dana' } : a)), before) === null);

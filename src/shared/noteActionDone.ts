@@ -64,9 +64,10 @@ export function toggleActionDone(cur: NoteOverlay, baseActions: readonly NoteAct
  */
 export function legacyActionDone(frozen: readonly NoteAction[], base: readonly NoteAction[]): Record<string, boolean> | null {
   if (frozen.length !== base.length) return null;
-  const own = (o: string | null | undefined): string => norm(o ?? '');
+  // Exact match: a case- or whitespace-only edit is still a hand edit and stays frozen.
+  const own = (o: string | null | undefined): string => o ?? '';
   for (let i = 0; i < base.length; i++) {
-    if (norm(frozen[i].text) !== norm(base[i].text) || own(frozen[i].owner) !== own(base[i].owner)) return null;
+    if (frozen[i].text !== base[i].text || own(frozen[i].owner) !== own(base[i].owner)) return null;
   }
   const keys = actionKeys(base);
   const out: Record<string, boolean> = {};
