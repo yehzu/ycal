@@ -489,3 +489,30 @@ export function undoIntentCarry(intents: IntentsPort | undefined, targetId: stri
   const r = intents.clear(targetId);
   return r.ok ? `intent: removed carried [${c.ids.join(',')}] from ${targetId}` : `intent: could not remove carried intent from ${targetId}: ${r.error ?? 'unknown'}`;
 }
+
+/**
+ * What the Notes list's duration (#24, recordingDurationSec) should read for
+ * a recording that took part in a merge — its transcript.txt no longer
+ * describes its own audio:
+ *  - a plain merge's primary: its own transcript (.segment-transcript.txt).
+ *    The other segments are still listed with their own durations, so the
+ *    merged timeline would count them (and the gaps) twice.
+ *  - a `--into` record: the merged segments' recorded time added up
+ *    (merge.json; gaps excluded) — its segments are hidden, it stands for all.
+ *  - anything else: null, read transcript.txt as before.
+ */
+export function mergeAwareDuration(audioFile: string): { transcriptText: string | null } | { seconds: number } | null {
+  const base = audioFile.replace(/\.m4a$/, '');
+  const info = readJson(`${base}.merge.json`);
+  if (!info) return null;
+  if (info.into === true) {
+    const segs = Array.isArray(info.segments) ? info.segments as Array<{ startedAt?: unknown; endedAt?: unknown }> : [];
+    let sum = 0;
+    for (const x of segs) {
+      if (typeof x.startedAt === 'number' && typeof x.endedAt === 'number' && x.endedAt > x.startedAt) sum += (x.endedAt - x.startedAt) / 1000;
+    }
+    return { seconds: Math.round(sum) };
+  }
+  try { return { transcriptText: fs.readFileSync(`${base}.segment-transcript.txt`, 'utf8') }; }
+  catch { return { transcriptText: null }; }
+}

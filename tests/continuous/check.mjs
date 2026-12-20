@@ -655,5 +655,54 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && /intents: intentsPort \}\);/.test(SRC) && /unmergeSegments\(recordingsDir\(\), primaryId, \{ \.\.\.opts, intents: intentsPort \}\)/.test(SRC));
 }
 
+// ── H. merges vs the Notes duration of #24 (recordingDuration.ts) ───────
+{
+  const RD = await load('src/shared/recordingDuration.ts');
+  const TZ = 480;
+  const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-h-'));
+  const segs = [['meet-1', '09:58', '10:47', '[00:00] Me: a\n[48:10] Other: end of one\n'], ['meet-2', '10:50', '11:58', '[00:05] Me: b\n[1:07:30] Other: end of two\n'], ['meet-3', '12:01', '12:20', '[18:40] SPK1: end of three\n']];
+  const base = {};
+  for (const [id, f, t, text] of segs) {
+    const b = path.join(dir, `2026-12-18_${f.replace(':', '')}__tcb-hwaf-dzn__${id}`);
+    fs.writeFileSync(`${b}.m4a`, `audio ${id}`); fs.writeFileSync(`${b}.transcript.txt`, text);
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'tcb-hwaf-dzn', meetCode: null, startedAt: at(f), endedAt: at(t), reason: 'x' });
+    base[id] = b;
+  }
+  const old = new Date('2026-12-18T04:20:00Z');
+  for (const id of Object.keys(base)) fs.utimesSync(`${base[id]}.m4a`, old, old);
+  const mtimes = () => Object.keys(base).map((id) => fs.statSync(`${base[id]}.m4a`).mtimeMs).join(',');
+  const m0 = mtimes();
+  // What notesStore computes (same inputs it passes).
+  const dur = (b, startedAt) => {
+    const merged = M.mergeAwareDuration(`${b}.m4a`);
+    const tEnd = merged && 'seconds' in merged ? merged.seconds : RD.transcriptEndSec(merged ? merged.transcriptText : fs.readFileSync(`${b}.transcript.txt`, 'utf8'));
+    return RD.recordingDurationSec({ startedAt, transcriptEndSec: tEnd, audioMtimeMs: fs.statSync(`${b}.m4a`).mtimeMs, adhoc: true });
+  };
+  check('H before: primary duration = its own audio (48:10)', dur(base['meet-1'], at('09:58')) === 2890);
+  M.mergeSegmentsFor({ dir, targetId: 'meet-2', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
+  const naive = RD.recordingDurationSec({ startedAt: at('09:58'), transcriptEndSec: RD.transcriptEndSec(fs.readFileSync(`${base['meet-1']}.transcript.txt`, 'utf8')), adhoc: true });
+  check('H plain merge: #24 reading transcript.txt alone would say the 2 h span', naive > 2 * 3600, String(naive));
+  check('H plain merge: primary still reports its own 48:10 (others listed with their own)', dur(base['meet-1'], at('09:58')) === 2890);
+  check('H plain merge: the other segments unchanged', dur(base['meet-2'], at('10:50')) === 4050 && dur(base['meet-3'], at('12:01')) === 1120);
+  check('H plain merge: no audio mtime touched', mtimes() === m0);
+  // --into record: stands for all three, recorded time added up (gaps excluded).
+  M.unmergeSegments(dir, 'meet-1');
+  check('H unmerge: no audio mtime touched; primary back to its own transcript', mtimes() === m0 && dur(base['meet-1'], at('09:58')) === 2890);
+  await M.mergeForCli({ dir, eventIds: ['meet-1', 'meet-2', 'meet-3'], overlayNotes: {}, tzOffsetMin: TZ, into: { eventId: 'cal-10am' } }, { drive: { accountIds: () => ['a'], archive: async () => null }, localHostname: 'h' });
+  const rec = path.join(dir, '2026-12-18_0958__tcb-hwaf-dzn__cal-10am');
+  check('H --into: record duration = 49 + 68 + 19 min recorded (gaps excluded)', dur(rec, at('09:58')) === (49 + 68 + 19) * 60, String(dur(rec, at('09:58'))));
+  check('H --into: the hard link shares the first segment\'s inode and mtime; nothing touched', fs.statSync(`${rec}.m4a`).ino === fs.statSync(`${base['meet-1']}.m4a`).ino && mtimes() === m0);
+  M.unmergeSegments(dir, 'cal-10am');
+  check('H unmerge --into: segment audio mtimes unchanged', mtimes() === m0 && !fs.existsSync(`${rec}.m4a`));
+  // retire path (re-merge)
+  M.mergeSegmentsFor({ dir, eventIds: ['meet-2', 'meet-3'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+  M.mergeSegmentsFor({ dir, eventIds: ['meet-1', 'meet-2', 'meet-3'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+  check('H retire: re-merge leaves audio mtimes alone; retired B back to its own duration', mtimes() === m0 && dur(base['meet-2'], at('10:50')) === 4050);
+  fs.rmSync(dir, { recursive: true, force: true });
+  check('H tripwire: notesStore reads the duration through mergeAwareDuration',
+    /const merged = mergeAwareDuration\(r\.audioFile\);[\s\S]{0,300}transcriptEndSec: tEnd/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

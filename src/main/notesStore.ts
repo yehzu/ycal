@@ -58,7 +58,7 @@ import {
   cachedArchivePath,
 } from './meetingArchive';
 import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './meetRecorder';
-import { hiddenMergedSegments } from './recordingMerge';
+import { hiddenMergedSegments, mergeAwareDuration } from './recordingMerge';
 import { GAP_LINE_RE } from '@shared/continuousRecording';
 
 
@@ -771,8 +771,13 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
     // Filename stamp first (immutable); meta can be clobbered by reprocess.
     const at = startedAt ?? meta?.startedAt ?? r.modifiedAt;
     // r.modifiedAt is the .m4a's own mtime (listRecentRecordings stats the audio file).
+    // A merged recording's transcript.txt spans several segments: read its own
+    // (recordingMerge.ts#mergeAwareDuration).
+    const merged = mergeAwareDuration(r.audioFile);
+    const tEnd = merged && 'seconds' in merged ? merged.seconds
+      : transcriptEndSec(merged ? merged.transcriptText : readFileSafe(r.transcriptFile));
     const durationSec = recordingDurationSec({
-      startedAt: at, transcriptEndSec: transcriptEndSec(readFileSafe(r.transcriptFile)), audioMtimeMs: r.modifiedAt,
+      startedAt: at, transcriptEndSec: tEnd, audioMtimeMs: r.modifiedAt,
       metaStartedAt: meta?.startedAt, metaEndsAt: meta?.endsAt, adhoc: isAdhocRecordingId(r.eventId),
     });
     byEvent.set(r.eventId, buildLocalSummary(r, meta?.title || title, at, entries, durationSec));
