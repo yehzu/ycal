@@ -308,6 +308,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     { segment: all[2], text: '[00:10] SPK1: third\n' },
   ], TZ);
   const want = [
+    C.MERGED_SPEAKER_NOTE(3),
     '[0:00:00] Me: hello',
     '[0:48:10] Other: bye for now',
     'wrapped line',
@@ -315,7 +316,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     '[0:52:05] Me: second part',
     '[1:54:03] Other: long in',
     '[gap 11:58–12:01]',
-    '[2:03:10] SPK1: third',
+    '[2:03:10] S3·SPK1: third',
   ].join('\n') + '\n';
   check('D transcript: offsets by segment start, gap markers between', merged === want, `\n${merged}`);
   check('D transcript: re-merging a merged transcript does not nest gap lines',
@@ -351,7 +352,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
 
   const done = M.mergeSegmentsFor({ dir, targetId: 'meet-c', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
   const primaryT = fs.readFileSync(`${files['meet-a']}.transcript.txt`, 'utf8');
-  check('D write: primary holds the merged transcript', done.written && primaryT.includes('[gap 10:47–10:50]') && primaryT.includes('[2:03:10] SPK1: third'));
+  check('D write: primary holds the merged transcript', done.written && primaryT.includes('[gap 10:47–10:50]') && primaryT.includes('[2:03:10] S3·SPK1: third'));
   check('D write: primary keeps its own transcript', fs.readFileSync(`${files['meet-a']}.segment-transcript.txt`, 'utf8').startsWith('[00:00] Me: hello'));
   check('D write: merge.json + merged-into markers, audio untouched',
     fs.existsSync(`${files['meet-a']}.merge.json`) && fs.existsSync(`${files['meet-b']}.merged-into.json`) && fs.existsSync(`${files['meet-c']}.merged-into.json`)
@@ -382,10 +383,10 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   fs.rmSync(dir2, { recursive: true, force: true });
   fs.rmSync(dir, { recursive: true, force: true });
 
-  check('D tripwire: auto-merge only after a fresh transcription', /if \(!summaryOnly && !explicit && !background\) autoMergeAfter\(eventId\);/.test(SRC));
+  check('D tripwire: auto-merge only after a fresh transcription', /if \(!summaryOnly && !explicit && !background\) autoMergeAfter\(eventId, audioFile\);/.test(SRC));
   check('D tripwire: refusal logged as one line', /rlog\(`merge\(\$\{eventId\}\) not merged — \$\{plan\.refused\}/.test(SRC));
   check('D tripwire: notesStore skips gap markers',
-    /if \(GAP_LINE_RE\.test\(line\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
+    /if \(GAP_LINE_RE\.test\(line\) \|\| line\.startsWith\('\[merged transcript of '\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
   check('D tripwire: every stop writes segment.json', /writeSegmentInfo\(audioFile, \{/.test(SRC));
 }
 
@@ -432,7 +433,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('E --into: record for the calendar event with the merged transcript',
     done.written && fs.readFileSync(`${rec}.transcript.txt`, 'utf8').includes('[gap 11:58–12:01]') && JSON.parse(fs.readFileSync(`${rec}.merge.json`, 'utf8')).into === true);
   check('E --into: audio is a link to the first segment, not a copy', fs.statSync(`${rec}.m4a`).ino === fs.statSync(`${base['meet-1']}.m4a`).ino);
-  check('E --into: every segment hidden, files kept', eq([...M.hiddenMergedSegments(dir)].sort(), ids)
+  check('E --into: every segment hidden, files kept', eq([...M.hiddenMergedSegments(dir)].sort(), ids.map((id) => path.basename(base[id])).sort())
     && ids.every((id) => fs.existsSync(`${base[id]}.transcript.txt`) && fs.readFileSync(`${base[id]}.transcript.txt`, 'utf8') === `[00:01] Me: in ${id}\n`));
   check('E --into: hidden segments stay out of automatic plans', M.mergeSegmentsFor({ dir, targetId: 'meet-2', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ, dryRun: true }).segments.length === 0);
   check('E --into: refused when the calendar event already has its own recording', (() => {
@@ -463,7 +464,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     plain.written && un2.ok && un2.resummarize?.eventId === 'meet-1' && fs.readFileSync(`${base['meet-1']}.transcript.txt`, 'utf8') === '[00:01] Me: in meet-1\n' && snap() === s0, snap());
   fs.rmSync(dir, { recursive: true, force: true });
   check('E tripwire: Notes list hides merged-into segments (local + Drive rows)',
-    (fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8').match(/hidden(Merged)?\.has\((r|a)\.eventId\)\) continue;/g) || []).length === 2);
+    /if \(hidden\.has\(r\.baseName\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')) && /if \(hiddenMerged\.has\(a\.eventId\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
 }
 
 // ── F. round-2 review: --into wiring, calendar boundaries, re-merge ─────
@@ -536,7 +537,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && eq(mergeFiles, [path.basename(`${bA}.merge.json`)]), mergeFiles.join(','));
   check('F3: B gets its own transcript back and is hidden (its summary is the old merged one)',
     fs.readFileSync(`${bB}.transcript.txt`, 'utf8') === '[00:01] Me: in meet-b\n' && !fs.existsSync(`${bB}.segment-transcript.txt`)
-    && M.hiddenMergedSegments(dir3).has('meet-b') && JSON.parse(fs.readFileSync(`${bC}.merged-into.json`, 'utf8')).primary === 'meet-a');
+    && M.hiddenMergedSegments(dir3).has(path.basename(bB)) && JSON.parse(fs.readFileSync(`${bC}.merged-into.json`, 'utf8')).primary === 'meet-a');
   check('F3: the new merged transcript holds all three, B\'s text once', (() => {
     const t = fs.readFileSync(`${bA}.transcript.txt`, 'utf8');
     return (t.match(/in meet-b/g) || []).length === 1 && t.includes('in meet-a') && t.includes('in meet-c');
@@ -709,6 +710,79 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   fs.rmSync(dir, { recursive: true, force: true });
   check('H tripwire: notesStore reads the duration through mergeAwareDuration',
     /const merged = mergeAwareDuration\(r\.audioFile\);[\s\S]{0,300}transcriptEndSec: tEnd/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
+}
+
+// ── I. Codex review: take identity, speakers, --into rebuild ─────────────
+{
+  const TZ = 480;
+  const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
+  const mk = (dir, stemTitle, id, f, t, text, code = 'abc-defg-hij') => {
+    const b = path.join(dir, `2026-12-18_${f.replace(':', '')}__${stemTitle}__${id}`);
+    fs.writeFileSync(`${b}.m4a`, `audio ${b}`); fs.writeFileSync(`${b}.transcript.txt`, text);
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'Weekly', meetCode: code, startedAt: at(f), endedAt: at(t), reason: 'x' });
+    return b;
+  };
+  const read = (f) => fs.readFileSync(f, 'utf8');
+
+  // 1. Two takes of ONE calendar event (same eventId, different files).
+  let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-i1-'));
+  const t1 = mk(dir, 'Weekly', 'cal-1', '10:00', '10:40', '[00:05] Me: first take\n');
+  const t2 = mk(dir, 'Weekly', 'cal-1', '10:45', '11:20', '[00:07] Me: second take\n');
+  const orig = { [t1]: read(`${t1}.transcript.txt`), [t2]: read(`${t2}.transcript.txt`) };
+  const auto = M.mergeSegmentsFor({ dir, targetId: path.basename(t2), gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
+  const mt = read(`${t1}.transcript.txt`);
+  check('I1 auto: both takes of one event merged, each exactly once', auto.written && (mt.match(/first take/g) || []).length === 1 && (mt.match(/second take/g) || []).length === 1, mt);
+  check('I1: every original transcript survives the merge (primary\'s backed up byte-exact, the other untouched)',
+    read(`${t1}.segment-transcript.txt`) === orig[t1] && read(`${t2}.transcript.txt`) === orig[t2]);
+  check('I1: Notes shows the primary\'s row, not the other take of the same event', M.supersededTakes(dir).has(path.basename(t2)) && !M.supersededTakes(dir).has(path.basename(t1)));
+  const amb = M.mergeSegmentsFor({ dir, eventIds: ['cal-1'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, dryRun: true });
+  check('I1 CLI: an event id two takes share is refused with the candidates', !amb.ok && /cal-1 is ambiguous — 2 takes carry it; name one by its file stem: /.test(amb.refused) && amb.refused.includes(path.basename(t1)) && amb.refused.includes(path.basename(t2)), amb.refused);
+  const bystem = M.mergeSegmentsFor({ dir, eventIds: [path.basename(t1), path.basename(t2)], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, dryRun: true });
+  check('I1 CLI: the same takes by file stem plan fine', bystem.ok && bystem.segments.length === 2);
+  const un = M.unmergeSegments(dir, 'cal-1');
+  check('I1 unmerge: every transcript restored exactly, no backup left', un.ok && read(`${t1}.transcript.txt`) === orig[t1] && read(`${t2}.transcript.txt`) === orig[t2]
+    && !fs.existsSync(`${t1}.segment-transcript.txt`) && !fs.existsSync(`${t1}.merge.json`) && !fs.existsSync(`${t2}.merged-into.json`));
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // 2. Speakers never mixed across segments.
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-i2-'));
+  const a = mk(dir, 'abc-defg-hij', 'meet-a', '09:00', '09:30', '[00:01] Me: hi\n[00:05] SPK1: I am Alice\n[00:09] SPK2: I am Bob\n');
+  mk(dir, 'abc-defg-hij', 'meet-b', '09:32', '10:00', '[00:01] SPK1: I am Carol\n[00:04] Other: remote\n');
+  M.mergeSegmentsFor({ dir, targetId: 'meet-b', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
+  const st = read(`${a}.transcript.txt`);
+  check('I2: SPK labels namespaced per segment (S1·SPK1 ≠ S2·SPK1); Me / Other unchanged',
+    st.includes('S1·SPK1: I am Alice') && st.includes('S1·SPK2: I am Bob') && st.includes('S2·SPK1: I am Carol') && st.includes('] Me: hi') && st.includes('] Other: remote')
+    && !/\] SPK\d/.test(st), st);
+  check('I2: the merged transcript says labels are per segment (read by the summary)', st.startsWith('[merged transcript of 2 segments — speaker labels are per segment'));
+  check('I2: a merged record is recognised (its summary run gets no voiceprint names)', M.isMergedRecord(`${a}.m4a`) && !M.isMergedRecord(path.join(dir, 'nope.m4a')));
+  check('I2 tripwire: summary-only of a merged record leaves voiceprint names out',
+    /const mergedRecord = summaryOnly && isMergedRecord\(audioFile\);[\s\S]{0,300}isVoiceprintEnabled\(\) && !mergedRecord\)/.test(SRC));
+  check('I2: a single segment is not relabelled', C.mergeTranscripts([{ segment: { eventId: 'x', title: '', meetCode: null, startedAt: 0, endedAt: 1 }, text: '[00:01] SPK1: solo\n' }], TZ) === '[00:01] SPK1: solo\n');
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // 3. --into rebuilt with fewer segments, and its intent record.
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-i3-'));
+  const s1 = mk(dir, 'abc-defg-hij', 'meet-1', '09:00', '09:30', '[00:01] Me: one\n');
+  const s2 = mk(dir, 'abc-defg-hij', 'meet-2', '09:32', '10:00', '[00:01] Me: two\n');
+  const s3 = mk(dir, 'abc-defg-hij', 'meet-3', '10:02', '10:30', '[00:01] Me: three\n');
+  const drive = { accountIds: () => ['a'], archive: async () => null };
+  const m = new Map([['e|meet-1', { ids: ['i-x'] }], ['e|meet-2', { ids: ['i-x'] }]]);
+  const intents = {
+    entry: (id) => m.get(`e|${id}`) ?? null, series: () => ({ known: true, seriesId: null, ids: null }),
+    assign: (id, ids) => { m.set(`e|${id}`, { ids }); return { ok: true }; }, clear: (id) => { m.delete(`e|${id}`); return { ok: true }; },
+  };
+  const into = (ids, o = {}) => M.mergeForCli({ dir, eventIds: ids, overlayNotes: {}, tzOffsetMin: TZ, into: { eventId: 'cal-9', title: 'Plan' }, ...o }, { drive, localHostname: 'h', intents });
+  await into(['meet-1', 'meet-2', 'meet-3']);
+  check('I3 setup: intent carried, three segments hidden', eq(m.get('e|cal-9'), { ids: ['i-x'] }) && M.hiddenMergedSegments(dir).size === 3);
+  const re = await into(['meet-1', 'meet-2'], { force: true });
+  const rec = path.join(dir, '2026-12-18_0900__Plan__cal-9');
+  const info = JSON.parse(read(`${rec}.merge.json`));
+  check('I3 rebuild: the dropped segment is shown again (marker cleared)', !fs.existsSync(`${s3}.merged-into.json`) && !M.hiddenMergedSegments(dir).has(path.basename(s3))
+    && M.hiddenMergedSegments(dir).has(path.basename(s1)) && eq(re.plan.released, [path.basename(s3)]));
+  check('I3 rebuild: the carried intent stays recorded (and says so)', eq(info.intentCarry, { action: 'carry', ids: ['i-x'], from: ['meet-1', 'meet-2'], added: true }) && /was carried to cal-9 by the earlier merge — kept/.test(re.text), re.text);
+  const un3 = M.unmergeSegments(dir, 'cal-9', { intents });
+  check('I3 unmerge after rebuild: carried intent removed, every segment shown', un3.ok && !m.has('e|cal-9') && M.hiddenMergedSegments(dir).size === 0 && eq(m.get('e|meet-1'), { ids: ['i-x'] }));
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

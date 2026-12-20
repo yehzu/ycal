@@ -91,7 +91,7 @@ import {
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
-import { type IntentsPort, type IntoDrive, markMergeSummarized, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
+import { type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -2830,12 +2830,12 @@ function resumePendingPostProcess(): void {
 // run around `eventId` (same room code, else same title; same local day;
 // gaps ≤ recorderContinuous.mergeGapMinutes); a hand-edited note anywhere in
 // it refuses the merge with one log line.
-function autoMergeAfter(eventId: string): void {
+function autoMergeAfter(eventId: string, audioFile: string): void {
   const cfg = resolveContinuous(getUiSettings().recorderContinuous);
   if (cfg.mergeGapMinutes <= 0) return;
   try {
     const plan = mergeSegmentsFor({
-      dir: recordingsDir(), targetId: eventId, gapMinutes: cfg.mergeGapMinutes,
+      dir: recordingsDir(), targetId: path.basename(audioFile, '.m4a'), gapMinutes: cfg.mergeGapMinutes,
       overlayNotes: getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>,
     });
     if (plan.segments.length < 2 || plan.upToDate) return;
@@ -3105,7 +3105,13 @@ async function postProcess(
             diarizeWarning = 'Speaker separation skipped — the diarization environment is missing or outdated. Run “Setup / Upgrade diarize venv” in Settings → Recording, then Reprocess.';
           }
         }
-        if (envExtras.YCAL_DIARIZE_ENABLED === '1' && isVoiceprintEnabled()) {
+        // A merged recording's labels are per segment (S2·SPK1): the
+        // primary's own voice / manual names (keyed by its plain SPKn) must
+        // not reach the summary prompt, where they could be read onto other
+        // segments' labels.
+        const mergedRecord = summaryOnly && isMergedRecord(audioFile);
+        if (mergedRecord) rlog(`postProcess(${eventId}) merged transcript — voiceprint names left out of the summary prompt`);
+        if (envExtras.YCAL_DIARIZE_ENABLED === '1' && isVoiceprintEnabled() && !mergedRecord) {
           if (summaryOnly) {
             // No diarization in a summary-only run: rebuild the fixed names
             // (manual first, then voice) for the prompt from the synced store.
@@ -3209,7 +3215,7 @@ async function postProcess(
     // its neighbours (one merged transcript + one summary-only run). Not
     // after a Re-summarize / Reprocess / background retry — a merge's own
     // summary run must not trigger another merge.
-    if (!summaryOnly && !explicit && !background) autoMergeAfter(eventId);
+    if (!summaryOnly && !explicit && !background) autoMergeAfter(eventId, audioFile);
     if (!background) {
       const n = new Notification({
         title: 'yCal · meeting notes ready',

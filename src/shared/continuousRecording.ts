@@ -367,7 +367,16 @@ export interface SegmentInfo {
   startedAt: number;   // ms
   endedAt: number;     // ms
   manual?: boolean;
+  /**
+   * The take's own identity (its audio file's stem). Two takes of one
+   * calendar event share an eventId — a meeting that stopped and recorded
+   * again — so planning and resolution go by this. Absent → eventId.
+   */
+  key?: string;
 }
+
+/** A segment's identity: its file stem, else its event id. */
+export const segKey = (s: SegmentInfo): string => s.key ?? s.eventId;
 
 /** An ad-hoc Meet's synthetic event id (no calendar event behind it). */
 export function isAdHocId(eventId: string): boolean {
@@ -467,12 +476,12 @@ export function splitAtCalendarEvents(chain: readonly SegmentInfo[]): SegmentInf
  * single segment means nothing to merge.
  */
 export function planMergeGroup(
-  targetId: string,
+  targetKey: string,
   all: readonly SegmentInfo[],
   gapMs: number,
   tzOffsetMin: number,
 ): SegmentInfo[] {
-  const target = all.find((s) => s.eventId === targetId);
+  const target = all.find((s) => segKey(s) === targetKey);
   if (!target || target.manual) return target ? [target] : [];
   const day = localDay(target.startedAt, tzOffsetMin);
   // Every take of this room that day — calendar events included, so that the
@@ -483,7 +492,7 @@ export function planMergeGroup(
   const pool = all
     .filter((s) => !s.manual && meetKey(s) === key && localDay(s.startedAt, tzOffsetMin) === day)
     .sort((a, b) => a.startedAt - b.startedAt);
-  const i = pool.findIndex((s) => s.eventId === targetId);
+  const i = pool.indexOf(target);
   let lo = i;
   let hi = i;
   while (lo > 0 && pool[lo].startedAt - pool[lo - 1].endedAt <= gapMs) lo -= 1;
@@ -522,6 +531,22 @@ function stamp(sec: number, long: boolean): string {
 
 const LINE_RE = /^\[(\d+):(\d+)(?::(\d+))?\]\s*(.*)$/;
 
+/**
+ * Diarization numbers speakers per recording in order of appearance, so
+ * SPK1 of one segment and SPK1 of the next are, as far as anything knows,
+ * different people. In a merged transcript every SPKn is prefixed with its
+ * segment (S2·SPK1); `Me` (the mic owner) and `Other` / `Me?` are left as
+ * they are. Nothing matches speakers across segments automatically.
+ */
+export function namespaceSpeaker(rest: string, segment: number): string {
+  const m = /^(SPK\d+)(\s*:.*)$/.exec(rest);
+  return m ? `S${segment}·${m[1]}${m[2]}` : rest;
+}
+
+/** First line of a merged transcript: says what the labels mean, to readers and to the summary. */
+export const MERGED_SPEAKER_NOTE = (n: number): string =>
+  `[merged transcript of ${n} segments — speaker labels are per segment: S1·SPK1 and S2·SPK1 are NOT known to be the same person; never carry a name from one segment's label to another's]`;
+
 /** A `[gap HH:MM–HH:MM]` marker line (notesStore skips these when parsing). */
 export const GAP_LINE_RE = /^\[gap \d{2}:\d{2}[–-]\d{2}:\d{2}\]/;
 
@@ -541,6 +566,8 @@ export function mergeTranscripts(
   const last = sorted[sorted.length - 1].segment;
   const long = (last.endedAt - t0) / 1000 >= 3600;
   const out: string[] = [];
+  const many = sorted.length > 1;
+  if (many) out.push(MERGED_SPEAKER_NOTE(sorted.length));
   sorted.forEach((p, k) => {
     if (k > 0) {
       const prev = sorted[k - 1].segment;
@@ -550,11 +577,11 @@ export function mergeTranscripts(
     for (const raw of p.text.split(/\r?\n/)) {
       const line = raw.trimEnd();
       if (!line) continue;
-      if (GAP_LINE_RE.test(line)) continue;   // a re-merge never nests old markers
+      if (GAP_LINE_RE.test(line) || line.startsWith('[merged transcript of ')) continue;   // a re-merge never nests old markers
       const m = LINE_RE.exec(line);
       if (!m) { out.push(line); continue; }
       const sec = m[3] ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
-      out.push(`[${stamp(sec + offset, long)}] ${m[4]}`);
+      out.push(`[${stamp(sec + offset, long)}] ${many ? namespaceSpeaker(m[4], k + 1) : m[4]}`);
     }
   });
   return out.join('\n') + '\n';

@@ -29,10 +29,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  type IntentEntry, type IntoRemote, type TargetSeries, type SegmentInfo, describeGroup, describeIntentCarry, isAdHocId, judgeIntoRemote, planIntentCarry, mergeTranscripts, overlayHasEdits, planMergeGroup,
+  type IntentEntry, type IntoRemote, type TargetSeries, segKey, type SegmentInfo, describeGroup, describeIntentCarry, isAdHocId, judgeIntoRemote, planIntentCarry, mergeTranscripts, overlayHasEdits, planMergeGroup,
 } from '@shared/continuousRecording';
 
 export interface SegmentFile extends SegmentInfo {
+  /** The audio file's stem — unique per take, unlike eventId. */
+  key: string;
   audioFile: string;
   base: string;
   hasTranscript: boolean;
@@ -82,12 +84,44 @@ export function loadSegments(dir: string): SegmentFile[] {
       startedAt,
       endedAt,
       manual: seg?.manual === true,
+      key: path.basename(base),
       audioFile,
       base,
       hasTranscript: fs.existsSync(`${base}.transcript.txt`),
     });
   }
   return out;
+}
+
+function segmentRecord(s: SegmentFile): Record<string, unknown> {
+  return { key: s.key, eventId: s.eventId, audio: path.basename(s.audioFile), startedAt: s.startedAt, endedAt: s.endedAt };
+}
+
+function previousMemberKeys(previous: Record<string, unknown> | null): string[] {
+  if (!previous || !Array.isArray(previous.segments)) return [];
+  return (previous.segments as Array<{ key?: string; audio?: string }>)
+    .map((x) => x.key ?? (typeof x.audio === 'string' ? x.audio.replace(/\.m4a$/, '') : undefined))
+    .filter((x): x is string => !!x);
+}
+
+/**
+ * CLI / auto selectors → takes. A selector is a take's file stem, or an
+ * event id; an event id that more than one local take carries (a calendar
+ * meeting that stopped and recorded again) is ambiguous and refused with
+ * the candidates' stems.
+ */
+export function resolveSelectors(selectors: string[], all: SegmentFile[]): { segments: SegmentFile[] } | { refused: string } {
+  const out: SegmentFile[] = [];
+  const problems: string[] = [];
+  for (const sel of selectors) {
+    const byKey = all.find((s) => s.key === sel);
+    if (byKey) { if (!out.includes(byKey)) out.push(byKey); continue; }
+    const byId = all.filter((s) => s.eventId === sel);
+    if (byId.length === 1) { if (!out.includes(byId[0])) out.push(byId[0]); continue; }
+    if (byId.length === 0) problems.push(`no local recording for: ${sel}`);
+    else problems.push(`${sel} is ambiguous — ${byId.length} takes carry it; name one by its file stem: ${byId.map((s) => s.key).join(', ')}`);
+  }
+  return problems.length ? { refused: problems.join('; ') } : { segments: out };
 }
 
 function originalTranscript(seg: SegmentFile): string | null {
@@ -111,14 +145,20 @@ export interface MergePlan {
   upToDate: boolean;
   /** Segments of the run left out because they have no transcript (yet): inside a gap. */
   skipped: SegmentFile[];
+  /** Keys of segments an earlier merge of this primary held that this one no longer does (shown again). */
+  released: string[];
   written: boolean;
 }
 
 export interface MergeOptions {
   dir: string;
-  /** Auto mode: the segment that just finished; the run around it is planned. */
+  /** Auto mode: the take that just finished (its file stem, or an unambiguous event id). */
   targetId?: string;
-  /** CLI mode: exactly these segments (any order). */
+  /**
+   * CLI mode: exactly these segments (any order). Each is a file stem, or an
+   * event id that only one local take has; an id two takes share is refused
+   * with the candidates.
+   */
   eventIds?: string[];
   gapMinutes: number;
   /** The Notes overlay's notes map (meeting-notes.json → notes). */
@@ -144,18 +184,20 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
   // merged into a calendar event is left out of automatic plans.
   const isInto = (x: SegmentFile): boolean => readJson(`${x.base}.merge.json`)?.into === true;
   const hidden = hiddenMergedSegments(opts.dir);
-  const all = everything.filter((x) => !isInto(x) && (opts.eventIds?.length || !hidden.has(x.eventId)));
+  const all = everything.filter((x) => !isInto(x) && (opts.eventIds?.length || !hidden.has(x.key)));
   const empty: MergePlan = {
-    ok: false, refused: null, editedNotes: [], segments: [], gaps: [], primary: null, merged: '', upToDate: false, written: false, skipped: [],
+    ok: false, refused: null, editedNotes: [], segments: [], gaps: [], primary: null, merged: '', upToDate: false, written: false, skipped: [], released: [],
   };
   let group: SegmentFile[];
   if (opts.eventIds && opts.eventIds.length > 0) {
-    const missing = opts.eventIds.filter((id) => !all.some((s) => s.eventId === id));
-    if (missing.length > 0) return { ...empty, refused: `no local recording for: ${missing.join(', ')}` };
-    group = all.filter((s) => opts.eventIds!.includes(s.eventId)).sort((a, b) => a.startedAt - b.startedAt);
+    const r = resolveSelectors(opts.eventIds, all);
+    if ('refused' in r) return { ...empty, refused: r.refused };
+    group = r.segments.sort((a, b) => a.startedAt - b.startedAt);
   } else if (opts.targetId) {
-    const picked = planMergeGroup(opts.targetId, all, opts.gapMinutes * 60_000, tz);
-    group = picked.map((p) => all.find((s) => s.eventId === p.eventId)!).filter(Boolean);
+    const r = resolveSelectors([opts.targetId], all);
+    if ('refused' in r) return { ...empty, refused: r.refused };
+    const picked = planMergeGroup(r.segments[0].key, all, opts.gapMinutes * 60_000, tz);
+    group = picked.map((p) => all.find((s) => s.key === segKey(p))!).filter(Boolean);
   } else {
     return { ...empty, refused: 'no segment given' };
   }
@@ -190,7 +232,7 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
     const base = existing?.base ?? path.join(opts.dir, `${stamp}__${safe}__${opts.into.eventId}`);
     primary = {
       eventId: opts.into.eventId, title, meetCode: group[0].meetCode, startedAt: group[0].startedAt,
-      endedAt: group[group.length - 1].endedAt, audioFile: `${base}.m4a`, base, hasTranscript: false,
+      endedAt: group[group.length - 1].endedAt, audioFile: `${base}.m4a`, base, key: path.basename(base), hasTranscript: false,
     };
   }
   const parts = group.map((segment) => ({ segment, text: originalTranscript(segment) ?? '' }));
@@ -200,12 +242,12 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
     .filter((e) => e.fields.length > 0);
   const previous = readJson(`${primary.base}.merge.json`);
   const prevIds = Array.isArray(previous?.segments)
-    ? (previous!.segments as Array<{ eventId?: string }>).map((x) => x.eventId).join(',')
+    ? (previous!.segments as Array<{ key?: string; eventId?: string }>).map((x) => x.key ?? x.eventId).join(',')
     : null;
   // A merge whose summary never completed (summarized: false) is not done.
-  const upToDate = prevIds === group.map((s) => s.eventId).join(',') && previous?.summarized !== false;
+  const upToDate = prevIds === group.map((s) => s.key).join(',') && previous?.summarized !== false;
   const plan: MergePlan = {
-    ok: true, refused: null, editedNotes, segments: group, gaps, primary, merged, upToDate, written: false, skipped,
+    ok: true, refused: null, editedNotes, segments: group, gaps, primary, merged, upToDate, written: false, skipped, released: [],
   };
   if (editedNotes.length > 0 && !opts.force) {
     plan.ok = false;
@@ -227,12 +269,23 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
     fs.writeFileSync(`${primary.base}.transcript.txt`, merged);
     fs.writeFileSync(`${primary.base}.merge.json`, JSON.stringify({
       version: 1, into: true, mergedAt: Date.now(), summarized: false, skipped: skipped.map((x) => x.eventId),
-      segments: group.map((s) => ({ eventId: s.eventId, audio: path.basename(s.audioFile), startedAt: s.startedAt, endedAt: s.endedAt })),
+      segments: group.map(segmentRecord),
       gaps,
+      // A rebuild keeps what an earlier --into did to the target's intent
+      // (carryIntentInto decides whether it still holds).
+      ...(previous?.intentCarry ? { intentCarry: previous.intentCarry } : {}),
     }, null, 2));
+    // Segments the earlier --into held that this rebuild leaves out are
+    // shown again — otherwise they stay hidden with no merge to undo.
+    for (const k of previousMemberKeys(previous)) {
+      if (group.some((g) => g.key === k)) continue;
+      const gone = everything.find((x) => x.key === k);
+      if (gone) fs.rmSync(`${gone.base}.merged-into.json`, { force: true });
+      plan.released.push(k);
+    }
     for (const s of group) {
       retireEarlierMerge(s);
-      fs.writeFileSync(`${s.base}.merged-into.json`, JSON.stringify({ version: 1, primary: primary.eventId, audio: path.basename(primary.audioFile), hidden: true }, null, 2));
+      fs.writeFileSync(`${s.base}.merged-into.json`, JSON.stringify({ version: 1, primary: primary.eventId, primaryKey: path.basename(primary.base), audio: path.basename(primary.audioFile), hidden: true }, null, 2));
     }
     plan.written = true;
     return plan;
@@ -246,15 +299,21 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
     mergedAt: Date.now(),
     summarized: false,
     skipped: skipped.map((x) => x.eventId),
-    segments: group.map((s) => ({ eventId: s.eventId, audio: path.basename(s.audioFile), startedAt: s.startedAt, endedAt: s.endedAt })),
+    segments: group.map(segmentRecord),
     gaps,
   }, null, 2));
+  for (const k of previousMemberKeys(previous)) {
+    if (group.some((g) => g.key === k)) continue;
+    const gone = everything.find((x) => x.key === k);
+    if (gone) fs.rmSync(`${gone.base}.merged-into.json`, { force: true });
+    plan.released.push(k);
+  }
   for (const s of group.slice(1)) {
     // A segment that was the primary of an earlier, smaller merge holds that
     // merge's note: it is replaced by this one, not shown beside it.
     const retired = retireEarlierMerge(s);
     fs.writeFileSync(`${s.base}.merged-into.json`, JSON.stringify({
-      version: 1, primary: primary.eventId, audio: path.basename(primary.audioFile), ...(retired ? { hidden: true, replaced: true } : {}),
+      version: 1, primary: primary.eventId, primaryKey: path.basename(primary.base), audio: path.basename(primary.audioFile), ...(retired ? { hidden: true, replaced: true } : {}),
     }, null, 2));
   }
   plan.written = true;
@@ -282,7 +341,7 @@ export function formatMergePlan(plan: MergePlan, opts: { previewLines?: number; 
   const hm = (ms: number): string => new Date(ms + tz * 60_000).toISOString().slice(11, 16);
   const lines: string[] = [];
   for (const [k, s] of plan.segments.entries()) {
-    lines.push(`${k === 0 ? 'primary ' : 'segment '} ${s.eventId}  ${hm(s.startedAt)}–${hm(s.endedAt)}  "${s.title}"  code=${s.meetCode ?? 'none'}  ${path.basename(s.audioFile)}`);
+    lines.push(`${k === 0 ? 'primary ' : 'segment '} ${s.eventId}  [${s.key}]  ${hm(s.startedAt)}–${hm(s.endedAt)}  "${s.title}"  code=${s.meetCode ?? 'none'}  ${path.basename(s.audioFile)}`);
   }
   for (const g of plan.gaps) lines.push(`gap      ${hm(g.from)}–${hm(g.to)} (${Math.round(g.ms / 60_000)} min)`);
   for (const x of plan.skipped) lines.push(`skipped  ${x.eventId}: no transcript yet — its time is inside a gap`);
@@ -297,7 +356,7 @@ export function formatMergePlan(plan: MergePlan, opts: { previewLines?: number; 
   return lines.join('\n') + '\n';
 }
 
-/** Event ids of segments a `--into` merge hid from the Notes list. */
+/** File stems of takes a merge hid (`--into` members, retired primaries). */
 export function hiddenMergedSegments(dir: string): Set<string> {
   const out = new Set<string>();
   let names: string[] = [];
@@ -305,10 +364,31 @@ export function hiddenMergedSegments(dir: string): Set<string> {
   for (const n of names) {
     if (!n.endsWith('.merged-into.json')) continue;
     if (readJson(path.join(dir, n))?.hidden !== true) continue;
-    const sep = n.lastIndexOf('__');
-    if (sep >= 0) out.add(n.slice(sep + 2).replace(/\.merged-into\.json$/, ''));
+    out.add(n.replace(/\.merged-into\.json$/, ''));
   }
   return out;
+}
+
+/**
+ * Takes the Notes list must not show as their own row: hidden ones, and a
+ * take merged into a primary of the SAME event id (two takes of one calendar
+ * meeting — the row is the primary's, whatever the takes' sizes).
+ */
+export function supersededTakes(dir: string): Set<string> {
+  const out = hiddenMergedSegments(dir);
+  for (const s of loadSegments(dir)) {
+    const m = readJson(`${s.base}.merged-into.json`);
+    if (m && m.primary === s.eventId && m.primaryKey !== s.key) out.add(s.key);
+  }
+  return out;
+}
+
+/** Event ids whose every local take is hidden (their Drive row is hidden too). */
+export function hiddenEventIds(dir: string): Set<string> {
+  const hidden = hiddenMergedSegments(dir);
+  const byId = new Map<string, boolean>();
+  for (const s of loadSegments(dir)) byId.set(s.eventId, (byId.get(s.eventId) ?? true) && hidden.has(s.key));
+  return new Set([...byId].filter(([, all]) => all).map(([id]) => id));
 }
 
 export interface UnmergePlan { ok: boolean; refused: string | null; lines: string[]; resummarize: SegmentFile | null }
@@ -324,16 +404,20 @@ export interface UnmergePlan { ok: boolean; refused: string | null; lines: strin
  */
 export function unmergeSegments(dir: string, primaryId: string, opts: { dryRun?: boolean; intents?: IntentsPort } = {}): UnmergePlan {
   const all = loadSegments(dir);
-  const primary = all.find((s) => s.eventId === primaryId);
+  // The primary is the take holding a merge.json: by file stem, or by an
+  // event id when only one such take carries it.
+  const primaries = all.filter((s) => (s.key === primaryId || s.eventId === primaryId) && readJson(`${s.base}.merge.json`));
+  if (primaries.length > 1) return { ok: false, refused: `${primaryId} is ambiguous — name the primary by its file stem: ${primaries.map((s) => s.key).join(', ')}`, lines: [], resummarize: null };
+  const primary = primaries[0];
   const info = primary ? readJson(`${primary.base}.merge.json`) : null;
   if (!primary || !info) return { ok: false, refused: `no merge recorded for ${primaryId} (give the primary's id: the earliest segment, or the --into event)`, lines: [], resummarize: null };
-  const segIds = Array.isArray(info.segments) ? (info.segments as Array<{ eventId?: string }>).map((x) => x.eventId).filter((x): x is string => !!x) : [];
   const lines: string[] = [];
   const doIt = !opts.dryRun;
-  for (const id of segIds) {
-    const seg = all.find((s) => s.eventId === id);
-    if (!seg) { lines.push(`segment ${id}: no local file (skipped)`); continue; }
-    lines.push(`segment ${id}: unmark merged-into${seg.eventId === primaryId ? '' : ' (shown again)'}`);
+  for (const k of previousMemberKeys(info)) {
+    const seg = all.find((s) => s.key === k);
+    if (!seg) { lines.push(`segment ${k}: no local file (skipped)`); continue; }
+    if (seg === primary) continue;
+    lines.push(`segment ${seg.eventId} (${k}): unmark merged-into (shown again)`);
     if (doIt) fs.rmSync(`${seg.base}.merged-into.json`, { force: true });
   }
   if (info.into === true) {
@@ -432,7 +516,7 @@ export async function mergeForCli(
   let intentLine = '';
   if (opts.into && deps.intents && plan.ok && plan.segments.length > 1) {
     intentLine = carryIntentInto(deps.intents, opts.into.eventId, plan.segments.map((x) => x.eventId),
-      plan.written && plan.primary ? plan.primary.base : null, opts.dryRun === true || !plan.written);
+      plan.primary ? plan.primary.base : null, opts.dryRun === true || !plan.written);
     if (plan.written) deps.log?.(`merge(cli) ${intentLine.trim()}`);
   }
   return { ok: plan.ok || (opts.dryRun === true && plan.segments.length > 1), text: head + remoteLine + intentLine + formatMergePlan(plan), plan };
@@ -463,6 +547,13 @@ function sameIds(e: IntentEntry, ids: string[]): boolean {
 export function carryIntentInto(
   intents: IntentsPort, targetId: string, segmentIds: string[], primaryBase: string | null, dryRun: boolean,
 ): string {
+  // A rebuild of an earlier --into: an intent that merge carried, still on
+  // the target exactly as written, stays recorded as carried — otherwise the
+  // rebuild would read it as "the target's own" and unmerge could not undo it.
+  const prior = primaryBase ? (readJson(`${primaryBase}.merge.json`)?.intentCarry as { action?: string; ids?: string[]; added?: boolean } | undefined) : undefined;
+  if (prior?.action === 'carry' && prior.added === true && Array.isArray(prior.ids) && sameIds(intents.entry(targetId), prior.ids)) {
+    return `intent   [${prior.ids.join(',')}] was carried to ${targetId} by the earlier merge — kept (unmerge still removes it)\n`;
+  }
   const plan = planIntentCarry(intents.entry(targetId), segmentIds.map((eventId) => ({ eventId, entry: intents.entry(eventId) })), intents.series(targetId));
   let line = `intent   ${describeIntentCarry(plan, targetId)}`;
   if (dryRun || !primaryBase) return line + '\n';
@@ -515,4 +606,9 @@ export function mergeAwareDuration(audioFile: string): { transcriptText: string 
   }
   try { return { transcriptText: fs.readFileSync(`${base}.segment-transcript.txt`, 'utf8') }; }
   catch { return { transcriptText: null }; }
+}
+
+/** Does this recording hold a merge result (plain primary or --into record)? */
+export function isMergedRecord(audioFile: string): boolean {
+  return readJson(`${audioFile.replace(/\.m4a$/, '')}.merge.json`) !== null;
 }
