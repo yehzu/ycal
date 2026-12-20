@@ -87,7 +87,7 @@ import {
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import {
-  bareMeetCode, blocksFailedRoom, graceSessionCodes, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
+  bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
   resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys,
   failureKey, noteStartFailure, startFailureGate, type StartFailureRecord, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
@@ -1782,7 +1782,8 @@ async function handleMeetSignal(
           // a later lost signal starts a fresh one.
           // Before the cap (original end + 60 min, 0.8.62's ceiling) the
           // open tab is enough.
-          if (judgeTabOnlyOverrun({ now, originalEnd: s.originalEndsAt ?? s.endsAt, micInCall: signal.micInCall }) === 'stop') {
+          // Counted from the calendar event's real end, not a rolled-forward one (tabOnlyCapBase).
+          if (judgeTabOnlyOverrun({ now, originalEnd: tabOnlyCapBase(roomSessions.get(id)?.eventEndsAt, s.originalEndsAt, s.endsAt), micInCall: signal.micInCall }) === 'stop') {
             // Past it: this signal can't tell whether the browser holds the
             // mic (the detector only asks when it finds a Meet tab), so ask;
             // not held / unknown → the usual grace first (tabOnlyPastCap).

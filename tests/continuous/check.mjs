@@ -890,8 +890,23 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L1: a forgotten open tab stops at +60 min, not the 4 h cap', stoppedAfter !== null && stoppedAfter >= 60 && stoppedAfter < 61, String(stoppedAfter));
   const handler = SRC.slice(SRC.indexOf('    lastPresenceSkipReason = null;\n    // A Meet tab is open but no browser holds the mic'), SRC.indexOf('if (stoppedAny) lastActiveMeetStopAt = Date.now();'));
   const open = handler.slice(handler.indexOf('if (stillOpen === true) {'), handler.indexOf('if (stillOpen === false) {'));
+  {
+    // Recording started 45 min AFTER the calendar event ended: initialEnds rolls
+    // endsAt/originalEndsAt to start + 15 min; the cap must still be real end + 60.
+    const realEnd = Date.UTC(2026, 11, 20, 10, 0), start = realEnd + 45 * MIN;
+    const rolled = start + 15 * MIN;
+    const base = C.tabOnlyCapBase(realEnd, rolled, rolled);
+    let stopAt = null;
+    for (let t = start; t <= start + 3 * 60 * MIN; t += MIN) {
+      if (C.judgeTabOnlyOverrun({ now: t, originalEnd: base, micInCall: null }) === 'stop') { stopAt = t; break; }
+    }
+    check('L1c: a start 45 min after the real end caps at real end + 60 (15 min in), not rolled end + 60',
+      base === realEnd && stopAt === realEnd + 60 * MIN, `stopAt=${stopAt === null ? 'never' : (stopAt - realEnd) / MIN}min after the real end`);
+    check('L1c: with no calendar end, the rolled original end is the base',
+      C.tabOnlyCapBase(undefined, rolled, rolled + MIN) === rolled && C.tabOnlyCapBase(null, null, rolled) === rolled);
+  }
   check('L1 tripwire: the "still open" path applies judgeTabOnlyOverrun with the original end and the mic state',
-    /\n\s*if \(judgeTabOnlyOverrun\(\{ now, originalEnd: s\.originalEndsAt \?\? s\.endsAt, micInCall: signal\.micInCall \}\) === 'stop'\) \{/.test(open) && /stopRecording\(id, 'tick-endsAt-reached'\)/.test(open));
+    /\n\s*if \(judgeTabOnlyOverrun\(\{ now, originalEnd: tabOnlyCapBase\(roomSessions\.get\(id\)\?\.eventEndsAt, s\.originalEndsAt, s\.endsAt\), micInCall: signal\.micInCall \}\) === 'stop'\) \{/.test(open) && /stopRecording\(id, 'tick-endsAt-reached'\)/.test(open));
   // 2. a confirmed-open tab clears the grace
   check('L2 tripwire: "still open" before the cap clears signalLostSince', /if \(signalLostSince\.delete\(id\)\) rlog\(`grace\(\$\{id\}\) cleared — tab for \$\{s\.meetCode\} confirmed open`\);\s*console\.log/.test(open));
   const L = (lostSince, now) => C.lostSignalAction({ facts: { manual: false, room: undefined }, lostSince, now, graceMs: 2 * MIN });

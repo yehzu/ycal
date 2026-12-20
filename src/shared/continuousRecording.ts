@@ -764,6 +764,21 @@ export const TAB_ONLY_OVERRUN_MAX_MS = 60 * 60_000;
  * cap 0.8.63 had dropped, which let a forgotten tab run to the silence stop
  * or the 4 h cap.
  */
+/**
+ * The end the tab-only cap counts from: the calendar event's REAL end when it
+ * is known. A start near or after that end rolls endsAt / originalEndsAt
+ * forward (initialEnds), which would push the cap to ~end + 120 min.
+ */
+export function tabOnlyCapBase(
+  eventEndsAt: number | null | undefined,
+  originalEndsAt: number | null | undefined,
+  endsAt: number | null | undefined,
+): number | null {
+  if (eventEndsAt != null && Number.isFinite(eventEndsAt)) return eventEndsAt;
+  if (originalEndsAt != null && Number.isFinite(originalEndsAt)) return originalEndsAt;
+  return endsAt != null && Number.isFinite(endsAt) ? endsAt : null;
+}
+
 export function judgeTabOnlyOverrun(input: {
   now: number;
   originalEnd: number | null | undefined;
