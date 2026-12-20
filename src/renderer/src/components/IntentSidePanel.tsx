@@ -24,18 +24,34 @@ function Field({ label, value, multiline, readOnly, placeholder, max, onSave, on
   const [draft, setDraft] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { setDraft(null); setErr(null); }, [value, readOnly]);
-  const done = (): void => {
-    requestAnimationFrame(() => { const a = document.activeElement; if (!a || a === document.body) onDone(); });
+  // Review item 7: a save / cancel from the keyboard (Enter, ⌘Enter, Esc)
+  // hands focus back to the map once the input is gone — whenever the
+  // re-render that removes it lands (the IPC round trip and the intents
+  // push can come after the save resolves). A blur save (the user clicked
+  // somewhere else) never steals focus.
+  const refocus = useRef(false);
+  const settleFocus = (): void => {
+    const tryFocus = (): void => { const a = document.activeElement; if (!a || a === document.body) onDone(); };
+    tryFocus();
+    for (const ms of [0, 120, 400]) setTimeout(tryFocus, ms);
   };
-  const commit = async (): Promise<void> => {
+  useEffect(() => {
+    if (draft === null && refocus.current) { refocus.current = false; settleFocus(); }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft]);
+  const commit = async (fromKey = false): Promise<void> => {
     if (draft === null) return;
-    if (draft.trim() === value.trim()) { setDraft(null); done(); return; }
+    if (fromKey) refocus.current = true;
+    if (draft.trim() === value.trim()) { setDraft(null); return; }
     const e = await onSave(draft);
-    if (e) setErr(e); else { setDraft(null); setErr(null); done(); }
+    if (e) { refocus.current = false; setErr(e); } else { setDraft(null); setErr(null); }
+    // The value may have changed (and the input gone) before the save
+    // resolved: the draft effect has run already — settle now.
+    if (!e && refocus.current) { refocus.current = false; settleFocus(); }
   };
   const key = (e: React.KeyboardEvent): void => handleFieldKey(e, !!multiline, {
-    commit: () => { void commit(); },
-    cancel: () => { setDraft(null); setErr(null); done(); },
+    commit: () => { void commit(true); },
+    cancel: () => { refocus.current = true; setDraft(null); setErr(null); },
   });
   const Tag = multiline ? 'textarea' : 'input';
   return (

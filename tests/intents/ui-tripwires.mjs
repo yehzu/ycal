@@ -165,7 +165,7 @@ check('panel: no open to-dos chip', !/to-dos?/i.test(panel));
 check('panel: once opened, the map stays mounted (hidden) under every other view / page (draft survives)',
   /intents\.hasIntents && mapVisited && \(\s*<div className="imap-host" style=\{view === 'intents' && !intentPage \? undefined : \{ display: 'none' \}\}>/.test(app)
   && /if \(root\.offsetParent === null\) \{ STALE = true; return; \}/.test(map) && /if \(STALE && root\.offsetParent !== null\) render\(false\)/.test(map));
-check('panel: a saved / cancelled field hands focus back to the map', /onFieldDone=\{focusMap\}/.test(ivw) && /if \(!a \|\| a === document\.body\) onDone\(\)/.test(panel));
+check('panel: a saved / cancelled field hands focus back to the map', /onFieldDone=\{focusMap\}/.test(ivw) && /refocus\.current = true/.test(panel) && /settleFocus\(\)/.test(panel));
 check('panel css: no hard-coded white', !/#fff\b|#ffffff/i.test(mapCss));
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
