@@ -294,6 +294,7 @@ export interface UiSettings {
   // reached through `ycal config set recorderContinuous.<field> <n>`.
   recorderContinuous?: {
     silenceMinutes?: number;
+    gapCutMinutes?: number;
     silenceDb?: number;
     graceMinutes?: number;
     mergeGapMinutes?: number;

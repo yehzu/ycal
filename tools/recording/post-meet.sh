@@ -74,6 +74,11 @@ if [[ ! -f "$audio" ]]; then
   echo "[post-meet] missing $audio" >&2; exit 1
 fi
 base="${audio%.*}"
+# YCAL_TRANSCRIBE_AUDIO: yCal's copy of the recording with long silent
+# stretches cut out (meetRecorder.ts#prepareTranscribeCopy). Only what is
+# DECODED for whisper comes from it; every output is still named after
+# "$audio", and yCal maps the timestamps back. Unset: "$audio", as before.
+transcribe_audio="${YCAL_TRANSCRIBE_AUDIO:-$audio}"
 transcript="${base}.transcript.txt"
 summary="${base}.summary.md"
 speakers_json="${base}.speakers.json"
@@ -132,7 +137,7 @@ else
 # update) are 2-channel (L=mic, R=system) so we can run whisper on each
 # channel separately and label the merged transcript with [Me]/[Other].
 # Pre-stereo files (mono) still work via the legacy single-pass path.
-channels="$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$audio" 2>/dev/null || echo 1)"
+channels="$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$transcribe_audio" 2>/dev/null || echo 1)"
 [[ "$channels" =~ ^[0-9]+$ ]] || channels=1
 
 # Shared whisper invocation builder — pulls in the glossary prompt when
@@ -166,7 +171,7 @@ if [[ "$channels" -ge 2 ]]; then
   # in a single decode pass. [l] is the left (mic) channel; [r] is the
   # right (system) channel. -ac 1 on each output is belt-and-suspenders;
   # channelsplit already yields mono.
-  ffmpeg -hide_banner -loglevel error -y -i "$audio" \
+  ffmpeg -hide_banner -loglevel error -y -i "$transcribe_audio" \
     -filter_complex "[0:a]channelsplit=channel_layout=stereo[l][r]" \
     -map "[l]" -ar 16000 -ac 1 "$mic_wav" \
     -map "[r]" -ar 16000 -ac 1 "$sys_wav"
@@ -1168,7 +1173,7 @@ else
   # === Mono path: legacy single-pass (pre-stereo recordings) ==============
   work="$(mktemp -t ycal-whisper).wav"
   echo "[post-meet] decoding to wav…" >&2
-  ffmpeg -hide_banner -loglevel error -y -i "$audio" -ar 16000 -ac 1 "$work"
+  ffmpeg -hide_banner -loglevel error -y -i "$transcribe_audio" -ar 16000 -ac 1 "$work"
 
   echo "[post-meet] transcribing → $transcript" >&2
   build_whisper_args "${base}.transcript" "-otxt"

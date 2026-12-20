@@ -15,8 +15,10 @@
 
 /** Tunables, synced with the rest of UiSettings (`recorderContinuous`). */
 export interface ContinuousSettings {
-  /** Consecutive silent minutes (both channels) before `silence-timeout`. */
+  /** Consecutive silent minutes (both channels) before `silence-timeout` (eligible sessions only). */
   silenceMinutes: number;
+  /** Silent stretches at least this long are cut from the copy fed to transcription (0 = off). */
+  gapCutMinutes: number;
   /** Per-channel mean level (dB, volumedetect) under which a minute is silent. */
   silenceDb: number;
   /** How long a lost Meet signal must last before an auto recording stops. */
@@ -26,7 +28,8 @@ export interface ContinuousSettings {
 }
 
 export const CONTINUOUS_DEFAULTS: ContinuousSettings = {
-  silenceMinutes: 10,
+  silenceMinutes: 60,
+  gapCutMinutes: 10,
   // Same floor as the post-stop dB silence gate (SILENT_MEAN_DB_THRESHOLD),
   // measured the same way: volumedetect mean_volume, one channel at a time.
   silenceDb: -45,
@@ -35,7 +38,8 @@ export const CONTINUOUS_DEFAULTS: ContinuousSettings = {
 };
 
 export const CONTINUOUS_LIMITS: Record<keyof ContinuousSettings, { min: number; max: number }> = {
-  silenceMinutes: { min: 1, max: 120 },
+  silenceMinutes: { min: 1, max: 240 },
+  gapCutMinutes: { min: 0, max: 240 },
   silenceDb: { min: -90, max: -10 },
   graceMinutes: { min: 0, max: 30 },
   mergeGapMinutes: { min: 0, max: 240 },
@@ -86,18 +90,52 @@ export function overrunPath(input: {
 /**
  * The 'tab-probe' and 'signal' paths: keep going while the Meet is still
  * there and the next extension stays under the total cap (counted from the
- * recording's start — ACTIVE_MEET_MAX_SECS, also ffmpeg's `-t`). Silence
- * (judgeSilenceMinute) is what ends a forgotten tab now, not a schedule.
+ * recording's start — ACTIVE_MEET_MAX_SECS, also ffmpeg's `-t`).
+ * `present: null` is an unanswered tab probe (osascript timeout): unknown,
+ * not gone — while the detector itself still reports the Meet, it extends.
  */
 export function judgePresenceOverrun(input: {
   present: boolean | null;
+  detectorInMeet: boolean;
   startedAt: number;
   endsAt: number;
   extendMs: number;
   maxMs: number;
 }): 'extend' | 'stop' {
-  if (input.present !== true) return 'stop';
+  const there = input.present === true || (input.present === null && input.detectorInMeet);
+  if (!there) return 'stop';
   return input.endsAt + input.extendMs <= input.startedAt + input.maxMs ? 'extend' : 'stop';
+}
+
+/**
+ * tick()'s whole decision for a non-manual recording past its `endsAt`, apart
+ * from the mic branch's own judge (judgeMicOverrun) and the room branch
+ * (judgeRoomOverrun), which it hands back:
+ *   'defer' — the Meet signal is lost under a detector-followed recording:
+ *             the signal handler (and its grace) owns that stop.
+ *   'mic' / 'room' — run that branch.
+ *   'probe' — ask the room's tab, then judgePresenceOverrun.
+ *   'extend' / 'stop'.
+ */
+export function judgeScheduledEnd(input: {
+  trigger: string | undefined;
+  room: 'tab' | 'prompt' | undefined;
+  meetCode: string | undefined | null;
+  micInCall: boolean | null | undefined;
+  detectorInMeet: boolean;
+  graceActive: boolean;
+  startedAt: number;
+  endsAt: number;
+  extendMs: number;
+  maxMs: number;
+}): 'defer' | 'mic' | 'room' | 'probe' | 'extend' | 'stop' {
+  const path = overrunPath(input);
+  if (path === 'stop') return 'stop';
+  if (path === 'room') return 'room';
+  if (input.graceActive || !input.detectorInMeet) return 'defer';
+  if (path === 'mic') return 'mic';
+  if (path === 'tab-probe') return 'probe';
+  return judgePresenceOverrun({ ...input, present: input.detectorInMeet });
 }
 
 // ── B. Silence ─────────────────────────────────────────────────────────
@@ -125,21 +163,149 @@ export function judgeSilenceMinute(input: {
   return { silentMin, silent, stop: silent && silentMin >= input.limitMin };
 }
 
-/** Seconds of silent tail kept after the trim, so the last words aren't clipped. */
-export const SILENT_TAIL_KEEP_SECS = 30;
+/** What the silence rule needs to know about a live recording. */
+export interface SessionFacts {
+  manual: boolean;
+  room: 'tab' | 'prompt' | undefined;
+  /** An ad-hoc Meet (synthetic `meet-…` event, no calendar event behind it). */
+  adHoc: boolean;
+  /** The calendar event's real scheduled end (ms); null when unknown. */
+  scheduledEnd: number | null;
+}
 
 /**
- * Where to cut a recording that stopped on `silence-timeout`: drop the
- * trailing silent minutes, keep SILENT_TAIL_KEEP_SECS of them. null = keep
- * the whole file (nothing worth cutting, or nothing would be left — the
- * silence gates then judge the file as they always have).
+ * May sustained silence stop this recording? Only an auto-detected ad-hoc
+ * Meet, or a calendar meeting AFTER its scheduled end. Never a manual
+ * recording, a room or prompt-started session, or a calendar meeting inside
+ * its scheduled window — those end the way they always have.
  */
-export function silentTailCut(durationSec: number, silentMin: number): number | null {
-  if (!Number.isFinite(durationSec) || durationSec <= 0 || silentMin <= 0) return null;
-  const keep = durationSec - silentMin * 60 + SILENT_TAIL_KEEP_SECS;
-  if (keep >= durationSec - 1) return null;
-  if (keep < 5) return null;
-  return Math.round(keep * 10) / 10;
+export function silenceStopEligible(f: SessionFacts, now: number): boolean {
+  if (f.manual) return false;
+  if (f.room === 'tab' || f.room === 'prompt') return false;
+  if (f.adHoc) return true;
+  return f.scheduledEnd !== null && Number.isFinite(f.scheduledEnd) && now > f.scheduledEnd;
+}
+
+/** The facts for a recording, from its status row (+ its event's real end). */
+export function sessionFacts(s: {
+  eventId: string; manual?: boolean; room?: 'tab' | 'prompt'; accountId?: string;
+}, eventEndsAt: number | null | undefined): SessionFacts {
+  return {
+    manual: s.manual === true,
+    room: s.room,
+    adHoc: s.eventId.startsWith('meet-') && !s.accountId,
+    scheduledEnd: typeof eventEndsAt === 'number' && Number.isFinite(eventEndsAt) ? eventEndsAt : null,
+  };
+}
+
+/**
+ * One minute of levels for a live recording → the next silent-minute count
+ * and whether to stop. Silence is counted for every non-manual recording (it
+ * is logged), but only an eligible session stops on it.
+ */
+export function nextSilence(input: {
+  facts: SessionFacts;
+  micDb: number | null;
+  sysDb: number | null;
+  silentMin: number;
+  settings: ContinuousSettings;
+  now: number;
+}): { silentMin: number; silent: boolean | null; stop: boolean; measure: boolean } {
+  if (input.facts.manual) return { silentMin: 0, silent: null, stop: false, measure: false };
+  const v = judgeSilenceMinute({
+    micDb: input.micDb, sysDb: input.sysDb, thresholdDb: input.settings.silenceDb,
+    silentMin: input.silentMin, limitMin: input.settings.silenceMinutes,
+  });
+  return { ...v, stop: v.stop && silenceStopEligible(input.facts, input.now), measure: true };
+}
+
+/** Should a live recording be measured at all? (Manual: never.) */
+export function measuresLevels(f: SessionFacts): boolean {
+  return !f.manual;
+}
+
+/**
+ * The post-stop silence gates (byte rate, dB over the whole file) exist to
+ * catch a capture that never got audio. A recording the level monitor heard
+ * for at least two minutes did get audio — and after a long silent tail its
+ * whole-file average would wrongly sink under the floor — so it skips them.
+ */
+export function skipSilenceGates(loudMinutes: number): boolean {
+  return loudMinutes >= 2;
+}
+
+// ── B'. Silent stretches cut from the transcription copy ───────────────
+
+/** Parse `silencedetect` output into [start, end] second pairs (end = duration when open). */
+export function parseSilences(stderr: string, durationSec: number): Array<{ start: number; end: number }> {
+  const out: Array<{ start: number; end: number }> = [];
+  let open: number | null = null;
+  for (const line of stderr.split(/\r?\n/)) {
+    const st = /silence_start:\s*(-?[\d.]+)/.exec(line);
+    if (st) { open = Math.max(0, parseFloat(st[1])); continue; }
+    const en = /silence_end:\s*([\d.]+)/.exec(line);
+    if (en && open !== null) { out.push({ start: open, end: parseFloat(en[1]) }); open = null; }
+  }
+  if (open !== null && Number.isFinite(durationSec) && durationSec > open) out.push({ start: open, end: durationSec });
+  return out;
+}
+
+/**
+ * Which silent stretches to cut: those at least `minSec` long, each shrunk by
+ * `padSec` on both sides so speech at the edges is never clipped.
+ */
+export function planCuts(silences: ReadonlyArray<{ start: number; end: number }>, minSec: number, padSec = 2): Array<{ start: number; end: number }> {
+  if (minSec <= 0) return [];
+  return silences
+    .filter((x) => x.end - x.start >= minSec)
+    .map((x) => ({ start: x.start + padSec, end: x.end - padSec }))
+    .filter((x) => x.end > x.start);
+}
+
+/** ffmpeg `aselect` expression keeping everything outside the cuts. */
+export function cutSelectExpr(cuts: ReadonlyArray<{ start: number; end: number }>): string {
+  return `not(${cuts.map((c) => `between(t,${c.start.toFixed(3)},${c.end.toFixed(3)})`).join('+')})`;
+}
+
+/**
+ * Put a transcript made from the cut copy back on the original timeline:
+ * each stamp is moved past the cuts before it, and a `[gap HH:MM–HH:MM]`
+ * line (local clock, from the recording's start) marks each cut.
+ */
+export function remapCutTranscript(
+  text: string,
+  cuts: ReadonlyArray<{ start: number; end: number }>,
+  startedAtMs: number,
+  tzOffsetMin: number,
+): string {
+  const sorted = [...cuts].sort((a, b) => a.start - b.start);
+  // Cut-copy time where each cut sits, and how much was removed before it.
+  const marks: Array<{ at: number; removedBefore: number; cut: { start: number; end: number } }> = [];
+  let removed = 0;
+  for (const c of sorted) { marks.push({ at: c.start - removed, removedBefore: removed, cut: c }); removed += c.end - c.start; }
+  const long = true;   // a cut means the original ran ≥ gapCutMinutes longer
+  const out: string[] = [];
+  let next = 0;
+  const flushUpTo = (t: number): void => {
+    while (next < marks.length && marks[next].at <= t) {
+      const c = marks[next].cut;
+      out.push(`[gap ${clock(startedAtMs + c.start * 1000, tzOffsetMin)}–${clock(startedAtMs + c.end * 1000, tzOffsetMin)}]`);
+      next += 1;
+    }
+  };
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    if (!line) continue;
+    const m = LINE_RE.exec(line);
+    if (!m) { out.push(line); continue; }
+    const t = m[3] ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
+    flushUpTo(t);
+    let shift = 0;
+    for (const mk of marks) if (mk.at <= t) shift = mk.removedBefore + (mk.cut.end - mk.cut.start);
+    out.push(`[${stamp(t + shift, long)}] ${m[4]}`);
+  }
+  flushUpTo(Infinity);
+  return out.join('\n') + '\n';
 }
 
 /** Parse the two volumedetect readings of a split-channel ffmpeg run (lower instance index = left = mic). */
@@ -174,6 +340,24 @@ export function judgeSignalLoss(input: {
   return input.now - input.lostSince > input.graceMs ? 'stop' : 'wait';
 }
 
+/**
+ * The signal handler's decision for one recording whose Meet signal is lost
+ * and that the old code would stop now. Only a mic-following auto session
+ * gets the grace; a manual recording is never stopped here; anything else
+ * (room / prompt sessions) stops as before.
+ */
+export function lostSignalAction(input: {
+  facts: Pick<SessionFacts, 'manual' | 'room'>;
+  lostSince: number | null;
+  now: number;
+  graceMs: number;
+}): 'ignore' | 'enter' | 'hold' | 'stop' {
+  if (input.facts.manual) return 'ignore';
+  if (input.facts.room !== undefined) return 'stop';
+  const v = judgeSignalLoss(input);
+  return v === 'wait' ? 'hold' : v;
+}
+
 // ── D. Merging the segments of one Meet ────────────────────────────────
 
 export interface SegmentInfo {
@@ -183,6 +367,11 @@ export interface SegmentInfo {
   startedAt: number;   // ms
   endedAt: number;     // ms
   manual?: boolean;
+}
+
+/** An ad-hoc Meet's synthetic event id (no calendar event behind it). */
+export function isAdHocId(eventId: string): boolean {
+  return eventId.startsWith('meet-');
 }
 
 /** Local calendar day (YYYY-MM-DD) of a timestamp, in the given UTC offset (minutes east). */
@@ -200,11 +389,25 @@ export function normalizeMeetTitle(title: string | null | undefined): string {
   return (title ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
 }
 
-/** Same Meet: same room code when both have one, else the same (normalized) title. */
+/** A title that IS a Meet room code, hyphens or spaces, any case → the code. */
+export function codeFromTitle(title: string | null | undefined): string | null {
+  const m = /^([a-z]{3})[\s_-]+([a-z]{4})[\s_-]+([a-z]{3})$/i.exec((title ?? '').trim());
+  return m ? `${m[1]}-${m[2]}-${m[3]}`.toLowerCase() : null;
+}
+
+/**
+ * Same Meet, for automatic merging:
+ *  - two different calendar events never are, whatever their room code;
+ *  - otherwise the room code decides — the recording's own, or a title that
+ *    is a room code (`tcb-hwaf-dzn` == `tcb hwaf dzn`);
+ *  - a title that is not a room code never matches on its own ("Google Meet",
+ *    "Weekly sync" are shared by unrelated meetings).
+ */
 export function sameMeet(a: SegmentInfo, b: SegmentInfo): boolean {
-  if (a.meetCode && b.meetCode) return a.meetCode === b.meetCode;
-  const ta = normalizeMeetTitle(a.title);
-  return ta !== '' && ta === normalizeMeetTitle(b.title);
+  if (a.eventId !== b.eventId && !isAdHocId(a.eventId) && !isAdHocId(b.eventId)) return false;
+  const ka = a.meetCode || codeFromTitle(a.title);
+  const kb = b.meetCode || codeFromTitle(b.title);
+  return !!ka && ka === kb;
 }
 
 /**
@@ -343,4 +546,37 @@ export function overlayHasEdits(overlay: Record<string, unknown> | null | undefi
 export function bareMeetCode(title: string | null | undefined): string | null {
   const m = /^([a-z]{3}-[a-z]{4}-[a-z]{3})$/i.exec((title ?? '').trim());
   return m ? m[1].toLowerCase() : null;
+}
+
+/** What Drive holds for a `--into` target. */
+export type IntoRemote =
+  | { state: 'none' }
+  | { state: 'exists'; hostname: string | null; uploadedAt: string | null }
+  | { state: 'error'; error: string };
+
+/**
+ * May `--into` write a note for this calendar event? Not over a note on Drive
+ * that this Mac did not put there with an earlier --into of its own (another
+ * Mac's recording, or one from before), and not when Drive could not be
+ * asked — unless forced. The refusal says what was found.
+ */
+export function judgeIntoRemote(input: {
+  remote: IntoRemote;
+  localHostname: string;
+  ownLocalInto: boolean;
+  force: boolean;
+}): { ok: boolean; detail: string } {
+  const r = input.remote;
+  if (r.state === 'none') return { ok: true, detail: 'no note on Drive for this event yet' };
+  if (r.state === 'error') {
+    return input.force
+      ? { ok: true, detail: `Drive could not be checked (${r.error}) — --force given, merging anyway` }
+      : { ok: false, detail: `Drive could not be checked (${r.error}); a note recorded on another Mac might be overwritten — retry online, or use --force` };
+  }
+  const who = r.hostname ? `recorded on ${r.hostname}` : 'recorded on an unknown Mac';
+  const ours = input.ownLocalInto && r.hostname === input.localHostname;
+  if (ours) return { ok: true, detail: `Drive holds this Mac's earlier merge (${who}) — rebuilding it` };
+  return input.force
+    ? { ok: true, detail: `Drive already holds a note for this event (${who}${r.uploadedAt ? `, uploaded ${r.uploadedAt}` : ''}) — --force given, it will be replaced` }
+    : { ok: false, detail: `Drive already holds a note for this event (${who}${r.uploadedAt ? `, uploaded ${r.uploadedAt}` : ''}); merging would overwrite it — use --force to replace it` };
 }

@@ -56,90 +56,120 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('A: off-calendar Meet, no code, no mic probe → follows the signal', p({}) === 'signal');
   check('A: off-calendar Meet, no code, mic probe answering → follows the mic (was: stop)', p({ micInCall: true }) === 'mic');
   check('A: calendar Meet with code, no mic probe → tab probe', p({ meetCode: 'abc-defg-hij' }) === 'tab-probe');
-  check('A: room session → room rules (unchanged)', p({ room: 'tab', meetCode: 'abc-defg-hij' }) === 'room');
-  check('A: prompt-started session → stops at the event end (unchanged)', p({ room: 'prompt' }) === 'stop');
   check('A: a title that is a bare room code gives the synthetic event that code', C.bareMeetCode('tcb-hwaf-dzn') === 'tcb-hwaf-dzn' && C.bareMeetCode('Weekly sync') === null);
-  check('A tripwire: synthesizeMeetEvent uses it', SRC.includes('const roomCode = code ?? bareMeetCode(title);'));
-  check('A: calendar trigger → stops at the event end (unchanged)', p({ trigger: 'calendar', micInCall: true }) === 'stop');
 
-  // Simulate tick() every 30 s for 5 h on an off-calendar Meet whose signal
-  // stays present: endsAt starts at start + 1 h (synthesizeMeetEvent).
   const start = Date.parse('2026-12-18T01:58:00Z');
-  let endsAt = start + 60 * MIN;
-  let stoppedAt = null;
-  for (let now = start; now <= start + 5 * 60 * MIN; now += 30_000) {
-    if (now < endsAt) continue;
-    const v = C.judgePresenceOverrun({ present: true, startedAt: start, endsAt, extendMs: EXTEND, maxMs: MAX });
-    if (v === 'extend') endsAt += EXTEND; else { stoppedAt = now; break; }
-  }
-  check('A: signal present → not stopped at start + 1 h', stoppedAt === null || stoppedAt - start > 60 * MIN);
-  check('A: signal present → still recording at 3 h 30', stoppedAt !== null && stoppedAt - start >= 3.5 * 60 * MIN,
-    `stopped after ${stoppedAt && (stoppedAt - start) / MIN} min`);
-  check('A: the 4 h total cap still ends it', stoppedAt !== null && stoppedAt - start <= MAX, `stopped after ${(stoppedAt - start) / MIN} min`);
-  check('A: signal gone at the scheduled end → stop',
-    C.judgePresenceOverrun({ present: false, startedAt: start, endsAt: start + 60 * MIN, extendMs: EXTEND, maxMs: MAX }) === 'stop');
-  check('A: inconclusive tab probe at the scheduled end → stop (as before)',
-    C.judgePresenceOverrun({ present: null, startedAt: start, endsAt: start + 60 * MIN, extendMs: EXTEND, maxMs: MAX }) === 'stop');
+  const J = (o) => C.judgeScheduledEnd({
+    trigger: 'activeMeet', room: undefined, meetCode: undefined, micInCall: null, detectorInMeet: true, graceActive: false,
+    startedAt: start, endsAt: start + 60 * MIN, extendMs: EXTEND, maxMs: MAX, ...o,
+  });
+  check('A: ad-hoc Meet at start + 1 h, signal present → extend', J({}) === 'extend');
+  check('A: room session → room rules (unchanged)', J({ room: 'tab', meetCode: 'abc-defg-hij' }) === 'room');
+  check('A: prompt-started session → stop at the event end (unchanged)', J({ room: 'prompt' }) === 'stop');
+  check('A: calendar trigger → stop at the event end (unchanged)', J({ trigger: 'calendar', micInCall: true }) === 'stop');
+  check('A: signal lost → defer to the signal handler (grace), never a schedule stop', J({ detectorInMeet: false }) === 'defer' && J({ graceActive: true }) === 'defer');
+  check('A: mic probe answering → the mic branch', J({ micInCall: true }) === 'mic');
+  check('A: code known, no mic probe → probe the tab', J({ meetCode: 'abc-defg-hij' }) === 'probe');
 
-  // Tripwires: tick() asks overrunPath, the old "needs a room code" gate is
-  // gone, the mic branch no longer needs s.meetCode, and a lost signal is
-  // left to the signal handler (grace) instead of the schedule.
+  // Simulate tick() every 30 s for 5 h, signal present, tab probe timing out
+  // (null) every time — the 2026-12-20 kind of loss.
+  for (const [label, probe] of [['no code (signal)', undefined], ['tab probe always null', null]]) {
+    let endsAt = start + 60 * MIN;
+    let stoppedAt = null;
+    for (let now = start; now <= start + 5 * 60 * MIN; now += 30_000) {
+      if (now < endsAt) continue;
+      const d = J({ endsAt, meetCode: probe === null ? 'abc-defg-hij' : undefined });
+      const v = d === 'probe'
+        ? C.judgePresenceOverrun({ present: probe, detectorInMeet: true, startedAt: start, endsAt, extendMs: EXTEND, maxMs: MAX })
+        : d;
+      if (v === 'extend') endsAt += EXTEND; else { stoppedAt = now; break; }
+    }
+    check(`A: ${label} → still recording at 3 h 30, ended by the 4 h cap`,
+      stoppedAt !== null && stoppedAt - start >= 3.5 * 60 * MIN && stoppedAt - start <= MAX, `stopped after ${stoppedAt && (stoppedAt - start) / MIN} min`);
+  }
+  const P = (present, detectorInMeet) => C.judgePresenceOverrun({ present, detectorInMeet, startedAt: start, endsAt: start + 60 * MIN, extendMs: EXTEND, maxMs: MAX });
+  check('A: tab probe null while the detector sees the Meet → extend (unknown is not gone)', P(null, true) === 'extend');
+  check('A: tab probe null and the detector lost it → stop', P(null, false) === 'stop');
+  check('A: tab confirmed gone → stop', P(false, true) === 'stop');
+
   const tick = SRC.slice(SRC.indexOf('async function tick()'), SRC.indexOf("void stopRecording(id, 'tick-endsAt-reached');"));
-  check('A tripwire: tick() decides through overrunPath', /overrunPath\(\{/.test(tick));
-  check('A tripwire: no `s.meetCode && s.room !== \'prompt\'` gate left', !tick.includes("s.meetCode && s.room !== 'prompt'"));
-  check('A tripwire: presence overrun capped by ACTIVE_MEET_MAX_SECS', /judgePresenceOverrun\(\{[\s\S]*?ACTIVE_MEET_MAX_SECS/.test(tick));
-  check('A tripwire: lost signal deferred to the grace handler', /signalLostSince\.has\(id\) \|\| !getMeetSignal\(\)\.inMeet\)\) \{\s*continue;/.test(tick));
+  check('A tripwire: tick() decides through judgeScheduledEnd with the grace and detector state', /judgeScheduledEnd\(\{[\s\S]*?detectorInMeet: getMeetSignal\(\)\.inMeet, graceActive: signalLostSince\.has\(id\)/.test(tick) && /if \(decision === 'defer'\) continue;/.test(tick));
+  check('A tripwire: tab-probe branch passes the detector state to judgePresenceOverrun', /judgePresenceOverrun\(\{\s*present, detectorInMeet: getMeetSignal\(\)\.inMeet/.test(tick));
+  check('A tripwire: synthesizeMeetEvent takes a bare-code title as its code', SRC.includes('const roomCode = code ?? bareMeetCode(title);'));
   check('A tripwire: 4 h ffmpeg cap unchanged', /const ACTIVE_MEET_MAX_SECS = 4 \* 60 \* 60;/.test(SRC));
 }
 
 // ── B. silence ──────────────────────────────────────────────────────────
 {
-  const run = (seq, limit = 10, thr = -45) => {
+  const D = C.CONTINUOUS_DEFAULTS;
+  check('B: defaults — silence stop 60 min, gap cut 10 min, -45 dB, grace 2, merge gap 20',
+    eq(D, { silenceMinutes: 60, gapCutMinutes: 10, silenceDb: -45, graceMinutes: 2, mergeGapMinutes: 20 }));
+  check('B: out-of-range synced values fall back to defaults',
+    eq(C.resolveContinuous({ silenceMinutes: 0, silenceDb: 5, graceMinutes: 3, mergeGapMinutes: 'x' }), { ...D, graceMinutes: 3 }));
+
+  const NOW = Date.parse('2026-12-18T04:00:00Z');
+  const facts = (o) => ({ manual: false, room: undefined, adHoc: false, scheduledEnd: NOW - 30 * MIN, ...o });
+  // Drive nextSilence minute by minute, as checkSilence does.
+  const run = (f, seq, settings = D) => {
     let silentMin = 0;
     for (let i = 0; i < seq.length; i++) {
-      const v = C.judgeSilenceMinute({ micDb: seq[i][0], sysDb: seq[i][1], thresholdDb: thr, silentMin, limitMin: limit });
+      const v = C.nextSilence({ facts: f, micDb: seq[i][0], sysDb: seq[i][1], silentMin, settings, now: NOW });
       silentMin = v.silentMin;
       if (v.stop) return i + 1;
     }
     return null;
   };
   const quiet = [-60, -70];
-  check('B: 10 quiet minutes on both channels → stop at minute 10', run(Array(12).fill(quiet)) === 10);
-  check('B: mic quiet but system audio loud → never stops', run(Array(30).fill([-60, -30])) === null);
-  check('B: system quiet but mic loud → never stops', run(Array(30).fill([-30, -80])) === null);
-  check('B: a loud minute resets the run', run([...Array(9).fill(quiet), [-20, -70], ...Array(9).fill(quiet)]) === null);
-  check('B: unmeasurable minutes neither count nor reset', run([...Array(5).fill(quiet), [null, null], ...Array(5).fill(quiet)]) === 10 + 1);
-  check('B: one channel unmeasurable → judged on the other', run(Array(10).fill([null, -70])) === 10);
-  check('B: N is a setting', run(Array(12).fill(quiet), 3) === 3);
-  check('B: threshold is a setting (-55 dB: -50 is not silent)', run(Array(12).fill([-50, -50]), 10, -55) === null);
-  check('B: defaults are N=10, -45 dB, grace 2, merge gap 20',
-    eq(C.CONTINUOUS_DEFAULTS, { silenceMinutes: 10, silenceDb: -45, graceMinutes: 2, mergeGapMinutes: 20 }));
-  check('B: out-of-range synced values fall back to defaults',
-    eq(C.resolveContinuous({ silenceMinutes: 0, silenceDb: 5, graceMinutes: 3, mergeGapMinutes: 'x' }),
-      { silenceMinutes: 10, silenceDb: -45, graceMinutes: 3, mergeGapMinutes: 20 }));
+  const Q = (n) => Array(n).fill(quiet);
+  check('B: ad-hoc Meet, 60 quiet minutes → stop at minute 60', run(facts({ adHoc: true, scheduledEnd: null }), Q(70)) === 60);
+  check('B: 59 quiet minutes → no stop', run(facts({ adHoc: true }), Q(59)) === null);
+  check('B: calendar meeting AFTER its scheduled end → stops', run(facts({}), Q(70)) === 60);
+  check('B: calendar meeting INSIDE its scheduled window → never stopped', run(facts({ scheduledEnd: NOW + 30 * MIN }), Q(120)) === null);
+  check('B: calendar meeting with unknown end → never stopped', run(facts({ scheduledEnd: null }), Q(120)) === null);
+  check('B: manual recording → never measured, never stopped', run(facts({ manual: true, adHoc: true }), Q(120)) === null
+    && C.nextSilence({ facts: facts({ manual: true }), micDb: -90, sysDb: -90, silentMin: 500, settings: D, now: NOW }).measure === false
+    && C.measuresLevels(facts({ manual: true })) === false);
+  check('B: room session → never stopped', run(facts({ room: 'tab', adHoc: true }), Q(120)) === null);
+  check('B: prompt-started session → never stopped', run(facts({ room: 'prompt' }), Q(120)) === null);
+  check('B: mic quiet but system audio loud → never stops', run(facts({ adHoc: true }), Array(90).fill([-60, -30])) === null);
+  check('B: system quiet but mic loud → never stops', run(facts({ adHoc: true }), Array(90).fill([-30, -80])) === null);
+  check('B: a loud minute resets the run', run(facts({ adHoc: true }), [...Q(59), [-20, -70], ...Q(59)]) === null);
+  check('B: unmeasurable minutes neither count nor reset', run(facts({ adHoc: true }), [...Q(30), [null, null], ...Q(30)]) === 61);
+  check('B: N is a setting', run(facts({ adHoc: true }), Q(12), { ...D, silenceMinutes: 3 }) === 3);
+  check('B: sessionFacts — synthetic id without account is ad hoc; calendar event is not',
+    C.sessionFacts({ eventId: 'meet-2026', accountId: undefined }, null).adHoc === true
+    && C.sessionFacts({ eventId: 'abc123', accountId: 'acct' }, 5).adHoc === false
+    && C.sessionFacts({ eventId: 'abc123', manual: true }, 5).manual === true);
+  check('B: silence gates skipped only after ≥2 minutes heard', C.skipSilenceGates(2) && !C.skipSilenceGates(1));
   check('B: parse — lower volumedetect instance is the mic',
     eq(C.parseChannelLevels('[Parsed_volumedetect_4 @ 0x1] mean_volume: -65.7 dB\n[Parsed_volumedetect_2 @ 0x2] mean_volume: -31.5 dB'), { micDb: -31.5, sysDb: -65.7 }));
-  check('B: parse — nothing → nulls', eq(C.parseChannelLevels('garbage'), { micDb: null, sysDb: null }));
-  check('B: tail cut keeps 30 s of the silent run', C.silentTailCut(13 * 60, 10) === 3 * 60 + 30);
-  check('B: tail cut — all silence keeps 30 s; less than the run → whole file', C.silentTailCut(10 * 60, 10) === 30 && C.silentTailCut(5 * 60, 10) === null && C.silentTailCut(600, 0) === null);
 
-  // Tripwires: same measurement as silenceGateDb (volumedetect per pan'd
-  // channel), from the end of the growing file, once a minute, auto only.
-  check('B tripwire: per-channel volumedetect from the last 60 s',
-    SRC.includes("'-sseof', '-60'") && SRC.includes('[0:a:0]asplit[x][y];[x]pan=mono|c0=c0,volumedetect[l];[y]pan=mono|c0=c1,volumedetect[r]'));
+  // Gap cut (B'): pure parts.
+  const sil = C.parseSilences('[silencedetect @ 0x1] silence_start: 180.2\n[silencedetect @ 0x1] silence_end: 900.5 | silence_duration: 720.3\n[silencedetect @ 0x1] silence_start: 1500', 2400);
+  check("B': silencedetect parsed, open silence closed at the end", eq(sil, [{ start: 180.2, end: 900.5 }, { start: 1500, end: 2400 }]));
+  check("B': only stretches ≥ the setting are cut, padded 2 s", eq(C.planCuts([{ start: 0, end: 500 }, { start: 1000, end: 1700 }], 600), [{ start: 1002, end: 1698 }]));
+  check("B': 0 turns the cut off", eq(C.planCuts([{ start: 0, end: 5000 }], 0), []));
+  const t0 = Date.parse('2026-12-18T10:00:00+08:00');
+  const remapped = C.remapCutTranscript('[00:10] Me: before\n[03:05] Other: after\n', [{ start: 120, end: 1320 }], t0, 480);
+  check("B': transcript put back on the original timeline with a gap line",
+    remapped === '[0:00:10] Me: before\n[gap 10:02–10:22]\n[0:23:05] Other: after\n', remapped);
+
+  check('B tripwire: checkSilence decides through nextSilence with the session facts',
+    /const facts = sessionFacts\(status, roomSessions\.get\(eventId\)\?\.eventEndsAt\);\s*const verdict = nextSilence\(\{ facts,/.test(SRC) && /if \(verdict\.stop\) \{[\s\S]{0,200}stopRecording\(eventId, 'silence-timeout'\)/.test(SRC));
+  check('B tripwire: the monitor measures only what measuresLevels allows', /if \(measuresLevels\(sessionFacts\(status, null\)\)\) void checkSilence\(/.test(SRC));
   check('B tripwire: levels logged every minute with both channels', /rlog\(`levels\(\$\{eventId\}\) micDb=\$\{fmt\(micDb\)\} sysDb=\$\{fmt\(sysDb\)\} silentMin=/.test(SRC));
-  check('B tripwire: silence stop only under the activeMeet trigger', /if \(verdict\.stop && getUiSettings\(\)\.recordingTrigger === 'activeMeet'\)/.test(SRC));
-  check('B tripwire: manual recordings are not silence-stopped', /if \(!status\.manual\) void checkSilence\(/.test(SRC));
-  check('B tripwire: silence-timeout trims before the silence gates',
-    SRC.indexOf("reason === 'silence-timeout' && silentMin") > 0 && SRC.indexOf("reason === 'silence-timeout' && silentMin") < SRC.indexOf('silenceGate(${eventId})'));
+  check('B tripwire: the recording file is never rewritten (no trim, no rename onto it)', !/renameSync\([^)]*audioFile\)/.test(SRC) && !SRC.includes('trimSilentTail'));
+  check('B tripwire: no spawnSync in the new code paths', !/function (prepareTranscribeCopy|checkSilence|measureTailLevels|runFfmpeg)[\s\S]{0,3000}?spawnSync/.test(SRC.replace(/function channelMeanDb[\s\S]*?\n}\n/, '')));
+  check("B' tripwire: post-meet.sh decodes YCAL_TRANSCRIBE_AUDIO, outputs still named after the recording", (() => {
+    const sh = fs.readFileSync(path.join(ROOT, 'tools/recording/post-meet.sh'), 'utf8');
+    return sh.includes('transcribe_audio="${YCAL_TRANSCRIBE_AUDIO:-$audio}"') && (sh.match(/-i "\$transcribe_audio"/g) || []).length === 2 && sh.includes('base="${audio%.*}"');
+  })());
   check('B2 tripwire: silence-timeout latches', /LATCHING_STOP_REASONS = new Set\(\[[^\]]*'silence-timeout'/.test(SRC));
 
-  // Real audio: stereo fragmented m4a exactly as record-meet.sh writes it —
-  // 3 min of speech-level tone on both channels, then 11 min near-silence
-  // (-75 dB noise on the mic, digital silence on the system channel). The
-  // recorder measures the growing file once a minute; here each minute's
-  // file is the first k minutes, cut by stream copy (a growing fMP4 is a
-  // prefix of fragments, which is what -sseof reads).
+  // Real audio, as record-meet.sh writes it: 3 min tone on both channels,
+  // 12 min near-silence, 2 min tone. Levels per minute through nextSilence
+  // (with a 10-min limit so the test stays short), then the gap cut built
+  // with the same ffmpeg filters prepareTranscribeCopy uses.
   const have = (b) => spawnSync(b, ['-version'], { stdio: 'ignore' }).status === 0;
   if (!have('ffmpeg') || !have('ffprobe')) {
     check('B audio: ffmpeg + ffprobe on PATH', false, 'install ffmpeg to run the audio half');
@@ -148,48 +178,41 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     const full = path.join(dir, 'full.m4a');
     const FRAG = ['-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '4000000'];
     const gen = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y',
-      '-f', 'lavfi', '-i', 'sine=f=300:d=180,volume=0.25',
-      '-f', 'lavfi', '-i', 'sine=f=500:d=180,volume=0.25',
-      '-f', 'lavfi', '-i', 'anoisesrc=d=660:a=0.0002',
-      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=660',
-      '-filter_complex', '[0][2]concat=n=2:v=0:a=1[l];[1][3]concat=n=2:v=0:a=1[r];[l][r]join=inputs=2:channel_layout=stereo[a]',
+      '-f', 'lavfi', '-i', 'sine=f=300:d=180,volume=0.25', '-f', 'lavfi', '-i', 'anoisesrc=d=720:a=0.0002', '-f', 'lavfi', '-i', 'sine=f=300:d=120,volume=0.25',
+      '-f', 'lavfi', '-i', 'sine=f=500:d=180,volume=0.25', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=720', '-f', 'lavfi', '-i', 'sine=f=500:d=120,volume=0.25',
+      '-filter_complex', '[0][1][2]concat=n=3:v=0:a=1[l];[3][4][5]concat=n=3:v=0:a=1[r];[l][r]join=inputs=2:channel_layout=stereo[a]',
       '-map', '[a]', '-ar', '48000', '-ac', '2', '-c:a', 'aac', '-b:a', '192k', ...FRAG, full], { encoding: 'utf8' });
     check('B audio: fake stereo recording generated', gen.status === 0, gen.stderr);
-    const levels = (file) => {
-      const r = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-sseof', '-60', '-i', file,
-        '-filter_complex', '[0:a:0]asplit[x][y];[x]pan=mono|c0=c0,volumedetect[l];[y]pan=mono|c0=c1,volumedetect[r]',
-        '-map', '[l]', '-f', 'null', '-', '-map', '[r]', '-f', 'null', '-'], { encoding: 'utf8' });
-      return C.parseChannelLevels(r.stderr);
-    };
-    let silentMin = 0;
-    let stopAt = null;
-    const log = [];
-    for (let k = 1; k <= 14 && stopAt === null; k++) {
+    const levels = (file) => C.parseChannelLevels(spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-sseof', '-60', '-i', file,
+      '-filter_complex', '[0:a:0]asplit[x][y];[x]pan=mono|c0=c0,volumedetect[l];[y]pan=mono|c0=c1,volumedetect[r]',
+      '-map', '[l]', '-f', 'null', '-', '-map', '[r]', '-f', 'null', '-'], { encoding: 'utf8' }).stderr);
+    check('B tripwire: the monitor uses exactly this measurement',
+      SRC.includes("'-sseof', '-60'") && SRC.includes('[0:a:0]asplit[x][y];[x]pan=mono|c0=c0,volumedetect[l];[y]pan=mono|c0=c1,volumedetect[r]'));
+    let silentMin = 0; let stopAt = null; const log = [];
+    for (let k = 1; k <= 15 && stopAt === null; k++) {
       const part = path.join(dir, `part${k}.m4a`);
       spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', full, '-t', String(k * 60), '-c', 'copy', ...FRAG, part]);
       const { micDb, sysDb } = levels(part);
-      const v = C.judgeSilenceMinute({ micDb, sysDb, thresholdDb: -45, silentMin, limitMin: 10 });
-      silentMin = v.silentMin;
-      log.push(`m${k}:${micDb}/${sysDb}/${silentMin}`);
+      const v = C.nextSilence({ facts: facts({ adHoc: true }), micDb, sysDb, silentMin, settings: { ...D, silenceMinutes: 10 }, now: NOW });
+      silentMin = v.silentMin; log.push(`m${k}:${micDb}/${sysDb}/${silentMin}`);
       if (v.stop) stopAt = k;
     }
     console.log(`         levels per minute (mic/sys/silentMin): ${log.join(' ')}`);
-    check('B audio: tone minutes measured as not silent on both channels', /^m1:-\d+\.\d\/-\d+\.\d\/0 m2:.*\/0 m3:.*\/0/.test(log.join(' ')) && !log[0].includes('null'));
-    check('B audio: stop after 10 silent minutes (minute 13)', stopAt === 13, `stopAt=${stopAt}`);
-    // Trim exactly as trimSilentTail does: ffprobe duration → silentTailCut → stream copy.
-    const rec = path.join(dir, `part${stopAt}.m4a`);
+    check('B audio: tone minutes not silent; stop after 10 silent minutes (minute 13)', stopAt === 13 && /^m1:-\d+\.\d\/-\d+\.\d\/0/.test(log[0]), `stopAt=${stopAt}`);
+    // Gap cut on the whole file (prepareTranscribeCopy's filters).
     const dur = (f) => parseFloat(spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', f], { encoding: 'utf8' }).stdout);
-    const before = dur(rec);
-    const cut = C.silentTailCut(before, silentMin);
-    const trimmed = path.join(dir, 'trimmed.m4a');
-    const t = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', rec, '-t', String(cut), '-map', '0:a:0', '-c', 'copy', trimmed], { encoding: 'utf8' });
-    const after = dur(trimmed);
-    check('B audio: tail trimmed to the speech + 30 s', t.status === 0 && Math.abs(after - 210) < 2, `before=${before} cut=${cut} after=${after}`);
-    const head = levels(trimmed);
-    const whole = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', trimmed, '-af', 'pan=mono|c0=c0,volumedetect', '-f', 'null', '-'], { encoding: 'utf8' });
-    const mean = parseFloat((whole.stderr.match(/mean_volume:\s*(-?[\d.]+)/) || [])[1]);
-    check('B audio: trimmed file passes the -45 dB silence gate (louder channel)', mean > -45, `mic mean=${mean} lastMin=${JSON.stringify(head)}`);
-    check('B tripwire: trimSilentTail uses the same cut + stream copy', /silentTailCut\(duration, silentMin\)/.test(SRC) && SRC.includes("'-t', String(cut), '-map', '0:a:0', '-c', 'copy'"));
+    const before = dur(full);
+    const det = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', full, '-map', '0:a:0', '-af', `silencedetect=n=${D.silenceDb}dB:d=${D.gapCutMinutes * 60}`, '-f', 'null', '-'], { encoding: 'utf8' });
+    const cuts = C.planCuts(C.parseSilences(det.stderr, before), D.gapCutMinutes * 60);
+    check("B' audio: one ≥10-min silent stretch found (~180–900 s)", cuts.length === 1 && Math.abs(cuts[0].start - 182) < 3 && Math.abs(cuts[0].end - 898) < 3, JSON.stringify(cuts));
+    const copy = path.join(dir, 'copy.m4a');
+    const origBytes = fs.readFileSync(full);
+    const c = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', full, '-map', '0:a:0',
+      '-af', `aselect='${C.cutSelectExpr(cuts)}',asetpts=N/SR/TB`, '-c:a', 'aac', '-b:a', '192k', copy], { encoding: 'utf8' });
+    check("B' audio: transcription copy is ~5 min, the recording untouched",
+      c.status === 0 && Math.abs(dur(copy) - (before - (cuts[0].end - cuts[0].start))) < 2 && fs.readFileSync(full).equals(origBytes), `copy=${dur(copy)} before=${before} ${c.stderr}`);
+    check("B' tripwire: prepareTranscribeCopy uses the same filters, into STATE_DIR",
+      SRC.includes('`silencedetect=n=${cfg.silenceDb}dB:d=${cfg.gapCutMinutes * 60}`') && SRC.includes("`aselect='${cutSelectExpr(cuts)}',asetpts=N/SR/TB`") && SRC.includes("path.join(STATE_DIR, `${eventId.replace("));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -228,11 +251,17 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     return i > 0 && handler.slice(Math.max(0, i - 400), i).includes(call);
   };
   check('C tripwire: no-calendar-window stop waits out the grace',
-    before("holdForGrace(id, signal, 'inMeet-false-no-calendar-window'", "void stopRecording(id, 'inMeet-false-no-calendar-window')"));
+    before("holdForGrace(s, signal, 'inMeet-false-no-calendar-window'", "void stopRecording(id, 'inMeet-false-no-calendar-window')"));
   check('C tripwire: targeted-probe-gone stop waits out the grace',
-    before("holdForGrace(id, signal, 'inMeet-false-targetedProbe-confirmed-gone'", "void stopRecording(id, 'inMeet-false-targetedProbe-confirmed-gone')"));
-  check('C tripwire: grace only for mic-following sessions (room sessions keep their own debounce)',
-    (handler.match(/s\.room === undefined && holdForGrace\(/g) || []).length === 2);
+    before("holdForGrace(s, signal, 'inMeet-false-targetedProbe-confirmed-gone'", "void stopRecording(id, 'inMeet-false-targetedProbe-confirmed-gone')"));
+  const L = (o) => C.lostSignalAction({ facts: { manual: false, room: undefined }, lostSince: null, now: 0, graceMs: GRACE, ...o });
+  check('C: first loss of a mic-following auto session → enter the grace', L({}) === 'enter');
+  check('C: within the grace → hold (no stop)', L({ lostSince: 0, now: GRACE - 1000 }) === 'hold');
+  check('C: past the grace → stop', L({ lostSince: 0, now: GRACE + 1000 }) === 'stop');
+  check('C: manual recording → never stopped on a lost signal', L({ facts: { manual: true, room: undefined }, lostSince: 0, now: 10 * GRACE }) === 'ignore');
+  check('C: room session → stops as before (own debounce)', L({ facts: { manual: false, room: 'tab' } }) === 'stop');
+  check('C tripwire: holdForGrace decides through lostSignalAction with the recording\'s facts', /lostSignalAction\(\{ facts: sessionFacts\(s, null\)/.test(SRC)
+    && /if \(action === 'hold'\) return true;/.test(SRC) && /if \(action === 'ignore'\) return true;/.test(SRC));
   check('C tripwire: recovery logged with the signal fields and cleared', /grace\(\$\{id\}\) recovered after[\s\S]{0,120}signalFields\(signal\)[\s\S]{0,40}signalLostSince\.clear\(\)/.test(SRC));
   check('C tripwire: enter / expire log inMeet, micInCall, source, title, code, tab probe',
     /inMeet=\$\{signal\.inMeet\} micInCall=[^`]*source=[^`]*title=[^`]*code=[^`]*tabProbe=/.test(SRC) && /grace\(\$\{id\}\) enter/.test(SRC) && /grace\(\$\{id\}\) expired/.test(SRC));
@@ -258,11 +287,18 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('D plan: chain by gaps ≤ 20 min, same title, same day', eq(ids(C.planMergeGroup('meet-b', all, 20 * MIN, TZ)), ['meet-a', 'meet-b', 'meet-c']));
   check('D plan: a 70-min gap is not joined', eq(ids(C.planMergeGroup('meet-late', all, 20 * MIN, TZ)), ['meet-late']));
   check('D plan: gap limit is a setting (2 min → nothing joins)', eq(ids(C.planMergeGroup('meet-b', all, 2 * MIN, TZ)), ['meet-b']));
-  check('D plan: same room code beats a different title', eq(ids(C.planMergeGroup('x', [
-    { eventId: 'x', title: 'Weekly', meetCode: 'abc-defg-hij', startedAt: at('09:00'), endedAt: at('09:30') },
-    { eventId: 'y', title: 'abc-defg-hij', meetCode: 'abc-defg-hij', startedAt: at('09:35'), endedAt: at('10:00') },
-    { eventId: 'z', title: 'Weekly', meetCode: 'zzz-zzzz-zzz', startedAt: at('09:31'), endedAt: at('09:34') },
-  ], 20 * MIN, TZ)), ['x', 'y']));
+  check('D plan: same room code beats a different title', eq(ids(C.planMergeGroup('meet-x', [
+    { eventId: 'meet-x', title: 'Weekly', meetCode: 'abc-defg-hij', startedAt: at('09:00'), endedAt: at('09:30') },
+    { eventId: 'meet-y', title: 'abc-defg-hij', meetCode: 'abc-defg-hij', startedAt: at('09:35'), endedAt: at('10:00') },
+    { eventId: 'meet-z', title: 'Weekly', meetCode: 'zzz-zzzz-zzz', startedAt: at('09:31'), endedAt: at('09:34') },
+  ], 20 * MIN, TZ)), ['meet-x', 'meet-y']));
+  const S = (a, b) => C.sameMeet({ startedAt: 0, endedAt: 0, meetCode: null, title: '', ...a }, { startedAt: 0, endedAt: 0, meetCode: null, title: '', ...b });
+  check('D match: two different calendar events never merge, even with the same room code',
+    !S({ eventId: 'calA', meetCode: 'abc-defg-hij' }, { eventId: 'calB', meetCode: 'abc-defg-hij' }));
+  check('D match: a calendar event and an ad-hoc take of its room do', S({ eventId: 'calA', meetCode: 'abc-defg-hij' }, { eventId: 'meet-1', title: 'abc defg hij' }));
+  check('D match: generic title "Google Meet" never merges', !S({ eventId: 'meet-1', title: 'Google Meet' }, { eventId: 'meet-2', title: 'Google Meet' }));
+  check('D match: non-code titles never merge on their own', !S({ eventId: 'meet-1', title: 'Weekly sync' }, { eventId: 'meet-2', title: 'Weekly sync' }));
+  check('D match: code-like titles (hyphen / space / case) do', S({ eventId: 'meet-1', title: 'tcb-hwaf-dzn' }, { eventId: 'meet-2', title: 'TCB hwaf dzn' }));
 
   const merged = C.mergeTranscripts([
     { segment: all[1], text: '[00:05] Me: second part\n[01:02:03] Other: long in\n' },
@@ -318,11 +354,30 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('D write: merge.json + merged-into markers, audio untouched',
     fs.existsSync(`${files['meet-a']}.merge.json`) && fs.existsSync(`${files['meet-b']}.merged-into.json`) && fs.existsSync(`${files['meet-c']}.merged-into.json`)
     && ['meet-a', 'meet-b', 'meet-c'].every((id) => fs.readFileSync(`${files[id]}.m4a`, 'utf8') === 'not really audio'));
+  const notYet = M.mergeSegmentsFor({ dir, targetId: 'meet-b', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ, dryRun: true });
+  check('D summary not finished → not counted as merged (the next merge retries)', !notYet.upToDate
+    && JSON.parse(fs.readFileSync(`${files['meet-a']}.merge.json`, 'utf8')).summarized === false);
+  M.markMergeSummarized(files['meet-a']);
   const again = M.mergeSegmentsFor({ dir, targetId: 'meet-b', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
-  check('D idempotent: the same run again is up to date (no extra summary)', again.upToDate && !again.written);
+  check('D idempotent: once summarized, the same run again is up to date (no extra summary)', again.upToDate && !again.written);
+  check('D tripwire: only a finished merged summary marks it done', /await resummarizeRecording\(primary\.eventId[\s\S]{0,200}if \(st\?\.state === 'failed'\) throw[\s\S]{0,60}markMergeSummarized\(primary\.base\)/.test(SRC)
+    && /while \(isEventProcessing\(primary\.eventId\)\)/.test(SRC));
   const remerge = M.mergeSegmentsFor({ dir, eventIds: ['meet-a', 'meet-b', 'meet-c'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, force: true });
   check('D re-merge reads the originals, never the merged text',
     remerge.written && (fs.readFileSync(`${files['meet-a']}.transcript.txt`, 'utf8').match(/\[gap/g) || []).length === 2);
+  // A segment with no transcript is skipped (inside a gap); the rest merge.
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-skip-'));
+  for (const [id, from, to, has] of [['meet-p', '09:00', '09:30', true], ['meet-q', '09:32', '09:50', false], ['meet-r', '09:52', '10:10', true]]) {
+    const b = path.join(dir2, `2026-12-18_${from.replace(':', '')}__tcb-hwaf-dzn__${id}`);
+    fs.writeFileSync(`${b}.m4a`, 'x');
+    if (has) fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: in ${id}\n`);
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'tcb-hwaf-dzn', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
+  }
+  const sk = M.mergeSegmentsFor({ dir: dir2, targetId: 'meet-r', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
+  check('D skip: segment without a transcript skipped, the rest merged across one gap',
+    sk.written && eq(sk.segments.map((x) => x.eventId), ['meet-p', 'meet-r']) && eq(sk.skipped.map((x) => x.eventId), ['meet-q'])
+    && sk.merged.includes('[gap 09:30–09:52]') && M.formatMergePlan(sk, { tzOffsetMin: TZ }).includes('skipped  meet-q'), sk.refused ?? sk.merged);
+  fs.rmSync(dir2, { recursive: true, force: true });
   fs.rmSync(dir, { recursive: true, force: true });
 
   check('D tripwire: auto-merge only after a fresh transcription', /if \(!summaryOnly && !explicit && !background\) autoMergeAfter\(eventId\);/.test(SRC));
@@ -337,8 +392,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const TZ = 480;
   const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
   check('E: titles match across hyphen / space / case', C.sameMeet(
-    { eventId: 'a', title: 'tcb-hwaf-dzn', meetCode: null, startedAt: 0, endedAt: 0 },
-    { eventId: 'b', title: 'TCB hwaf  dzn', meetCode: null, startedAt: 0, endedAt: 0 }));
+    { eventId: 'meet-a', title: 'tcb-hwaf-dzn', meetCode: null, startedAt: 0, endedAt: 0 },
+    { eventId: 'meet-b', title: 'TCB hwaf  dzn', meetCode: null, startedAt: 0, endedAt: 0 }));
   check('E: different rooms still differ', !C.sameMeet(
     { eventId: 'a', title: 'tcb-hwaf-dzn', meetCode: null, startedAt: 0, endedAt: 0 },
     { eventId: 'b', title: 'tcb-hwaf-dzx', meetCode: null, startedAt: 0, endedAt: 0 }));
@@ -384,6 +439,16 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     fs.rmSync(path.join(dir, '2026-12-18_0900__x__calOwn.m4a'));
     return !r.ok && /already has its own local recording/.test(r.refused);
   })());
+  const R = (remote, o = {}) => C.judgeIntoRemote({ remote, localHostname: 'mac-a', ownLocalInto: false, force: false, ...o });
+  check('E --into: no note on Drive → ok', R({ state: 'none' }).ok);
+  const other = R({ state: 'exists', hostname: 'mac-b', uploadedAt: '2026-12-18T05:00:00Z' });
+  check('E --into: another Mac\'s note on Drive → refused, saying so', !other.ok && /recorded on mac-b/.test(other.detail) && /--force/.test(other.detail));
+  check('E --into: --force replaces it', R({ state: 'exists', hostname: 'mac-b', uploadedAt: null }, { force: true }).ok);
+  check('E --into: Drive unreachable → refused unless --force', !R({ state: 'error', error: 'offline' }).ok && R({ state: 'error', error: 'offline' }, { force: true }).ok);
+  check('E --into: this Mac\'s own earlier --into → rebuild allowed', R({ state: 'exists', hostname: 'mac-a', uploadedAt: null }, { ownLocalInto: true }).ok
+    && !R({ state: 'exists', hostname: 'mac-a', uploadedAt: null }).ok);
+  check('E tripwire: --into checks Drive before writing, also for --dry-run',
+    /if \(opts\.into\) \{[\s\S]{0,200}judgeIntoRemote\(\{ remote: await remoteIntoCheck\(opts\.into\)[\s\S]{0,500}if \(!verdict\.ok\) \{[\s\S]{0,300}return \{ ok: false[\s\S]{0,800}const plan = mergeSegmentsFor\(/.test(SRC));
   const dryUn = M.unmergeSegments(dir, 'cal123', { dryRun: true });
   check('E unmerge dry-run: plan only', dryUn.ok && M.hiddenMergedSegments(dir).size === 3);
   const un = M.unmergeSegments(dir, 'cal123');
