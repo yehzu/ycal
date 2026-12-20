@@ -1919,10 +1919,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       cancelled.uploadNow === false && cancelled.mergedAccountId === 'acct-owner');
     check('Rd: a member re-processed → it uploads with its own account now; the primary\'s merged summary looks its account up as before',
       M.reprocessFollowUp(plan, `${bB}.m4a`, 'acct-member').mergedAccountId === undefined && M.reprocessFollowUp(plan, `${bB}.m4a`, 'acct-member').uploadNow === true);
-    // mira (3): a merged summary that failed is retried as a summary-only run
-    // (the pending marker); that run never rebuilds, so it uploads itself.
-    check('Rc/Rd: retry success → upload — a summary-only retry never rebuilds, so nothing defers its upload',
-      M.reprocessFollowUp(null, `${bA}.m4a`, 'acct-owner').uploadNow === true);
+    // A failed merged summary retried until it works, uploaded and marked:
+    // through the real recorder in tests/merge-pipeline (section 2).
     // A summary-only run that succeeded on a merged record is the merged summary:
     // the retry sweep's success closes a merge left `summarized: false`.
     check('Rc: summary-only success on a rebuilt merge → summarized', info(bA).summarized === false && M.markMergeSummarizedIfMerged(bA) === true && info(bA).summarized === true);

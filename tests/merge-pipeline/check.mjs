@@ -1,0 +1,236 @@
+// The merge follow-ups through the REAL recorder — framework-free.
+//
+//   npm run test:merge-pipeline
+//
+// tests/continuous checks the merge rules on their own (recordingMerge.ts)
+// and that meetRecorder calls them (source tripwires). What a tripwire
+// cannot show is that the recorder, end to end, uploads what it should,
+// when it should, with the account it should. This file bundles the real
+// src/main/meetRecorder.ts and drives reprocessRecording /
+// retryPendingSummaries in a throwaway HOME:
+//   • `electron` → a stub (userData in the temp dir; notifications recorded);
+//   • ./meetingArchive → a stub that records every upload (no Google);
+//   • ~/.ycal/post-meet.sh → a fake that writes a transcript and a summary,
+//     or fails the summary step when told to (a control file).
+// Nothing here touches the real userData, ~/.ycal or ~/Recordings.
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+// ── the throwaway world (before anything reads HOME) ────────────────────
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-mp-home-'));
+const USERDATA = path.join(HOME, 'userData');
+const REC = path.join(HOME, 'Recordings');
+const YCAL = path.join(HOME, '.ycal');
+for (const d of [USERDATA, REC, path.join(YCAL, 'recordings'), path.join(YCAL, 'bin')]) fs.mkdirSync(d, { recursive: true });
+process.env.HOME = HOME;
+process.env.CFFIXED_USER_HOME = HOME;
+process.env.YCAL_RECORDING_DIR = REC;
+fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
+fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: false } }));
+
+// The fake post-meet.sh. CTL holds one word: "fail-summary" makes the summary
+// step fail (after a full run has written the transcript), anything else is a
+// clean run. A summary-only run (YCAL_SUMMARY_ONLY=1) leaves the transcript as
+// it is and summarizes whatever is there, saying which transcript it read.
+const CTL = path.join(HOME, 'post-meet.ctl');
+fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
+audio="$1"; base="\${audio%.m4a}"
+if [ "$YCAL_SUMMARY_ONLY" != "1" ]; then
+  printf '[00:01] Me: re-transcribed %s\\n' "$(basename "$base")" > "$base.transcript.txt"
+fi
+if [ "$(cat '${CTL}' 2>/dev/null)" = "fail-summary" ]; then
+  echo "claude: API Error 529 overloaded" >&2; exit 1
+fi
+first=$(head -1 "$base.transcript.txt")
+printf '## TL;DR\\nsummary of: %s\\n' "$first" > "$base.summary.md"
+printf '{"summary":["summary of: %s"]}' "$first" > "$base.note.json"
+echo "$base.summary.md"
+`, { mode: 0o755 });
+fs.writeFileSync(path.join(YCAL, 'record-meet.sh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-mp-stub-'));
+fs.writeFileSync(path.join(stubDir, 'electron.mjs'), `
+const noop = () => {};
+export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
+export class Notification {
+  constructor(o) { (globalThis.__ycalNotes ||= []).push({ title: o?.title, body: o?.body }); }
+  show() {} on() {} close() {}
+  static isSupported() { return true; }
+}
+export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false };
+export const powerMonitor = { on: noop, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
+export const shell = { openPath: async () => '', openExternal: async () => {} };
+export class BrowserWindow { static getAllWindows() { return []; } }
+export const safeStorage = { isEncryptionAvailable: () => false, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() };
+export const ipcMain = { handle: noop, on: noop };
+export const dialog = {}; export const globalShortcut = { register: noop }; export const protocol = {};
+export default { app, Notification, powerSaveBlocker, powerMonitor, shell, BrowserWindow, safeStorage, ipcMain };
+`);
+fs.writeFileSync(path.join(stubDir, 'meetingArchive.mjs'), `
+const uploads = (globalThis.__ycalUploads ||= []);
+const read = (f) => { try { return f ? (await_fs().readFileSync(f, 'utf8')) : null; } catch { return null; } };
+import * as fsMod from 'node:fs';
+function await_fs() { return fsMod; }
+export async function uploadMeetingArtifacts(i) {
+  uploads.push({ eventId: i.eventId, accountId: i.accountId, transcript: read(i.transcriptFile), summary: read(i.summaryFile), force: i.force });
+  return { uploaded: { transcript: 'id-t', summary: 'id-s' }, errors: {} };
+}
+export async function uploadMeetingNoteSidecar() { return null; }
+export async function listMeetingArchive() { return null; }
+export async function listAllMeetingArchives() { return []; }
+export async function deleteMeetingArchive() { return { ok: true }; }
+`);
+
+const archiveStub = {
+  name: 'stubs',
+  setup(b) {
+    b.onResolve({ filter: /^\.\/meetingArchive$/ }, () => ({ path: path.join(stubDir, 'meetingArchive.mjs') }));
+  },
+};
+const built = await esbuild.build({
+  entryPoints: [path.join(ROOT, 'src/main/meetRecorder.ts')],
+  bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent',
+  alias: { '@shared': path.join(ROOT, 'src/shared'), electron: path.join(stubDir, 'electron.mjs') },
+  plugins: [archiveStub],
+  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+});
+const bundleFile = path.join(stubDir, 'meetRecorder.bundle.mjs');
+fs.writeFileSync(bundleFile, built.outputFiles[0].text);
+const MR = await import(bundleFile);
+const M = await import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({
+  entryPoints: [path.join(ROOT, 'src/main/recordingMerge.ts')], bundle: true, format: 'esm', platform: 'node', write: false,
+  alias: { '@shared': path.join(ROOT, 'src/shared') },
+})).outputFiles[0].text).toString('base64'));
+
+let pass = 0, fail = 0;
+function check(name, ok, detail = '') {
+  if (ok) { pass++; console.log(`ok       ${name}`); }
+  else { fail++; console.error(`FAIL     ${name}${detail ? `\n  ${detail}` : ''}`); }
+}
+const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+const uploads = () => (globalThis.__ycalUploads ||= []);
+const notes = () => (globalThis.__ycalNotes ||= []);
+const reset = () => { uploads().length = 0; notes().length = 0; fs.rmSync(CTL, { force: true }); };
+const TZ = -new Date().getTimezoneOffset();
+const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
+// A finished take on disk: audio, own transcript and summary, segment info.
+const take = (stem, eventId, from, to) => {
+  const b = path.join(REC, stem);
+  fs.writeFileSync(`${b}.m4a`, `audio ${stem}`);
+  fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: in ${stem}\n`);
+  fs.writeFileSync(`${b}.summary.md`, `## TL;DR\nown summary of ${stem}\n`);
+  M.writeSegmentInfo(`${b}.m4a`, { eventId, title: 'Weekly', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
+  return b;
+};
+const info = (b) => { try { return JSON.parse(read(`${b}.merge.json`)); } catch { return null; } };
+// The merged summary runs detached (void summarizeMerge): wait for it.
+async function until(cond, ms = 20_000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (cond()) return true; await new Promise((r) => setTimeout(r, 50)); }
+  return cond();
+}
+const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(REC, f), { recursive: true, force: true }); };
+
+// ── 1. the primary re-processed: one upload, merged, with its own account ─
+{
+  reset(); clean();
+  const p = take('2026-12-18_1000__Weekly__cal-1', 'cal-1', '10:00', '10:30');
+  take('2026-12-18_1032__Weekly__cal-1', 'cal-1', '10:32', '10:57');
+  M.mergeSegmentsFor({ dir: REC, eventIds: ['2026-12-18_1000__Weekly__cal-1', '2026-12-18_1032__Weekly__cal-1'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+  M.markMergeSummarized(p);
+  await MR.reprocessRecording('cal-1', `${p}.m4a`, 'Weekly', 'acct-owner');
+  const done = await until(() => info(p)?.summarized === true && uploads().length >= 1);
+  await new Promise((r) => setTimeout(r, 300));          // anything late would land here
+  const u = uploads();
+  check('1: the primary re-processed → exactly one upload, after the merged summary, with the account the run knew',
+    done && u.length === 1 && u[0].eventId === 'cal-1' && u[0].accountId === 'acct-owner', JSON.stringify(u.map((x) => ({ ...x, transcript: x.transcript?.slice(0, 40) }))));
+  check('1: that upload carries the merged transcript and a summary of it (never the one-segment summary)',
+    u.length === 1 && u[0].transcript?.startsWith('[merged transcript of ') && /summary of: \[merged transcript of /.test(u[0].summary ?? ''),
+    JSON.stringify({ t: u[0]?.transcript?.slice(0, 60), s: u[0]?.summary }));
+  check('1: the merge is marked summarized', info(p)?.summarized === true);
+}
+
+// ── 2. the merged summary fails, a retry succeeds → uploaded and summarized ─
+{
+  reset(); clean();
+  const p = take('2026-12-18_1100__Weekly__cal-2', 'cal-2', '11:00', '11:30');
+  take('2026-12-18_1132__Weekly__cal-2', 'cal-2', '11:32', '11:50');
+  M.mergeSegmentsFor({ dir: REC, eventIds: ['2026-12-18_1100__Weekly__cal-2', '2026-12-18_1132__Weekly__cal-2'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+  M.markMergeSummarized(p);
+  fs.writeFileSync(CTL, 'fail-summary');
+  await MR.reprocessRecording('cal-2', `${p}.m4a`, 'Weekly', 'acct-two').catch(() => {});
+  const marker = `${p}.summary-pending.json`;
+  const failed = await until(() => fs.existsSync(marker) && info(p)?.summarized === false && !MR.listRecordings().some((r) => r.state === 'processing' || r.state === 'uploading'));
+  await new Promise((r) => setTimeout(r, 300));
+  const before = uploads().length;
+  check('2: the merged summary failed → merge left summarized:false, a summary-pending marker, nothing merged went to Drive',
+    failed && !uploads().some((x) => /summary of: \[merged transcript of /.test(x.summary ?? '')), JSON.stringify({ failed, marker: read(marker).slice(0, 200), uploads: uploads().length }));
+  // The retry is due: back-date the last attempt, let the summary work.
+  const m = JSON.parse(read(marker));
+  fs.writeFileSync(marker, JSON.stringify({ ...m, lastAttemptAt: new Date(Date.now() - 24 * 3600_000).toISOString() }));
+  fs.rmSync(CTL, { force: true });
+  const sweep = await MR.retryPendingSummaries();
+  await until(() => info(p)?.summarized === true);
+  const after = uploads().slice(before);
+  check('2: retry success → uploaded (merged transcript + merged summary, the account from the marker) and the merge marked summarized',
+    sweep.retried === 1 && info(p)?.summarized === true && after.length === 1 && after[0].eventId === 'cal-2' && after[0].accountId === 'acct-two'
+    && after[0].transcript?.startsWith('[merged transcript of ') && /summary of: \[merged transcript of /.test(after[0].summary ?? '') && !fs.existsSync(marker),
+    JSON.stringify({ sweep, summarized: info(p)?.summarized, after: after.map((x) => ({ e: x.eventId, a: x.accountId, s: x.summary })) }));
+}
+
+// ── 3. an ordinary recording: uploaded in the run, nothing deferred ───────
+{
+  reset(); clean();
+  const b = take('2026-12-18_1300__Standup__cal-3', 'cal-3', '13:00', '13:20');
+  await MR.reprocessRecording('cal-3', `${b}.m4a`, 'Standup', 'acct-three');
+  const u = uploads();
+  check('3: an ordinary recording re-processed → uploaded once by the run itself (before it returns), its own transcript and summary',
+    u.length === 1 && u[0].eventId === 'cal-3' && u[0].accountId === 'acct-three' && u[0].transcript?.startsWith('[00:01] Me: re-transcribed') && /summary of: \[00:01\] Me: re-transcribed/.test(u[0].summary ?? '')
+    && !fs.existsSync(`${b}.merge.json`), JSON.stringify(u));
+}
+
+// ── 4. ⑥ a same-event take re-processed under per-line edits: not uploaded ─
+{
+  reset(); clean();
+  const p = take('2026-12-18_1400__Weekly__cal-4', 'cal-4', '14:00', '14:30');
+  const t2 = take('2026-12-18_1432__Weekly__cal-4', 'cal-4', '14:32', '14:50');
+  M.mergeSegmentsFor({ dir: REC, eventIds: ['2026-12-18_1400__Weekly__cal-4', '2026-12-18_1432__Weekly__cal-4'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+  M.markMergeSummarized(p);
+  const merged0 = read(`${p}.transcript.txt`);
+  // A per-line edit on the merged note, in the synced notes overlay.
+  fs.writeFileSync(path.join(USERDATA, 'meeting-notes.json'), JSON.stringify({ version: 1, updatedAt: 1, notes: { 'cal-4': { segHtml: { g2: '<b>fixed</b>' } } } }));
+  await MR.reprocessRecording('cal-4', `${t2}.m4a`, 'Weekly', 'acct-four');
+  await new Promise((r) => setTimeout(r, 300));
+  check('4: the hidden take re-processed while the merged note has per-line edits → nothing uploaded, the merged note kept, the user told',
+    uploads().length === 0 && read(`${p}.transcript.txt`) === merged0 && notes().some((n) => n.title === 'yCal · merged note kept'),
+    JSON.stringify({ uploads: uploads().map((x) => x.eventId), notes: notes() }));
+  fs.rmSync(path.join(USERDATA, 'meeting-notes.json'), { force: true });
+}
+
+// ── 5. ⑦ the merged summary's last retry fails → a merged-summary notice ──
+{
+  reset(); clean();
+  const p = take('2026-12-18_1500__Weekly__cal-5', 'cal-5', '15:00', '15:30');
+  take('2026-12-18_1532__Weekly__cal-5', 'cal-5', '15:32', '15:50');
+  M.mergeSegmentsFor({ dir: REC, eventIds: ['2026-12-18_1500__Weekly__cal-5', '2026-12-18_1532__Weekly__cal-5'], gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
+  const marker = `${p}.summary-pending.json`;
+  const old = new Date(Date.now() - 48 * 3600_000).toISOString();
+  fs.writeFileSync(marker, JSON.stringify({ eventId: 'cal-5', title: 'Weekly', accountId: 'acct-five', attempts: 5, firstFailedAt: old, lastAttemptAt: old, error: 'x' }));
+  fs.writeFileSync(CTL, 'fail-summary');
+  await MR.retryPendingSummaries();
+  const n = notes();
+  check('5: the last automatic attempt of a merged summary fails → one notice, and it names the merged summary',
+    n.length === 1 && n[0].title === 'yCal · merged summary failed' && /one part's summary/.test(n[0].body ?? '') && JSON.parse(read(marker)).gaveUp === true,
+    JSON.stringify({ n, marker: read(marker).slice(0, 200) }));
+  fs.rmSync(CTL, { force: true });
+}
+
+fs.rmSync(stubDir, { recursive: true, force: true });
+fs.rmSync(HOME, { recursive: true, force: true });
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail === 0 ? 0 : 1);
