@@ -19,7 +19,7 @@ export interface FailureSignal {
 }
 
 export interface StartFailureBook {
-  /** Each inMeet signal: advance the Meet app's mic session (appMicSession). */
+  /** Each inMeet signal: advance the Meet app's mic session (appMicSession); a first session takes over the app's no-session (na) record. */
   observe(signal: { source: string | null | undefined; micHeldSince?: number | null }, now: number): void;
   /** The key an auto start of this signal gates on and records under. */
   keyFor(signal: FailureSignal): string;
@@ -34,9 +34,9 @@ export interface StartFailureBook {
    * whose status row gives way to this one (pruneFailedRow).
    */
   noteFailure(input: { eventId: string; key: string; now: number; manual: boolean }): { count: number; notify: boolean; dropRow: string | null };
-  /** A manual start of this event: clears the event's own key and the auto key it failed under. */
+  /** A manual start of this event: clears the event's own key and the auto key it failed under, and detaches its row from automatic pruning. */
   manualDoOver(eventId: string, eventKey: string): void;
-  /** The Meet signal dropped (the user left): every record and mic session goes. */
+  /** The Meet signal dropped (the user left): every record, mic session and tracked failed row goes. */
   clearOnLeave(): void;
   record(key: string): StartFailureRecord | undefined;
 }
@@ -47,13 +47,31 @@ export function createStartFailureBook(cfg: { cooldownMs: number; micGapMs?: num
   const micSessions = new Map<string, AppMicSession>();   // per app source
   const failedRowByKey = new Map<string, string>();       // key → eventId
   const gapMs = cfg.micGapMs ?? APP_MIC_GAP_MS;
+  const appKey = (source: string, micSession: number | null): string => signalFailureKey({ urlCode: null, title: null, source, micSession });
+  // Move what is recorded under one key to another that has nothing yet.
+  const carry = (from: string, to: string): void => {
+    const rec = failures.get(from);
+    if (rec === undefined || failures.has(to)) return;
+    failures.delete(from);
+    failures.set(to, rec);
+    for (const [eventId, key] of keyByEventId) if (key === from) keyByEventId.set(eventId, to);
+    const row = failedRowByKey.get(from);
+    if (row !== undefined && !failedRowByKey.has(to)) failedRowByKey.set(to, row);
+    failedRowByKey.delete(from);
+  };
   return {
     observe(signal, now) {
       if (!isMeetAppSource(signal.source)) return;
       const source = signal.source as string;
-      const next = appMicSession(micSessions.get(source) ?? null, signal.micHeldSince, now, gapMs);
+      const prev = micSessions.get(source) ?? null;
+      const next = appMicSession(prev, signal.micHeldSince, now, gapMs);
       if (next) micSessions.set(source, next);
       else micSessions.delete(source);
+      // The mic is taken for the first time since the app had no session:
+      // failures recorded under app:<source>:na were this same meeting's
+      // (joined, mic not yet held), so they move to the session's key — the
+      // count goes on and the first notification is not repeated.
+      if (next && !prev) carry(appKey(source, null), appKey(source, next.id));
     },
     keyFor(signal) {
       const session = isMeetAppSource(signal.source) ? micSessions.get(signal.source as string) : undefined;
@@ -85,11 +103,17 @@ export function createStartFailureBook(cfg: { cooldownMs: number; micGapMs?: num
         failures.delete(autoKey);
         keyByEventId.delete(eventId);
       }
+      // The event's row is the user's own from here on: a later automatic
+      // failure under the same key must not drop it.
+      for (const [key, owner] of failedRowByKey) if (owner === eventId) failedRowByKey.delete(key);
     },
     clearOnLeave() {
       failures.clear();
       keyByEventId.clear();
       micSessions.clear();
+      // The next meeting's failures must not drop this meeting's failed rows
+      // (a fixed room code reused, or two Meet-app calls both under app:*:na).
+      failedRowByKey.clear();
     },
     record(key) {
       return failures.get(key);

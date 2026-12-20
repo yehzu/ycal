@@ -89,7 +89,7 @@ import {
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import { createStartFailureBook, pruneFailedRow } from './startFailureBook';
 import {
-  bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
+  bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, untrackedStartFailure, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
   resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys, gateGraceSplit,
   failureKey, failureKeyCapped, graceFactsFor, recordingKeysForMeta, recordingKeysFromMeta, startHeldByFailures, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, resolveContinuous, sessionFacts,
@@ -2648,14 +2648,21 @@ async function startRecording(
     // We acquired the blocker just above; release it since the recording
     // never actually started.
     releasePowerSaveBlocker();
-    const failed = failureBook.noteFailure({ eventId: ev.id, key: fKey, now: Date.now(), manual });
+    // Only a detector-driven start is gated by the book, so only it is
+    // recorded and notified once per meeting. A start from the schedule or a
+    // room prompt is one attempt per event (skipped below stops a retry): it
+    // is notified every time and leaves no record — in calendar mode nothing
+    // would ever clear one, and every later failure of that room would go
+    // unannounced until a start worked (untrackedStartFailure).
+    const untracked = untrackedStartFailure({ manual, activeMeet: opts.activeMeet === true });
+    const failed = failureBook.noteFailure({ eventId: ev.id, key: fKey, now: Date.now(), manual: untracked });
     // One failed row per meeting: an earlier failed auto start under the
     // same key gives way to this one (a call retried for its whole length
     // would otherwise pile them up).
     if (pruneFailedRow(recordings, failed.dropRow)) rlog(`startRecording(${ev.id}) failed — earlier failed row ${failed.dropRow} for ${fKey} dropped`);
     pushStatus();
     // Notified once per meeting, not on every retry.
-    if (manual || failed.notify) notify('yCal · recording failed to start', message.slice(0, 140));
+    if (untracked || failed.notify) notify('yCal · recording failed to start', message.slice(0, 140));
     skipped.add(ev.id);
     // Block re-entry for this exact meet room until the user leaves +
     // rejoins. Without this, active-Meet mode would mint a new

@@ -1003,7 +1003,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3c: a failed title-code start arms the cooldown; a link-code failure blocks the room',
     C.startFailureAction(true) === 'cooldown' && C.startFailureAction(false) === 'block-room');
   check('L3c tripwire: a failed start is recorded per meeting, never in the global cooldown',
-    /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual \}\);/.test(SRC)
+    /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual: untracked \}\);/.test(SRC)
     && !/startFailureAction\(status\.meetCodeFromTitle === true\) === 'cooldown'\) \{\s*lastActiveMeetStopAt/.test(SRC));
   // other-browser meeting (no mic probe): detector present → extends past 1 h; probe for the title code says "not found"
   const J = (o) => C.judgeScheduledEnd({ trigger: 'activeMeet', room: undefined, meetCode: 'tcb-hwaf-dzn', micInCall: null, detectorInMeet: true, graceActive: false,
@@ -1133,7 +1133,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('B3 tripwire: the signal path gates on this meeting\'s record; leaving clears it; notify only on first',
     /return failureBook\.gate\(meetFailureKey\(signal, signalCode\), Date\.now\(\)\);/.test(SRC)
     && /const fGate = meetFailureGate\(signal, signalCode\);/.test(SRC)
-    && /failureBook\.clearOnLeave\(\);/.test(SRC) && /if \(manual \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
+    && /failureBook\.clearOnLeave\(\);/.test(SRC) && /if \(untracked \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
   // B4
   check('B4 tripwire: a code the tab probe confirmed is not title-derived; stale entries pruned',
     /const confirmed = code \?\? signal\.roomCode \?\? null;[\s\S]{0,120}const fromTitle = !confirmed && !!roomCode;/.test(SRC)
@@ -1191,7 +1191,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('O③ tripwire: a started recording clears its failure record; a manual do-over clears the auto key it was recorded under',
     /status\.audioFile = stdout\.trim\(\) \|\| undefined;\s*pushStatus\(\);[\s\S]{0,200}if \(failureBook\.noteStarted\(ev\.id, fKey\)\)/.test(SRC)
     && /failureBook\.manualDoOver\(event\.id, failureKey\(manualCode, event\.title\)\);/.test(SRC)
-    && /failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual \}\);/.test(SRC)
+    && /failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual: untracked \}\);/.test(SRC)
     && /failureBook\.clearOnLeave\(\);/.test(SRC));
   // ④
   check('O④ tripwire: adopting the room code rewrites the meta, so roomUnconfirmed=false survives a relaunch',
@@ -1675,7 +1675,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       eq([...rows.keys()], ['meet-4', 'meet-5', 'cal-1', 'meet-6']) && rows.get('meet-4').state === 'recording', JSON.stringify([...rows.keys()]));
   }
   check('Q② tripwire: a failed start drops the earlier failed row, then pushes the status; the log names the real wait',
-    /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual \}\);[\s\S]{0,300}if \(pruneFailedRow\(recordings, failed\.dropRow\)\)[^\n]*\n\s*pushStatus\(\);/.test(SRC)
+    /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual: untracked \}\);[\s\S]{0,300}if \(pruneFailedRow\(recordings, failed\.dropRow\)\)[^\n]*\n\s*pushStatus\(\);/.test(SRC)
     && /retry after \$\{failureBook\.retryAfterMs\(meetFailureKey\(signal, signalCode\)\) \/ 1000\}s/.test(SRC));
   // ③ The keys a recording is known by survive a relaunch.
   {
@@ -2010,6 +2010,117 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('Rf: --into retiring B\'s merge releases C too', into.written && marker(iC) === null && into.released.includes(path.basename(iC)) && !fs.existsSync(`${iB}.merge.json`));
     fs.rmSync(dirI, { recursive: true, force: true });
   }
+}
+
+// ── S. PR H: start-failure leftovers after #28 ①–④ ─────────────────────
+{
+  const CD = 3 * MIN;
+  const t0 = Date.parse('2026-12-21T04:00:00Z');
+  const newBook = () => SFB.createStartFailureBook({ cooldownMs: CD });
+  const app = { urlCode: undefined, title: 'com.google.meet', source: 'bundle' };
+  // Drive rows the way startRecording does: a failed row, then prune what noteFailure drops.
+  const driver = (b) => {
+    const rows = new Map();
+    const fail = (eventId, key, now, manual = false) => {
+      rows.set(eventId, { state: 'failed' });
+      const r = b.noteFailure({ eventId, key, now, manual });
+      SFB.pruneFailedRow(rows, r.dropRow);
+      return r;
+    };
+    return { rows, fail };
+  };
+  // ① Leaving forgets which row each key last failed on.
+  {
+    const b = newBook();
+    const { rows, fail } = driver(b);
+    fail('meet-1', 'room:abc-defg-hij', t0);
+    b.clearOnLeave();                                         // meeting 1 over
+    fail('meet-2', 'room:abc-defg-hij', t0 + 20 * MIN);       // same fixed room, next meeting
+    check('S①: a fixed room reused by the next meeting — its failure keeps the earlier meeting\'s failed row', eq([...rows.keys()], ['meet-1', 'meet-2']), JSON.stringify([...rows.keys()]));
+    const a = newBook();
+    const d = driver(a);
+    d.fail('meet-3', a.keyFor(app), t0);                      // Meet app, no mic session: app:bundle:na
+    a.clearOnLeave();
+    d.fail('meet-4', a.keyFor(app), t0 + 20 * MIN);
+    check('S①: two Meet-app calls both without a mic session — the second keeps the first one\'s failed row', eq([...d.rows.keys()], ['meet-3', 'meet-4']));
+  }
+  {
+    // codex on #28 (:85): an auto start of A fails, the user retries A by hand and that fails too.
+    const b = newBook();
+    const { rows, fail } = driver(b);
+    const key = 'title:Meet - Weekly sync';
+    fail('meet-A', key, t0);
+    b.manualDoOver('meet-A', C.failureKey(null, 'Weekly sync'));
+    fail('meet-A', key, t0 + MIN, true);                      // the manual attempt fails
+    fail('meet-B', key, t0 + 5 * MIN);                        // a later auto start under the same key
+    check('S①: a manual retry\'s failed row is not dropped by a later automatic failure of the same key',
+      eq([...rows.keys()], ['meet-A', 'meet-B']) && rows.get('meet-A').state === 'failed', JSON.stringify([...rows.keys()]));
+  }
+  // ② The same Meet-app call taking the mic: na → session key, one record.
+  {
+    const b = newBook();
+    const { rows, fail } = driver(b);
+    b.observe({ source: 'bundle', micHeldSince: null }, t0);
+    const kNa = b.keyFor(app);
+    const f1 = fail('meet-1', kNa, t0);
+    b.observe({ source: 'bundle', micHeldSince: t0 + MIN }, t0 + MIN);   // joined, mic now held
+    const kS = b.keyFor(app);
+    const gateAtOnce = b.gate(kS, t0 + MIN);
+    const f2 = fail('meet-2', kS, t0 + CD);
+    check('S②: na → app:bundle:<t> in one call carries the record — still in cooldown, count goes on, no second notification, one failed row',
+      kNa === 'app:bundle:na' && kS === `app:bundle:${t0 + MIN}` && gateAtOnce === 'cooldown' && f1.notify && !f2.notify && f2.count === 2
+      && b.record(kNa) === undefined && eq([...rows.keys()], ['meet-2']), JSON.stringify({ kS, gateAtOnce, f2, rows: [...rows.keys()] }));
+    // A manual do-over of meet-1 clears the record it moved to.
+    const m = newBook();
+    m.noteFailure({ eventId: 'meet-1', key: m.keyFor(app), now: t0, manual: false });
+    m.observe({ source: 'bundle', micHeldSince: t0 + MIN }, t0 + MIN);
+    const moved = m.keyFor(app);
+    m.manualDoOver('meet-1', 'title:whatever');
+    check('S②: after the move, a manual do-over of that event still clears its record', m.record(moved) === undefined, JSON.stringify(m.record(moved)));
+    // A mic session that only continues does not pull in a later na record.
+    const c = newBook();
+    c.observe({ source: 'bundle', micHeldSince: t0 }, t0);
+    const k1 = c.keyFor(app);
+    c.noteFailure({ eventId: 'meet-9', key: 'app:bundle:na', now: t0, manual: false });
+    c.observe({ source: 'bundle', micHeldSince: t0 }, t0 + MIN);
+    check('S②: only a first session takes over na — a running session is left alone', c.record(k1) === undefined && c.record('app:bundle:na')?.count === 1);
+  }
+  // ③ A 3-4-3 meeting NAME is not a canonical code.
+  {
+    const f = (title) => C.graceFactsFor({ urlCode: undefined, title, backCode: C.signalMeetCode(undefined, title), session: { roomUnconfirmed: false, meetCodeFromTitle: false }, micInCall: true, backLeftRecently: false });
+    check('S③: "Eng-Team-Hub" reads like a code but is a name — guessed; "abc-defg-hij" is canonical — not guessed',
+      f('Meet - Eng-Team-Hub').signalCodeGuessed === true && f('Meet - ENG-TEAM-HUB').signalCodeGuessed === true
+      && f('Meet - abc-defg-hij').signalCodeGuessed === false && C.isCanonicalMeetCode('abc-defg-hij') && !C.isCanonicalMeetCode('Abc-defg-hij'),
+      JSON.stringify({ a: f('Meet - Eng-Team-Hub'), b: f('Meet - abc-defg-hij') }));
+    // Through the grace judgment: a confirmed room, and the tab comes back as the meeting NAME "Eng-Team-Hub".
+    const codes = ['tcb-hwaf-dzn'], sessionKeys = ['room:tcb-hwaf-dzn'];
+    const title = 'Meet - Eng-Team-Hub';
+    const backCode = C.signalMeetCode(undefined, title);
+    const facts = f(title);
+    const verdict = C.gateGraceSplit({ graceSplit: true }, () => C.judgeGraceReturnKeys(codes, backCode, sessionKeys, P.resumeKeys(undefined, title, 'chrome'), facts));
+    const asCode = C.gateGraceSplit({ graceSplit: true }, () => C.judgeGraceReturnKeys(codes, backCode, sessionKeys, P.resumeKeys(undefined, title, 'chrome'), { ...facts, signalCodeGuessed: false }));
+    check('S③: graceSplit — a confirmed room\'s tab coming back as "Eng-Team-Hub" is not split off as another room (it was, read as a code)',
+      backCode === 'eng-team-hub' && verdict !== 'split' && asCode === 'split', JSON.stringify({ backCode, verdict, asCode }));
+  }
+  // ④ Starts the book does not gate: notified every time, nothing recorded.
+  {
+    const U = (manual, activeMeet) => C.untrackedStartFailure({ manual, activeMeet });
+    check('S④: only a detector-driven auto start is tracked — schedule / room-prompt / manual starts are not',
+      U(false, false) === true && U(true, false) === true && U(true, true) === true && U(false, true) === false);
+    // Calendar mode: two events in the same room fail, nothing ever leaves the Meet.
+    const b = newBook();
+    const notes = [];
+    for (const [id, at] of [['cal-1', t0], ['cal-2', t0 + 60 * MIN], ['cal-3', t0 + 120 * MIN]]) {
+      const untracked = U(false, false);
+      const r = b.noteFailure({ eventId: id, key: 'room:abc-defg-hij', now: at, manual: untracked });
+      notes.push(untracked || r.notify);
+    }
+    check('S④: calendar mode — every event that fails to start in a room is announced, and no record is left behind',
+      eq(notes, [true, true, true]) && b.record('room:abc-defg-hij') === undefined, JSON.stringify(notes));
+  }
+  check('S④ tripwire: startRecording decides tracked vs untracked by untrackedStartFailure and notifies on it',
+    /const untracked = untrackedStartFailure\(\{ manual, activeMeet: opts\.activeMeet === true \}\);\s*const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual: untracked \}\);/.test(SRC)
+    && /if \(untracked \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

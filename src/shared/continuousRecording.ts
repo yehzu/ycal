@@ -668,6 +668,16 @@ export function bareMeetCode(title: string | null | undefined): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
+/**
+ * Is this exactly a room code as Meet writes it — lower case, hyphenated
+ * (`abc-defg-hij`)? Unlike bareMeetCode, case counts: "Eng-Team-Hub" has the
+ * 3-4-3 shape but is a meeting name, so a grace return must treat a code read
+ * off it as a guess (graceFactsFor).
+ */
+export function isCanonicalMeetCode(title: string | null | undefined): boolean {
+  return /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test((title ?? '').trim());
+}
+
 /** What Drive holds for a `--into` target. */
 export type IntoRemote =
   | { state: 'none' }
@@ -836,6 +846,19 @@ export function startFailureAction(codeFromTitle: boolean, adHoc = false): 'bloc
 }
 
 /**
+ * Does a failed start stay out of the start-failure book (not recorded,
+ * notified every time)? A manual start (the user's own), and every start the
+ * book does not gate — one from the schedule (calendar trigger) or a room
+ * prompt — which is a single attempt per event, and in calendar mode would
+ * otherwise leave a record nothing ever clears (the Meet-signal drop that
+ * clears the book only runs in activeMeet mode). Only a detector-driven
+ * start (activeMeet) is recorded and notified once per meeting.
+ */
+export function untrackedStartFailure(start: { manual: boolean; activeMeet: boolean }): boolean {
+  return start.manual || !start.activeMeet;
+}
+
+/**
  * The Meet code a detector signal names: the room in its URL, else a title
  * that is a room code once "Meet - " is stripped (`tcb-hwaf-dzn`,
  * `tcb hwaf dzn`). Anything else — a meeting subject, "Presenting…" — names
@@ -966,7 +989,7 @@ export function graceFactsFor(input: {
 }): GraceReturnFacts {
   const stripped = (input.title ?? '').replace(/^.*Meet\s*[-–]\s*/, '').trim();
   return {
-    signalCodeGuessed: input.backCode !== null && !input.urlCode && bareMeetCode(stripped) === null,
+    signalCodeGuessed: input.backCode !== null && !input.urlCode && !isCanonicalMeetCode(stripped),
     sessionCodeConfirmed: !!input.session && !input.session.roomUnconfirmed && !input.session.meetCodeFromTitle,
     micInCall: input.micInCall,
     backLeftRecently: input.backLeftRecently,
@@ -975,7 +998,7 @@ export function graceFactsFor(input: {
 
 /** What a grace return knows beyond codes and keys (judgeGraceReturnKeys). */
 export interface GraceReturnFacts {
-  /** The signal's code was read off a meeting NAME (graceFactsFor: no URL / probe code, title not a canonical `abc-defg-hij`). */
+  /** The signal's code was read off a meeting NAME (graceFactsFor: no URL / probe code, title not a canonical lower-case `abc-defg-hij`). */
   signalCodeGuessed?: boolean;
   /** This segment's room came from a link or the tab, not from a title. */
   sessionCodeConfirmed?: boolean;
