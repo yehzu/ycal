@@ -40,7 +40,11 @@ for (const fn of ['listAccountSummaries', 'listAllCalendars', 'listEvents', 'fin
   check(`calendar.${fn} checks isDemoMode() first`, i > 0 && cal.slice(i, i + 400).includes('isDemoMode()'));
 }
 const notes = src('src/main/notesStore.ts');
-for (const fn of ['getNote', 'listNotesLocal', 'listNotes']) {
+{
+  const i = notes.indexOf('function listNotes(');
+  check('notesStore.listNotes delegates to listNotesWithRemote', i > 0 && /return \(await listNotesWithRemote\(\)\)\.notes;/.test(notes.slice(i, i + 200)));
+}
+for (const fn of ['getNote', 'listNotesLocal', 'listNotesWithRemote']) {
   const i = notes.indexOf(`function ${fn}(`);
   check(`notesStore.${fn} checks isDemoMode() first`, i > 0 && notes.slice(i, i + 400).includes('isDemoMode()'));
 }

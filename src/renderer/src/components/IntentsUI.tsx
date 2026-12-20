@@ -22,7 +22,7 @@ import { mdInline } from '../mdInline';
 import { planIntentResummarize, type ResumPlan } from '../intentResummarize';
 import type { ResummarizeBatchStatus } from '@shared/resummarizeBatch';
 import { legacyActionDone, toggleActionDone } from '@shared/noteActionDone';
-import { noteAsEvent } from '@shared/noteEvent';
+import { isAdhocRecordingId, noteAsEvent } from '@shared/noteEvent';
 
 // ── context (calendar views + popover read it; null = feature off) ────────
 
@@ -261,9 +261,11 @@ export function AddIntentEntry({ store }: { store: IntentsStore }) {
 
 // ── the inbox (Notes left list) ────────────────────────────────────────────
 
-type Row = { kind: 'event'; key: string; view: IntentRowView };
+type Row =
+  | { kind: 'event'; key: string; view: IntentRowView }
+  | { kind: 'note'; key: string; note: MeetingNoteSummary };
 
-const rowEventId = (r: Row): string => r.view.event.id;
+const rowEventId = (r: Row): string => (r.kind === 'event' ? r.view.event.id : r.note.eventId);
 
 function fmtGroup(d: Date, today: Date): string {
   if (sameYMD(d, today)) return 'Today';
@@ -310,14 +312,19 @@ export function IntentInbox({
       // stay reachable from the Notes view and the intent pages.
       if (!(at >= store.windowStart)) continue;
       seen.add(n.eventId);
-      // Older than the inbox start (or not yet in store.events): still an
-      // ordinary event row, so it can be filed like the others.
-      const e = noteAsEvent(n);
-      const view: IntentRowView = {
-        event: e, assignment: store.resolve(e), endMs: Date.parse(e.end), startMs: Date.parse(e.start),
-        guesses: [], fresh: false, note: n, count: 1,
-      };
-      items.push({ at, row: { kind: 'event', key: 'e:' + n.eventId, view } });
+      if (isAdhocRecordingId(n.eventId)) {
+        // An ad-hoc recording (no calendar event) older than the inbox start
+        // is still an event row, so it can be filed like any meeting. A
+        // calendar meeting's note keeps its note row (Enter opens it).
+        const e = noteAsEvent(n);
+        const view: IntentRowView = {
+          event: e, assignment: store.resolve(e), endMs: Date.parse(e.end), startMs: Date.parse(e.start),
+          guesses: [], fresh: false, note: n, count: 1,
+        };
+        items.push({ at, row: { kind: 'event', key: 'e:' + n.eventId, view } });
+        continue;
+      }
+      items.push({ at, row: { kind: 'note', key: 'n:' + n.eventId, note: n } });
     }
     items.sort((a, b) => b.at - a.at);
     const groups: Array<{ label: string; rows: Row[] }> = [];
@@ -376,6 +383,10 @@ export function IntentInbox({
   }, []);
 
   const act = useCallback((r: Row, k: string): boolean => {
+    if (r.kind === 'note') {
+      if (k === 'Enter') { onOpenNote(r.note.eventId); return true; }
+      return false;
+    }
     const { event: e, assignment: a } = r.view;
     if (k === 'Enter') {
       if (a.state === 'unfiled') {
@@ -438,6 +449,27 @@ export function IntentInbox({
 
   const renderRow = (r: Row, inLower: boolean) => {
     const isCur = focus && cur === r.key;
+    if (r.kind === 'note') {
+      const n = r.note;
+      const ov = notes.overlay.notes[n.id];
+      const a = store.resolve({ id: n.eventId });
+      const st = n.startedAt ? new Date(n.startedAt) : null;
+      return (
+        <div
+          key={r.key}
+          className={'f-row' + (isCur ? ' cur' : '') + (n.eventId === selectedNoteId ? ' on' : '')}
+          onMouseDown={() => takeFocus(r.key)}
+        >
+          <time>{st ? formatTime(st) : ''}</time>
+          <button className="f-ttl" onClick={() => onOpenNote(n.eventId)}>
+            <i className="f-pip" style={{ background: noteColor(n.hue) }} />{ov?.title ?? n.title}
+          </button>
+          <span className="f-tags">
+            {a.state !== 'unfiled' && <TagsFor store={store} assignment={a} guesses={[]} onOpen={openIntentFromCtx} />}
+          </span>
+        </div>
+      );
+    }
     const v = r.view;
     const e = v.event;
     const un = v.assignment.state === 'unfiled';

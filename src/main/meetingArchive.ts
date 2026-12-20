@@ -699,7 +699,11 @@ async function mapWithConcurrency<T, R>(
 // `ycal recordings` and the Settings → Recordings list to show meeting
 // notes that have aged out of any in-memory cache. Returns one row per
 // (eventId, accountId) pair.
-export async function listAllMeetingArchives(): Promise<ArchivedRecording[]> {
+// `onAccountError` hears every account whose list failed (the row set is
+// then incomplete) — the Notes list must not read that as "gone from Drive".
+export async function listAllMeetingArchives(
+  opts?: { onAccountError?: (accountId: string) => void },
+): Promise<ArchivedRecording[]> {
   const out: ArchivedRecording[] = [];
   const accounts = listAccounts();
   // Walk accounts sequentially — fine for ≤ ~5 accounts and avoids
@@ -854,6 +858,7 @@ export async function listAllMeetingArchives(): Promise<ArchivedRecording[]> {
       // A token without the drive.appdata scope fails here on every list —
       // silently, until this went to recorder.log too.
       rlog(`[yCal meetingArchive] list failed for ${acct.email}:`, e);
+      opts?.onAccountError?.(acct.id);
     }
   }
   out.sort((a, b) => {

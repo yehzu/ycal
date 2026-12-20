@@ -87,7 +87,7 @@ import {
 } from './glossary';
 import { parseGlossary, type ImportFormat } from './glossaryImport';
 import {
-  applyOverlayOps, deleteNote, ownerNameForNote, getNote, getNotesOverlayFile, listNotes, listNotesLocal, setNoteOverlay,
+  applyOverlayOps, deleteNote, ownerNameForNote, getNote, getNotesOverlayFile, listNotesWithRemote, listNotesLocal, setNoteOverlay,
 } from './notesStore';
 import type {
   EventGlossary, GlossaryEntry, GlossaryFile, MeetingArchiveSummary,
@@ -923,8 +923,8 @@ function registerIpc() {
   // ── Meeting notes (Notes view) ────────────────────────────────────
   ipcMain.handle(IPC.NotesList, async () => {
     try {
-      const notes = await listNotes();
-      return { ok: true as const, notes };
+      const { notes, remoteComplete } = await listNotesWithRemote();
+      return { ok: true as const, notes, remoteComplete };
     } catch (e) {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }

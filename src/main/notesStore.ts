@@ -776,15 +776,36 @@ export function listNotesLocal(): MeetingNoteSummary[] {
 
 // Full list: local ∪ Drive archives, deduped by eventId. Awaits the network.
 export async function listNotes(): Promise<MeetingNoteSummary[]> {
-  // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
-  // The Drive round trip is simulated so the two-phase refresh is visible.
-  if (isDemoMode()) { await new Promise((r) => setTimeout(r, 1500)); return demoNotes(); }
+  return (await listNotesWithRemote()).notes;
+}
+
+// The same list, plus whether every account's Drive archive list was read.
+// `remoteComplete: false` = some Drive rows may be missing (offline, a
+// token without the scope, …): a caller holding an earlier full list must
+// not drop rows on the strength of this one.
+//
+// Demo mode (YCAL_DEMO_DATA, unpackaged only — never Google) simulates the
+// Drive round trip so the two-phase refresh is visible; YCAL_DEMO_DRIVE_FAIL=1
+// simulates a failed Drive read (local rows only), =after-first lets the
+// first read succeed so there is a full list to keep.
+let demoFullReads = 0;
+export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary[]; remoteComplete: boolean }> {
+  if (isDemoMode()) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const fail = process.env.YCAL_DEMO_DRIVE_FAIL;
+    if (fail === '1' || (fail === 'after-first' && demoFullReads++ > 0)) return { notes: listNotesLocal(), remoteComplete: false };
+    return { notes: demoNotes(), remoteComplete: true };
+  }
   const byEvent = buildLocalNotes();
 
   // Drive archives (cross-Mac). Fill gaps + enrich titles. Network —
-  // tolerate failure so the list still shows local notes when offline.
+  // tolerate failure so the list still shows local notes when offline,
+  // and say so (remoteComplete) so the renderer keeps what it had.
+  let remoteComplete = true;
   let archives: Awaited<ReturnType<typeof listAllMeetingArchives>> = [];
-  try { archives = await listAllMeetingArchives(); } catch { /* offline */ }
+  try {
+    archives = await listAllMeetingArchives({ onAccountError: () => { remoteComplete = false; } });
+  } catch { remoteComplete = false; }
   const glossaryEntries = getGlossary().entries;
   for (const a of archives) {
     const existing = byEvent.get(a.eventId);
@@ -831,7 +852,7 @@ export async function listNotes(): Promise<MeetingNoteSummary[]> {
     });
   }
 
-  return [...byEvent.values()].sort((x, y) => (y.startedAt ?? 0) - (x.startedAt ?? 0));
+  return { notes: [...byEvent.values()].sort((x, y) => (y.startedAt ?? 0) - (x.startedAt ?? 0)), remoteComplete };
 }
 
 // Speaker initials + pending-term count + base status for a list row, from

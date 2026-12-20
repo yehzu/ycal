@@ -87,5 +87,5 @@ T.check('event-intents.json still NOT rewritten after the chain', disk.get('even
 
 const cli = fs.readFileSync(path.join(ROOT, 'src/main/cli.ts'), 'utf8');
 const i = cli.indexOf('async function cmdIntents(');
-T.check('cmdIntents prints buildIntentsReport (alias-aware) from peekIntentState', /buildIntentsReport\(state,/.test(cli.slice(i, i + 1500)));
+T.check('cmdIntents prints buildIntentsReport (alias-aware) from peekIntentState', /buildIntentsReport\(state,/.test(cli.slice(i, i + 2500)));
 T.done();

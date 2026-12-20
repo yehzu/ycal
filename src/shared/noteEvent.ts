@@ -33,16 +33,27 @@ export function isNoteEvent(e: Pick<CalendarEvent, 'calendarId'>): boolean {
   return e.calendarId === NOTE_EVENT_CALENDAR;
 }
 
-/** Notes whose eventId no calendar event carries, as events (newest list order kept). */
+/**
+ * The recorder's synthetic id for a Meet no calendar event owns. Only these
+ * are ad-hoc: a calendar meeting's note keeps its event's id, and that event
+ * may simply not be loaded yet (cold start, offline, hidden calendar) — it
+ * must never be mistaken for an ad-hoc meeting, or its series rule is lost.
+ */
+export function isAdhocRecordingId(eventId: string): boolean {
+  return eventId.startsWith('meet-');
+}
+
+/** Ad-hoc recordings (`meet-…`) no event carries, starting in [from, to), once each. */
 export function noteOnlyEvents(
-  notes: readonly MeetingNoteSummary[], eventIds: ReadonlySet<string>, from: number,
+  notes: readonly MeetingNoteSummary[], eventIds: ReadonlySet<string>, from: number, to = Infinity,
 ): CalendarEvent[] {
   const out: CalendarEvent[] = [];
   const seen = new Set<string>();
   for (const n of notes) {
-    if (eventIds.has(n.eventId) || seen.has(n.eventId)) continue;
+    if (!isAdhocRecordingId(n.eventId) || eventIds.has(n.eventId) || seen.has(n.eventId)) continue;
     const e = noteAsEvent(n);
-    if (!(Date.parse(e.start) >= from)) continue;
+    const at = Date.parse(e.start);
+    if (!(at >= from && at < to)) continue;
     seen.add(n.eventId);
     out.push(e);
   }

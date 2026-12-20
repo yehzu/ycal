@@ -51,6 +51,7 @@ export function useMeetingNotes(): NotesStore {
   // Row signatures the cached full notes were fetched against.
   const fetchedSig = useRef<Map<string, string>>(new Map());
   const lastRefreshAt = useRef(0);
+  const refreshSeq = useRef(0);
   const basesRef = useRef<Record<string, MeetingNote>>({});
   basesRef.current = bases;
 
@@ -84,8 +85,10 @@ export function useMeetingNotes(): NotesStore {
   const refreshList = useCallback(async () => {
     lastRefreshAt.current = Date.now();
     setLoading(true);
+    const seq = ++refreshSeq.current;
     try {
       await refreshNotesList({
+        isCurrent: () => seq === refreshSeq.current,   // a later refresh wins
         listLocal: () => window.ycal.notesListLocal(),
         listFull: () => window.ycal.notesList(),
         update: setSummaries,

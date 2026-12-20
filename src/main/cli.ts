@@ -61,6 +61,7 @@ import {
 } from './meetingArchive';
 import { getNote, listNotes } from './notesStore';
 import { peekIntentState } from './intentsStore';
+import { noteOnlyEvents } from '@shared/noteEvent';
 import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
 import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
@@ -1891,11 +1892,19 @@ async function cmdIntents(args: ParsedArgs, io: CliIo): Promise<number> {
     reportFailures(failures, io);
   }
   let noteIds = new Set<string>();
-  if (events.length > 0) {
-    try { noteIds = new Set((await listNotes()).map((n) => n.eventId)); } catch { /* offline: hasNote false */ }
+  // Ad-hoc recordings (`meet-…`, no calendar event) are filed by their own
+  // id; no calendar fetch returns them, so they join from the notes list.
+  let adhoc: Array<{ id: string; title: string; start: string; end: string }> = [];
+  if (shown.length > 0) {
+    try {
+      const notes = await listNotes();
+      noteIds = new Set(notes.map((n) => n.eventId));
+      adhoc = noteOnlyEvents(notes, new Set(events.map((e) => e.id)), opts.range.from.getTime(), opts.range.to.getTime())
+        .map((e) => ({ id: e.id, title: e.title, start: e.start, end: e.end }));
+    } catch { /* offline: hasNote false, no ad-hoc rows */ }
   }
   // Merged intents' events count for the target (merge alias).
-  const tree = buildIntentsReport(state, events, noteIds, includeArchived);
+  const tree = buildIntentsReport(state, [...events, ...adhoc], noteIds, includeArchived);
   emit(
     {
       command: 'intents',

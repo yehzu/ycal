@@ -54,9 +54,35 @@ async function refresh(shown, local, full) {
   check('local phase updates rows it carries in place (no reorder, no drop)', mid.map((n) => n.title).join() === 'd1#1,l1#2', mid.map((n) => n.title));
 }
 {
+  // What main ACTUALLY answers when Drive cannot be read: listNotes swallows
+  // the error and returns the local rows with ok:true — plus remoteComplete:false.
+  const shown = [row('d1'), row('d2'), row('l1')];
+  const { cur, samples } = await refresh(shown, { ok: true, notes: [row('l1')] },
+    { ok: true, notes: [row('l1', 2), row('n1')], remoteComplete: false });
+  check('Drive unreadable (ok:true, remoteComplete:false): last complete list kept, nothing drops',
+    ids(cur) === 'd1,d2,l1,n1' && samples.every((n) => n >= shown.length), { cur: ids(cur), samples });
+  check('Drive unreadable: rows it does carry still update', cur.find((n) => n.eventId === 'l1').title === 'l1#2');
+}
+{
   const shown = [row('d1'), row('l1')];
-  const { cur } = await refresh(shown, { ok: true, notes: [row('l1')] }, { ok: false, error: 'offline' });
-  check('Drive failure keeps the last complete list (not the local-only one)', ids(cur) === 'd1,l1', ids(cur));
+  const { cur } = await refresh(shown, { ok: true, notes: [row('l1')] }, { ok: false, error: 'boom' });
+  check('IPC failure (ok:false) keeps the last complete list too', ids(cur) === 'd1,l1', ids(cur));
+}
+{
+  // Two refreshes overlap; the OLDER one's Drive answer arrives last and
+  // still lists a row deleted in between. It must be ignored.
+  let cur = [row('a'), row('del')];
+  let seq = 0;
+  const run = (fullNotes, delay) => { const mine = ++seq; return R.refreshNotesList({
+    isCurrent: () => mine === seq,
+    listLocal: async () => ({ ok: true, notes: [] }),
+    listFull: () => new Promise((r) => setTimeout(() => r({ ok: true, notes: fullNotes }), delay)),
+    update: (fn) => { cur = fn(cur); }, onLocalReady: () => {}, onFull: () => {}, onError: () => {},
+  }); };
+  const older = run([row('a'), row('del')], 60);
+  const newer = run([row('a')], 10);
+  await Promise.all([older, newer]);
+  check('a stale refresh answering late cannot bring back a deleted row', ids(cur) === 'a', ids(cur));
 }
 {
   const { cur, samples } = await refresh([], { ok: true, notes: [row('l1')] }, { ok: true, notes: [row('d1'), row('l1')] });
@@ -66,6 +92,21 @@ async function refresh(shown, local, full) {
   const shown = [row('gone'), row('l1')];
   const { cur } = await refresh(shown, { ok: true, notes: [row('l1')] }, { ok: true, notes: [row('l1')] });
   check('removals happen when the full list lands', ids(cur) === 'l1', ids(cur));
+}
+
+// main: a failed Drive account list must reach the renderer as
+// remoteComplete:false (main is Electron-bound; checked at the source).
+{
+  const fs = await import('node:fs');
+  const arch = fs.readFileSync(path.join(ROOT, 'src/main/meetingArchive.ts'), 'utf8');
+  const store = fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8');
+  const idx = fs.readFileSync(path.join(ROOT, 'src/main/index.ts'), 'utf8');
+  check('meetingArchive reports each failed account list (onAccountError in the catch)',
+    /list failed for[\s\S]{0,200}opts\?\.onAccountError\?\.\(acct\.id\)/.test(arch));
+  check('listNotesWithRemote turns an account error or a throw into remoteComplete=false',
+    /onAccountError: \(\) => \{ remoteComplete = false; \}/.test(store) && /catch \{ remoteComplete = false; \}/.test(store));
+  check('the NotesList IPC answer carries remoteComplete',
+    /const \{ notes, remoteComplete \} = await listNotesWithRemote\(\);\s*return \{ ok: true as const, notes, remoteComplete \}/.test(idx));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
