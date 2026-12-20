@@ -10,7 +10,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { CalendarEvent, MeetingNoteSummary, NoteAction } from '@shared/types';
 import {
-  INTENT_BACKFILL_DAYS, ancestorIds, rowOptions, descendantIds,
+  INTENT_BACKFILL_DAYS, INTENT_DESCRIPTION_MAX, INTENT_GOAL_MAX, ancestorIds, rowOptions, descendantIds,
   flattenIntentTree, isInboxCandidate, isIntentArchived,
   type Intent, type ResolvedAssignment,
 } from '@shared/intents';
@@ -19,6 +19,7 @@ import type { NotesStore } from '../notes';
 import { DOW_SHORT, MONTH_SHORT, formatTime, sameYMD } from '../dates';
 import { effectiveNote } from './NotesView';
 import { mdInline } from '../mdInline';
+import { planIntentResummarize, type ResumPlan } from '../intentResummarize';
 
 // ── context (calendar views + popover read it; null = feature off) ────────
 
@@ -654,10 +655,11 @@ export function IntentPage({
       <div className="c-in">
         <button className="f-back" onClick={onBack}>← {backLabel}<span className="kbd">Esc</span></button>
         {crumb && <div className="c-crumb">{crumb}</div>}
-        <h1 className="c-h1"><i />{intent.name}{isIntentArchived(store.intents, intent.id) && <span className="c-arch">archived</span>}</h1>
+        <IntentContextEditor store={store} intent={intent} />
         <div className="c-stats">
           <span><b>{past.length}</b> events · <b>{hours.toFixed(1)}h</b></span>
           {kids.map((k) => <IntentTag key={k.id} intent={k} onOpen={open} />)}
+          <ResummarizeIntent past={past} notesById={notesById} notes={notes} />
         </div>
         <div className="c-grid">
           <div>
@@ -737,6 +739,170 @@ export function IntentPage({
         </div>
       </div>
     </div>
+  );
+}
+
+// ── goal / description (in place, under the title) ─────────────────────────
+
+/**
+ * The title, then the intent's goal (one line) and description (multi-line),
+ * edited in place. Both empty → only a faint inline hint at the end of the
+ * title line, so the page takes no extra space. Saved through ordinary
+ * commands ('goal' / 'description': LWW keys `i|<id>|goal|description`).
+ */
+function IntentContextEditor({ store, intent }: { store: IntentsStore; intent: Intent }) {
+  const [edit, setEdit] = useState<'goal' | 'description' | null>(null);
+  const [draft, setDraft] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { setEdit(null); setErr(null); }, [intent.id]);
+  const goal = intent.goal ?? '';
+  const description = intent.description ?? '';
+  const start = (f: 'goal' | 'description'): void => {
+    setDraft(f === 'goal' ? goal : description); setErr(null); setEdit(f);
+  };
+  const commit = async (): Promise<void> => {
+    if (!edit) return;
+    const f = edit;
+    const before = f === 'goal' ? goal : description;
+    if (draft.trim() === before.trim()) { setEdit(null); return; }
+    const r = await store.run(f === 'goal'
+      ? { type: 'goal', id: intent.id, goal: draft }
+      : { type: 'description', id: intent.id, description: draft });
+    if (r.ok) { setEdit(null); setErr(null); } else setErr(r.error);
+  };
+  const cancel = (): void => { setEdit(null); setErr(null); };
+  const showGoal = !!goal || edit === 'goal';
+  const showDesc = !!description || edit === 'description';
+  const empty = !showGoal && !showDesc;
+  return (
+    <>
+      <h1 className="c-h1">
+        <i />{intent.name}{isIntentArchived(store.intents, intent.id) && <span className="c-arch">archived</span>}
+        {empty && (
+          <button className="c-ctx-hint" title="A goal and description are added to the meeting-notes prompt" onClick={() => start('goal')}>
+            Add a goal or description
+          </button>
+        )}
+      </h1>
+      {!empty && (
+        <div className="c-ctx">
+          {edit === 'goal' ? (
+            <input
+              className="c-ctx-goal c-ctx-in"
+              autoFocus
+              value={draft}
+              placeholder="Goal — one line"
+              maxLength={INTENT_GOAL_MAX}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={() => void commit()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); void commit(); }
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+              }}
+            />
+          ) : goal ? (
+            <div className="c-ctx-goal" title="Edit goal" onClick={() => start('goal')}>{goal}</div>
+          ) : (
+            <button className="c-ctx-hint c-ctx-line" onClick={() => start('goal')}>Add a goal</button>
+          )}
+          {edit === 'description' ? (
+            <textarea
+              className="c-ctx-desc c-ctx-in"
+              autoFocus
+              value={draft}
+              placeholder="Description — background for meeting notes"
+              maxLength={INTENT_DESCRIPTION_MAX}
+              rows={Math.min(10, Math.max(3, draft.split('\n').length + 1))}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={() => void commit()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void commit(); }
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+              }}
+            />
+          ) : description ? (
+            <div className="c-ctx-desc" title="Edit description" onClick={() => start('description')}>{description}</div>
+          ) : (
+            <button className="c-ctx-hint c-ctx-line" onClick={() => start('description')}>Add a description</button>
+          )}
+          {err && <div className="c-ctx-err">Couldn’t save: {err}</div>}
+        </div>
+      )}
+    </>
+  );
+}
+
+// ── re-summarize the meetings under an intent ──────────────────────────────
+
+function ResummarizeIntent({ past, notesById, notes }: {
+  past: CalendarEvent[];
+  notesById: Map<string, MeetingNoteSummary>;
+  notes: NotesStore;
+}) {
+  const [plan, setPlan] = useState<ResumPlan | null>(null);
+  const [prog, setProg] = useState<{ done: number; total: number; failed: Array<{ title: string; error: string }> } | null>(null);
+  const withNotes = past.filter((e) => notesById.get(e.id)?.hasSummary).length;
+  if (withNotes === 0) return null;
+  const running = !!prog && prog.done < prog.total;
+  const open = (): void => {
+    setProg(null);
+    setPlan(planIntentResummarize(past, notesById, notes.bases,
+      (id) => (notes.bases[id] ? effectiveNote(notes.bases[id], notes.overlay.notes[id]).reprocessContext : undefined)));
+  };
+  const go = async (p: ResumPlan): Promise<void> => {
+    setPlan(null);
+    const total = p.run.length;
+    setProg({ done: 0, total, failed: [] });
+    // Same IPC as the note's "Re-summarize": main's post-process queue runs
+    // them one at a time; manual edits live in the overlay and are kept.
+    await Promise.all(p.run.map(async (m) => {
+      let error: string | null = null;
+      try {
+        const r = await window.ycal.recorderResummarize(m);
+        if (!r.ok) error = r.error;
+      } catch (e) { error = String(e); }
+      setProg((s) => s && {
+        ...s, done: s.done + 1,
+        failed: error ? [...s.failed, { title: m.title, error }] : s.failed,
+      });
+    }));
+  };
+  return (
+    <span className="c-resum">
+      <button className="f-lnk" disabled={running} onClick={open} title="Re-summarize this intent’s notes with the current goal and description (no re-transcription)">
+        {running ? `Re-summarizing ${prog!.done}/${prog!.total}…` : 'Re-summarize notes'}
+      </button>
+      {prog && !running && (
+        <span className="c-resum-st">
+          {prog.total - prog.failed.length}/{prog.total} re-summarized
+          {prog.failed.length > 0 && (
+            <span className="c-ctx-err" title={prog.failed.map((f) => `${f.title}: ${f.error}`).join('\n')}>
+              {' '}· {prog.failed.length} failed: {prog.failed.map((f) => `${f.title} (${f.error})`).join('; ')}
+            </span>
+          )}
+          <button className="f-lnk" onClick={() => setProg(null)}>Dismiss</button>
+        </span>
+      )}
+      {plan && (
+        <div className="c-resum-pop" role="dialog">
+          <p>
+            {plan.run.length === 0
+              ? 'No meeting here can be re-summarized on this Mac.'
+              : `Re-summarize ${plan.run.length} meeting${plan.run.length === 1 ? '' : 's'} with the current goal and description? Summary only — no re-transcription. Manual edits are kept.`}
+          </p>
+          {plan.skipped.length > 0 && (
+            <>
+              <p className="mute">Skipped ({plan.skipped.length}):</p>
+              <ul>{plan.skipped.map((s) => <li key={s.eventId}>{s.title} — {s.reason}</li>)}</ul>
+            </>
+          )}
+          <div className="c-resum-btns">
+            <button className="f-lnk" onClick={() => setPlan(null)}>Cancel</button>
+            {plan.run.length > 0 && <button className="c-resum-go" onClick={() => void go(plan)}>Re-summarize {plan.run.length}</button>}
+          </div>
+        </div>
+      )}
+    </span>
   );
 }
 
