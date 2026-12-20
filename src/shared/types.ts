@@ -289,6 +289,18 @@ export interface UiSettings {
   recorderVoiceprint?: {
     enabled: boolean;
   };
+  // Continuous recording of auto-detected Meets (@shared/continuousRecording).
+  // Every field optional; missing = CONTINUOUS_DEFAULTS. No Settings UI yet —
+  // reached through `ycal config set recorderContinuous.<field> <n>`.
+  recorderContinuous?: {
+    silenceMinutes?: number;
+    gapCutMinutes?: number;
+    silenceDb?: number;
+    graceMinutes?: number;
+    mergeGapMinutes?: number;
+    autoMerge?: boolean;
+    gapCut?: boolean;
+  };
 }
 
 // Recording-pipeline dependency status. Surfaced to the Settings →

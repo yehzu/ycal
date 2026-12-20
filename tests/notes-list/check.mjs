@@ -166,9 +166,11 @@ async function refresh(shown, local, full) {
     /onAccountError: \(\) => \{ remoteComplete = false; \}/.test(store) && /catch \{ remoteComplete = false; \}/.test(store));
   check('a corrupt accounts file starts listNotesWithRemote as incomplete',
     /let remoteComplete = accountsFileReadable\(\);/.test(store));
-  check('local rows: duration from transcript / .m4a mtime; Drive only fills a missing one',
+  check('local rows: duration from transcript (a merged one\'s own) / .m4a mtime; Drive only fills a missing one',
     /buildLocalSummary\(r, meta\?\.title \|\| title, at, entries, durationSec\)/.test(store)
-    && /transcriptEndSec: transcriptEndSec\(readFileSafe\(r\.transcriptFile\)\), audioMtimeMs: r\.modifiedAt/.test(store)
+    // A merged recording reads its own time (recordingMerge.ts#mergeAwareDuration, tests/continuous H).
+    && /transcriptEndSec\(merged \? merged\.transcriptText : readFileSafe\(r\.transcriptFile\)\)/.test(store)
+    && /transcriptEndSec: tEnd, audioMtimeMs: r\.modifiedAt/.test(store)
     && /if \(!existing\.durationSec\) existing\.durationSec = driveDurationSec\(a\);/.test(store));
   const rec = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
   const lr = rec.slice(rec.indexOf('export function listRecentRecordings('), rec.indexOf('export function recordingsDir('));

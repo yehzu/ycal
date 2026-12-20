@@ -57,7 +57,9 @@ import {
   deleteMeetingArchive,
   cachedArchivePath,
 } from './meetingArchive';
-import { deleteLocalRecording, listRecentRecordings } from './meetRecorder';
+import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './meetRecorder';
+import { hiddenEventIds, mergeAwareDuration, supersededTakes } from './recordingMerge';
+import { GAP_LINE_RE } from '@shared/continuousRecording';
 
 
 // Speaker accent hues — shared lightness/chroma in the CSS, only hue
@@ -150,6 +152,9 @@ function parseTranscript(text: string): { lines: RawLine[]; labels: string[] } {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trimEnd();
     if (!line) continue;
+    // A merged transcript's `[gap HH:MM–HH:MM]` marker (recordingMerge.ts):
+    // not speech, and not a continuation of the line above it.
+    if (GAP_LINE_RE.test(line) || line.startsWith('[merged transcript of ')) continue;
     const m = line.match(re);
     if (!m) {
       // Continuation of the previous speaker's turn (wrapped line).
@@ -511,8 +516,9 @@ function localSourcesFor(eventId: string): NoteSources | null {
   // Largest audio == the actual meeting (2026-06-05 "Troika cum Yeh": a
   // 4-min, 4 MB re-record was hiding a ~3h, 222 MB capture, so opening the
   // note showed an almost-empty document).
+  const superseded = supersededTakes(recordingsDir());
   const rec = recents
-    .filter((r) => r.eventId === eventId)
+    .filter((r) => r.eventId === eventId && !superseded.has(r.baseName))
     .sort((a, b) => b.sizeBytes - a.sizeBytes)[0];
   if (!rec) return null;
   const noteFile = rec.audioFile.replace(/\.m4a$/, '.note.json');
@@ -752,8 +758,12 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
   const entries = getGlossary().entries;
   let recents: ReturnType<typeof listRecentRecordings> = [];
   try { recents = listRecentRecordings(500); } catch { /* none */ }
+  const hidden = supersededTakes(recordingsDir());
   for (const r of recents) {
     if (!r.eventId) continue;
+    // Merged into a calendar event (`ycal recordings merge --into`): the
+    // event's row carries the note; files kept, `unmerge` shows it again.
+    if (hidden.has(r.baseName)) continue;
     const prev = winnerSize.get(r.eventId);
     if (prev !== undefined && prev >= r.sizeBytes) continue;
     winnerSize.set(r.eventId, r.sizeBytes);
@@ -762,8 +772,13 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
     // Filename stamp first (immutable); meta can be clobbered by reprocess.
     const at = startedAt ?? meta?.startedAt ?? r.modifiedAt;
     // r.modifiedAt is the .m4a's own mtime (listRecentRecordings stats the audio file).
+    // A merged recording's transcript.txt spans several segments: read its own
+    // (recordingMerge.ts#mergeAwareDuration).
+    const merged = mergeAwareDuration(r.audioFile);
+    const tEnd = merged && 'seconds' in merged ? merged.seconds
+      : transcriptEndSec(merged ? merged.transcriptText : readFileSafe(r.transcriptFile));
     const durationSec = recordingDurationSec({
-      startedAt: at, transcriptEndSec: transcriptEndSec(readFileSafe(r.transcriptFile)), audioMtimeMs: r.modifiedAt,
+      startedAt: at, transcriptEndSec: tEnd, audioMtimeMs: r.modifiedAt,
       metaStartedAt: meta?.startedAt, metaEndsAt: meta?.endsAt, adhoc: isAdhocRecordingId(r.eventId),
     });
     byEvent.set(r.eventId, buildLocalSummary(r, meta?.title || title, at, entries, durationSec));
@@ -817,7 +832,9 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
     archives = await listAllMeetingArchives({ onAccountError: () => { remoteComplete = false; } });
   } catch { remoteComplete = false; }
   const glossaryEntries = getGlossary().entries;
+  const hiddenMerged = hiddenEventIds(recordingsDir());
   for (const a of archives) {
+    if (hiddenMerged.has(a.eventId)) continue;
     const existing = byEvent.get(a.eventId);
     const at = a.meta?.startedAt ?? existing?.startedAt ?? (a.modifiedAt ? Date.parse(a.modifiedAt) : null);
     if (existing) {

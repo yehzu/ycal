@@ -66,6 +66,7 @@ import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
 import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
   type BackfillReport,
+  mergeRecordingsCli, unmergeRecordingCli,
 } from './meetRecorder';
 import { dedupEvents } from '@shared/dedup';
 import { htmlToPlainText } from '@shared/htmlText';
@@ -1106,7 +1107,33 @@ async function cmdWeather(args: ParsedArgs, io: CliIo): Promise<number> {
 // summary is reachable from any Mac signed in to the same Google
 // account that owns the event.
 
+// `ycal recordings merge <id...> [--dry-run] [--force]` — join segments of one
+// Meet that were recorded separately (recordingMerge.ts). Local files only;
+// no Google call until the summary run uploads the merged note.
+async function cmdRecordingsMerge(args: ParsedArgs, io: CliIo): Promise<number> {
+  const ids = args.positional.slice(1);
+  if (ids.length < 2) {
+    throw new CliError('usage: ycal recordings merge <event-id> <event-id> [...] [--into <calendar-event-id> [--title "<t>"]] [--dry-run] [--force]');
+  }
+  const into = typeof args.flags.into === 'string' ? args.flags.into : undefined;
+  if (args.flags.into !== undefined && !into) throw new CliError('--into needs a calendar event id');
+  const res = await mergeRecordingsCli(ids, {
+    dryRun: args.flags['dry-run'] === true, force: args.flags.force === true,
+    into, title: typeof args.flags.title === 'string' ? args.flags.title : undefined,
+  });
+  (res.ok ? io.out : io.err).write(res.text);
+  return res.ok ? 0 : 1;
+}
+
 async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
+  if (args.positional[0] === 'merge') return cmdRecordingsMerge(args, io);
+  if (args.positional[0] === 'unmerge') {
+    const id = args.positional[1];
+    if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run]');
+    const res = await unmergeRecordingCli(id, { dryRun: args.flags['dry-run'] === true });
+    (res.ok ? io.out : io.err).write(res.text);
+    return res.ok ? 0 : 1;
+  }
   ensureConfigured();
   ensureAccounts();
   const limit = typeof args.flags.limit === 'string' ? parseInt(args.flags.limit, 10) : 50;
@@ -1980,6 +2007,24 @@ COMMANDS
   recordings                List meeting recordings archived on Google Drive
                             (per-event-account appdata folder).
                             Flags: --limit <n>
+  recordings merge <id> <id> [...]
+                            Join segments of one Meet recorded separately
+                            (local files under the recordings dir; ids =
+                            the event id after the last "__" in the .m4a
+                            name): one merged transcript with [gap HH:MM–HH:MM]
+                            markers + one new summary (one extra summary
+                            run). Audio files stay separate. Refuses when a
+                            segment's note was edited by hand.
+                            Flags: --dry-run (print the plan + transcript
+                            preview, write nothing), --force (merge despite
+                            hand edits / rebuild an existing merge),
+                            --into <calendar-event-id> [--title "<t>"]
+                            (the merged note belongs to that calendar event;
+                            the segments are hidden from Notes, files kept)
+  recordings unmerge <primary-id>
+                            Undo a merge (primary = earliest segment, or the
+                            --into event): segments shown again, a --into
+                            record removed. Flags: --dry-run
   transcript <event-id>     Print the transcript for one recording.
                             Or: --query "<title-substring>"  (must be unique)
   summary    <event-id>     Print the raw summary artifact (Markdown note).

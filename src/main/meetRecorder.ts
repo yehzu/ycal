@@ -37,11 +37,11 @@ import type { CalendarEvent, RecentRecording, RecorderRoomTab, RecordingStatus, 
 import { dedupEvents } from '@shared/dedup';
 import { getUiSettings } from './settings';
 import { getCaptureMic, getCaptureVoiceProcessing } from './device';
-import { findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
+import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, isDiarizeVenvReady } from './recorderSetup';
-import { deleteMeetingArchive, listAllMeetingArchives, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { deleteMeetingArchive, listAllMeetingArchives, listMeetingArchive, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { listAccounts } from './tokenStore';
 import {
   applyGlossaryToSummaryPrompt, buildRuntimeFiles, getEffectiveEntries,
@@ -54,8 +54,8 @@ import {
 } from './voiceprintStore';
 import { VOICE_MEETING_RETAIN_DAYS } from '@shared/voiceprint';
 import { getNotesOverlayFile } from './notesOverlayStore';
-import { getIntentState } from './intentsStore';
-import { intentPromptBlockForEvent } from '@shared/intents';
+import { getIntentState, runIntentCommand } from './intentsStore';
+import { intentPromptBlockForEvent, seriesIdFromEventId, seriesRule } from '@shared/intents';
 import { createResummarizeBatch, type ResummarizeItem } from '@shared/resummarizeBatch';
 import {
   type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
@@ -86,6 +86,12 @@ import {
   settleWithin, switchWorthProbing, takeStillInPipeline,
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
+import {
+  bareMeetCode, cutSelectExpr, gateAutoMerge, gateGapCut, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
+  parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
+  silenceStopEligible, skipSilenceGates, titleFromSafeName,
+} from '@shared/continuousRecording';
+import { EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, markMergeSummarized, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -109,16 +115,12 @@ const MIN_AUDIO_BYTES = 30 * 1024;
 // churning out dozens of short empty files.
 const ACTIVE_MEET_COOLDOWN_MS = 3 * 60_000;
 // Overrun extension in activeMeet mode: when a recording's endsAt is
-// reached but the meet room is still open in a browser tab, roll
-// endsAt forward by this much and keep recording. Capped by
-// OVERRUN_MAX_MS so a forgotten tab can't run forever.
+// reached but the Meet is still there (mic held, tab open, or the detector's
+// signal), roll endsAt forward by this much and keep recording — up to
+// ACTIVE_MEET_MAX_SECS from the start, also ffmpeg's `-t`. A forgotten tab
+// used to be bounded by a 60-minute overrun cap; it is now ended by sustained
+// silence on both channels (silence-timeout), and by the total cap.
 const OVERRUN_EXTEND_MS = 15 * 60_000;
-// The cap above guards the tab-only fallback, where an open tab can't tell
-// a forgotten Meet from a long one. When the mic probe answers, a call is
-// only extended while a browser here still holds the mic, so it may run up
-// to this ceiling (counted from the start, also the ffmpeg `-t` cap so the
-// audio isn't truncated mid-extension).
-const OVERRUN_MAX_MS = 60 * 60_000;
 const ACTIVE_MEET_MAX_SECS = 4 * 60 * 60;
 // Stop reasons that END the current Meet stretch: once one of these stops
 // an activeMeet recording, the detector does not start another until the
@@ -126,7 +128,10 @@ const ACTIVE_MEET_MAX_SECS = 4 * 60 * 60;
 // ffmpeg died, a tab misread) may be retried. Without this latch the
 // 2026-10-21 forgotten tab re-recorded every two hours all evening: hit
 // the cap → stop → cooldown → same tab still open → start again.
-const LATCHING_STOP_REASONS = new Set(['tick-endsAt-reached', 'manual-ipc', 'autoRecord-toggled-off']);
+// `silence-timeout` latches too: nothing here can hear the room once the
+// recording has stopped (see the B2 note in recordingMerge.ts's header), so
+// the next start needs the Meet signal to drop first, like any latched stop.
+const LATCHING_STOP_REASONS = new Set(['tick-endsAt-reached', 'manual-ipc', 'autoRecord-toggled-off', 'silence-timeout']);
 // Safety cap for a MANUAL recording. The user starts these by hand (an
 // in-room conversation, a Zoom call) so yCal never auto-stops them on a
 // schedule or on Meet-presence — only a manual stop or this hard ffmpeg
@@ -302,6 +307,39 @@ let lastActiveMeetStopAt = 0;
 // Set when a LATCHING_STOP_REASONS stop ends a recording while the detector
 // still reports a Meet; blocks activeMeet auto-start until inMeet=false.
 let activeMeetLatched = false;
+// C. Grace on a lost Meet signal (@shared/continuousRecording#judgeSignalLoss).
+// eventId → when an auto recording's Meet signal was first seen lost, and
+// what the stop would have been. A signal back inside the grace continues the
+// same file: no stop, no cooldown, no new segment.
+const signalLostSince = new Map<string, { since: number; reason: string }>();
+function signalFields(signal: MeetSignal, extra = ''): string {
+  const tabs = signal.roomTab
+    ? `roomTabs=${signal.roomTab.codes.join(',') || 'none'} selected=${signal.roomTab.activeCodes.join(',') || 'none'}`
+    : 'roomTabs=none';
+  return `inMeet=${signal.inMeet} micInCall=${signal.micInCall ?? 'null'} source=${signal.source ?? 'null'} title="${signal.title ?? ''}" code=${signalRoomCode(signal) ?? 'none'} tabProbe=${signal.tabProbe ?? 'n/a'} ${tabs}${extra}`;
+}
+/**
+ * Called where the inMeet=false handler would stop an auto, mic-following
+ * recording. true = hold on (inside the grace); false = stop now.
+ */
+function holdForGrace(s: RecordingStatus, signal: MeetSignal, reason: string, now: number, probe: string): boolean {
+  const id = s.eventId;
+  const graceMs = resolveContinuous(getUiSettings().recorderContinuous).graceMinutes * 60_000;
+  const lost = signalLostSince.get(id) ?? null;
+  const action = lostSignalAction({ facts: sessionFacts(s, null), lostSince: lost?.since ?? null, now, graceMs });
+  if (action === 'ignore') return true;
+  if (action === 'enter') {
+    signalLostSince.set(id, { since: now, reason });
+    rlog(`grace(${id}) enter — Meet signal lost, would stop as ${reason}; holding ${graceMs / 1000}s | ${signalFields(signal, ` targetedProbe=${probe}`)}`);
+    return true;
+  }
+  if (action === 'hold') return true;
+  if (lost) {
+    rlog(`grace(${id}) expired after ${Math.round((now - lost.since) / 1000)}s — stopping as ${reason} | ${signalFields(signal, ` targetedProbe=${probe}`)}`);
+  }
+  signalLostSince.delete(id);
+  return false;
+}
 // Reason the presence gate last skipped an activeMeet auto-start, so the
 // skip is logged once per stretch rather than on every detector tick.
 // Cleared when a start goes through and when the Meet signal drops.
@@ -508,6 +546,110 @@ const SILENT_BPS_THRESHOLD = 1500;
 // transcribable, so skip whisper + Claude and mark the recording failed.
 const SILENT_MEAN_DB_THRESHOLD = -45;
 const healthTimers = new Map<string, NodeJS.Timeout>();
+// B. Silence (@shared/continuousRecording#nextSilence): the run of
+// consecutive silent minutes per live auto recording, how many minutes the
+// monitor heard sound in (skipSilenceGates), and a guard so one slow ffmpeg
+// read never overlaps the next. Kept until the recording's finish() reads it.
+const silenceRun = new Map<string, number>();
+const loudMinutes = new Map<string, number>();
+const levelsInFlight = new Set<string>();
+
+// Mean level of the last ~60 s of the growing fragmented m4a, per channel
+// (L = mic, R = system), the way silenceGateDb measures (volumedetect on a
+// pan'd channel) — one ffmpeg pass that seeks from the end, ~0.1 s on an
+// hour-long file. null readings when ffmpeg can't parse the file yet.
+function measureTailLevels(file: string): Promise<{ micDb: number | null; sysDb: number | null }> {
+  return new Promise((resolve) => {
+    let text = '';
+    let done = false;
+    const end = (): void => { if (!done) { done = true; resolve(parseChannelLevels(text)); } };
+    try {
+      const proc = spawn('ffmpeg', [
+        '-hide_banner', '-nostats', '-sseof', '-60', '-i', file,
+        '-filter_complex', '[0:a:0]asplit[x][y];[x]pan=mono|c0=c0,volumedetect[l];[y]pan=mono|c0=c1,volumedetect[r]',
+        '-map', '[l]', '-f', 'null', '-', '-map', '[r]', '-f', 'null', '-',
+      ], { env: buildScriptEnv(), stdio: ['ignore', 'ignore', 'pipe'] });
+      const timer = setTimeout(() => { proc.kill('SIGTERM'); end(); }, 20_000);
+      proc.stderr.on('data', (chunk: Buffer) => { text += chunk.toString(); });
+      proc.on('error', () => { clearTimeout(timer); end(); });
+      proc.on('exit', () => { clearTimeout(timer); end(); });
+    } catch {
+      end();
+    }
+  });
+}
+
+async function checkSilence(eventId: string, audioFile: string): Promise<void> {
+  if (levelsInFlight.has(eventId)) return;
+  levelsInFlight.add(eventId);
+  try {
+    const cfg = resolveContinuous(getUiSettings().recorderContinuous);
+    const { micDb, sysDb } = await measureTailLevels(audioFile);
+    const status = recordings.get(eventId);
+    if (!status || status.state !== 'recording') return;
+    const facts = sessionFacts(status, roomSessions.get(eventId)?.eventEndsAt);
+    const verdict = nextSilence({ facts, micDb, sysDb, silentMin: silenceRun.get(eventId) ?? 0, settings: cfg, now: Date.now() });
+    if (!verdict.measure) return;
+    silenceRun.set(eventId, verdict.silentMin);
+    if (verdict.silent === false) loudMinutes.set(eventId, (loudMinutes.get(eventId) ?? 0) + 1);
+    const fmt = (d: number | null): string => (d === null ? 'null' : d.toFixed(1));
+    rlog(`levels(${eventId}) micDb=${fmt(micDb)} sysDb=${fmt(sysDb)} silentMin=${verdict.silentMin}/${cfg.silenceMinutes} thresholdDb=${cfg.silenceDb} stopEligible=${silenceStopEligible(facts, Date.now())}`);
+    if (verdict.stop) {
+      rlog(`levels(${eventId}) both channels under ${cfg.silenceDb} dB for ${verdict.silentMin} min — stopping (silence-timeout)`);
+      void stopRecording(eventId, 'silence-timeout');
+    }
+  } finally {
+    levelsInFlight.delete(eventId);
+  }
+}
+
+// B'. Silent stretches ≥ gapCutMinutes are cut from the copy fed to
+// transcription — never from the recording itself. The copy lives in
+// STATE_DIR (outside the recordings dir, so it is never listed as a
+// recording) and is deleted after post-meet.sh; the transcript is then put
+// back on the original timeline with `[gap …]` lines (remapCutTranscript).
+// All async: nothing here blocks the main process.
+function runFfmpeg(bin: string, args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    try {
+      const proc = spawn(bin, args, { env: buildScriptEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+      const timer = setTimeout(() => proc.kill('SIGTERM'), timeoutMs);
+      proc.stdout.on('data', (c: Buffer) => { stdout += c.toString(); });
+      proc.stderr.on('data', (c: Buffer) => { stderr += c.toString(); });
+      proc.on('error', () => { clearTimeout(timer); resolve({ code: null, stdout, stderr }); });
+      proc.on('exit', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+    } catch {
+      resolve({ code: null, stdout, stderr });
+    }
+  });
+}
+
+async function prepareTranscribeCopy(
+  eventId: string,
+  audioFile: string,
+): Promise<{ file: string; cuts: Array<{ start: number; end: number }> } | null> {
+  const cfg = resolveContinuous(getUiSettings().recorderContinuous);
+  if (cfg.gapCutMinutes <= 0) return null;
+  const probe = await runFfmpeg('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', audioFile], 60_000);
+  const duration = parseFloat(probe.stdout.trim());
+  if (!Number.isFinite(duration) || duration < cfg.gapCutMinutes * 60) return null;
+  const det = await runFfmpeg('ffmpeg', ['-hide_banner', '-nostats', '-i', audioFile, '-map', '0:a:0',
+    '-af', `silencedetect=n=${cfg.silenceDb}dB:d=${cfg.gapCutMinutes * 60}`, '-f', 'null', '-'], 30 * 60_000);
+  const cuts = planCuts(parseSilences(det.stderr, duration), cfg.gapCutMinutes * 60);
+  if (cuts.length === 0) return null;
+  const file = path.join(STATE_DIR, `${eventId.replace(/[^A-Za-z0-9._-]+/g, '-')}.transcribe-copy.m4a`);
+  const cut = await runFfmpeg('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', audioFile, '-map', '0:a:0',
+    '-af', `aselect='${cutSelectExpr(cuts)}',asetpts=N/SR/TB`, '-c:a', 'aac', '-b:a', '192k', file], 60 * 60_000);
+  if (cut.code !== 0 || !fs.existsSync(file)) {
+    try { fs.unlinkSync(file); } catch { /* */ }
+    rlog(`gapCut(${eventId}) ffmpeg failed (${cut.stderr.trim().slice(0, 200)}) — transcribing the full recording`);
+    return null;
+  }
+  rlog(`gapCut(${eventId}) cut ${cuts.length} silent stretch(es) ≥${cfg.gapCutMinutes}min from the transcription copy: ${cuts.map((c) => `${Math.round(c.start)}–${Math.round(c.end)}s`).join(', ')} (recording untouched)`);
+  return { file, cuts };
+}
 const healthSamples = new Map<string, Array<{ atMs: number; size: number }>>();
 
 export function startMeetRecorder(mainWindow: BrowserWindow): void {
@@ -1077,11 +1219,9 @@ async function tick(): Promise<void> {
 
   // Stop recordings whose scheduled end has passed. Calendar mode stops
   // immediately — that's the contract: the calendar event ended, the
-  // recording ends with it. ActiveMeet mode is gentler: if the meet
-  // room is still open in a browser tab, the meeting is overrunning —
-  // roll endsAt forward by OVERRUN_EXTEND_MS and keep recording, up to
-  // OVERRUN_MAX_MS past the original end so a forgotten tab can't run
-  // the mic forever.
+  // recording ends with it. ActiveMeet mode follows the Meet instead: while
+  // it is still there, roll endsAt forward by OVERRUN_EXTEND_MS, up to
+  // ACTIVE_MEET_MAX_SECS from the start (overrunPath has the cases).
   for (const [id, s] of recordings) {
     if (s.state !== 'recording') continue;
     // Manual recordings are user-driven — never auto-stop them at the
@@ -1090,7 +1230,19 @@ async function tick(): Promise<void> {
     if (s.manual) continue;
     if (s.endsAt == null || now < s.endsAt) continue;
 
-    if (ui.recordingTrigger === 'activeMeet' && s.meetCode && s.room === 'tab') {
+    // Which rule decides (@shared/continuousRecording#overrunPath). A Meet
+    // the detector follows is never stopped by its scheduled end alone —
+    // an off-calendar Meet's "end" is just start + 1 h.
+    // (@shared/continuousRecording#judgeScheduledEnd has every case.)
+    const decision = judgeScheduledEnd({
+      trigger: ui.recordingTrigger, room: s.room, meetCode: s.meetCode, micInCall: getMeetSignal().micInCall,
+      detectorInMeet: getMeetSignal().inMeet, graceActive: signalLostSince.has(id),
+      startedAt: s.startedAt, endsAt: s.endsAt, extendMs: OVERRUN_EXTEND_MS, maxMs: ACTIVE_MEET_MAX_SECS * 1000,
+    });
+    // The Meet signal is lost under a detector-followed recording: the
+    // signal handler owns that stop (after the grace), not the schedule.
+    if (decision === 'defer') continue;
+    if (decision === 'room' && s.room === 'tab' && s.meetCode) {
       // Room session: no mic to follow, so the tab is the only sign the
       // meeting is running over — and a forgotten tab looks the same. Extend
       // while it is confirmed open, up to ROOM_OVERRUN_MAX_MS and no further.
@@ -1123,11 +1275,10 @@ async function tick(): Promise<void> {
         continue;
       }
       rlog(`overrun(${id}) room session stopping — tabOpen=${tabOpen} extendedMin=${Math.round(extendedMs / 60_000)} capMin=${ROOM_OVERRUN_MAX_MS / 60_000}`);
-    } else if (ui.recordingTrigger === 'activeMeet' && s.meetCode && s.room !== 'prompt') {
+    } else if (decision === 'mic' || decision === 'probe' || decision === 'extend') {
       const original = s.originalEndsAt ?? s.endsAt;
-      const totalExtension = s.endsAt - original;
       const sig = getMeetSignal();
-      if (sig.micInCall != null) {
+      if (decision === 'mic' && sig.micInCall != null) {
         // Mic probe answering: the call is still on exactly while a browser
         // here holds the mic, so extend on that alone, up to the ceiling.
         const ceiling = s.startedAt + ACTIVE_MEET_MAX_SECS * 1000;
@@ -1161,22 +1312,25 @@ async function tick(): Promise<void> {
           continue;
         }
         rlog(`overrun(${id}) stopping — inMeet=${sig.inMeet} micInCall=${sig.micInCall} ceilingReached=${s.endsAt + OVERRUN_EXTEND_MS > ceiling}`);
-      } else if (totalExtension < OVERRUN_MAX_MS) {
-        const stillOpen = await probeMeetCodeOpen(s.meetCode);
-        if (stillOpen === true) {
+      } else {
+        // No mic probe: the room's tab (code known) or the detector's own
+        // signal (an off-calendar Meet has no code) says whether the Meet is
+        // still there. Up to the total cap; silence ends a forgotten tab.
+        // An unanswered probe (null) is unknown, not gone: while the detector
+        // still reports the Meet it extends (judgePresenceOverrun).
+        const present = decision === 'probe' && s.meetCode ? await probeMeetCodeOpen(s.meetCode) : sig.inMeet;
+        if (s.state !== 'recording') continue;   // stopped while the probe ran
+        const verdict = judgePresenceOverrun({
+          present, detectorInMeet: getMeetSignal().inMeet, startedAt: s.startedAt, endsAt: s.endsAt, extendMs: OVERRUN_EXTEND_MS, maxMs: ACTIVE_MEET_MAX_SECS * 1000,
+        });
+        if (verdict === 'extend') {
           if (s.originalEndsAt == null) s.originalEndsAt = original;
           s.endsAt = s.endsAt + OVERRUN_EXTEND_MS;
-          console.log(
-            `[yCal recorder] meeting ${id} overrunning — extending +${OVERRUN_EXTEND_MS / 60_000}min (total +${(s.endsAt - original) / 60_000}min / cap ${OVERRUN_MAX_MS / 60_000}min)`,
-          );
+          rlog(`overrun(${id}) ${decision === 'probe' ? `tab probe=${present}, detector inMeet=${getMeetSignal().inMeet}` : 'Meet signal present'} — extending to ${new Date(s.endsAt).toISOString()} (cap ${ACTIVE_MEET_MAX_SECS / 3600}h from start)`);
           pushStatus();
           continue;
         }
-        // stillOpen === false: confirmed gone → stop. null (inconclusive):
-        // fall through to stop too, since endsAt was hit and we can't
-        // verify the call is still happening.
-      } else {
-        console.log(`[yCal recorder] meeting ${id} hit overrun cap (+${OVERRUN_MAX_MS / 60_000}min) — stopping`);
+        rlog(`overrun(${id}) stopping — decision=${decision} present=${present} capReached=${s.endsAt + OVERRUN_EXTEND_MS > s.startedAt + ACTIVE_MEET_MAX_SECS * 1000}`);
       }
     }
     void stopRecording(id, 'tick-endsAt-reached');
@@ -1279,6 +1433,10 @@ async function handleMeetSignal(
   if (!scriptsInstalled()) return;
 
   if (signal.inMeet) {
+    for (const [id, lost] of signalLostSince) {
+      rlog(`grace(${id}) recovered after ${Math.round((Date.now() - lost.since) / 1000)}s — Meet signal back, same file continues | ${signalFields(signal)}`);
+    }
+    signalLostSince.clear();
     const signalCode = signalRoomCode(signal);
     const meetKey = signalCode ?? signal.title ?? 'meet';
     // The keys this Meet is remembered by: the room code every start
@@ -1577,6 +1735,7 @@ async function handleMeetSignal(
           continue;
         }
         if (stillOpen === false) {
+          if (holdForGrace(s, signal, 'inMeet-false-targetedProbe-confirmed-gone', now, 'gone')) continue;
           console.log(`[yCal recorder] meet code ${s.meetCode} confirmed gone — stopping ${id}`);
           void stopRecording(id, 'inMeet-false-targetedProbe-confirmed-gone');
           stoppedAny = true;
@@ -1596,6 +1755,7 @@ async function handleMeetSignal(
         console.log(`[yCal recorder] inMeet=false ignored for ${id} — calendar event still active (ends in ${Math.round((s.endsAt! - now) / 1000)}s)`);
         continue;
       }
+      if (holdForGrace(s, signal, 'inMeet-false-no-calendar-window', now, s.meetCode ? 'inconclusive' : 'no-code')) continue;
       void stopRecording(id, 'inMeet-false-no-calendar-window');
       stoppedAny = true;
     }
@@ -2034,7 +2194,11 @@ function synthesizeMeetEvent(signal: MeetSignal): CalendarEvent {
   if (!title || /meet\.google\.com/i.test(title)) {
     title = code ?? 'Untitled meeting';
   }
-  const meetUrl = code ? `https://meet.google.com/${code}` : '';
+  // A title-only signal ("Meet - abc-defg-hij") leaves the code as the
+  // title: keep it as the room code too, so the overrun / merge rules and the
+  // log know which room this is.
+  const roomCode = code ?? bareMeetCode(title);
+  const meetUrl = roomCode ? `https://meet.google.com/${roomCode}` : '';
   const now = new Date();
   const end = new Date(now.getTime() + 60 * 60_000);  // 1h cap; overrun extension rolls this forward when the room is still open
   return {
@@ -2410,6 +2574,7 @@ async function stopRecording(
   // late restart needs it.
   rememberMeet([...resumeKeys(status.meetCode, null, null), ...(activeMeetKeysByEventId.get(eventId) ?? [])]);
   activeMeetKeysByEventId.delete(eventId);
+  signalLostSince.delete(eventId);
   roomTabGoneSince.delete(eventId);
   roomUnconfirmed.delete(eventId);
   if (meetSwitchPending?.eventId === eventId) meetSwitchPending = null;
@@ -2473,10 +2638,23 @@ async function stopRecording(
     // continue with post-processing if we have a file path.
   }
 
+  const stoppedAt = Date.now();
   const finish = async (): Promise<void> => {
     // Clear meta sidecar — recovery doesn't need it once the script's
     // stop has unwound the pid files.
     try { fs.unlinkSync(path.join(STATE_DIR, `${eventId}.meta.json`)); } catch { /* */ }
+    // What a later merge (recordingMerge.ts) needs to know about this take.
+    const heard = loudMinutes.get(eventId) ?? 0;
+    loudMinutes.delete(eventId);
+    if (audioFile && fs.existsSync(audioFile)) {
+      try {
+        writeSegmentInfo(audioFile, {
+          eventId, title: status.title, meetCode: status.meetCode ?? null, startedAt: status.startedAt,
+          endedAt: stoppedAt,
+          manual: status.manual === true, reason,
+        });
+      } catch (e) { rlog(`segment.json for ${eventId} failed: ${e instanceof Error ? e.message : String(e)}`); }
+    }
 
     if (!audioFile || !fs.existsSync(audioFile)) {
       status.state = 'failed';
@@ -2515,7 +2693,12 @@ async function stopRecording(
       // burn 5 min of whisper + a Claude call on what we already know is
       // hallucination-bait. We KEEP the file on disk so the user can
       // manually salvage if needed — just don't auto-process or upload.
-      const elapsedMs = Math.max(0, Date.now() - status.startedAt);
+      // A recording stopped by silence ends with ≥ silenceMinutes of nothing:
+      // its whole-file average says nothing about whether audio was captured,
+      // and the level monitor already heard it (skipSilenceGates).
+      const skipGates = reason === 'silence-timeout' && skipSilenceGates(heard);
+      if (skipGates) rlog(`silenceGate(${eventId}) skipped — silence-timeout after ${heard} minute(s) with sound`);
+      const elapsedMs = skipGates ? 0 : Math.max(0, Date.now() - status.startedAt);
       if (elapsedMs > 60_000) {
         const avgBps = st.size / (elapsedMs / 1000);
         if (avgBps < SILENT_BPS_THRESHOLD) {
@@ -2643,6 +2826,134 @@ function resumePendingPostProcess(): void {
   pushStatus();
 }
 
+// D. Merge the segments of one Meet (recordingMerge.ts). Auto mode plans the
+// run around `eventId` (same room code, else same title; same local day;
+// gaps ≤ recorderContinuous.mergeGapMinutes); a hand-edited note anywhere in
+// it refuses the merge with one log line.
+function autoMergeAfter(eventId: string, audioFile: string): void {
+  const cfg = resolveContinuous(getUiSettings().recorderContinuous);
+  if (cfg.mergeGapMinutes <= 0) return;
+  try {
+    const plan = mergeSegmentsFor({
+      dir: recordingsDir(), targetId: path.basename(audioFile, '.m4a'), gapMinutes: cfg.mergeGapMinutes,
+      overlayNotes: getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>,
+    });
+    if (plan.segments.length < 2 || plan.upToDate) return;
+    if (!plan.ok) {
+      rlog(`merge(${eventId}) not merged — ${plan.refused} [segments=${plan.segments.map((s) => s.eventId).join(',')}]`);
+      return;
+    }
+    if (plan.written && plan.primary) {
+      rlog(`merge(${eventId}) merged ${plan.segments.length} segments into ${plan.primary.eventId} — gaps ${plan.gaps.map((g) => `${Math.round(g.ms / 60_000)}min`).join(',')}; re-summarizing the merged transcript (one summary-only run)`);
+      void summarizeMerge(plan.primary)
+        .catch((e) => rlog(`merge(${eventId}) summary of ${plan.primary!.eventId} failed — not marked merged, the next merge retries it: ${e instanceof Error ? e.message : String(e)}`));
+    }
+  } catch (e) {
+    rlog(`merge(${eventId}) failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+// The merged summary: waits (bounded) while the primary is still being
+// processed — a second merge right after the first used to fail here and
+// still count as merged — and only a finished summary marks the merge done.
+async function summarizeMerge(primary: { eventId: string; audioFile: string; title: string; base: string }): Promise<void> {
+  const deadline = Date.now() + 60 * 60_000;
+  while (isEventProcessing(primary.eventId)) {
+    if (Date.now() > deadline) throw new Error(`${primary.eventId} still processing after 60 min`);
+    await new Promise((r) => setTimeout(r, 5_000));
+  }
+  await resummarizeRecording(primary.eventId, primary.audioFile, primary.title);
+  const st = recordings.get(primary.eventId);
+  if (st?.state === 'failed') throw new Error(st.error ?? 'summary failed');
+  markMergeSummarized(primary.base);
+}
+
+// The real Drive behind `--into`'s pre-check (recordingMerge.ts#checkIntoRemote):
+// every signed-in account is asked, and an account that could not be asked
+// is reported as such — never read as "no note there".
+const intoDrive: IntoDrive = {
+  accountIds: () => listAccounts().map((a) => a.id),
+  archive: async (eventId, accountId) => {
+    const arch = await listMeetingArchive(eventId, accountId);
+    return arch ? { has: arch.has, meta: arch.meta ? { hostname: arch.meta.hostname, uploadedAt: arch.meta.uploadedAt } : null } : null;
+  },
+};
+
+// --into carries an ad-hoc Meet's intent (`e|meet-…`) to the calendar event
+// through the intents store's own commands (recordingMerge.ts#carryIntentInto).
+const intentsPort: IntentsPort = {
+  entry: (eventId) => {
+    const v = getIntentState().assign.entries[`e|${eventId}`]?.v as { ids?: unknown; none?: unknown } | undefined;
+    if (!v || typeof v !== 'object') return null;
+    if (v.none === true) return { none: true };
+    return Array.isArray(v.ids) ? { ids: v.ids.filter((x): x is string => typeof x === 'string') } : null;
+  },
+  // The same resolution the store uses for effective intents (intentPromptBlockForEvent):
+  // the instance id's series (seriesIdFromEventId), else the cached event's
+  // recurringEventId; the rule itself through seriesRule.
+  series: (eventId) => {
+    const seriesId = seriesIdFromEventId(eventId) ?? cachedEventSeries(eventId);
+    if (seriesId === undefined) return { known: false, why: 'event not in this Mac\'s calendar cache — open it in the calendar view, then retry' };
+    if (seriesId === null) return { known: true, seriesId: null, ids: null };
+    const state = getIntentState();
+    const raw = state.assign.entries[`s|${seriesId}`]?.v as { none?: unknown; ids?: unknown } | undefined;
+    const none = !!raw && typeof raw === 'object' && (raw.none === true || (Array.isArray(raw.ids) && raw.ids.length === 0));
+    return { known: true, seriesId, ids: seriesRule(state.assign, seriesId, state.alias), none };
+  },
+  assign: (eventId, ids) => { const r = runIntentCommand({ type: 'assign', eventId, ids }); return r.ok ? { ok: true } : { ok: false, error: r.error }; },
+  clear: (eventId) => { const r = runIntentCommand({ type: 'clear', eventId }); return r.ok ? { ok: true } : { ok: false, error: r.error }; },
+};
+
+/** `ycal recordings merge <id...> [--dry-run] [--force]` (cli.ts). */
+export async function mergeRecordingsCli(
+  eventIds: string[],
+  opts: { dryRun: boolean; force: boolean; into?: string; title?: string },
+): Promise<{ text: string; ok: boolean }> {
+  const busy = eventIds.filter((id) => {
+    const r = recordings.get(id);
+    return r && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading');
+  });
+  if (busy.length > 0 && !opts.dryRun) {
+    return { ok: false, text: `${EXPERIMENTAL_LINE}\nstill recording / processing: ${busy.join(', ')} — try again when it is done\n` };
+  }
+  const res = await mergeForCli({
+    dir: recordingsDir(), eventIds, dryRun: opts.dryRun, force: opts.force,
+    into: opts.into ? { eventId: opts.into, title: opts.title } : undefined,
+    overlayNotes: getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>,
+  }, { drive: intoDrive, localHostname: os.hostname(), log: (line) => rlog(line), intents: intentsPort });
+  let text = res.text;
+  const plan = res.plan;
+  if (plan?.written && plan.primary) {
+    text += `\nmerged transcript written to ${plan.primary.base}.transcript.txt; summarizing (one summary-only run)…\n`;
+    try {
+      await summarizeMerge(plan.primary);
+      text += 'summary done\n';
+    } catch (e) {
+      text += `summary failed: ${e instanceof Error ? e.message : String(e)}\n`;
+      return { ok: false, text };
+    }
+  }
+  return { ok: res.ok, text };
+}
+
+/** `ycal recordings unmerge <primary-id> [--dry-run]` (cli.ts). */
+export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boolean }): Promise<{ text: string; ok: boolean }> {
+  const plan = unmergeSegments(recordingsDir(), primaryId, { ...opts, intents: intentsPort });
+  let text = (opts.dryRun ? 'DRY RUN — nothing changed\n' : '') + (plan.refused ? `REFUSED: ${plan.refused}\n` : plan.lines.join('\n') + '\n');
+  if (!plan.ok || opts.dryRun) return { ok: plan.ok, text };
+  rlog(`unmerge(cli) ${primaryId}: ${plan.lines.length} step(s)`);
+  if (plan.resummarize) {
+    try {
+      await resummarizeRecording(plan.resummarize.eventId, plan.resummarize.audioFile, plan.resummarize.title);
+      text += 'summary of the restored segment done\n';
+    } catch (e) {
+      text += `re-summarize failed: ${e instanceof Error ? e.message : String(e)}\n`;
+      return { ok: false, text };
+    }
+  }
+  return { ok: true, text };
+}
+
 async function postProcess(
   eventId: string,
   audioFile: string,
@@ -2698,6 +3009,7 @@ async function postProcess(
       // setting is on; with it off neither path below runs.
       let voiceLibraryFile: string | null = null;
       let intentsBlockFile: string | null = null;
+      let transcribeCopy: { file: string; cuts: Array<{ start: number; end: number }> } | null = null;
       const voicesSidecar = `${audioFile.replace(/\.m4a$/, '')}.voices.json`;
       let voiceprintOn = false;
       try {
@@ -2743,6 +3055,12 @@ async function postProcess(
           envExtras.YCAL_TRANSCRIPT_FILTER = glossaryRuntime.filterFile;
         }
         if (summaryOnly) envExtras.YCAL_SUMMARY_ONLY = '1';
+        // Long silent stretches are cut from what whisper hears (B').
+        // Opt-in (recorderContinuous.gapCut, default off): off, nothing below
+        // runs and post-meet.sh decodes the recording as in 0.8.62.
+        transcribeCopy = (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
+          () => prepareTranscribeCopy(eventId, audioFile))) ?? null;
+        if (transcribeCopy) envExtras.YCAL_TRANSCRIBE_AUDIO = transcribeCopy.file;
         // Intents: the user's intent list for the summary to guess from
         // (same claude call, no extra one). Only when intents exist — with
         // none, no file and the prompt is unchanged.
@@ -2788,8 +3106,16 @@ async function postProcess(
             diarizeWarning = 'Speaker separation skipped — the diarization environment is missing or outdated. Run “Setup / Upgrade diarize venv” in Settings → Recording, then Reprocess.';
           }
         }
+        // A merged recording's labels are per segment (S2·SPK1): the
+        // primary's own voice / manual names (keyed by its plain SPKn) must
+        // not reach the summary prompt, where they could be read onto other
+        // segments' labels.
+        const mergedRecord = summaryOnly && isMergedRecord(audioFile);
+        if (mergedRecord) rlog(`postProcess(${eventId}) merged transcript — voiceprint names left out of the summary prompt`);
         if (envExtras.YCAL_DIARIZE_ENABLED === '1' && isVoiceprintEnabled()) {
-          if (summaryOnly) {
+          if (mergedRecord) {
+            // nothing: no fixed names for a merged transcript
+          } else if (summaryOnly) {
             // No diarization in a summary-only run: rebuild the fixed names
             // (manual first, then voice) for the prompt from the synced store.
             const manual = getNotesOverlayFile().notes[eventId]?.speakerNames ?? {};
@@ -2813,9 +3139,19 @@ async function postProcess(
           envExtras: Object.keys(envExtras).length > 0 ? envExtras : undefined,
           cwd: path.dirname(audioFile),
         });
+        if (transcribeCopy) {
+          // Back onto the recording's own timeline, with a [gap …] per cut.
+          const tPath = audioFile.replace(/\.m4a$/, '.transcript.txt');
+          try {
+            const text = fs.readFileSync(tPath, 'utf8');
+            fs.writeFileSync(tPath, remapCutTranscript(text, transcribeCopy.cuts, resolveOriginalStartedAt(eventId, audioFile), -new Date().getTimezoneOffset()));
+            fs.writeFileSync(audioFile.replace(/\.m4a$/, '.gaps.json'), JSON.stringify({ version: 1, cuts: transcribeCopy.cuts }, null, 2));
+          } catch (e) { rlog(`gapCut(${eventId}) remap failed: ${e instanceof Error ? e.message : String(e)}`); }
+        }
         return { stdout, envExtras, diarizeWarning };
       } finally {
         if (!background) { try { fs.unlinkSync(postPendingPath(audioFile)); } catch { /* */ } }
+        if (transcribeCopy) { try { fs.unlinkSync(transcribeCopy.file); } catch { /* */ } }
         if (voiceLibraryFile) { try { fs.unlinkSync(voiceLibraryFile); } catch { /* */ } }
         if (intentsBlockFile) { try { fs.unlinkSync(intentsBlockFile); } catch { /* */ } }
         if (voiceprintOn) {
@@ -2878,6 +3214,12 @@ async function postProcess(
       if (diarizeWarning) finalStatus.warning = diarizeWarning;
       pushStatus();
     }
+    // D. A freshly transcribed take of a Meet that was split: join it with
+    // its neighbours (one merged transcript + one summary-only run). Not
+    // after a Re-summarize / Reprocess / background retry — a merge's own
+    // summary run must not trigger another merge.
+    // Opt-in (recorderContinuous.autoMerge, default off).
+    if (!summaryOnly && !explicit && !background) gateAutoMerge(getUiSettings().recorderContinuous, () => autoMergeAfter(eventId, audioFile));
     if (!background) {
       const n = new Notification({
         title: 'yCal · meeting notes ready',
@@ -3079,6 +3421,9 @@ function startHealthMonitor(eventId: string): void {
         void stopRecording(eventId, 'ffmpeg-exited');
         return;
       }
+      // Once a minute: both channels' level over the last minute; sustained
+      // silence on both ends an auto recording. Manual ones are left alone.
+      if (measuresLevels(sessionFacts(status, null))) void checkSilence(eventId, status.audioFile);
     }
 
     if (bytesPerSec < SILENT_BPS_THRESHOLD) {
@@ -3118,6 +3463,7 @@ function stopHealthMonitor(eventId: string): void {
   const t = healthTimers.get(eventId);
   if (t) { clearInterval(t); healthTimers.delete(eventId); }
   healthSamples.delete(eventId);
+  silenceRun.delete(eventId);   // loudMinutes lives until finish() reads it
 }
 
 // Homebrew prefixes. launchd hands Electron a stripped PATH when yCal is
@@ -3553,7 +3899,13 @@ function eventIdFromAudioFile(audioFile: string): string | null {
 // into dashes, which is the best a recording with no other record can do.
 function titleFromAudioFile(audioFile: string): string {
   const parts = path.basename(audioFile, '.m4a').split('__');
-  return parts.length >= 3 ? parts.slice(1, -1).join('__').replace(/-/g, ' ') : 'Recovered recording';
+  // Its context.json (written at start) has the real title; the filename is
+  // the fallback, and a room-code title keeps its hyphens (titleFromSafeName).
+  try {
+    const ctx = JSON.parse(fs.readFileSync(audioFile.replace(/\.m4a$/, '.context.json'), 'utf8')) as { title?: unknown };
+    if (typeof ctx.title === 'string' && ctx.title.trim()) return ctx.title;
+  } catch { /* no context — use the filename */ }
+  return parts.length >= 3 ? titleFromSafeName(parts.slice(1, -1).join('__')) : 'Recovered recording';
 }
 
 function artifactsInputFor(
