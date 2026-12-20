@@ -171,9 +171,15 @@ export function switchWorthProbing(
   if (!signalCode || sessionCodes.length === 0) return false;
   if (sessionCodes.includes(signalCode)) return false;
   // Never back to a room already left: a wrong cut stays one cut.
-  const leftAt = leftCodes.get(signalCode);
-  if (leftAt !== undefined && now - leftAt < MEET_SWITCH_BACK_TTL_MS) return false;
+  if (leftRecently(leftCodes, signalCode, now)) return false;
   return true;
+}
+
+/** Was this room left by a hand-over within MEET_SWITCH_BACK_TTL_MS? */
+export function leftRecently(leftCodes: ReadonlyMap<string, number>, code: string | null | undefined, now: number): boolean {
+  if (!code) return false;
+  const leftAt = leftCodes.get(code);
+  return leftAt !== undefined && now - leftAt < MEET_SWITCH_BACK_TTL_MS;
 }
 
 /**
