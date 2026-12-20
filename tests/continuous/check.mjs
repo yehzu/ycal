@@ -756,7 +756,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('I2: the merged transcript says labels are per segment (read by the summary)', st.startsWith('[merged transcript of 2 segments — speaker labels are per segment'));
   check('I2: a merged record is recognised (its summary run gets no voiceprint names)', M.isMergedRecord(`${a}.m4a`) && !M.isMergedRecord(path.join(dir, 'nope.m4a')));
   check('I2 tripwire: summary-only of a merged record leaves voiceprint names out',
-    /const mergedRecord = summaryOnly && isMergedRecord\(audioFile\);[\s\S]{0,300}isVoiceprintEnabled\(\) && !mergedRecord\)/.test(SRC));
+    /const mergedRecord = summaryOnly && isMergedRecord\(audioFile\);[\s\S]{0,400}isVoiceprintEnabled\(\)\) \{\s*if \(mergedRecord\) \{\s*\/\/ nothing[^\n]*\n\s*\} else if \(summaryOnly\) \{/.test(SRC));
   check('I2: a single segment is not relabelled', C.mergeTranscripts([{ segment: { eventId: 'x', title: '', meetCode: null, startedAt: 0, endedAt: 1 }, text: '[00:01] SPK1: solo\n' }], TZ) === '[00:01] SPK1: solo\n');
   fs.rmSync(dir, { recursive: true, force: true });
 

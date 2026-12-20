@@ -3111,8 +3111,10 @@ async function postProcess(
         // segments' labels.
         const mergedRecord = summaryOnly && isMergedRecord(audioFile);
         if (mergedRecord) rlog(`postProcess(${eventId}) merged transcript — voiceprint names left out of the summary prompt`);
-        if (envExtras.YCAL_DIARIZE_ENABLED === '1' && isVoiceprintEnabled() && !mergedRecord) {
-          if (summaryOnly) {
+        if (envExtras.YCAL_DIARIZE_ENABLED === '1' && isVoiceprintEnabled()) {
+          if (mergedRecord) {
+            // nothing: no fixed names for a merged transcript
+          } else if (summaryOnly) {
             // No diarization in a summary-only run: rebuild the fixed names
             // (manual first, then voice) for the prompt from the synced store.
             const manual = getNotesOverlayFile().notes[eventId]?.speakerNames ?? {};
