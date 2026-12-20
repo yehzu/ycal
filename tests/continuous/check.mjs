@@ -95,7 +95,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const tick = SRC.slice(SRC.indexOf('async function tick()'), SRC.indexOf("void stopRecording(id, 'tick-endsAt-reached');"));
   check('A tripwire: tick() decides through judgeScheduledEnd with the grace and detector state', /judgeScheduledEnd\(\{[\s\S]*?detectorInMeet: getMeetSignal\(\)\.inMeet, graceActive: signalLostSince\.has\(id\)/.test(tick) && /if \(decision === 'defer'\) continue;/.test(tick));
   check('A tripwire: tab-probe branch passes the detector state to judgePresenceOverrun', /judgePresenceOverrun\(\{\s*present, detectorInMeet: getMeetSignal\(\)\.inMeet/.test(tick));
-  check('A tripwire: synthesizeMeetEvent takes a bare-code title as its code', SRC.includes('const roomCode = code ?? bareMeetCode(title);'));
+  check('A tripwire: synthesizeMeetEvent takes a bare-code title as its code', SRC.includes('const roomCode = confirmed ?? bareMeetCode(title);'));
   check('A tripwire: 4 h ffmpeg cap unchanged', /const ACTIVE_MEET_MAX_SECS = 4 \* 60 \* 60;/.test(SRC));
 }
 
@@ -893,7 +893,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L1 tripwire: the "still open" path applies judgeTabOnlyOverrun with the original end and the mic state',
     /\n\s*if \(judgeTabOnlyOverrun\(\{ now, originalEnd: s\.originalEndsAt \?\? s\.endsAt, micInCall: signal\.micInCall \}\) === 'stop'\) \{/.test(open) && /stopRecording\(id, 'tick-endsAt-reached'\)/.test(open));
   // 2. a confirmed-open tab clears the grace
-  check('L2 tripwire: "still open" clears signalLostSince before anything else', /if \(stillOpen === true\) \{[\s\S]{0,200}signalLostSince\.delete\(id\)/.test(open));
+  check('L2 tripwire: "still open" before the cap clears signalLostSince', /if \(signalLostSince\.delete\(id\)\) rlog\(`grace\(\$\{id\}\) cleared — tab for \$\{s\.meetCode\} confirmed open`\);\s*console\.log/.test(open));
   const L = (lostSince, now) => C.lostSignalAction({ facts: { manual: false, room: undefined }, lostSince, now, graceMs: 2 * MIN });
   check('L2: after the clear, a later loss gets a fresh grace (enter, not stop)', L(null, end + H) === 'enter' && L(end - H, end + H) === 'stop');
   // 3. title-derived codes
@@ -914,8 +914,9 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     /graceSessionCodes\(s\.meetCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], roomUnconfirmed\.has\(id\), s\.meetCodeFromTitle === true\)/.test(SRC));
   check('L3c: a failed title-code start arms the cooldown; a link-code failure blocks the room',
     C.startFailureAction(true) === 'cooldown' && C.startFailureAction(false) === 'block-room');
-  check('L3c tripwire: a failed auto start of a title-derived room sets lastActiveMeetStopAt',
-    /if \(!manual && startFailureAction\(status\.meetCodeFromTitle === true\) === 'cooldown'\) \{\s*lastActiveMeetStopAt = Date\.now\(\);/.test(SRC));
+  check('L3c tripwire: a failed start is recorded per meeting, never in the global cooldown',
+    /const failed = noteStartFailure\(startFailures\.get\(fKey\), Date\.now\(\)\);\s*if \(!manual\) startFailures\.set\(fKey, failed\.rec\);/.test(SRC)
+    && !/startFailureAction\(status\.meetCodeFromTitle === true\) === 'cooldown'\) \{\s*lastActiveMeetStopAt/.test(SRC));
   // other-browser meeting (no mic probe): detector present → extends past 1 h; probe for the title code says "not found"
   const J = (o) => C.judgeScheduledEnd({ trigger: 'activeMeet', room: undefined, meetCode: 'tcb-hwaf-dzn', micInCall: null, detectorInMeet: true, graceActive: false,
     startedAt: end - H, endsAt: end, extendMs: 15 * MIN, maxMs: 4 * H, ...o });
@@ -939,8 +940,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L5: same meeting, title changed to a subject / presenting tab → resume', C.judgeGraceReturn(['tcb-hwaf-dzn'], C.signalMeetCode(null, 'Meet - Design review')) === 'resume'
     && C.judgeGraceReturn(['tcb-hwaf-dzn'], C.signalMeetCode(null, 'Presenting to everyone')) === 'resume');
   check('L5: code-less session → never split on a title', C.judgeGraceReturn([], 'xyz-abcd-efg') === 'resume');
-  check('L5 tripwire: the inMeet branch asks judgeGraceReturn and ends the segment on split',
-    /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,800}judgeGraceReturn\(codes, backCode\) === 'split'[\s\S]{0,400}await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;/.test(SRC));
+  check('L5 tripwire: the inMeet branch asks judgeGraceReturnKeys and ends the segment on split',
+    /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,1200}judgeGraceReturnKeys\(codes, backCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], sameKeys\) === 'split'[\s\S]{0,400}await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;/.test(SRC));
 }
 
 // ── M. a grace split hands the new meeting's code to the start ───────────
@@ -962,6 +963,66 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const B2B = await load('src/shared/backToBack.ts');
   check('M: the stopped segment (processing / uploading) is not a live capture — the switch loop skips it',
     !B2B.blocksNewRecording('processing') && !B2B.blocksNewRecording('uploading') && B2B.blocksNewRecording('recording'));
+}
+
+// ── N. PR #25 final round: B1 tab-only grace, B2 keys, B3 failures, B4 ─
+{
+  const G = 2 * MIN;
+  const end = Date.parse('2026-12-20T03:00:00Z');
+  const capAt = end + 60 * MIN;
+  // B1: drive the past-cap branch as the handler does, signals every 20 s.
+  const run = (signals) => {   // signals: [tOffsetSec, kind] kind: 'tab' (inMeet=false, tab open), 'back' (inMeet=true)
+    let lost = null; const out = [];
+    for (const [sec, kind, mic = null] of signals) {
+      const now = capAt + sec * 1000;
+      if (kind === 'back') { if (lost !== null) out.push(`recovered@${sec}`); lost = null; continue; }
+      if (C.judgeTabOnlyOverrun({ now, originalEnd: end, micInCall: null }) !== 'stop') { lost = null; continue; }
+      const a = C.tabOnlyPastCap({ micHeld: mic, lostSince: lost, now, graceMs: G });
+      if (a === 'keep') { lost = null; continue; }
+      if (a === 'enter') { lost = now; out.push(`enter@${sec}`); continue; }
+      if (a === 'stop') { out.push(`stop@${sec}`); break; }
+    }
+    return out;
+  };
+  const seq = (from, to, kind, mic) => { const a = []; for (let t = from; t <= to; t += 20) a.push([t, kind, mic]); return a; };
+  check('B1: a brief detector miss past the cap that recovers → no stop', eq(run([...seq(0, 60, 'tab'), ...seq(80, 400, 'back')]), ['enter@0', 'recovered@80']));
+  check('B1: browser holds the mic past the cap → no stop, ever', eq(run(seq(0, 3600, 'tab', true)), []));
+  check('B1: truly tab-only past the cap → stop only after the grace', eq(run(seq(0, 600, 'tab', false)), ['enter@0', 'stop@140']));
+  check('B1: mic unknown is treated like not held (grace, then stop)', eq(run(seq(0, 600, 'tab', null)), ['enter@0', 'stop@140']));
+  check('B1: ad-hoc URL Meet — cap is start + 2 h (original end = start + 1 h)', C.judgeTabOnlyOverrun({ now: end - 60 * MIN + 2 * 60 * MIN, originalEnd: end - 60 * MIN + 60 * MIN, micInCall: null }) === 'stop'
+    && C.judgeTabOnlyOverrun({ now: end - 60 * MIN + 2 * 60 * MIN - 1000, originalEnd: end, micInCall: null }) === 'keep');
+  const open = SRC.slice(SRC.indexOf('if (stillOpen === true) {'), SRC.indexOf('if (stillOpen === false) {'));
+  check('B1 tripwire: past the cap the handler probes the mic, then tabOnlyPastCap, then holdForGrace before stopping',
+    /const micHeld = await probeBrowserMic\(\);[\s\S]{0,300}tabOnlyPastCap\(\{ micHeld, lostSince: signalLostSince\.get\(id\)\?\.since \?\? null, now, graceMs \}\)[\s\S]{0,500}if \(holdForGrace\(s, signal, 'tick-endsAt-reached'[\s\S]{0,300}stopRecording\(id, 'tick-endsAt-reached'\)/.test(open));
+  // B2
+  const codes = ['eng-team-hub'];
+  check('B2: a meeting NAME that reads as a code, same title key as the start → resume',
+    C.judgeGraceReturnKeys(codes, 'eng-team-hub', ['title:Meet - Eng Team Hub'], ['title:Meet - Eng Team Hub']) === 'resume');
+  check('B2: same session, a different 3-4-3 name comes back, no shared key → split (as before)',
+    C.judgeGraceReturnKeys(codes, C.signalMeetCode(null, 'Meet - Ops Plan Day'), ['title:Meet - Eng Team Hub'], ['title:Meet - Ops Plan Day']) === 'split');
+  check('B2: a shared room key → resume', C.judgeGraceReturnKeys(['abc-defg-hij'], 'zzz-zzzz-zzz', ['room:abc-defg-hij'], ['room:abc-defg-hij']) === 'resume');
+  check('B2 tripwire: the grace split asks judgeGraceReturnKeys with the session\'s start keys',
+    /const sameKeys = resumeKeys\(signalRoomCode\(signal\), signal\.title, signal\.source\);\s*if \(s && s\.state === 'recording' && judgeGraceReturnKeys\(codes, backCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], sameKeys\) === 'split'\)/.test(SRC));
+  check('B2 tripwire: roomUnconfirmed persisted and recovered', /roomUnconfirmed: roomUnconfirmed\.has\(s\.eventId\),/.test(SRC) && /if \(meta\.roomUnconfirmed === true\) roomUnconfirmed\.add\(eventId\);/.test(SRC));
+  // B3
+  const t0 = 1_000_000;
+  const CD = 3 * MIN;
+  let r1 = C.noteStartFailure(undefined, t0);
+  check('B3: first failure notifies, later ones do not', r1.notify && !C.noteStartFailure(r1.rec, t0 + CD).notify);
+  check('B3: inside the cooldown → cooldown; after it → allow', C.startFailureGate(r1.rec, t0 + CD - 1, CD) === 'cooldown' && C.startFailureGate(r1.rec, t0 + CD, CD) === 'allow');
+  let rec = undefined;
+  for (let k = 0; k < 3; k++) rec = C.noteStartFailure(rec, t0 + k * CD).rec;
+  check('B3: three failures → blocked, even long after (until the Meet is left)', C.startFailureGate(rec, t0 + 10 * 60 * MIN, CD) === 'blocked');
+  check('B3: keys are per meeting — another Meet is not held back', C.failureKey('abc-defg-hij', 'x') !== C.failureKey('zzz-zzzz-zzz', 'x')
+    && C.failureKey(null, 'Weekly sync') === C.failureKey(null, 'Meet - Weekly sync') && C.failureKey(null, 'Weekly sync') !== C.failureKey(null, 'Standup')
+    && C.startFailureGate(undefined, t0, CD) === 'allow');
+  check('B3 tripwire: the signal path gates on this meeting\'s record; leaving clears it; notify only on first',
+    /const fGate = startFailureGate\(startFailures\.get\(failureKey\(signalMeetCode\(signalCode, signal\.title\), signal\.title\)\), Date\.now\(\), ACTIVE_MEET_COOLDOWN_MS\);/.test(SRC)
+    && /if \(startFailures\.size > 0\) startFailures\.clear\(\);/.test(SRC) && /if \(manual \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
+  // B4
+  check('B4 tripwire: a code the tab probe confirmed is not title-derived; stale entries pruned',
+    /const confirmed = code \?\? signal\.roomCode \?\? null;[\s\S]{0,120}const fromTitle = !confirmed && !!roomCode;/.test(SRC)
+    && /for \(const \[k, at\] of titleCodeEvents\) if \(now\.getTime\(\) - at > 10 \* 60_000\) titleCodeEvents\.delete\(k\);/.test(SRC));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

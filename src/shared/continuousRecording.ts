@@ -863,3 +863,68 @@ export function resolveHandOffCode(input: {
   if (input.graceSplitCode) return input.graceSplitCode;
   return input.optsCode !== undefined && input.optsCode === input.signalCode ? input.signalCode : undefined;
 }
+
+/**
+ * The tab-only branch PAST its cap (original end + TAB_ONLY_OVERRUN_MAX_MS).
+ * The detector only probes the mic when it finds a Meet tab, so an
+ * inMeet=false signal can't say whether the browser still holds the mic:
+ * the recorder asks itself (`micHeld`). Held → keep (toward the 4 h cap).
+ * Not held, or unknown → the same grace as any lost signal; stop only once
+ * it has run out with the tab still the only evidence.
+ */
+export function tabOnlyPastCap(input: {
+  micHeld: boolean | null;
+  lostSince: number | null;
+  now: number;
+  graceMs: number;
+}): 'keep' | 'enter' | 'hold' | 'stop' {
+  if (input.micHeld === true) return 'keep';
+  const v = judgeSignalLoss(input);
+  return v === 'wait' ? 'hold' : v;
+}
+
+/**
+ * B2: the grace split's codes can be wrong — a 3-4-3-letter meeting NAME
+ * ("Eng Team Hub") reads as a room code. If the returning signal's resume
+ * keys (room code / `title:` key, as resumeKeys forms them) match a key the
+ * session started with, it is the same meeting: resume, whatever the codes say.
+ */
+export function judgeGraceReturnKeys(
+  sessionCodes: readonly string[],
+  signalCode: string | null,
+  sessionKeys: readonly string[],
+  signalKeys: readonly string[],
+): 'resume' | 'split' {
+  if (signalKeys.some((k) => sessionKeys.includes(k))) return 'resume';
+  return judgeGraceReturn(sessionCodes, signalCode);
+}
+
+// ── B3: start failures, per meeting ─────────────────────────────────────
+
+/** The meeting a start (or a signal) is about: its room code, else its normalized title. */
+export function failureKey(code: string | null | undefined, title: string | null | undefined): string {
+  if (code) return `room:${code.toLowerCase()}`;
+  return `title:${normalizeMeetTitle((title ?? '').replace(/^.*Meet\s*[-–]\s*/, ''))}`;
+}
+
+export interface StartFailureRecord { count: number; lastAt: number }
+
+export const START_FAILURE_MAX = 3;
+
+/** Record one more failure; notify only on the first. */
+export function noteStartFailure(prev: StartFailureRecord | undefined, now: number): { rec: StartFailureRecord; notify: boolean } {
+  const count = (prev?.count ?? 0) + 1;
+  return { rec: { count, lastAt: now }, notify: count === 1 };
+}
+
+/**
+ * May this meeting be started again? Only this meeting is held back — other
+ * Meets start normally. Within the cooldown after a failure: 'cooldown'.
+ * After START_FAILURE_MAX failures: 'blocked' until the user leaves the
+ * meeting (the record is dropped when the Meet signal drops).
+ */
+export function startFailureGate(rec: StartFailureRecord | undefined, now: number, cooldownMs: number): 'allow' | 'cooldown' | 'blocked' {
+  if (!rec) return 'allow';
+  if (rec.count >= START_FAILURE_MAX) return 'blocked';
+  return now - rec.lastAt < cooldownMs ? 'cooldown' : 'allow';
+}
