@@ -387,7 +387,7 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
       plan.released.push(k);
     }
     for (const s of group) {
-      retireEarlierMerge(s);
+      plan.released.push(...retireEarlierMerge(s, group, everything).released);
       fs.writeFileSync(`${s.base}.merged-into.json`, JSON.stringify({ version: 1, primary: primary.eventId, primaryKey: path.basename(primary.base), audio: path.basename(primary.audioFile), hidden: true }, null, 2));
     }
     plan.written = true;
@@ -415,7 +415,9 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
     // A segment that was the primary of an earlier, smaller merge holds that
     // merge's note: it is replaced by this one, not shown beside it.
     // A take retired by an earlier re-merge keeps its hidden row.
-    const retired = retireEarlierMerge(s) || readJson(`${s.base}.merged-into.json`)?.replaced === true;
+    const earlier = retireEarlierMerge(s, group, everything);
+    plan.released.push(...earlier.released);
+    const retired = earlier.retired || readJson(`${s.base}.merged-into.json`)?.replaced === true;
     fs.writeFileSync(`${s.base}.merged-into.json`, JSON.stringify({
       version: 1, primary: primary.eventId, primaryKey: path.basename(primary.base), audio: path.basename(primary.audioFile), ...(retired ? { hidden: true, replaced: true } : {}),
     }, null, 2));
@@ -435,16 +437,26 @@ function releaseMarker(seg: SegmentFile, primary: { key: string; eventId: string
 /**
  * A re-merge that takes in the primary of an earlier merge undoes that
  * merge's files on it (its own transcript, summary and note back, merge.json
- * gone) so only the new merge's note remains. true = there was one. The
+ * gone) so only the new merge's note remains. `retired` = there was one. The
  * caller hides it: its row is replaced by the new merge's (and a merge made
  * before summaries were kept still carries the old merged summary).
+ * That merge's other members: those in the new `group` get the new merge's
+ * marker from the caller; the rest are released — their marker would point
+ * at a merge that no longer exists (a same-event take would stay hidden with
+ * no unmerge path) — unless another merge owns it. `released` = their keys.
  */
-function retireEarlierMerge(seg: SegmentFile): boolean {
+function retireEarlierMerge(seg: SegmentFile, group: SegmentFile[], everything: SegmentFile[]): { retired: boolean; released: string[] } {
   const info = readJson(`${seg.base}.merge.json`);
-  if (!info || info.into === true) return false;
+  if (!info || info.into === true) return { retired: false, released: [] };
+  const released: string[] = [];
+  for (const k of previousMemberKeys(info)) {
+    if (k === seg.key || group.some((g) => g.key === k)) continue;
+    const member = everything.find((x) => x.key === k);
+    if (member && markerOwnership(member, seg) === 'mine' && releaseMarker(member, seg)) released.push(k);
+  }
   restoreOwnFiles(seg.base, true);
   fs.rmSync(`${seg.base}.merge.json`, { force: true });
-  return true;
+  return { retired: true, released };
 }
 
 /** Human-readable plan for the CLI and the log. */
@@ -631,10 +643,32 @@ export function rebuildMergeAfterReprocess(
   if (!owner) return null;
   const info = own ?? readJson(`${owner.base}.merge.json`);
   if (!info) return null;
+  // A member re-processed: the merged note's per-line edits (keyed by line
+  // number) would land on other lines once the member's part changes length.
+  // Those edits win: the merge stays as it is (its other edits — title,
+  // summary, decisions, actions — are not per line, and rebuild as before).
+  // The primary itself re-processed: its transcript.txt was already rewritten
+  // under them, as for any re-processed note — rebuilt, or the other
+  // segments' speech would be missing from the merged note.
+  if (!own) {
+    const lineEdits = overlayHasEdits(opts.overlayNotes[owner.eventId])
+      .filter((f) => f === 'segHtml' || f === 'segSpeakers' || f === 'transcriptTouchedAt');
+    if (lineEdits.length > 0) {
+      return {
+        ok: false, editedNotes: [{ eventId: owner.eventId, fields: lineEdits }], segments: [], gaps: [], primary: owner, merged: '',
+        upToDate: false, skipped: [], released: [], written: false,
+        refused: `the merged note ${owner.eventId} has per-line transcript edits (${lineEdits.join(', ')}) — merge left as it is; unmerge and merge again to take in the new transcription`,
+      };
+    }
+  }
   if (own && info.into !== true) {
+    // The new originals. A live summary / note the successful run did not
+    // write (post-meet.sh's markdown-only fallback removes note.json) takes
+    // its kept copy with it — unmerge would restore a stale structured note.
     for (const [live, kept] of OWN_FILES) {
       if (live !== 'transcript.txt' && !opts.summaryOk) continue;
       if (fs.existsSync(`${base}.${live}`)) fs.copyFileSync(`${base}.${live}`, `${base}.${kept}`);
+      else fs.rmSync(`${base}.${kept}`, { force: true });
     }
   }
   return mergeSegmentsFor({
@@ -650,6 +684,57 @@ export function markMergeSummarized(primaryBase: string): void {
   const info = readJson(file);
   if (!info) return;
   fs.writeFileSync(file, JSON.stringify({ ...info, summarized: true }, null, 2));
+}
+
+/**
+ * A summary-only run that succeeded on a merged record summarized the merged
+ * transcript: that is the merged summary (an automatic retry of a failed one,
+ * or a Re-summarize). Only when transcript.txt really is the merged one — a
+ * record whose merged transcript was never written stays unsummarized, so the
+ * next merge redoes it. true = marked.
+ */
+export function markMergeSummarizedIfMerged(primaryBase: string): boolean {
+  const info = readJson(`${primaryBase}.merge.json`);
+  if (!info) return false;
+  let merged = false;
+  try { merged = fs.readFileSync(`${primaryBase}.transcript.txt`, 'utf8').startsWith('[merged transcript of '); } catch { /* none */ }
+  if (!merged) return false;
+  if (info.summarized !== true) markMergeSummarized(primaryBase);
+  return true;
+}
+
+/**
+ * What postProcess does after a re-process that rebuilt a merge
+ * (rebuildMergeAfterReprocess): the merged summary runs again — whether the
+ * take's own summary step worked or not (its own failure is retried by the
+ * summary-pending marker; the merge's by the marker its run leaves) — and
+ * when the re-processed take holds the merge, its own upload (merged
+ * transcript + a one-segment summary) is left to that run, which uploads the
+ * merged transcript with the merged summary.
+ */
+export function reprocessFollowUp(rebuilt: MergePlan | null, audioFile: string): { mergedSummary: SegmentFile | null; uploadNow: boolean } {
+  if (!rebuilt?.written || !rebuilt.primary) return { mergedSummary: null, uploadNow: true };
+  return { mergedSummary: rebuilt.primary, uploadNow: rebuilt.primary.base !== audioFile.replace(/\.m4a$/, '') };
+}
+
+/**
+ * `ycal recordings unmerge`: the takes of that merge (its primary, its
+ * members) still in the pipeline, and its merged summary if one is running
+ * (`summarizing`: primaries' file stems) — unmerge would restore the
+ * primary's own summary and drop the kept copy, and the merged summary
+ * would land over it afterwards. Empty = go ahead (an unknown merge is
+ * refused by unmergeSegments itself).
+ */
+export function unmergeBusy(
+  dir: string, primaryId: string, statuses: Array<{ eventId: string; audioFile?: string; state: string }>, summarizing: ReadonlySet<string>,
+): string[] {
+  const primaries = loadSegments(dir).filter((s) => (s.key === primaryId || s.eventId === primaryId) && readJson(`${s.base}.merge.json`));
+  if (primaries.length !== 1) return [];
+  const primary = primaries[0];
+  const keys = [primary.key, ...previousMemberKeys(readJson(`${primary.base}.merge.json`)).filter((k) => k !== primary.key)];
+  const out = busySelectors(keys, dir, statuses);
+  if (summarizing.has(primary.key)) out.push(`the merged summary of ${primary.eventId}`);
+  return out;
 }
 
 /** Does this Mac hold a `--into` record (made by its own earlier merge) for that event? */
@@ -788,21 +873,30 @@ export function undoIntentCarry(intents: IntentsPort | undefined, targetId: stri
 /**
  * What the Notes list's duration (#24, recordingDurationSec) should read for
  * a recording that holds a merge — its transcript.txt no longer describes
- * its own audio. A merged note (a plain merge's primary or a `--into`
- * record) stands for all its segments: their recorded time added up
- * (merge.json; gaps excluded), so 30 + 25 min reads 55 min. A plain
- * primary's segments that are still listed keep their own durations.
+ * its own audio. Every recorded minute counts once on this Mac (the Notes
+ * list, and the intent minutes read from it): a merged note stands for the
+ * segments that have no row of their own — a `--into` record for all of
+ * them, a plain primary for itself plus the takes the list leaves out
+ * (`superseded` = supersededTakes: hidden ones, retired primaries, later
+ * takes of its own event) — so two takes of one meeting, 30 + 25 min, read
+ * 55 min. A plain primary's segments that are still listed (ad-hoc takes
+ * with their own event ids) keep their own rows and durations; the primary
+ * does not add them again. Times come from merge.json (gaps excluded).
  * A plain merge whose record has no times falls back to the primary's own
  * transcript (.segment-transcript.txt). Anything else: null, read
  * transcript.txt as before.
  */
-export function mergeAwareDuration(audioFile: string): { transcriptText: string | null } | { seconds: number } | null {
+export function mergeAwareDuration(audioFile: string, superseded?: ReadonlySet<string>): { transcriptText: string | null } | { seconds: number } | null {
   const base = audioFile.replace(/\.m4a$/, '');
   const info = readJson(`${base}.merge.json`);
   if (!info) return null;
-  const segs = Array.isArray(info.segments) ? info.segments as Array<{ startedAt?: unknown; endedAt?: unknown }> : [];
+  const segs = Array.isArray(info.segments) ? info.segments as Array<{ key?: unknown; audio?: unknown; startedAt?: unknown; endedAt?: unknown }> : [];
+  const self = path.basename(base);
+  const notListed = info.into === true ? null : (superseded ?? supersededTakes(path.dirname(audioFile)));
   let sum = 0;
   for (const x of segs) {
+    const k = typeof x.key === 'string' ? x.key : typeof x.audio === 'string' ? x.audio.replace(/\.m4a$/, '') : null;
+    if (notListed && k !== self && !(k && notListed.has(k))) continue;
     if (typeof x.startedAt === 'number' && typeof x.endedAt === 'number' && x.endedAt > x.startedAt) sum += (x.endedAt - x.startedAt) / 1000;
   }
   if (sum > 0 || info.into === true) return { seconds: Math.round(sum) };
