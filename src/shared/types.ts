@@ -300,6 +300,7 @@ export interface UiSettings {
     mergeGapMinutes?: number;
     autoMerge?: boolean;
     gapCut?: boolean;
+    graceSplit?: boolean;
   };
 }
 

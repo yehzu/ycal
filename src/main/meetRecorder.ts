@@ -88,7 +88,7 @@ import {
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import {
   bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
-  resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys,
+  resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys, gateGraceSplit,
   failureKey, noteStartFailure, startFailureGate, startHeldByFailures, type StartFailureRecord, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
@@ -1462,7 +1462,9 @@ async function handleMeetSignal(
       // Same meeting by its resume keys (room / title, as at its start) →
       // resume, even if a meeting NAME reads like a code (judgeGraceReturnKeys).
       const sameKeys = resumeKeys(signalRoomCode(signal), signal.title, signal.source);
-      if (s && s.state === 'recording' && judgeGraceReturnKeys(codes, backCode, activeMeetKeysByEventId.get(id) ?? [], sameKeys) === 'split') {
+      // Opt-in (recorderContinuous.graceSplit, default off): off, the segment
+      // always continues, as in 0.8.63 (gateGraceSplit).
+      if (s && s.state === 'recording' && gateGraceSplit(ui.recorderContinuous, () => judgeGraceReturnKeys(codes, backCode, activeMeetKeysByEventId.get(id) ?? [], sameKeys)) === 'split') {
         // A clearly different meeting (both room codes known, and they
         // differ): end this segment; the start below records the new one.
         rlog(`grace(${id}) ended — the Meet signal came back as another meeting (${backCode}, was ${codes.join(',')}) | ${signalFields(signal)}`);

@@ -57,11 +57,27 @@ export interface ContinuousToggles {
   autoMerge: boolean;
   /** Cut silent stretches ≥ gapCutMinutes from the copy fed to transcription. */
   gapCut: boolean;
+  /**
+   * End the segment when the Meet signal comes back inside the grace as a
+   * clearly different meeting. Off: the same file always continues, exactly
+   * as 0.8.63 does on a grace return.
+   */
+  graceSplit: boolean;
 }
-export const TOGGLE_DEFAULTS: ContinuousToggles = { autoMerge: false, gapCut: false };
+export const TOGGLE_DEFAULTS: ContinuousToggles = { autoMerge: false, gapCut: false, graceSplit: false };
 
 export function resolveToggles(raw: Partial<ContinuousToggles> | null | undefined): ContinuousToggles {
-  return { autoMerge: raw?.autoMerge === true, gapCut: raw?.gapCut === true };
+  return { autoMerge: raw?.autoMerge === true, gapCut: raw?.gapCut === true, graceSplit: raw?.graceSplit === true };
+}
+
+/**
+ * A Meet signal back inside the grace: split only when graceSplit is on and
+ * the judgment says split. Off (the default, or the key missing), the
+ * judgment is never asked and the answer is always 'resume'.
+ */
+export function gateGraceSplit(raw: Partial<ContinuousToggles> | null | undefined, judge: () => 'resume' | 'split'): 'resume' | 'split' {
+  if (!resolveToggles(raw).graceSplit) return 'resume';
+  return judge();
 }
 
 /** Run the auto-merge only when it is switched on (and not turned off by a 0 gap). */

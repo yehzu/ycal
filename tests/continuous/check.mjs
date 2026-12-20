@@ -788,8 +788,9 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
 
 // ── J. opt-in toggles: autoMerge / gapCut (default off) ─────────────────
 {
-  check('J: both toggles default off', eq(C.TOGGLE_DEFAULTS, { autoMerge: false, gapCut: false }) && eq(C.resolveToggles(undefined), { autoMerge: false, gapCut: false })
-    && eq(C.resolveToggles({ autoMerge: 'yes', gapCut: 1 }), { autoMerge: false, gapCut: false }));
+  check('J: all three toggles default off (a missing key is off)', eq(C.TOGGLE_DEFAULTS, { autoMerge: false, gapCut: false, graceSplit: false }) && eq(C.resolveToggles(undefined), { autoMerge: false, gapCut: false, graceSplit: false })
+    && eq(C.resolveToggles({}), { autoMerge: false, gapCut: false, graceSplit: false })
+    && eq(C.resolveToggles({ autoMerge: 'yes', gapCut: 1, graceSplit: 'true' }), { autoMerge: false, gapCut: false, graceSplit: false }));
   const spy = () => { const f = () => { f.calls += 1; return 'ran'; }; f.calls = 0; return f; };
   let f = spy();
   check('J autoMerge off (unset): the merge is never called', C.gateAutoMerge(undefined, f) === undefined && C.gateAutoMerge({ mergeGapMinutes: 20 }, f) === undefined && f.calls === 0);
@@ -802,6 +803,27 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('J gapCut on, transcribing: built once', C.gateGapCut({ gapCut: true }, false, f) === 'ran' && f.calls === 1);
   check('J tripwire: postProcess builds the cut copy only through gateGapCut', /transcribeCopy = \(await gateGapCut\(getUiSettings\(\)\.recorderContinuous, summaryOnly,\s*\(\) => prepareTranscribeCopy\(eventId, audioFile\)\)\) \?\? null;/.test(SRC)
     && (SRC.match(/prepareTranscribeCopy\(/g) || []).length === 2 && !/YCAL_TRANSCRIBE_AUDIO = [^;]*\n(?![\s\S]{0,0})/.test('') );
+  {
+    // graceSplit (default off): a Meet signal back inside the grace as
+    // another meeting — another room code, or another code-like title.
+    const urlBack = C.judgeGraceReturnKeys(['tcb-hwaf-dzn'], 'xyz-abcd-efg', ['room:tcb-hwaf-dzn'], ['room:xyz-abcd-efg']);
+    const titleBack = C.judgeGraceReturnKeys(['tcb-hwaf-dzn'], C.signalMeetCode(undefined, 'Meet - xyz abcd efg'), ['room:tcb-hwaf-dzn'], ['title:xyz abcd efg']);
+    let asked = 0;
+    const judge = (v) => () => { asked++; return v; };
+    const offs = [undefined, {}, { autoMerge: true, gapCut: true }, { graceSplit: false }, { graceSplit: 'true' }];
+    const offVerdicts = offs.flatMap((raw) => [C.gateGraceSplit(raw, judge(urlBack)), C.gateGraceSplit(raw, judge(titleBack))]);
+    check('J graceSplit off (default, missing key): another room or another title back inside the grace continues the same segment; the split judgment is never asked',
+      urlBack === 'split' && titleBack === 'split' && offVerdicts.every((v) => v === 'resume') && asked === 0, JSON.stringify({ urlBack, titleBack, offVerdicts, asked }));
+    check('J graceSplit on: the judgment decides, as before',
+      C.gateGraceSplit({ graceSplit: true }, judge(urlBack)) === 'split' && C.gateGraceSplit({ graceSplit: true }, judge(titleBack)) === 'split'
+      && C.gateGraceSplit({ graceSplit: true }, judge('resume')) === 'resume' && asked === 3);
+  }
+  check('J tripwire: the grace split is reached only through gateGraceSplit; it is the only grace-meet-changed stop',
+    /if \(s && s\.state === 'recording' && gateGraceSplit\(ui\.recorderContinuous, \(\) => judgeGraceReturnKeys\(/.test(SRC)
+    && (SRC.match(/judgeGraceReturnKeys\(/g) || []).length === 1
+    && (SRC.match(/'grace-meet-changed'/g) || []).length === 1
+    && (SRC.match(/graceSplitCode = /g) || []).length === 1
+    && /const ui = getUiSettings\(\);[\s\S]{0,800}if \(signal\.inMeet\) \{\n    const backCode/.test(SRC));
   check('J tripwire: auto-merge only through gateAutoMerge', /gateAutoMerge\(getUiSettings\(\)\.recorderContinuous, \(\) => autoMergeAfter\(eventId, audioFile\)\)/.test(SRC)
     && (SRC.match(/autoMergeAfter\(/g) || []).length === 2);
   check('J: stop rules do not read the toggles', !/judgeScheduledEnd[\s\S]{0,40}autoMerge|nextSilence[\s\S]{0,40}gapCut/.test(SRC)
@@ -1001,7 +1023,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && C.judgeGraceReturn(['tcb-hwaf-dzn'], C.signalMeetCode(null, 'Presenting to everyone')) === 'resume');
   check('L5: code-less session → never split on a title', C.judgeGraceReturn([], 'xyz-abcd-efg') === 'resume');
   check('L5 tripwire: the inMeet branch asks judgeGraceReturnKeys and ends the segment on split',
-    /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,1200}judgeGraceReturnKeys\(codes, backCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], sameKeys\) === 'split'[\s\S]{0,600}await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;/.test(SRC));
+    /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,1200}gateGraceSplit\(ui\.recorderContinuous, \(\) => judgeGraceReturnKeys\(codes, backCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], sameKeys\)\) === 'split'[\s\S]{0,600}await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;/.test(SRC));
   {
     // codex P2 (:1472): after a grace split A → B, selecting A's still-open
     // tab within 60s must not hand back to A while B keeps recording.
@@ -1077,7 +1099,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     C.judgeGraceReturnKeys(codes, C.signalMeetCode(null, 'Meet - Ops Plan Day'), ['title:Meet - Eng Team Hub'], ['title:Meet - Ops Plan Day']) === 'split');
   check('B2: a shared room key → resume', C.judgeGraceReturnKeys(['abc-defg-hij'], 'zzz-zzzz-zzz', ['room:abc-defg-hij'], ['room:abc-defg-hij']) === 'resume');
   check('B2 tripwire: the grace split asks judgeGraceReturnKeys with the session\'s start keys',
-    /const sameKeys = resumeKeys\(signalRoomCode\(signal\), signal\.title, signal\.source\);\s*if \(s && s\.state === 'recording' && judgeGraceReturnKeys\(codes, backCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], sameKeys\) === 'split'\)/.test(SRC));
+    /const sameKeys = resumeKeys\(signalRoomCode\(signal\), signal\.title, signal\.source\);\s*[\s\S]{0,200}if \(s && s\.state === 'recording' && gateGraceSplit\(ui\.recorderContinuous, \(\) => judgeGraceReturnKeys\(codes, backCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], sameKeys\)\) === 'split'\)/.test(SRC));
   check('B2 tripwire: roomUnconfirmed persisted and recovered', /roomUnconfirmed: roomUnconfirmed\.has\(s\.eventId\),/.test(SRC) && /if \(meta\.roomUnconfirmed === true\) roomUnconfirmed\.add\(eventId\);/.test(SRC));
   // B3
   const t0 = 1_000_000;
