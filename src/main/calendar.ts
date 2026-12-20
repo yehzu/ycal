@@ -183,6 +183,18 @@ export async function findEventAccount(eventId: string): Promise<string | null> 
   return (sameDomain ?? hits[0]).accountId;
 }
 
+/**
+ * The series of an event this process has fetched (events cache), without a
+ * network call: `undefined` = not in the cache; null = in it, not recurring.
+ */
+export function cachedEventSeries(eventId: string): string | null | undefined {
+  for (const { data } of eventsCache.values()) {
+    const ev = data.find((e) => e.id === eventId);
+    if (ev) return ev.recurringEventId ?? null;
+  }
+  return undefined;
+}
+
 export async function fetchColors(): Promise<GoogleColors> {
   if (colorsCache) return colorsCache;
   const accounts = listAccounts();

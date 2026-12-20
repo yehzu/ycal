@@ -29,7 +29,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  type IntentEntry, type IntoRemote, type SegmentInfo, describeGroup, describeIntentCarry, isAdHocId, judgeIntoRemote, planIntentCarry, mergeTranscripts, overlayHasEdits, planMergeGroup,
+  type IntentEntry, type IntoRemote, type TargetSeries, type SegmentInfo, describeGroup, describeIntentCarry, isAdHocId, judgeIntoRemote, planIntentCarry, mergeTranscripts, overlayHasEdits, planMergeGroup,
 } from '@shared/continuousRecording';
 
 export interface SegmentFile extends SegmentInfo {
@@ -445,6 +445,8 @@ export async function mergeForCli(
  */
 export interface IntentsPort {
   entry(eventId: string): IntentEntry;
+  /** The event's series and its rule, resolved as the store resolves effective intents. */
+  series(eventId: string): TargetSeries;
   assign(eventId: string, ids: string[]): { ok: boolean; error?: string };
   clear(eventId: string): { ok: boolean; error?: string };
 }
@@ -461,7 +463,7 @@ function sameIds(e: IntentEntry, ids: string[]): boolean {
 export function carryIntentInto(
   intents: IntentsPort, targetId: string, segmentIds: string[], primaryBase: string | null, dryRun: boolean,
 ): string {
-  const plan = planIntentCarry(intents.entry(targetId), segmentIds.map((eventId) => ({ eventId, entry: intents.entry(eventId) })));
+  const plan = planIntentCarry(intents.entry(targetId), segmentIds.map((eventId) => ({ eventId, entry: intents.entry(eventId) })), intents.series(targetId));
   let line = `intent   ${describeIntentCarry(plan, targetId)}`;
   if (dryRun || !primaryBase) return line + '\n';
   let record: Record<string, unknown> = { action: plan.action };

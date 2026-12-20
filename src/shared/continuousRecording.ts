@@ -636,6 +636,8 @@ export type IntentCarry =
   | { action: 'nothing' }
   | { action: 'carry'; ids: string[]; from: string[] }
   | { action: 'target-wins'; target: IntentEntry; segments: Array<{ eventId: string; ids: string[] }> }
+  | { action: 'target-wins-series'; seriesId: string; ids: string[]; segments: Array<{ eventId: string; ids: string[] }> }
+  | { action: 'series-unknown'; why: string; segments: Array<{ eventId: string; ids: string[] }> }
   | { action: 'conflict'; segments: Array<{ eventId: string; ids: string[] }> };
 
 /**
@@ -646,12 +648,32 @@ export type IntentCarry =
  *  - segments disagree → nothing carried, the conflict is listed;
  *  - else their one intent set is carried to the calendar event.
  */
-export function planIntentCarry(target: IntentEntry, segments: ReadonlyArray<{ eventId: string; entry: IntentEntry }>): IntentCarry {
+/**
+ * The target's series as the intents store resolves it: `known: false` when
+ * the series can't be determined (the event isn't in this Mac's cache and
+ * its id carries no instance suffix); else its series id (null = not
+ * recurring) and that series rule's ids (null = no rule).
+ */
+export type TargetSeries =
+  | { known: false; why: string }
+  | { known: true; seriesId: string | null; ids: string[] | null };
+
+export function planIntentCarry(
+  target: IntentEntry,
+  segments: ReadonlyArray<{ eventId: string; entry: IntentEntry }>,
+  series: TargetSeries = { known: true, seriesId: null, ids: null },
+): IntentCarry {
   const filed = segments
     .filter((x) => x.entry && 'ids' in x.entry && x.entry.ids.length > 0)
     .map((x) => ({ eventId: x.eventId, ids: [...(x.entry as { ids: string[] }).ids].sort() }));
   if (filed.length === 0) return { action: 'nothing' };
   if (target !== null) return { action: 'target-wins', target, segments: filed };
+  // Carry only when the target has neither its own entry nor a series rule;
+  // a series that can't be determined is not assumed to have none.
+  if (!series.known) return { action: 'series-unknown', why: series.why, segments: filed };
+  if (series.seriesId && series.ids && series.ids.length) {
+    return { action: 'target-wins-series', seriesId: series.seriesId, ids: series.ids, segments: filed };
+  }
   const sets = new Set(filed.map((x) => x.ids.join(',')));
   if (sets.size > 1) return { action: 'conflict', segments: filed };
   return { action: 'carry', ids: filed[0].ids, from: filed.map((x) => x.eventId) };
@@ -663,6 +685,8 @@ export function describeIntentCarry(c: IntentCarry, targetId: string): string {
     case 'nothing': return 'no intent on the segments — nothing to carry';
     case 'carry': return `carry intent [${c.ids.join(',')}] from ${c.from.join(', ')} to ${targetId}`;
     case 'target-wins': return `${targetId} already has ${c.target && 'ids' in c.target ? `intent [${c.target.ids.join(',')}]` : 'an explicit "no intent"'} — it wins; segment intents left as they are: ${list(c.segments)}`;
+    case 'target-wins-series': return `${targetId} already has intent [${c.ids.join(',')}] through its series rule (series ${c.seriesId}) — it wins; segment intents left as they are: ${list(c.segments)}`;
+    case 'series-unknown': return `not carried: ${targetId}'s series can't be determined (${c.why}), so a series rule can't be ruled out; segment intents left as they are: ${list(c.segments)}`;
     case 'conflict': return `segments disagree — nothing carried, decide by hand: ${list(c.segments)}`;
   }
 }

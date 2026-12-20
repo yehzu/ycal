@@ -550,12 +550,13 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
   const emptyDrive = { accountIds: () => ['acct-a'], archive: async () => null };
   // In-memory stand-in for the intents store: entries keyed `e|<id>`, a log of writes.
-  const store = (init) => {
+  const store = (init, series = {}) => {
     const m = new Map(Object.entries(init).map(([id, v]) => [`e|${id}`, v]));
     const writes = [];
     return {
       m, writes,
       entry: (id) => m.get(`e|${id}`) ?? null,
+      series: (id) => series[id] ?? { known: true, seriesId: null, ids: null },
       assign: (id, ids) => { writes.push(['assign', id, ids]); m.set(`e|${id}`, { ids }); return { ok: true }; },
       clear: (id) => { writes.push(['clear', id]); m.delete(`e|${id}`); return { ok: true }; },
     };
@@ -609,6 +610,36 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('G unmerge after target-wins: nothing touched', eq(st.entry('cal-10am'), { ids: ['i-hiring'] }) && st.writes.length === 0);
   fs.rmSync(dir, { recursive: true, force: true });
 
+  // series rule on the target
+  dir = setup();
+  st = store({ 'meet-1': { ids: ['i-design'] } }, { 'cal-10am': { known: true, seriesId: 'weekly123', ids: ['i-ops'] } });
+  const sdry = await run(dir, st, { dryRun: true });
+  const sr = await run(dir, st);
+  const srec = JSON.parse(fs.readFileSync(path.join(dir, '2026-12-18_0958__tcb-hwaf-dzn__cal-10am.merge.json'), 'utf8'));
+  check('G series rule: target with only a series rule wins — nothing carried, output names the series rule',
+    sr.ok && st.writes.length === 0 && st.entry('cal-10am') === null && eq(st.entry('meet-1'), { ids: ['i-design'] })
+    && /cal-10am already has intent \[i-ops\] through its series rule \(series weekly123\) — it wins; segment intents left as they are: meet-1=\[i-design\]/.test(sr.text)
+    && sdry.text.includes('through its series rule (series weekly123)'), sr.text);
+  M.unmergeSegments(dir, 'cal-10am', { intents: st });
+  check('G series rule: recorded as not carried; unmerge touches nothing', srec.intentCarry.action === 'target-wins-series' && st.writes.length === 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+  dir = setup();
+  st = store({ 'meet-1': { ids: ['i-design'] } }, { 'cal-10am': { known: true, seriesId: 'weekly123', ids: null } });
+  await run(dir, st);
+  check('G series without a rule: carried as before', eq(st.entry('cal-10am'), { ids: ['i-design'] }));
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // series unknown
+  dir = setup();
+  st = store({ 'meet-1': { ids: ['i-design'] } }, { 'cal-10am': { known: false, why: 'event not in this Mac\'s calendar cache' } });
+  const su = await run(dir, st);
+  const surec = JSON.parse(fs.readFileSync(path.join(dir, '2026-12-18_0958__tcb-hwaf-dzn__cal-10am.merge.json'), 'utf8'));
+  check('G series unknown: refuses to carry and says why', su.ok && st.writes.length === 0 && st.entry('cal-10am') === null
+    && /not carried: cal-10am's series can't be determined \(event not in this Mac's calendar cache\)/.test(su.text), su.text);
+  const un3 = M.unmergeSegments(dir, 'cal-10am', { intents: st });
+  check('G series unknown: recorded, unmerge has nothing to undo', surec.intentCarry.action === 'series-unknown' && st.writes.length === 0 && !un3.lines.some((l) => l.startsWith('intent')));
+  fs.rmSync(dir, { recursive: true, force: true });
+
   // conflict
   dir = setup();
   st = store({ 'meet-1': { ids: ['i-design'] }, 'meet-2': { ids: ['i-hiring'] } });
@@ -617,6 +648,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && /segments disagree — nothing carried, decide by hand: meet-1=\[i-design\] meet-2=\[i-hiring\]/.test(cf.text), cf.text);
   fs.rmSync(dir, { recursive: true, force: true });
 
+  check('G tripwire: the real port resolves the series with the store\'s own helpers',
+    /const seriesId = seriesIdFromEventId\(eventId\) \?\? cachedEventSeries\(eventId\);/.test(SRC) && /ids: seriesRule\(state\.assign, seriesId, state\.alias\)/.test(SRC));
   check('G tripwire: the real port writes through runIntentCommand assign / clear',
     /assign: \(eventId, ids\) => \{ const r = runIntentCommand\(\{ type: 'assign', eventId, ids \}\)/.test(SRC) && /clear: \(eventId\) => \{ const r = runIntentCommand\(\{ type: 'clear', eventId \}\)/.test(SRC)
     && /intents: intentsPort \}\);/.test(SRC) && /unmergeSegments\(recordingsDir\(\), primaryId, \{ \.\.\.opts, intents: intentsPort \}\)/.test(SRC));

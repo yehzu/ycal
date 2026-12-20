@@ -37,7 +37,7 @@ import type { CalendarEvent, RecentRecording, RecorderRoomTab, RecordingStatus, 
 import { dedupEvents } from '@shared/dedup';
 import { getUiSettings } from './settings';
 import { getCaptureMic, getCaptureVoiceProcessing } from './device';
-import { findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
+import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, isDiarizeVenvReady } from './recorderSetup';
@@ -55,7 +55,7 @@ import {
 import { VOICE_MEETING_RETAIN_DAYS } from '@shared/voiceprint';
 import { getNotesOverlayFile } from './notesOverlayStore';
 import { getIntentState, runIntentCommand } from './intentsStore';
-import { intentPromptBlockForEvent } from '@shared/intents';
+import { intentPromptBlockForEvent, seriesIdFromEventId, seriesRule } from '@shared/intents';
 import { createResummarizeBatch, type ResummarizeItem } from '@shared/resummarizeBatch';
 import {
   type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
@@ -2887,6 +2887,16 @@ const intentsPort: IntentsPort = {
     if (!v || typeof v !== 'object') return null;
     if (v.none === true) return { none: true };
     return Array.isArray(v.ids) ? { ids: v.ids.filter((x): x is string => typeof x === 'string') } : null;
+  },
+  // The same resolution the store uses for effective intents (intentPromptBlockForEvent):
+  // the instance id's series (seriesIdFromEventId), else the cached event's
+  // recurringEventId; the rule itself through seriesRule.
+  series: (eventId) => {
+    const seriesId = seriesIdFromEventId(eventId) ?? cachedEventSeries(eventId);
+    if (seriesId === undefined) return { known: false, why: 'event not in this Mac\'s calendar cache — open it in the calendar view, then retry' };
+    if (seriesId === null) return { known: true, seriesId: null, ids: null };
+    const state = getIntentState();
+    return { known: true, seriesId, ids: seriesRule(state.assign, seriesId, state.alias) };
   },
   assign: (eventId, ids) => { const r = runIntentCommand({ type: 'assign', eventId, ids }); return r.ok ? { ok: true } : { ok: false, error: r.error }; },
   clear: (eventId) => { const r = runIntentCommand({ type: 'clear', eventId }); return r.ok ? { ok: true } : { ok: false, error: r.error }; },
