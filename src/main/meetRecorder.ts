@@ -87,10 +87,11 @@ import {
   leftRecently,
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
+import { createStartFailureBook, pruneFailedRow } from './startFailureBook';
 import {
   bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
   resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys, gateGraceSplit,
-  failureKey, failureKeyCapped, signalFailureKey, noteStartFailure, startFailureGate, startHeldByFailures, type StartFailureRecord, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
+  failureKey, failureKeyCapped, graceFactsFor, recordingKeysForMeta, recordingKeysFromMeta, startHeldByFailures, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
@@ -294,12 +295,10 @@ const failedMeetCodes = new Set<string>();
 // minted (pruned after 10 min: a pick that never started leaves no entry).
 const titleCodeEvents = new Map<string, number>();
 // Start failures per meeting (failureKey): cooldown / give-up for THAT
-// meeting only. Dropped when the Meet signal drops (startFailureGate).
-const startFailures = new Map<string, StartFailureRecord>();
-// The failure key an auto start of this event was recorded under (the
-// signal's, signalFailureKey), so a manual do-over clears the same record.
-// Cleared with startFailures.
-const failureKeyByEventId = new Map<string, string>();
+// meeting only, the key an event's auto start was recorded under (so a
+// manual do-over clears it), the Meet app's mic session. Dropped when the
+// Meet signal drops (startFailureBook.ts).
+const failureBook = createStartFailureBook({ cooldownMs: ACTIVE_MEET_COOLDOWN_MS });
 // Events that have crossed event.start while the user has
 // "confirmBeforeStart" on. We've shown a notification; the user hasn't
 // clicked yet. Keep the event payload so the notification's action
@@ -975,16 +974,11 @@ export async function startRecordingManual(event: CalendarEvent): Promise<void> 
   }
   // Manual start is an explicit do-over — clear the per-room block so
   // the active-Meet detector can retry this room before the user leaves.
-  // An ad-hoc Meet's failures are held per meeting (startFailures), so the
+  // An ad-hoc Meet's failures are held per meeting (failureBook), so the
   // do-over clears that record as well.
   const manualCode = extractMeetCode(event.meetUrl);
   if (manualCode) failedMeetCodes.delete(manualCode);
-  startFailures.delete(failureKey(manualCode, event.title));
-  const autoKey = failureKeyByEventId.get(event.id);
-  if (autoKey !== undefined) {
-    startFailures.delete(autoKey);
-    failureKeyByEventId.delete(event.id);
-  }
+  failureBook.manualDoOver(event.id, failureKey(manualCode, event.title));
   await startRecording(event, { manual: true });
 }
 
@@ -1184,6 +1178,9 @@ function recoverInFlightRecordings(): void {
       if (meta.meetCodeFromTitle === true) meetCodeFromTitle = true;
       // The grace split must not treat a guessed event code as known after a relaunch.
       if (meta.roomUnconfirmed === true) roomUnconfirmed.add(eventId);
+      // …nor forget a room it adopted (judgeCodeAdoption) or started from.
+      const meetKeys = recordingKeysFromMeta(meta.meetKeys);
+      if (meetKeys.length > 0) activeMeetKeysByEventId.set(eventId, meetKeys);
       const info: RoomSessionInfo = {};
       if (typeof meta.eventEndsAt === 'number') info.eventEndsAt = meta.eventEndsAt;
       if (meta.origin === 'tab' || meta.origin === 'prompt') info.origin = meta.origin;
@@ -1463,6 +1460,9 @@ async function handleMeetSignal(
 
   if (signal.inMeet) {
     const backCode = signalMeetCode(signalRoomCode(signal), signal.title);
+    // A Meet app's failure key follows its mic session, which outlives a
+    // short mic gap (appMicSession).
+    failureBook.observe(signal, Date.now());
     // Set when a grace split below ends a segment: the new meeting's start is
     // attributed by THIS code (resolveHandOffCode), never "nearest event".
     let graceSplitCode: string | null = null;
@@ -1475,12 +1475,12 @@ async function handleMeetSignal(
       const sameKeys = resumeKeys(signalRoomCode(signal), signal.title, signal.source);
       // Opt-in (recorderContinuous.graceSplit, default off): off, the segment
       // always continues, as in 0.8.63 (gateGraceSplit).
-      const graceFacts = {
-        signalCodeGuessed: backCode !== null && !signalRoomCode(signal),
-        sessionCodeConfirmed: !!s && !roomUnconfirmed.has(id) && s.meetCodeFromTitle !== true,
+      const graceFacts = graceFactsFor({
+        urlCode: signalRoomCode(signal), title: signal.title, backCode,
+        session: s ? { roomUnconfirmed: roomUnconfirmed.has(id), meetCodeFromTitle: s.meetCodeFromTitle === true } : null,
         micInCall: signal.micInCall,
         backLeftRecently: leftRecently(meetSwitchLeftCodes, backCode, Date.now()),
-      };
+      });
       if (s && s.state === 'recording' && gateGraceSplit(ui.recorderContinuous, () => judgeGraceReturnKeys(codes, backCode, activeMeetKeysByEventId.get(id) ?? [], sameKeys, graceFacts)) === 'split') {
         // A clearly different meeting (both room codes known, and they
         // differ): end this segment; the start below records the new one.
@@ -1575,7 +1575,7 @@ async function handleMeetSignal(
     const fGate = meetFailureGate(signal, signalCode);
     if (fGate !== 'allow') {
       logMeetSkip(meetKey, fGate === 'blocked' ? 'start failed 3 times' : 'start failed — cooling down',
-        fGate === 'blocked' ? 'leave + rejoin to retry' : `retry after ${ACTIVE_MEET_COOLDOWN_MS / 1000}s`);
+        fGate === 'blocked' ? 'leave + rejoin to retry' : `retry after ${failureBook.retryAfterMs(meetFailureKey(signal, signalCode)) / 1000}s`);
       return;
     }
     if (signalCode && failedMeetCodes.has(signalCode)) {
@@ -1861,8 +1861,7 @@ async function handleMeetSignal(
     // confirmed it). Forget any room-codes we'd blocked from earlier
     // failed starts so the next rejoin gets a fresh try.
     if (failedMeetCodes.size > 0) failedMeetCodes.clear();
-    if (startFailures.size > 0) startFailures.clear();
-    failureKeyByEventId.clear();
+    failureBook.clearOnLeave();
     // A call just ended with its tab left open, and no room session took it
     // over above: those rooms are closed to room mode like any other ended
     // recording. This is the entry stopRecording() cannot cover — the
@@ -1891,13 +1890,12 @@ async function handleMeetSignal(
 // This Meet's own start-failure gate. One key for every reader (the
 // auto-start gate and the back-to-back hand-over), so they cannot disagree.
 function meetFailureGate(signal: MeetSignal, signalCode: string | undefined): 'allow' | 'cooldown' | 'blocked' {
-  const key = meetFailureKey(signal, signalCode);
-  return startFailureGate(startFailures.get(key), Date.now(), ACTIVE_MEET_COOLDOWN_MS, failureKeyCapped(key));
+  return failureBook.gate(meetFailureKey(signal, signalCode), Date.now());
 }
 // The key a start of this Meet records its failures under (signalFailureKey);
 // the auto start hands it to startRecording, so gate and record agree.
 function meetFailureKey(signal: MeetSignal, signalCode: string | undefined): string {
-  return signalFailureKey({ urlCode: signalCode, title: signal.title, source: signal.source, micHeldSince: signal.micHeldSince });
+  return failureBook.keyFor({ urlCode: signalCode, title: signal.title, source: signal.source });
 }
 
 function signalRoomCode(signal: MeetSignal): string | undefined {
@@ -1947,7 +1945,7 @@ async function evaluateMeetSwitch(
     signalCode,
     micInCall: signal.micInCall,
     latched: activeMeetLatched,
-    // An ad-hoc Meet's failed starts live in startFailures, not
+    // An ad-hoc Meet's failed starts live in failureBook, not
     // failedMeetCodes: both hold a hand-over back (startHeldByFailures).
     startFailed: startHeldByFailures(signalCode !== undefined && failedMeetCodes.has(signalCode), meetFailureGate(signal, signalCode)),
     sessionCodes,
@@ -2227,6 +2225,7 @@ function persistRecordingMeta(s: RecordingStatus): void {
       meetCode: s.meetCode ?? null,
       meetCodeFromTitle: s.meetCodeFromTitle === true,
       roomUnconfirmed: roomUnconfirmed.has(s.eventId),
+      meetKeys: recordingKeysForMeta(activeMeetKeysByEventId.get(s.eventId)),
       ...roomSessions.get(s.eventId),
     }));
   } catch (e) {
@@ -2625,8 +2624,7 @@ async function startRecording(
     pushStatus();
     // Started: earlier failures of this meeting no longer count toward
     // START_FAILURE_MAX.
-    if (startFailures.delete(fKey)) rlog(`startRecording(${ev.id}) started — failure count for ${fKey} cleared`);
-    failureKeyByEventId.delete(ev.id);
+    if (failureBook.noteStarted(ev.id, fKey)) rlog(`startRecording(${ev.id}) started — failure count for ${fKey} cleared`);
     // Drop a context.json next to the audio so post-meet.sh can feed
     // the attendee list (with the recorder's own identity surfaced as
     // "Me") into Claude's summary prompt. Failures here are non-fatal —
@@ -2647,15 +2645,15 @@ async function startRecording(
     console.error('[yCal recorder] start failed', message);
     status.state = 'failed';
     status.error = message;
-    pushStatus();
     // We acquired the blocker just above; release it since the recording
     // never actually started.
     releasePowerSaveBlocker();
-    const failed = noteStartFailure(startFailures.get(fKey), Date.now());
-    if (!manual) {
-      startFailures.set(fKey, failed.rec);
-      failureKeyByEventId.set(ev.id, fKey);
-    }
+    const failed = failureBook.noteFailure({ eventId: ev.id, key: fKey, now: Date.now(), manual });
+    // One failed row per meeting: an earlier failed auto start under the
+    // same key gives way to this one (a call retried for its whole length
+    // would otherwise pile them up).
+    if (pruneFailedRow(recordings, failed.dropRow)) rlog(`startRecording(${ev.id}) failed — earlier failed row ${failed.dropRow} for ${fKey} dropped`);
+    pushStatus();
     // Notified once per meeting, not on every retry.
     if (manual || failed.notify) notify('yCal · recording failed to start', message.slice(0, 140));
     skipped.add(ev.id);
@@ -2673,7 +2671,7 @@ async function startRecording(
     // Not blocked → arm the cooldown, or the next poll (a fresh synthetic id
     // every ~10s) would fail and notify again (startFailureAction).
     if (!manual && startFailureAction(status.meetCodeFromTitle === true, adHocEvent) === 'cooldown') {
-      rlog(`startRecording(${ev.id}) failed (${failed.rec.count}/${START_FAILURE_MAX}) for ${fKey} — ${failed.rec.count >= START_FAILURE_MAX && failureKeyCapped(fKey) ? 'no more retries until this Meet is left' : `no retry of this meeting for ${ACTIVE_MEET_COOLDOWN_MS / 1000}s`}`);
+      rlog(`startRecording(${ev.id}) failed (${failed.count}/${START_FAILURE_MAX}) for ${fKey} — ${failed.count >= START_FAILURE_MAX && failureKeyCapped(fKey) ? 'no more retries until this Meet is left' : `no retry of this meeting for ${failureBook.retryAfterMs(fKey) / 1000}s`}`);
     }
   }
 }
