@@ -86,6 +86,7 @@ export function IntentSidePanel({
       return a.state === 'filed' && a.ids.some((id) => scope.has(id));
     }).sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
   }, [events, olderEvents, resolve, intents, intent.id]);
+  // Whole hours, omitted under 1h — the same format as the map node's meta (metaText).
   const hours = past.reduce((s, e) => s + Math.max(0, Date.parse(e.end) - Date.parse(e.start)), 0) / 3_600_000;
   const noteIds = useMemo(() => new Set(notes.map((n) => n.eventId)), [notes]);
   const crumb = ancestorIds(intents, intent.id).map((id) => byId.get(id)?.name).filter(Boolean) as string[];
@@ -113,7 +114,7 @@ export function IntentSidePanel({
         <button className="isp-x" title="Close (Esc)" aria-label="Close" onClick={onClose}>×</button>
       </div>
       <h3 className="isp-name"><i />{intent.name}{intent.archived && <span className="isp-arch">archived</span>}</h3>
-      <div className="isp-chips"><span className="isp-chip">{past.length} events · {hours.toFixed(hours >= 10 ? 0 : 1)}h</span>
+      <div className="isp-chips"><span className="isp-chip">{past.length} event{past.length === 1 ? '' : 's'}{Math.round(hours) >= 1 ? ` · ${Math.round(hours)}h` : ''}</span>
         {readOnly && <span className="isp-chip ro">Read-only while viewing history</span>}</div>
       <div className="isp-body">
         <Field label="Goal" value={intent.goal ?? ''} readOnly={readOnly} placeholder="Add a goal" max={INTENT_GOAL_MAX} onSave={save('goal')} />

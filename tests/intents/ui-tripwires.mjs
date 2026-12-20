@@ -159,6 +159,7 @@ check('panel: goal / description through the same commands as the intent page; r
   /type: 'goal', id: intent\.id, goal: v/.test(panel) && /type: 'description', id: intent\.id, description: v/.test(panel) && /if \(!readOnly\) setDraft\(value\)/.test(panel));
 check('panel: Esc closes, Open page, recent meeting opens its note or the event', /e\.key === 'Escape' && tag !== 'INPUT' && tag !== 'TEXTAREA'\) \{[^}]*onClose\(\)/.test(panel)
   && /Open page →/.test(panel) && /noteIds\.has\(e\.id\) \? onOpenNote\(e\.id\) : onOpenEvent\(e, ev\.currentTarget\)/.test(panel));
+check('panel: chip pluralises and uses the map node hour format', /event\{past\.length === 1 \? '' : 's'\}/.test(panel) && /Math\.round\(hours\) >= 1/.test(panel));
 check('panel: no open to-dos chip', !/to-dos?/i.test(panel));
 check('panel: the map stays mounted under an intent page opened from it (draft survives)', /view === 'intents' && \(\s*<div className="imap-host" style=\{intentPage \? \{ display: 'none' \} : undefined\}>/.test(app));
 check('panel css: no hard-coded white', !/#fff\b|#ffffff/i.test(mapCss));
