@@ -37,6 +37,7 @@ async function load(entry) {
 
 const C = await load('src/shared/continuousRecording.ts');
 const M = await load('src/main/recordingMerge.ts');
+const B2B = await load('src/shared/backToBack.ts');
 const SRC = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
 
 let pass = 0, fail = 0;
@@ -915,6 +916,39 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3b: title-derived code, probe "not found" → unknown', C.targetedProbeFor(false, true) === null);
   check('L3b: code from the event link, probe "not found" → gone (unchanged)', C.targetedProbeFor(false, false) === false);
   check('L3b: open / unknown pass through', C.targetedProbeFor(true, true) === true && C.targetedProbeFor(null, false) === null);
+  {
+    // Title-only signal + the tab probe handing over signal.roomCode: an ad-hoc
+    // event whose code is NOT title-derived (B4). It must still retry.
+    const blocked = C.blocksFailedRoom(false, true);
+    let rec, t = 0; const seq = [];
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const g = C.startFailureGate(rec, t, 3 * MIN);
+      seq.push(g);
+      if (g === 'allow') rec = C.noteStartFailure(rec, t).rec;
+      t += 3 * MIN + 1000;
+    }
+    check('L3d: an ad-hoc Meet with a probe-confirmed code is not room-blocked; retries after the cooldown and stops after the third failure',
+      blocked === false && C.startFailureAction(false, true) === 'cooldown'
+      && eq(seq, ['allow', 'allow', 'allow', 'blocked', 'blocked'])
+      && C.startFailureGate(C.noteStartFailure(undefined, 0).rec, MIN, 3 * MIN) === 'cooldown', JSON.stringify(seq));
+    check('L3d: a calendar event\'s own code still blocks the room', C.blocksFailedRoom(false, false) === true);
+  }
+  {
+    // Recording A; the detector moves to ad-hoc Meet B, whose start failed.
+    // B's failure lives in startFailures (L3d), not failedMeetCodes. A
+    // hand-over now would stop A and then not start B (cooling down or given
+    // up), so nothing would be recorded: B's own gate must hold it back.
+    const NOW = 10 * H;
+    const base = { signalCode: 'bbb-cccc-ddd', micInCall: true, latched: false, sessionCodes: ['aaa-bbbb-ccc'], manual: false, leftCodes: new Map(), now: NOW };
+    const once = C.noteStartFailure(undefined, NOW - MIN).rec;
+    const thrice = { count: C.START_FAILURE_MAX, lastAt: NOW - 30 * MIN };
+    const held = (rec) => B2B.switchWorthProbing({ ...base, startFailed: C.startHeldByFailures(false, C.startFailureGate(rec, NOW, 3 * MIN)) });
+    check('L3e: a hand-over waits while the ad-hoc Meet it would hand to is cooling down or given up on; goes ahead once it may start',
+      held(undefined) === true && held(once) === false && held(thrice) === false
+      && held(C.noteStartFailure(undefined, NOW - 3 * MIN - 1000).rec) === true,
+      JSON.stringify([held(undefined), held(once), held(thrice)]));
+    check('L3e: a room blocked by a calendar event\'s failed start still holds a hand-over', C.startHeldByFailures(true, 'allow') === true && C.startHeldByFailures(false, 'allow') === false);
+  }
   check('L3a: a failed start blocks a link code, not a title code', C.blocksFailedRoom(false) === true && C.blocksFailedRoom(true) === false);
   check('L5b: an unconfirmed (title-only) start does not split on its guessed event code',
     eq(C.graceSessionCodes('aaa-bbbb-ccc', [], true), []) && C.judgeGraceReturn(C.graceSessionCodes('aaa-bbbb-ccc', [], true), 'xyz-wxyz-xyz') === 'resume');
@@ -939,8 +973,19 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     J({}) === 'probe' && C.judgePresenceOverrun({ present: C.targetedProbeFor(false, true), detectorInMeet: true, startedAt: end - H, endsAt: end, extendMs: 15 * MIN, maxMs: 4 * H }) === 'extend');
   check('L3 tripwire: probes go through targetedProbeFor with the title flag (handler and tick)',
     (SRC.match(/targetedProbeFor\(await probeMeetCodeOpen\(s\.meetCode\), s\.meetCodeFromTitle === true\)/g) || []).length === 2);
-  check('L3 tripwire: the failed-room block asks blocksFailedRoom', /if \(meetCode && blocksFailedRoom\(status\.meetCodeFromTitle === true\)\) failedMeetCodes\.add\(meetCode\);/.test(SRC)
+  check('L3 tripwire: the failed-room block asks blocksFailedRoom', /if \(meetCode && blocksFailedRoom\(status\.meetCodeFromTitle === true, adHocEvent\)\) failedMeetCodes\.add\(meetCode\);/.test(SRC)
     && (SRC.match(/failedMeetCodes\.add\(/g) || []).length === 1);
+  check('L3d tripwire: a synthetic event (meet-… id, no account) is ad hoc, and both failure readers are told so',
+    /const adHocEvent = ev\.id\.startsWith\('meet-'\) && !ev\.accountId;/.test(SRC)
+    && /startFailureAction\(status\.meetCodeFromTitle === true, adHocEvent\) === 'cooldown'/.test(SRC)
+    && /const id = `meet-\$\{now\.toISOString\(\)/.test(SRC) && /accountId: '',\n    calendarId: '',/.test(SRC));
+  check('L3e tripwire: the auto-start gate and the hand-over read one failure gate; the hand-over asks startHeldByFailures',
+    (SRC.match(/meetFailureGate\(signal, signalCode\)/g) || []).length === 2
+    && /const fGate = meetFailureGate\(signal, signalCode\);/.test(SRC)
+    && /startFailed: startHeldByFailures\(signalCode !== undefined && failedMeetCodes\.has\(signalCode\), meetFailureGate\(signal, signalCode\)\),/.test(SRC)
+    && (SRC.match(/startFailureGate\(/g) || []).length === 1);
+  check('L3e tripwire: a manual start clears the meeting\'s start-failure record as well as the room block',
+    /if \(manualCode\) failedMeetCodes\.delete\(manualCode\);\n  startFailures\.delete\(failureKey\(manualCode, event\.title\)\);/.test(SRC));
   check('L3 tripwire: the flag is set at start, kept across a relaunch', /meetCodeFromTitle: \(meetCode && titleCodeEvents\.has\(ev\.id\)\) \|\| undefined,/.test(SRC)
     && /meetCodeFromTitle: s\.meetCodeFromTitle === true,/.test(SRC) && /if \(meta\.meetCodeFromTitle === true\) meetCodeFromTitle = true;/.test(SRC));
   // 4. no orphan segment.json for a discarded empty recording
@@ -1036,7 +1081,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && C.failureKey(null, 'Weekly sync') === C.failureKey(null, 'Meet - Weekly sync') && C.failureKey(null, 'Weekly sync') !== C.failureKey(null, 'Standup')
     && C.startFailureGate(undefined, t0, CD) === 'allow');
   check('B3 tripwire: the signal path gates on this meeting\'s record; leaving clears it; notify only on first',
-    /const fGate = startFailureGate\(startFailures\.get\(failureKey\(signalMeetCode\(signalCode, signal\.title\), signal\.title\)\), Date\.now\(\), ACTIVE_MEET_COOLDOWN_MS\);/.test(SRC)
+    /return startFailureGate\(startFailures\.get\(failureKey\(signalMeetCode\(signalCode, signal\.title\), signal\.title\)\), Date\.now\(\), ACTIVE_MEET_COOLDOWN_MS\);/.test(SRC)
+    && /const fGate = meetFailureGate\(signal, signalCode\);/.test(SRC)
     && /if \(startFailures\.size > 0\) startFailures\.clear\(\);/.test(SRC) && /if \(manual \|\| failed\.notify\) notify\('yCal · recording failed to start'/.test(SRC));
   // B4
   check('B4 tripwire: a code the tab probe confirmed is not title-derived; stale entries pruned',

@@ -801,8 +801,11 @@ export function targetedProbeFor(probe: boolean | null, codeFromTitle: boolean):
 }
 
 /** May a failed start block this room code until the user leaves? Not for a code read off a tab title. */
-export function blocksFailedRoom(codeFromTitle: boolean): boolean {
-  return !codeFromTitle;
+export function blocksFailedRoom(codeFromTitle: boolean, adHoc = false): boolean {
+  // Only a calendar event's own code blocks the room. An ad-hoc (synthetic)
+  // event's code — read off the title, or handed over by the tab probe —
+  // goes through the per-meeting cooldown + START_FAILURE_MAX retries.
+  return !codeFromTitle && !adHoc;
 }
 
 /**
@@ -812,8 +815,8 @@ export function blocksFailedRoom(codeFromTitle: boolean): boolean {
  * blocked, so it arms the active-Meet cooldown instead (startRecording has
  * already zeroed it for the attempt).
  */
-export function startFailureAction(codeFromTitle: boolean): 'block-room' | 'cooldown' {
-  return blocksFailedRoom(codeFromTitle) ? 'block-room' : 'cooldown';
+export function startFailureAction(codeFromTitle: boolean, adHoc = false): 'block-room' | 'cooldown' {
+  return blocksFailedRoom(codeFromTitle, adHoc) ? 'block-room' : 'cooldown';
 }
 
 /**
@@ -942,4 +945,15 @@ export function startFailureGate(rec: StartFailureRecord | undefined, now: numbe
   if (!rec) return 'allow';
   if (rec.count >= START_FAILURE_MAX) return 'blocked';
   return now - rec.lastAt < cooldownMs ? 'cooldown' : 'allow';
+}
+
+/**
+ * Would an auto start of this Meet be refused right now because of its own
+ * failed starts? True for a room blocked by a failed calendar-event start,
+ * and for a meeting cooling down or given up on (startFailureGate) — the
+ * path an ad-hoc Meet takes. Back-to-back switching asks this so it never
+ * stops a running recording to hand over to a Meet that will not start.
+ */
+export function startHeldByFailures(roomBlocked: boolean, gate: 'allow' | 'cooldown' | 'blocked'): boolean {
+  return roomBlocked || gate !== 'allow';
 }

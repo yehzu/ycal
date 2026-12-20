@@ -89,7 +89,7 @@ import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import {
   bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
   resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys,
-  failureKey, noteStartFailure, startFailureGate, type StartFailureRecord, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
+  failureKey, noteStartFailure, startFailureGate, startHeldByFailures, type StartFailureRecord, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
@@ -969,8 +969,11 @@ export async function startRecordingManual(event: CalendarEvent): Promise<void> 
   }
   // Manual start is an explicit do-over — clear the per-room block so
   // the active-Meet detector can retry this room before the user leaves.
+  // An ad-hoc Meet's failures are held per meeting (startFailures), so the
+  // do-over clears that record as well.
   const manualCode = extractMeetCode(event.meetUrl);
   if (manualCode) failedMeetCodes.delete(manualCode);
+  startFailures.delete(failureKey(manualCode, event.title));
   await startRecording(event, { manual: true });
 }
 
@@ -1547,7 +1550,7 @@ async function handleMeetSignal(
     }
     // This meeting's own failure record (startFailureGate): other Meets are
     // not held back by it.
-    const fGate = startFailureGate(startFailures.get(failureKey(signalMeetCode(signalCode, signal.title), signal.title)), Date.now(), ACTIVE_MEET_COOLDOWN_MS);
+    const fGate = meetFailureGate(signal, signalCode);
     if (fGate !== 'allow') {
       logMeetSkip(meetKey, fGate === 'blocked' ? 'start failed 3 times' : 'start failed — cooling down',
         fGate === 'blocked' ? 'leave + rejoin to retry' : `retry after ${ACTIVE_MEET_COOLDOWN_MS / 1000}s`);
@@ -1862,6 +1865,12 @@ async function handleMeetSignal(
 
 // The room a signal is about: from its URL, or — for a window-title signal —
 // the room the detector resolved for it.
+// This Meet's own start-failure gate. One key for every reader (the
+// auto-start gate and the back-to-back hand-over), so they cannot disagree.
+function meetFailureGate(signal: MeetSignal, signalCode: string | undefined): 'allow' | 'cooldown' | 'blocked' {
+  return startFailureGate(startFailures.get(failureKey(signalMeetCode(signalCode, signal.title), signal.title)), Date.now(), ACTIVE_MEET_COOLDOWN_MS);
+}
+
 function signalRoomCode(signal: MeetSignal): string | undefined {
   return extractMeetCode(signal.title) ?? signal.roomCode ?? undefined;
 }
@@ -1907,7 +1916,9 @@ async function evaluateMeetSwitch(
     signalCode,
     micInCall: signal.micInCall,
     latched: activeMeetLatched,
-    startFailed: signalCode !== undefined && failedMeetCodes.has(signalCode),
+    // An ad-hoc Meet's failed starts live in startFailures, not
+    // failedMeetCodes: both hold a hand-over back (startHeldByFailures).
+    startFailed: startHeldByFailures(signalCode !== undefined && failedMeetCodes.has(signalCode), meetFailureGate(signal, signalCode)),
     sessionCodes,
     manual: s.manual === true,
     leftCodes: meetSwitchLeftCodes,
@@ -2615,10 +2626,13 @@ async function startRecording(
     // manual start.
     // A code read off a tab title doesn't block the room: normal cooldown
     // and retry apply (blocksFailedRoom).
-    if (meetCode && blocksFailedRoom(status.meetCodeFromTitle === true)) failedMeetCodes.add(meetCode);
+    // An ad-hoc (synthetic) event's code never blocks the room, whatever its
+    // source: it retries under the per-meeting cooldown (blocksFailedRoom).
+    const adHocEvent = ev.id.startsWith('meet-') && !ev.accountId;
+    if (meetCode && blocksFailedRoom(status.meetCodeFromTitle === true, adHocEvent)) failedMeetCodes.add(meetCode);
     // Not blocked → arm the cooldown, or the next poll (a fresh synthetic id
     // every ~10s) would fail and notify again (startFailureAction).
-    if (!manual && startFailureAction(status.meetCodeFromTitle === true) === 'cooldown') {
+    if (!manual && startFailureAction(status.meetCodeFromTitle === true, adHocEvent) === 'cooldown') {
       rlog(`startRecording(${ev.id}) failed (${failed.rec.count}/${START_FAILURE_MAX}) for ${fKey} — ${failed.rec.count >= START_FAILURE_MAX ? 'no more retries until this Meet is left' : `no retry of this meeting for ${ACTIVE_MEET_COOLDOWN_MS / 1000}s`}`);
     }
   }
