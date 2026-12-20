@@ -20,6 +20,10 @@ import {
   applyNoteOverlayOps, diffNoteOverlay, mergeNotesOverlay, normalizeNotesOverlayFile,
   stableStringify, tombstoneNote,
 } from '@shared/notesOverlayMerge';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { NoteAction } from '@shared/types';
+import { legacyActionDone } from '@shared/noteActionDone';
 import { readJsonStrict, writeJson } from './cloudStore';
 
 export const NOTES_OVERLAY_FILE = 'meeting-notes.json';
@@ -69,6 +73,38 @@ export function applyOverlayOps(eventId: string, ops: NoteOverlayOp[]): NotesOve
 export function setNoteOverlay(eventId: string, overlay: NoteOverlay): NotesOverlayFile {
   const base = reconcileDisk();
   return applyOverlayOps(eventId, diffNoteOverlay(base.notes[eventId] ?? {}, overlay));
+}
+
+// Legacy frozen to-do lists (@shared/noteActionDone): earlier builds wrote
+// the whole action list on a tick. On load of a note, a frozen list that
+// differs from the summary ONLY in done states becomes done-only records
+// (so re-summaries update it again). The previous value is first appended
+// to a backup next to the app's own data (userData — never synced); no
+// backup dir, or a failed backup write → no conversion.
+let unfreezeBackupFile: string | null = null;
+export function configureNotesOverlayBackup(dir: string): void {
+  unfreezeBackupFile = path.join(dir, 'meeting-notes.unfreeze-backup.json');
+}
+export function unfreezeLegacyActions(eventId: string, baseActions: readonly NoteAction[]): NotesOverlayFile | null {
+  if (!unfreezeBackupFile) return null;
+  const file = reconcileDisk();
+  const ov = file.notes[eventId];
+  if (!ov?.actions?.length) return null;
+  const done = legacyActionDone(ov.actions, baseActions);
+  if (!done) return null;
+  try {
+    let prev: Record<string, unknown> = {};
+    try { prev = JSON.parse(fs.readFileSync(unfreezeBackupFile, 'utf8')) as Record<string, unknown>; } catch { /* first one */ }
+    const list = Array.isArray(prev[eventId]) ? prev[eventId] as unknown[] : [];
+    prev[eventId] = [...list, { at: Date.now(), actions: ov.actions, actionDone: ov.actionDone ?? null }];
+    fs.writeFileSync(unfreezeBackupFile, JSON.stringify(prev, null, 2));
+  } catch {
+    return null;
+  }
+  return commit(applyNoteOverlayOps(file, eventId, [
+    { field: 'actions', remove: true },
+    { field: 'actionDone', value: { ...(ov.actionDone ?? {}), ...done } },
+  ], Date.now()));
 }
 
 /** Delete one note's overlay, leaving a tombstone so peers can't revive it. */

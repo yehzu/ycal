@@ -21,7 +21,7 @@ import { effectiveNote } from './NotesView';
 import { mdInline } from '../mdInline';
 import { planIntentResummarize, type ResumPlan } from '../intentResummarize';
 import type { ResummarizeBatchStatus } from '@shared/resummarizeBatch';
-import { toggleActionDone } from '@shared/noteActionDone';
+import { legacyActionDone, toggleActionDone } from '@shared/noteActionDone';
 
 // ── context (calendar views + popover read it; null = feature off) ────────
 
@@ -879,7 +879,8 @@ function ResummarizeIntent({ past, notesById, notes, isChild, olderIds }: {
       const eff = effectiveNote(base, ov);
       return {
         audioFile: base.audioFile, title: eff.title, extraContext: eff.reprocessContext,
-        handEdited: !!(ov?.decisions?.length || ov?.actions?.length),
+        // A legacy list frozen by ticks alone is unfrozen on load, so it isn't "hand-edited".
+        handEdited: !!(ov?.decisions?.length || (ov?.actions?.length && !legacyActionDone(ov.actions, base.actions))),
       };
     }, { isChild, isOlder: (id) => olderIds.has(id) }));
   };

@@ -191,7 +191,8 @@ async function boot(): Promise<void> {
       if (!r.ok) return Promise.resolve(r);
       intents = { ...intents, assign: r.state.assign, intents: r.state.intents };
       const changes = diffChanges('i', before, r.state.intents, touchedKeys(before, r.state.intents));
-      if (changes.length) record({ kind: 'command', changes });
+      // As in main (intentsStore TREE_COMMANDS): goal / description are never history entries.
+      if (changes.length && c.type !== 'goal' && c.type !== 'description') record({ kind: 'command', changes });
       return Promise.resolve({ ok: true, state: emit(), ...(c.type === 'create' ? { id: c.id } : {}) });
     },
     intentsApplyGroup: (bodies: IntentOpBody[], carry?: CarryRequest[]) => {
