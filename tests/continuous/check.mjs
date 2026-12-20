@@ -891,7 +891,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const handler = SRC.slice(SRC.indexOf('    lastPresenceSkipReason = null;\n    // A Meet tab is open but no browser holds the mic'), SRC.indexOf('if (stoppedAny) lastActiveMeetStopAt = Date.now();'));
   const open = handler.slice(handler.indexOf('if (stillOpen === true) {'), handler.indexOf('if (stillOpen === false) {'));
   check('L1 tripwire: the "still open" path applies judgeTabOnlyOverrun with the original end and the mic state',
-    /judgeTabOnlyOverrun\(\{ now, originalEnd: s\.originalEndsAt \?\? s\.endsAt, micInCall: signal\.micInCall \}\) === 'stop'/.test(open) && /stopRecording\(id, 'tick-endsAt-reached'\)/.test(open));
+    /\n\s*if \(judgeTabOnlyOverrun\(\{ now, originalEnd: s\.originalEndsAt \?\? s\.endsAt, micInCall: signal\.micInCall \}\) === 'stop'\) \{/.test(open) && /stopRecording\(id, 'tick-endsAt-reached'\)/.test(open));
   // 2. a confirmed-open tab clears the grace
   check('L2 tripwire: "still open" clears signalLostSince before anything else', /if \(stillOpen === true\) \{[\s\S]{0,200}signalLostSince\.delete\(id\)/.test(open));
   const L = (lostSince, now) => C.lostSignalAction({ facts: { manual: false, room: undefined }, lostSince, now, graceMs: 2 * MIN });
