@@ -72,6 +72,15 @@ async function boot(): Promise<void> {
   let ui: Json = { theme: 'light', ...data.ui };
   const weekParam = new URLSearchParams(location.search).get('week');
   if (weekParam === 'monday' || weekParam === 'sunday') ui = { ...ui, weekStart: weekParam };
+  // ?theme=dark — dark mode; ?audio=1 — every other demo note gets a fake
+  // local audio path (Re-summarize then has meetings to run; the run is a stub).
+  const themeParam = new URLSearchParams(location.search).get('theme');
+  if (themeParam === 'dark' || themeParam === 'light') ui = { ...ui, theme: themeParam };
+  if (new URLSearchParams(location.search).get('audio') === '1') {
+    Object.keys(data.noteBodies).sort().forEach((id, k) => {
+      if (k % 2 === 0) data.noteBodies[id] = { ...data.noteBodies[id], audioFile: `/harness/${id}.m4a`, hasAudio: true };
+    });
+  }
   let rhythm: Json = data.rhythm;
   let overlay: Json = { version: 1, notes: {}, updatedAt: 0 };
   const emptyIntents = new URLSearchParams(location.search).get('intents') === 'empty';
@@ -160,6 +169,7 @@ async function boot(): Promise<void> {
       return Promise.resolve({ ok: true, file: overlay });
     },
     voiceprintReject: () => Promise.resolve({ ok: true }),
+    recorderResummarize: () => new Promise((r) => setTimeout(() => r({ ok: true }), 600)),
     intentsGet: () => Promise.resolve(intents),
     intentsCommand: (cmd: IntentCommand) => {
       const c = cmd.type === 'create' && !cmd.id ? { ...cmd, id: 'int_' + Math.random().toString(36).slice(2, 12) } : cmd;
