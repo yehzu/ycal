@@ -1001,7 +1001,18 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && C.judgeGraceReturn(['tcb-hwaf-dzn'], C.signalMeetCode(null, 'Presenting to everyone')) === 'resume');
   check('L5: code-less session → never split on a title', C.judgeGraceReturn([], 'xyz-abcd-efg') === 'resume');
   check('L5 tripwire: the inMeet branch asks judgeGraceReturnKeys and ends the segment on split',
-    /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,1200}judgeGraceReturnKeys\(codes, backCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], sameKeys\) === 'split'[\s\S]{0,400}await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;/.test(SRC));
+    /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,1200}judgeGraceReturnKeys\(codes, backCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], sameKeys\) === 'split'[\s\S]{0,600}await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;/.test(SRC));
+  {
+    // codex P2 (:1472): after a grace split A → B, selecting A's still-open
+    // tab within 60s must not hand back to A while B keeps recording.
+    const NOW = 10 * H;
+    const b2b = { signalCode: 'aaa-bbbb-ccc', micInCall: true, latched: false, startFailed: false, sessionCodes: ['xyz-wxyz-xyz'], manual: false, now: NOW };
+    check('L5c: a room left by a grace split is not handed back to within 60s; B keeps recording',
+      B2B.switchWorthProbing({ ...b2b, leftCodes: new Map([['aaa-bbbb-ccc', NOW - 59_000]]) }) === false
+      && B2B.switchWorthProbing({ ...b2b, leftCodes: new Map() }) === true);
+  }
+  check('L5c tripwire: the grace split records the rooms it leaves before it stops (as handOverRecording does)',
+    /for \(const c of codes\) meetSwitchLeftCodes\.set\(c, Date\.now\(\)\);\n        await stopRecording\(id, 'grace-meet-changed'/.test(SRC));
 }
 
 // ── M. a grace split hands the new meeting's code to the start ───────────

@@ -1467,6 +1467,9 @@ async function handleMeetSignal(
         // differ): end this segment; the start below records the new one.
         rlog(`grace(${id}) ended — the Meet signal came back as another meeting (${backCode}, was ${codes.join(',')}) | ${signalFields(signal)}`);
         signalLostSince.delete(id);
+        // As handOverRecording does: remember the room left, so selecting its
+        // still-open tab does not hand straight back (switchWorthProbing).
+        for (const c of codes) meetSwitchLeftCodes.set(c, Date.now());
         await stopRecording(id, 'grace-meet-changed', { handOver: true });
         lastActiveMeetStopAt = 0;
         graceSplitCode = backCode;
