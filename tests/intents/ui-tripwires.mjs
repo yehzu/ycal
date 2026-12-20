@@ -132,5 +132,35 @@ check('to-do: effectiveNote applies actionDone (no frozen list); both tick paths
   /applyActionDone\(base\.actions, e\.actionDone\)/.test(nv) && /toggleActionDone\(c, base\.actions, a\)/.test(nv) && /toggleActionDone\(c, base\.actions, t\.a\)/.test(ui));
 const harness = src('tools/ui-harness/harness.ts');
 check('harness matches main: goal / description edits are not recorded as history', /c\.type !== 'goal' && c\.type !== 'description'\) record\(/.test(harness));
+// Side panel (intents tab): single click selects + opens it; double-click /
+// Enter still rename; the engine's gestures are untouched.
+const ivw = src('src/renderer/src/components/IntentsView.tsx');
+const panel = src('src/renderer/src/components/IntentSidePanel.tsx');
+const mapCss = src('src/renderer/src/intents-map.css');
+check('panel: a single click on a node still only selects (setSel) and starts a drag, never a rename',
+  /if \(SEL !== id\) \{ setSel\(id\); render\(false\); \}\s*DRAG = \{ mode: 'node'/.test(map));
+check('panel: double-click and Enter still rename', /cv\.addEventListener\('dblclick', onDbl\)/.test(map)
+  && /const onDbl = [\s\S]{0,300}startRename\(nd\.dataset\.id!\)/.test(map)
+  && /if \(e\.key === 'Enter' && SEL && !effArchived\(LIVE, SEL\)\) \{ startRename\(SEL\); return true; \}/.test(map));
+check('panel: ⌫ still archives (as a draft) and ⌘Z still undoes', /if \(\(e\.key === 'Backspace' \|\| e\.key === 'Delete'\) && SEL && !effArchived\(LIVE, SEL\)\) \{ archive\(SEL\); return true; \}/.test(map)
+  && /if \(mod && e\.key\.toLowerCase\(\) === 'z'\) \{ if \(e\.shiftKey\) redo\(\); else undo\(\); return true; \}/.test(map)
+  && /stage\(\{ kind: 'archive', node: id \}\);/.test(map));
+check('panel: every user selection change goes through setSel → host.onSelect; a history view clears SEL silently',
+  !/[^.]SEL = (?!id && LIVE)[a-z]/.test(map.replace(/const setSel = [^\n]*/, '').replace(/VIEW = v; VIEW_ST = stateAt\(v\.idx, v\.t\); SEL = null;/, ''))
+  && /host\.onSelect\?\.\(id\)/.test(map));
+check('panel: Esc on the canvas deselects (closes it); history mode reported via onPast', /if \(e\.key === 'Escape' && SEL\) \{ setSel\(null\)/.test(map)
+  && /host\.onPast\?\.\(true\)/.test(map) && /host\.onPast\?\.\(false\)/.test(map));
+check('panel: the shell follows onSelect, × clears the engine selection, history → readOnly',
+  /onSelect: \(id\) => setSelId\(id\)/.test(ivw) && /handleRef\.current\?\.select\(null\)/.test(ivw) && /readOnly=\{past\}/.test(ivw));
+check('panel: outside the map root (its keys never reach the engine), side-open toggled as a class (engine owns with-tl)',
+  /<div className="imap" ref=\{rootRef\}[^>]*\/>\s*\{selIntent && \(\s*<IntentSidePanel/.test(ivw) && /classList\.toggle\('side-open', open\)/.test(ivw));
+check('panel: the canvas shrinks by the panel width so Fit / zoom stay visible', /\.imap\.side-open \.cv \{ margin-right: var\(--isp-w\); \}/.test(mapCss));
+check('panel: goal / description through the same commands as the intent page; read-only hides editing',
+  /type: 'goal', id: intent\.id, goal: v/.test(panel) && /type: 'description', id: intent\.id, description: v/.test(panel) && /if \(!readOnly\) setDraft\(value\)/.test(panel));
+check('panel: Esc closes, Open page, recent meeting opens its note or the event', /e\.key === 'Escape' && tag !== 'INPUT' && tag !== 'TEXTAREA'\) \{[^}]*onClose\(\)/.test(panel)
+  && /Open page →/.test(panel) && /noteIds\.has\(e\.id\) \? onOpenNote\(e\.id\) : onOpenEvent\(e, ev\.currentTarget\)/.test(panel));
+check('panel: no open to-dos chip', !/to-dos?/i.test(panel));
+check('panel: the map stays mounted under an intent page opened from it (draft survives)', /view === 'intents' && \(\s*<div className="imap-host" style=\{intentPage \? \{ display: 'none' \} : undefined\}>/.test(app));
+check('panel css: no hard-coded white', !/#fff\b|#ffffff/i.test(mapCss));
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

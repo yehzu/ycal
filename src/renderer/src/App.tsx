@@ -845,6 +845,19 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           />
 
           <main className="main">
+            {/* The intents tab stays mounted under an intent page opened from its
+                side panel, so a pending draft survives "Open page →" and Back. */}
+            {store.accounts.length > 0 && view === 'intents' && (
+              <div className="imap-host" style={intentPage ? { display: 'none' } : undefined}>
+                <IntentsView
+                  store={intents}
+                  notes={notesStore.summaries}
+                  onOpenIntent={openIntent}
+                  onOpenNote={openNotesFor}
+                  onOpenEvent={(e, el) => setPopover({ event: e, rect: el.getBoundingClientRect() })}
+                />
+              </div>
+            )}
             {store.accounts.length === 0 ? (
               <EmptyState onSignIn={handleSignIn} configured={store.configured ?? true} />
             ) : intentPage ? (
@@ -852,15 +865,13 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
                 store={intents}
                 notes={notesStore}
                 intentId={intentPage.id}
-                backLabel={({ month: 'Month', week: 'Week', day: 'Day', notes: 'Notes' } as Record<string, string>)[view] ?? 'Back'}
+                backLabel={({ month: 'Month', week: 'Week', day: 'Day', notes: 'Notes', intents: 'Intents' } as Record<string, string>)[view] ?? 'Back'}
                 onBack={() => setIntentPage(null)}
                 onOpenNote={openNotesFor}
                 onOpenEvent={(e, el) => setPopover({ event: e, rect: el.getBoundingClientRect() })}
                 now={today}
               />
-            ) : view === 'intents' ? (
-              <IntentsView store={intents} />
-            ) : view === 'notes' ? (
+            ) : view === 'intents' ? null : view === 'notes' ? (
               <NotesView
                 selectedId={notesNoteId}
                 onSelectId={setNotesNoteId}

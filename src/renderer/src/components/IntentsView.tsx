@@ -6,15 +6,28 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { entryOp, type HistoryEntry, type IntentHistory, type IntentOp } from '@shared/intentOps';
+import type { CalendarEvent, MeetingNoteSummary } from '@shared/types';
 import type { IntentsStore } from '../intents';
+import { IntentSidePanel } from './IntentSidePanel';
 import { mountIntentsMap, type MapData, type MapEvent, type MapHandle } from './intentsMap';
 
-interface Props { store: IntentsStore }
+interface Props {
+  store: IntentsStore;
+  notes?: readonly MeetingNoteSummary[];
+  onOpenIntent?: (id: string) => void;
+  onOpenNote?: (eventId: string) => void;
+  onOpenEvent?: (e: CalendarEvent, el: HTMLElement) => void;
+}
+const NO_NOTES: MeetingNoteSummary[] = [];
 
 const NO_OPS: IntentOp[] = [];
 const NO_ENTRIES: HistoryEntry[] = [];
 
-export function IntentsView({ store }: Props) {
+export function IntentsView({ store, notes = NO_NOTES, onOpenIntent, onOpenNote, onOpenEvent }: Props) {
+  // Side panel: follows the map's selection (single click); × / Esc close it
+  // and clear the selection, so the canvas is never blocked.
+  const [selId, setSelId] = useState<string | null>(null);
+  const [past, setPast] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const handleRef = useRef<MapHandle | null>(null);
   const [hist, setHist] = useState<IntentHistory | null>(null);
@@ -60,11 +73,34 @@ export function IntentsView({ store }: Props) {
         applyGroup: (ops, carry) => hostRef.current.applyGroup(ops, carry),
         undo: (target) => hostRef.current.undo(target),
         redo: () => hostRef.current.redo(),
+        onSelect: (id) => setSelId(id),
+        onPast: (p) => setPast(p),
       }, data);
     } else handleRef.current.update(data);
   }, [data, hist]);
 
   useEffect(() => () => { handleRef.current?.destroy(); handleRef.current = null; }, []);
 
-  return <div className="imap" ref={rootRef} tabIndex={-1} aria-label="Intents mind map" />;
+  const selIntent = selId ? store.byId.get(selId) : undefined;
+  // A class toggle, not a className prop: the engine owns other classes on this element (with-tl).
+  const open = !!selIntent;
+  useEffect(() => { rootRef.current?.classList.toggle('side-open', open); }, [open]);
+  const close = (): void => { setSelId(null); handleRef.current?.select(null); rootRef.current?.focus({ preventScroll: true }); };
+  return (
+    <div className="imap-wrap">
+      <div className="imap" ref={rootRef} tabIndex={-1} aria-label="Intents mind map" />
+      {selIntent && (
+        <IntentSidePanel
+          store={store}
+          intent={selIntent}
+          readOnly={past}
+          notes={notes}
+          onClose={close}
+          onOpenPage={(id) => onOpenIntent?.(id)}
+          onOpenNote={(id) => onOpenNote?.(id)}
+          onOpenEvent={(e, el) => onOpenEvent?.(e, el)}
+        />
+      )}
+    </div>
+  );
 }
