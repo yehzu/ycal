@@ -656,7 +656,7 @@ export type IntentCarry =
  */
 export type TargetSeries =
   | { known: false; why: string }
-  | { known: true; seriesId: string | null; ids: string[] | null };
+  | { known: true; seriesId: string | null; ids: string[] | null; none?: boolean };
 
 export function planIntentCarry(
   target: IntentEntry,
@@ -671,8 +671,10 @@ export function planIntentCarry(
   // Carry only when the target has neither its own entry nor a series rule;
   // a series that can't be determined is not assumed to have none.
   if (!series.known) return { action: 'series-unknown', why: series.why, segments: filed };
-  if (series.seriesId && series.ids && series.ids.length) {
-    return { action: 'target-wins-series', seriesId: series.seriesId, ids: series.ids, segments: filed };
+  // A series rule decides for the target either way: intent ids, or an
+  // explicit "no intent" (none) — a merge never overrides it.
+  if (series.seriesId && (series.none === true || (series.ids && series.ids.length))) {
+    return { action: 'target-wins-series', seriesId: series.seriesId, ids: series.none === true ? [] : series.ids!, segments: filed };
   }
   const sets = new Set(filed.map((x) => x.ids.join(',')));
   if (sets.size > 1) return { action: 'conflict', segments: filed };
@@ -685,7 +687,7 @@ export function describeIntentCarry(c: IntentCarry, targetId: string): string {
     case 'nothing': return 'no intent on the segments — nothing to carry';
     case 'carry': return `carry intent [${c.ids.join(',')}] from ${c.from.join(', ')} to ${targetId}`;
     case 'target-wins': return `${targetId} already has ${c.target && 'ids' in c.target ? `intent [${c.target.ids.join(',')}]` : 'an explicit "no intent"'} — it wins; segment intents left as they are: ${list(c.segments)}`;
-    case 'target-wins-series': return `${targetId} already has intent [${c.ids.join(',')}] through its series rule (series ${c.seriesId}) — it wins; segment intents left as they are: ${list(c.segments)}`;
+    case 'target-wins-series': return `${targetId} already has ${c.ids.length ? `intent [${c.ids.join(',')}]` : 'an explicit "no intent"'} through its series rule (series ${c.seriesId}) — it wins; segment intents left as they are: ${list(c.segments)}`;
     case 'series-unknown': return `not carried: ${targetId}'s series can't be determined (${c.why}), so a series rule can't be ruled out; segment intents left as they are: ${list(c.segments)}`;
     case 'conflict': return `segments disagree — nothing carried, decide by hand: ${list(c.segments)}`;
   }

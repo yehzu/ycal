@@ -628,6 +628,13 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   await run(dir, st);
   check('G series without a rule: carried as before', eq(st.entry('cal-10am'), { ids: ['i-design'] }));
   fs.rmSync(dir, { recursive: true, force: true });
+  dir = setup();
+  st = store({ 'meet-1': { ids: ['i-design'] } }, { 'cal-10am': { known: true, seriesId: 'weekly123', ids: null, none: true } });
+  const snone = await run(dir, st);
+  check('G series rule "no intent": target wins — nothing carried, output says so',
+    snone.ok && st.writes.length === 0 && st.entry('cal-10am') === null
+    && /cal-10am already has an explicit "no intent" through its series rule \(series weekly123\)/.test(snone.text), snone.text);
+  fs.rmSync(dir, { recursive: true, force: true });
 
   // series unknown
   dir = setup();

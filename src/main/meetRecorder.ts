@@ -2896,7 +2896,9 @@ const intentsPort: IntentsPort = {
     if (seriesId === undefined) return { known: false, why: 'event not in this Mac\'s calendar cache — open it in the calendar view, then retry' };
     if (seriesId === null) return { known: true, seriesId: null, ids: null };
     const state = getIntentState();
-    return { known: true, seriesId, ids: seriesRule(state.assign, seriesId, state.alias) };
+    const raw = state.assign.entries[`s|${seriesId}`]?.v as { none?: unknown; ids?: unknown } | undefined;
+    const none = !!raw && typeof raw === 'object' && (raw.none === true || (Array.isArray(raw.ids) && raw.ids.length === 0));
+    return { known: true, seriesId, ids: seriesRule(state.assign, seriesId, state.alias), none };
   },
   assign: (eventId, ids) => { const r = runIntentCommand({ type: 'assign', eventId, ids }); return r.ok ? { ok: true } : { ok: false, error: r.error }; },
   clear: (eventId) => { const r = runIntentCommand({ type: 'clear', eventId }); return r.ok ? { ok: true } : { ok: false, error: r.error }; },
