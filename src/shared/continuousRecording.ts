@@ -813,3 +813,22 @@ export function judgeGraceReturn(sessionCodes: readonly string[], signalCode: st
   if (!signalCode || sessionCodes.length === 0) return 'resume';
   return sessionCodes.map((c) => c.toLowerCase()).includes(signalCode.toLowerCase()) ? 'resume' : 'split';
 }
+
+/**
+ * Which room the next start is attributed to (pickEventForActiveMeet's
+ * room lookup instead of "nearest calendar event"):
+ *  - a grace split just ended the previous segment because the signal came
+ *    back as another meeting: the code that split decided on (from the URL,
+ *    or a title that is a code even when the URL gave none) — "nearest
+ *    event" could hand back the meeting just left;
+ *  - tick()'s hand-over: its code, only while the signal is still that room;
+ *  - otherwise none.
+ */
+export function resolveHandOffCode(input: {
+  graceSplitCode: string | null | undefined;
+  optsCode: string | undefined;
+  signalCode: string | undefined;
+}): string | undefined {
+  if (input.graceSplitCode) return input.graceSplitCode;
+  return input.optsCode !== undefined && input.optsCode === input.signalCode ? input.signalCode : undefined;
+}

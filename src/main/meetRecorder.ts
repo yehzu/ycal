@@ -88,7 +88,7 @@ import {
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import {
   bareMeetCode, blocksFailedRoom, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
-  signalMeetCode, targetedProbeFor, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
+  resolveHandOffCode, signalMeetCode, targetedProbeFor, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
@@ -1442,6 +1442,9 @@ async function handleMeetSignal(
 
   if (signal.inMeet) {
     const backCode = signalMeetCode(signalRoomCode(signal), signal.title);
+    // Set when a grace split below ends a segment: the new meeting's start is
+    // attributed by THIS code (resolveHandOffCode), never "nearest event".
+    let graceSplitCode: string | null = null;
     for (const [id, lost] of signalLostSince) {
       const s = recordings.get(id);
       const codes = s ? sessionRoomCodes(s.meetCode, activeMeetKeysByEventId.get(id)) : [];
@@ -1452,6 +1455,7 @@ async function handleMeetSignal(
         signalLostSince.delete(id);
         await stopRecording(id, 'grace-meet-changed', { handOver: true });
         lastActiveMeetStopAt = 0;
+        graceSplitCode = backCode;
         continue;
       }
       rlog(`grace(${id}) recovered after ${Math.round((Date.now() - lost.since) / 1000)}s — Meet signal back, same file continues | ${signalFields(signal)}`);
@@ -1501,7 +1505,10 @@ async function handleMeetSignal(
     // of the mic. Then that recording ends here, so each meeting gets its
     // own file and notes, and this one starts (evaluateMeetSwitch).
     // (A hand-over from tick() counts only if the signal is still that room.)
-    let handOffCode = opts.handOffCode !== undefined && opts.handOffCode === signalCode ? signalCode : undefined;
+    // (A grace split's code is taken as is, even when it came from the title
+    // and the URL gave no code.) The segment it stopped is 'processing' now,
+    // so blocksNewRecording skips it in the loop below.
+    let handOffCode = resolveHandOffCode({ graceSplitCode, optsCode: opts.handOffCode, signalCode });
     for (const s of recordings.values()) {
       if (!blocksNewRecording(s.state)) continue;
       const verdict = await evaluateMeetSwitch(s, signal, signalCode, startKeys);

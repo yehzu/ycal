@@ -928,5 +928,26 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,400}judgeGraceReturn\(codes, backCode\) === 'split'[\s\S]{0,400}await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;/.test(SRC));
 }
 
+// ── M. a grace split hands the new meeting's code to the start ───────────
+{
+  const R = (o) => C.resolveHandOffCode({ graceSplitCode: null, optsCode: undefined, signalCode: undefined, ...o });
+  // URL code: the split's code is the URL room
+  const urlBack = C.signalMeetCode('xyz-abcd-efg', 'Meet - Design');
+  check('M: grace split on a URL code → handoff = that code', C.judgeGraceReturn(['tcb-hwaf-dzn'], urlBack) === 'split' && R({ graceSplitCode: urlBack, signalCode: 'xyz-abcd-efg' }) === 'xyz-abcd-efg');
+  // title-only: URL gave nothing (signalRoomCode undefined), title is a code
+  const titleBack = C.signalMeetCode(undefined, 'Meet - xyz abcd efg');
+  check('M: grace split on a title-only code → handoff = the split\'s code, not dropped for signalCode === undefined',
+    C.judgeGraceReturn(['tcb-hwaf-dzn'], titleBack) === 'split' && R({ graceSplitCode: titleBack, signalCode: undefined }) === 'xyz-abcd-efg');
+  check('M: tick hand-over still needs the signal to be that room', R({ optsCode: 'abc-defg-hij', signalCode: 'abc-defg-hij' }) === 'abc-defg-hij' && R({ optsCode: 'abc-defg-hij', signalCode: 'zzz-zzzz-zzz' }) === undefined);
+  check('M: no split, no hand-over → none (nearest-event lookup as before)', R({ signalCode: 'abc-defg-hij' }) === undefined);
+  check('M tripwire: the split records its code and the start uses resolveHandOffCode',
+    /await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;\s*graceSplitCode = backCode;/.test(SRC)
+    && /let handOffCode = resolveHandOffCode\(\{ graceSplitCode, optsCode: opts\.handOffCode, signalCode \}\);/.test(SRC)
+    && /event = await pickEventForActiveMeet\(ui, signal, handOffCode\);/.test(SRC));
+  const B2B = await load('src/shared/backToBack.ts');
+  check('M: the stopped segment (processing / uploading) is not a live capture — the switch loop skips it',
+    !B2B.blocksNewRecording('processing') && !B2B.blocksNewRecording('uploading') && B2B.blocksNewRecording('recording'));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
