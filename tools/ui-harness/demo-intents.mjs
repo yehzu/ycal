@@ -103,6 +103,9 @@ export function loadIntentsDemo() {
       hasTranscript: true, hasSummary: true, hue: 160, updatedAt: startedAt,
       intentGuesses: x.g, summaryHead: x.sum,
     };
+    // A few rows exist only as Drive archives (recorded on another Mac):
+    // demo mode leaves them out of the fast local list, like the real one.
+    if (id === 'gx_demo' || id === 'hiring' || id === 'metrics') sum.driveOnly = true;
     notes.push(sum);
     noteBodies[id] = {
       ...sum, audioFile: null, summary: [x.sum], decisions: x.dec,
@@ -110,6 +113,27 @@ export function loadIntentsDemo() {
       openQuestions: [], followups: [],
       speakers: [{ id: 'S0', label: 'Me', name: 'Demo User', initials: 'D', role: null, hue: 160 }],
       segments: [{ id: 'g0', speakerId: 'S0', t: 0, html: x.sum }], terms: [],
+      transcribedAt: startedAt, noteAt: startedAt, modelVer: null, correctedBy: null, source: 'note-json', peaks: [],
+    };
+  }
+
+  // An ad-hoc recording: a Meet started without a calendar event, so its id
+  // is the recorder's synthetic `meet-…` and no event carries it.
+  {
+    const id = 'meet-demo-adhoc';
+    const startedAt = NOW.getTime() - 95 * 60 * 1000;
+    const sum = {
+      id, eventId: id, accountId: 'acct', title: 'Quick sync', date: isoLocal(new Date(startedAt)).slice(0, 10), startedAt,
+      durationSec: 15 * 60, status: 'review', speakerInitials: ['D', 'P'], pendingTermCount: 0, stale: false,
+      hasAudio: false, hasTranscript: true, hasSummary: true, hue: 40, updatedAt: startedAt,
+      summaryHead: 'Agreed to move the vendor review to Thursday.',
+      driveOnly: true,
+    };
+    notes.push(sum);
+    noteBodies[id] = {
+      ...sum, audioFile: null, summary: [sum.summaryHead], decisions: [], actions: [], openQuestions: [], followups: [],
+      speakers: [{ id: 'S0', label: 'Me', name: 'Demo User', initials: 'D', role: null, hue: 40 }],
+      segments: [{ id: 'g0', speakerId: 'S0', t: 0, html: sum.summaryHead }], terms: [],
       transcribedAt: startedAt, noteAt: startedAt, modelVer: null, correctedBy: null, source: 'note-json', peaks: [],
     };
   }

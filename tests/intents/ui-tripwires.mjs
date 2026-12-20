@@ -17,7 +17,10 @@ let pass = 0, fail = 0;
 const check = (name, ok) => { if (ok) { pass++; console.log(`ok       ${name}`); } else { fail++; console.error(`FAIL     ${name}`); } };
 
 check('item 4: the calendar\'s copy of an event wins over the inbox\'s own fetch',
-  /for \(const e of calendarEvents\)[^\n]*out\.set\(e\.id, e\)[\s\S]{0,200}for \(const e of visibleFilter\(ownEvents\)\) if \(!out\.has\(e\.id\)\)/.test(hook));
+  // The merge lives in intentEvents.ts (unit-tested in adhoc-recording.mjs);
+  // the hook passes the calendar's events first and its own fetch second.
+  /for \(const e of calendar\) out\.set\(e\.id, e\);\s*for \(const e of own\) if \(!out\.has\(e\.id\)\)/.test(src('src/renderer/src/intentEvents.ts'))
+  && /windowIntentEvents\(\s*calendarEvents\.filter\([\s\S]{0,80}\), visibleFilter\(ownEvents\)/.test(hook));
 check('item 4: the own window is re-fetched when the calendar refreshes',
   /\}, \[hasIntents, nowHour, windowStart, calendarEvents\]\);/.test(hook));
 check('item 5: fetch window and inbox capped at INTENT_WINDOW_DAYS = 60',

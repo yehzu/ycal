@@ -345,7 +345,8 @@ const api = {
   // Meeting notes — the editorial Notes view. listNotes() drives the
   // master list; noteGet() fetches one full structured note; the overlay
   // pair persists user corrections (cloudStore, cross-device).
-  notesList: (): Promise<Result<{ notes: MeetingNoteSummary[] }>> =>
+  // remoteComplete false: a Drive archive list failed, rows may be missing.
+  notesList: (): Promise<Result<{ notes: MeetingNoteSummary[]; remoteComplete?: boolean }>> =>
     ipcRenderer.invoke(IPC.NotesList),
   // Local-only fast path — paints the Notes list instantly; notesList()
   // is called right after to merge in cross-Mac Drive archives.
