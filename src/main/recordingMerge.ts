@@ -29,7 +29,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  type IntoRemote, type SegmentInfo, describeGroup, isAdHocId, judgeIntoRemote, mergeTranscripts, overlayHasEdits, planMergeGroup,
+  type IntentEntry, type IntoRemote, type SegmentInfo, describeGroup, describeIntentCarry, isAdHocId, judgeIntoRemote, planIntentCarry, mergeTranscripts, overlayHasEdits, planMergeGroup,
 } from '@shared/continuousRecording';
 
 export interface SegmentFile extends SegmentInfo {
@@ -322,7 +322,7 @@ export interface UnmergePlan { ok: boolean; refused: string | null; lines: strin
  * one until re-summarized (`resummarize` names the record to run).
  * Not undone: whatever was uploaded to Drive for the merged note.
  */
-export function unmergeSegments(dir: string, primaryId: string, opts: { dryRun?: boolean } = {}): UnmergePlan {
+export function unmergeSegments(dir: string, primaryId: string, opts: { dryRun?: boolean; intents?: IntentsPort } = {}): UnmergePlan {
   const all = loadSegments(dir);
   const primary = all.find((s) => s.eventId === primaryId);
   const info = primary ? readJson(`${primary.base}.merge.json`) : null;
@@ -337,6 +337,8 @@ export function unmergeSegments(dir: string, primaryId: string, opts: { dryRun?:
     if (doIt) fs.rmSync(`${seg.base}.merged-into.json`, { force: true });
   }
   if (info.into === true) {
+    const undo = undoIntentCarry(opts.intents, primaryId, info, !doIt);
+    if (undo) lines.push(undo);
     const prefix = path.basename(primary.base) + '.';
     const mine = fs.readdirSync(dir).filter((n) => n.startsWith(prefix));
     lines.push(`remove --into record ${primaryId}: ${mine.join(', ')}`);
@@ -407,7 +409,7 @@ export async function checkIntoRemote(eventId: string, drive: IntoDrive): Promis
  */
 export async function mergeForCli(
   opts: Omit<MergeOptions, 'gapMinutes'> & { eventIds: string[] },
-  deps: { drive: IntoDrive; localHostname: string; log?: (line: string) => void },
+  deps: { drive: IntoDrive; localHostname: string; log?: (line: string) => void; intents?: IntentsPort },
 ): Promise<{ ok: boolean; text: string; plan: MergePlan | null }> {
   const head = opts.dryRun ? 'DRY RUN — nothing written\n' : '';
   let remoteLine = '';
@@ -427,5 +429,61 @@ export async function mergeForCli(
   const plan = mergeSegmentsFor({ ...opts, gapMinutes: Number.MAX_SAFE_INTEGER });
   if (!opts.dryRun && plan.refused) deps.log?.(`merge(cli) not merged — ${plan.refused}`);
   if (plan.written && plan.primary) deps.log?.(`merge(cli) merged ${plan.segments.length} segments into ${plan.primary.eventId}${opts.force ? ' (--force)' : ''}`);
-  return { ok: plan.ok || (opts.dryRun === true && plan.segments.length > 1), text: head + remoteLine + formatMergePlan(plan), plan };
+  let intentLine = '';
+  if (opts.into && deps.intents && plan.ok && plan.segments.length > 1) {
+    intentLine = carryIntentInto(deps.intents, opts.into.eventId, plan.segments.map((x) => x.eventId),
+      plan.written && plan.primary ? plan.primary.base : null, opts.dryRun === true || !plan.written);
+    if (plan.written) deps.log?.(`merge(cli) ${intentLine.trim()}`);
+  }
+  return { ok: plan.ok || (opts.dryRun === true && plan.segments.length > 1), text: head + remoteLine + intentLine + formatMergePlan(plan), plan };
+}
+
+/**
+ * The intents store as `--into` sees it: an event's own entry, and the two
+ * writes it may make — through the store's own commands (assign / clear), so
+ * clocks, history and cross-Mac sync work as for any edit.
+ */
+export interface IntentsPort {
+  entry(eventId: string): IntentEntry;
+  assign(eventId: string, ids: string[]): { ok: boolean; error?: string };
+  clear(eventId: string): { ok: boolean; error?: string };
+}
+
+function sameIds(e: IntentEntry, ids: string[]): boolean {
+  return !!e && 'ids' in e && [...e.ids].sort().join(',') === [...ids].sort().join(',');
+}
+
+/**
+ * Carry the segments' intent to the --into calendar event (planIntentCarry)
+ * and record what was done in the merge record, so unmerge can undo exactly
+ * that. dryRun: the line only.
+ */
+export function carryIntentInto(
+  intents: IntentsPort, targetId: string, segmentIds: string[], primaryBase: string | null, dryRun: boolean,
+): string {
+  const plan = planIntentCarry(intents.entry(targetId), segmentIds.map((eventId) => ({ eventId, entry: intents.entry(eventId) })));
+  let line = `intent   ${describeIntentCarry(plan, targetId)}`;
+  if (dryRun || !primaryBase) return line + '\n';
+  let record: Record<string, unknown> = { action: plan.action };
+  if (plan.action === 'carry') {
+    const r = intents.assign(targetId, plan.ids);
+    if (r.ok) record = { action: 'carry', ids: plan.ids, from: plan.from, added: true };
+    else { record = { action: 'carry-failed', error: r.error ?? 'unknown' }; line += ` — FAILED: ${r.error ?? 'unknown'}`; }
+  }
+  const file = `${primaryBase}.merge.json`;
+  const info = readJson(file);
+  if (info) fs.writeFileSync(file, JSON.stringify({ ...info, intentCarry: record }, null, 2));
+  return line + '\n';
+}
+
+/** Undo a carry recorded in a --into merge record: only what we added, and only if it is still what we wrote. */
+export function undoIntentCarry(intents: IntentsPort | undefined, targetId: string, info: Record<string, unknown>, dryRun: boolean): string | null {
+  const c = info.intentCarry as { action?: string; ids?: string[]; added?: boolean } | undefined;
+  if (!c || c.action !== 'carry' || c.added !== true || !Array.isArray(c.ids)) return null;
+  if (!intents) return `intent: carried [${c.ids.join(',')}] on ${targetId} left in place (intents store not available)`;
+  const cur = intents.entry(targetId);
+  if (!sameIds(cur, c.ids)) return `intent: ${targetId} was changed after the merge — left as it is`;
+  if (dryRun) return `intent: remove carried [${c.ids.join(',')}] from ${targetId}`;
+  const r = intents.clear(targetId);
+  return r.ok ? `intent: removed carried [${c.ids.join(',')}] from ${targetId}` : `intent: could not remove carried intent from ${targetId}: ${r.error ?? 'unknown'}`;
 }

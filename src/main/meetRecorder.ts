@@ -54,7 +54,7 @@ import {
 } from './voiceprintStore';
 import { VOICE_MEETING_RETAIN_DAYS } from '@shared/voiceprint';
 import { getNotesOverlayFile } from './notesOverlayStore';
-import { getIntentState } from './intentsStore';
+import { getIntentState, runIntentCommand } from './intentsStore';
 import { intentPromptBlockForEvent } from '@shared/intents';
 import { createResummarizeBatch, type ResummarizeItem } from '@shared/resummarizeBatch';
 import {
@@ -91,7 +91,7 @@ import {
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
-import { type IntoDrive, markMergeSummarized, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
+import { type IntentsPort, type IntoDrive, markMergeSummarized, mergeForCli, mergeSegmentsFor, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -2879,6 +2879,19 @@ const intoDrive: IntoDrive = {
   },
 };
 
+// --into carries an ad-hoc Meet's intent (`e|meet-…`) to the calendar event
+// through the intents store's own commands (recordingMerge.ts#carryIntentInto).
+const intentsPort: IntentsPort = {
+  entry: (eventId) => {
+    const v = getIntentState().assign.entries[`e|${eventId}`]?.v as { ids?: unknown; none?: unknown } | undefined;
+    if (!v || typeof v !== 'object') return null;
+    if (v.none === true) return { none: true };
+    return Array.isArray(v.ids) ? { ids: v.ids.filter((x): x is string => typeof x === 'string') } : null;
+  },
+  assign: (eventId, ids) => { const r = runIntentCommand({ type: 'assign', eventId, ids }); return r.ok ? { ok: true } : { ok: false, error: r.error }; },
+  clear: (eventId) => { const r = runIntentCommand({ type: 'clear', eventId }); return r.ok ? { ok: true } : { ok: false, error: r.error }; },
+};
+
 /** `ycal recordings merge <id...> [--dry-run] [--force]` (cli.ts). */
 export async function mergeRecordingsCli(
   eventIds: string[],
@@ -2895,7 +2908,7 @@ export async function mergeRecordingsCli(
     dir: recordingsDir(), eventIds, dryRun: opts.dryRun, force: opts.force,
     into: opts.into ? { eventId: opts.into, title: opts.title } : undefined,
     overlayNotes: getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>,
-  }, { drive: intoDrive, localHostname: os.hostname(), log: (line) => rlog(line) });
+  }, { drive: intoDrive, localHostname: os.hostname(), log: (line) => rlog(line), intents: intentsPort });
   let text = res.text;
   const plan = res.plan;
   if (plan?.written && plan.primary) {
@@ -2913,7 +2926,7 @@ export async function mergeRecordingsCli(
 
 /** `ycal recordings unmerge <primary-id> [--dry-run]` (cli.ts). */
 export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boolean }): Promise<{ text: string; ok: boolean }> {
-  const plan = unmergeSegments(recordingsDir(), primaryId, opts);
+  const plan = unmergeSegments(recordingsDir(), primaryId, { ...opts, intents: intentsPort });
   let text = (opts.dryRun ? 'DRY RUN — nothing changed\n' : '') + (plan.refused ? `REFUSED: ${plan.refused}\n` : plan.lines.join('\n') + '\n');
   if (!plan.ok || opts.dryRun) return { ok: plan.ok, text };
   rlog(`unmerge(cli) ${primaryId}: ${plan.lines.length} step(s)`);

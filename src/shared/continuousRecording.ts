@@ -626,3 +626,43 @@ export function judgeIntoRemote(input: {
     ? { ok: true, detail: `Drive already holds a note for this event (${who}${r.uploadedAt ? `, uploaded ${r.uploadedAt}` : ''}) — --force given, it will be replaced` }
     : { ok: false, detail: `Drive already holds a note for this event (${who}${r.uploadedAt ? `, uploaded ${r.uploadedAt}` : ''}); merging would overwrite it — use --force to replace it` };
 }
+
+// ── --into and intents (event-intents.json `e|<eventId>`) ─────────────
+
+/** An event's own intent entry: filed ids, an explicit "no intent", or nothing. */
+export type IntentEntry = { ids: string[] } | { none: true } | null;
+
+export type IntentCarry =
+  | { action: 'nothing' }
+  | { action: 'carry'; ids: string[]; from: string[] }
+  | { action: 'target-wins'; target: IntentEntry; segments: Array<{ eventId: string; ids: string[] }> }
+  | { action: 'conflict'; segments: Array<{ eventId: string; ids: string[] }> };
+
+/**
+ * What `--into` does with the ad-hoc segments' intents:
+ *  - no segment has one → nothing;
+ *  - the calendar event already has an entry (ids, or an explicit "none") →
+ *    it wins, the segments' intents are left as they are;
+ *  - segments disagree → nothing carried, the conflict is listed;
+ *  - else their one intent set is carried to the calendar event.
+ */
+export function planIntentCarry(target: IntentEntry, segments: ReadonlyArray<{ eventId: string; entry: IntentEntry }>): IntentCarry {
+  const filed = segments
+    .filter((x) => x.entry && 'ids' in x.entry && x.entry.ids.length > 0)
+    .map((x) => ({ eventId: x.eventId, ids: [...(x.entry as { ids: string[] }).ids].sort() }));
+  if (filed.length === 0) return { action: 'nothing' };
+  if (target !== null) return { action: 'target-wins', target, segments: filed };
+  const sets = new Set(filed.map((x) => x.ids.join(',')));
+  if (sets.size > 1) return { action: 'conflict', segments: filed };
+  return { action: 'carry', ids: filed[0].ids, from: filed.map((x) => x.eventId) };
+}
+
+export function describeIntentCarry(c: IntentCarry, targetId: string): string {
+  const list = (xs: Array<{ eventId: string; ids: string[] }>): string => xs.map((x) => `${x.eventId}=[${x.ids.join(',')}]`).join(' ');
+  switch (c.action) {
+    case 'nothing': return 'no intent on the segments — nothing to carry';
+    case 'carry': return `carry intent [${c.ids.join(',')}] from ${c.from.join(', ')} to ${targetId}`;
+    case 'target-wins': return `${targetId} already has ${c.target && 'ids' in c.target ? `intent [${c.target.ids.join(',')}]` : 'an explicit "no intent"'} — it wins; segment intents left as they are: ${list(c.segments)}`;
+    case 'conflict': return `segments disagree — nothing carried, decide by hand: ${list(c.segments)}`;
+  }
+}

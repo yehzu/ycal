@@ -544,5 +544,83 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   fs.rmSync(dir3, { recursive: true, force: true });
 }
 
+// ── G. --into carries the ad-hoc segments' intent (e|<eventId>) ─────────
+{
+  const TZ = 480;
+  const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
+  const emptyDrive = { accountIds: () => ['acct-a'], archive: async () => null };
+  // In-memory stand-in for the intents store: entries keyed `e|<id>`, a log of writes.
+  const store = (init) => {
+    const m = new Map(Object.entries(init).map(([id, v]) => [`e|${id}`, v]));
+    const writes = [];
+    return {
+      m, writes,
+      entry: (id) => m.get(`e|${id}`) ?? null,
+      assign: (id, ids) => { writes.push(['assign', id, ids]); m.set(`e|${id}`, { ids }); return { ok: true }; },
+      clear: (id) => { writes.push(['clear', id]); m.delete(`e|${id}`); return { ok: true }; },
+    };
+  };
+  const setup = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-g-'));
+    for (const [id, f, t] of [['meet-1', '09:58', '10:47'], ['meet-2', '10:50', '11:58'], ['meet-3', '12:01', '12:20']]) {
+      const b = path.join(dir, `2026-12-18_${f.replace(':', '')}__tcb-hwaf-dzn__${id}`);
+      fs.writeFileSync(`${b}.m4a`, 'a'); fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: ${id}\n`);
+      M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'tcb-hwaf-dzn', meetCode: null, startedAt: at(f), endedAt: at(t), reason: 'x' });
+    }
+    return dir;
+  };
+  const run = async (dir, st, o = {}) => M.mergeForCli({ dir, eventIds: ['meet-1', 'meet-2', 'meet-3'], overlayNotes: {}, tzOffsetMin: TZ, into: { eventId: 'cal-10am' }, ...o }, { drive: emptyDrive, localHostname: 'mac-a', intents: st });
+
+  // carry
+  let dir = setup();
+  let st = store({ 'meet-1': { ids: ['i-design'] }, 'meet-3': { ids: ['i-design'] } });
+  const dry = await run(dir, st, { dryRun: true });
+  check('G dry-run: says exactly what would be carried, writes nothing', /intent   carry intent \[i-design\] from meet-1, meet-3 to cal-10am/.test(dry.text) && st.writes.length === 0 && st.entry('cal-10am') === null, dry.text);
+  const res = await run(dir, st);
+  const rec = JSON.parse(fs.readFileSync(path.join(dir, '2026-12-18_0958__tcb-hwaf-dzn__cal-10am.merge.json'), 'utf8'));
+  check('G carry: target without intent gets the segments\' one intent, through the store', res.ok && eq(st.entry('cal-10am'), { ids: ['i-design'] }) && eq(st.writes, [['assign', 'cal-10am', ['i-design']]]));
+  check('G carry: segments\' own entries untouched', eq(st.entry('meet-1'), { ids: ['i-design'] }) && eq(st.entry('meet-3'), { ids: ['i-design'] }));
+  check('G carry: recorded in the merge record for unmerge', eq(rec.intentCarry, { action: 'carry', ids: ['i-design'], from: ['meet-1', 'meet-3'], added: true }));
+  const unDry = M.unmergeSegments(dir, 'cal-10am', { dryRun: true, intents: st });
+  check('G unmerge dry-run: shows the removal, does nothing', unDry.lines.some((l) => l.includes('remove carried [i-design] from cal-10am')) && eq(st.entry('cal-10am'), { ids: ['i-design'] }));
+  const un = M.unmergeSegments(dir, 'cal-10am', { intents: st });
+  check('G unmerge: removes the intent it added, segments untouched', un.ok && st.entry('cal-10am') === null && eq(st.entry('meet-1'), { ids: ['i-design'] }) && eq(st.writes.at(-1), ['clear', 'cal-10am']));
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // unmerge after the user changed the target's intent: left alone
+  dir = setup();
+  st = store({ 'meet-2': { ids: ['i-design'] } });
+  await run(dir, st);
+  st.m.set('e|cal-10am', { ids: ['i-hiring'] });
+  const un2 = M.unmergeSegments(dir, 'cal-10am', { intents: st });
+  check('G unmerge: a target intent changed since the merge is left as it is', eq(st.entry('cal-10am'), { ids: ['i-hiring'] }) && un2.lines.some((l) => /changed after the merge/.test(l)));
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // target wins
+  dir = setup();
+  st = store({ 'cal-10am': { ids: ['i-hiring'] }, 'meet-1': { ids: ['i-design'] } });
+  const tw = await run(dir, st);
+  check('G target wins: target keeps its intent, segment intent untouched, output says so',
+    tw.ok && eq(st.entry('cal-10am'), { ids: ['i-hiring'] }) && eq(st.entry('meet-1'), { ids: ['i-design'] }) && st.writes.length === 0
+    && /cal-10am already has intent \[i-hiring\] — it wins; segment intents left as they are: meet-1=\[i-design\]/.test(tw.text), tw.text);
+  const none = await (async () => { const d = setup(); const s2 = store({ 'cal-10am': { none: true }, 'meet-1': { ids: ['i-design'] } }); const r = await run(d, s2); fs.rmSync(d, { recursive: true, force: true }); return { r, s2 }; })();
+  check('G target wins: an explicit "no intent" on the target also wins', none.s2.writes.length === 0 && /explicit "no intent" — it wins/.test(none.r.text));
+  M.unmergeSegments(dir, 'cal-10am', { intents: st });
+  check('G unmerge after target-wins: nothing touched', eq(st.entry('cal-10am'), { ids: ['i-hiring'] }) && st.writes.length === 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // conflict
+  dir = setup();
+  st = store({ 'meet-1': { ids: ['i-design'] }, 'meet-2': { ids: ['i-hiring'] } });
+  const cf = await run(dir, st);
+  check('G conflict: nothing carried, both listed', cf.ok && st.entry('cal-10am') === null && st.writes.length === 0
+    && /segments disagree — nothing carried, decide by hand: meet-1=\[i-design\] meet-2=\[i-hiring\]/.test(cf.text), cf.text);
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  check('G tripwire: the real port writes through runIntentCommand assign / clear',
+    /assign: \(eventId, ids\) => \{ const r = runIntentCommand\(\{ type: 'assign', eventId, ids \}\)/.test(SRC) && /clear: \(eventId\) => \{ const r = runIntentCommand\(\{ type: 'clear', eventId \}\)/.test(SRC)
+    && /intents: intentsPort \}\);/.test(SRC) && /unmergeSegments\(recordingsDir\(\), primaryId, \{ \.\.\.opts, intents: intentsPort \}\)/.test(SRC));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
