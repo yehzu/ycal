@@ -55,7 +55,7 @@ import {
 import { VOICE_MEETING_RETAIN_DAYS } from '@shared/voiceprint';
 import { getNotesOverlayFile } from './notesOverlayStore';
 import { getIntentState } from './intentsStore';
-import { buildIntentPromptBlock, intentsFromFile } from '@shared/intents';
+import { buildIntentPromptBlock, intentsFromFile, resolveAssignment, seriesIdFromEventId } from '@shared/intents';
 import {
   type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
   onMeetChange, probeMeetCodeOpen, probeRoomTabs, startMeetDetector, stopMeetDetector,
@@ -2718,7 +2718,15 @@ async function postProcess(
         // (same claude call, no extra one). Only when intents exist — with
         // none, no file and the prompt is unchanged.
         try {
-          const block = buildIntentPromptBlock(intentsFromFile(getIntentState().intents));
+          // Already filed before summarizing (event entry, or the series rule
+          // via the Google instance id) → the prompt says so. Only used when
+          // an intent carries a goal / description; otherwise the block is
+          // the 0.8.60 one byte for byte.
+          const ist = getIntentState();
+          const filed = resolveAssignment(ist.assign, eventId, seriesIdFromEventId(eventId), ist.alias);
+          const block = buildIntentPromptBlock(intentsFromFile(ist.intents), {
+            filedIds: filed.state === 'filed' ? filed.ids : null,
+          });
           if (block) {
             intentsBlockFile = `${audioFile.replace(/\.m4a$/, '')}.intents.txt`;
             fs.writeFileSync(intentsBlockFile, block);

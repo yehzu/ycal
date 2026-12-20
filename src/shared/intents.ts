@@ -10,8 +10,10 @@
 //
 //   intents.json        key `i|<intentId>|<field>` — one key per FIELD of an
 //                       intent (name / parent / color / archived / order /
-//                       createdAt), so a rename on one Mac and a move on the
-//                       other both survive.
+//                       createdAt / goal / description), so a rename on one
+//                       Mac and a move on the other both survive. goal and
+//                       description (0.8.61) are optional text keys; older
+//                       versions ignore them on read and keep them on merge.
 //   event-intents.json  key `e|<eventId>`  → { ids } | { none: true }
 //                       key `s|<seriesId>` → { ids }   (recurringEventId)
 //                       key `m|inboxFrom`  → ms        (Backfill 14 days)
@@ -135,7 +137,16 @@ export interface Intent {
   archived: boolean;
   order: number;
   createdAt: number;
+  /** One line: what this intent is trying to achieve. Absent when empty. */
+  goal?: string;
+  /** Free text, multi-line: background for the summary prompt. Absent when empty. */
+  description?: string;
 }
+
+/** Text fields (0.8.61): not written by create, so a create stays byte-identical to 0.8.58. */
+export const INTENT_GOAL_MAX = 200;
+export const INTENT_DESCRIPTION_MAX = 2000;
+const tkey = (id: string, field: 'goal' | 'description'): string => `i|${id}|${field}`;
 
 const FIELDS = ['name', 'parent', 'color', 'archived', 'order', 'createdAt'] as const;
 const ikey = (id: string, field: (typeof FIELDS)[number]): string => `i|${id}|${field}`;
@@ -156,6 +167,8 @@ export function intentsFromFile(raw: unknown): Intent[] {
     const color = val(f, ikey(id, 'color'));
     const order = val(f, ikey(id, 'order'));
     const createdAt = val(f, ikey(id, 'createdAt'));
+    const goal = val(f, tkey(id, 'goal'));
+    const description = val(f, tkey(id, 'description'));
     out.push({
       id,
       name,
@@ -164,6 +177,8 @@ export function intentsFromFile(raw: unknown): Intent[] {
       archived: val(f, ikey(id, 'archived')) === true,
       order: typeof order === 'number' ? order : 0,
       createdAt: typeof createdAt === 'number' ? createdAt : 0,
+      ...(typeof goal === 'string' && goal.trim() ? { goal } : {}),
+      ...(typeof description === 'string' && description.trim() ? { description } : {}),
     });
   }
   // A parent that vanished, or a cycle (concurrent moves on two Macs),
@@ -379,6 +394,8 @@ export type IntentCommand =
   | { type: 'color'; id: string; color: string }
   | { type: 'archive'; id: string; archived: boolean }
   | { type: 'reorder'; id: string; order: number }
+  | { type: 'goal'; id: string; goal: string }
+  | { type: 'description'; id: string; description: string }
   | { type: 'assign'; eventId: string; seriesId?: string | null; ids: string[] }
   | { type: 'none'; eventId: string }
   | { type: 'clear'; eventId: string }
@@ -400,6 +417,10 @@ const cleanName = (s: unknown): string => (typeof s === 'string' ? s.replace(/\s
 // A name is substituted into the summary prompt; a template placeholder in
 // it (e.g. __TRANSCRIPT__) would be expanded by post-meet.sh.
 const PLACEHOLDER_RE = /__[A-Z][A-Z0-9_]*__/;
+// Multi-line text: normalise newlines, trim each line's end and the whole.
+const cleanText = (s: unknown): string => (typeof s === 'string'
+  ? s.replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim()
+  : '');
 const isColor = (s: unknown): s is string => typeof s === 'string' && /^#[0-9a-fA-F]{6}$/.test(s);
 
 /** The ops a command turns into, validated against the current state. */
@@ -471,6 +492,21 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
       if (!byId.has(cmd.id)) return err('intent not found');
       if (!Number.isFinite(cmd.order)) return err('order must be a number');
       return done([{ key: ikey(cmd.id, 'order'), value: cmd.order }]);
+    }
+    case 'goal':
+    case 'description': {
+      if (!byId.has(cmd.id)) return err('intent not found');
+      const isGoal = cmd.type === 'goal';
+      const text = isGoal ? cleanName(cmd.goal) : cleanText(cmd.description);
+      const max = isGoal ? INTENT_GOAL_MAX : INTENT_DESCRIPTION_MAX;
+      if (text.length > max) return err(`${cmd.type} is longer than ${max} characters`);
+      if (PLACEHOLDER_RE.test(text)) return err(`${cmd.type} cannot contain a __PLACEHOLDER__`);
+      const key = tkey(cmd.id, cmd.type);
+      const cur = asLww(state.intents).entries[key]?.v;
+      // Clearing removes the key (LWW remove), so an empty field leaves no value behind.
+      if (!text) return done(typeof cur === 'string' ? [{ key, remove: true }] : []);
+      if (cur === text) return done([]);
+      return done([{ key, value: text }]);
     }
     case 'assign': {
       if (!cmd.eventId) return err('eventId is required');
@@ -779,11 +815,53 @@ export function combineGuesses(fromNote: readonly string[], local: readonly stri
 // ── summary prompt block ───────────────────────────────────────────────────
 
 /**
+ * The calendar series of a Google event instance id (`<series>_<YYYYMMDD>`
+ * or `<series>_<YYYYMMDDTHHMMSSZ>`), or null. Main has no calendar copy, so
+ * this is how post-processing finds a series rule for a recorded instance.
+ */
+export function seriesIdFromEventId(eventId: string): string | null {
+  const m = /^(.+)_\d{8}(?:T\d{6}Z?)?$/.exec(eventId);
+  return m ? m[1] : null;
+}
+
+/** Does any intent carry a goal or description? (false → the prompt block is the pre-0.8.61 one.) */
+export function hasIntentContext(intents: readonly Intent[]): boolean {
+  return activeIntents(intents).some((i) => !!(i.goal || i.description));
+}
+
+export interface IntentPromptOptions {
+  /**
+   * Intent ids this meeting was already filed under before summarizing
+   * (resolveAssignment 'filed'). Only used when some intent has context.
+   */
+  filedIds?: readonly string[] | null;
+}
+
+/** Goal / description lines for one intent, its ancestors' first (root → leaf). */
+function contextLines(intents: readonly Intent[], id: string): string[] {
+  const byId = new Map(intents.map((i) => [i.id, i]));
+  const out: string[] = [];
+  for (const x of [...ancestorIds(intents, id), id]) {
+    const i = byId.get(x);
+    if (!i || !(i.goal || i.description)) continue;
+    const who = x === id ? '' : ` (from ${i.name})`;
+    if (i.goal) out.push(`  Goal${who}: ${i.goal}`);
+    if (i.description) {
+      out.push(`  Description${who}:`);
+      for (const l of i.description.split('\n')) out.push(l ? `    ${l}` : '');
+    }
+  }
+  return out;
+}
+
+/**
  * Substituted at the `__INTENTS__` line of the summary prompt (post-meet.sh
  * heredoc + recorderPrompt.ts). Empty when there are no active intents —
  * the line is then removed and the prompt is byte-identical to before.
+ * When no intent has a goal or description, the block is exactly the
+ * 0.8.58–0.8.60 one (tests/intents/prompt-context.mjs pins that).
  */
-export function buildIntentPromptBlock(intents: readonly Intent[]): string {
+export function buildIntentPromptBlock(intents: readonly Intent[], opts: IntentPromptOptions = {}): string {
   const live = flattenIntentTree(activeIntents(intents));
   if (!live.length) return '';
   const lines = [
@@ -791,7 +869,36 @@ export function buildIntentPromptBlock(intents: readonly Intent[]): string {
     "The user's intents (what their meetings are for), as id — path:",
     ...live.map((i) => `- ${i.id} — ${intentPath(intents, i.id)}`),
     '',
-    'In the JSON object, also include "intents": [{"id": "…"}] — the intents above this meeting belongs to, at most 3, most likely first. Use only ids from this list; use [] when none fits. Do not mention intents in the markdown note.',
   ];
+  const guessAsk = 'In the JSON object, also include "intents": [{"id": "…"}] — the intents above this meeting belongs to, at most 3, most likely first. Use only ids from this list; use [] when none fits. Do not mention intents in the markdown note.';
+  if (!hasIntentContext(intents)) {
+    lines.push(guessAsk);
+    return lines.join('\n') + '\n';
+  }
+  const liveIds = new Set(live.map((i) => i.id));
+  const filed = [...new Set(opts.filedIds ?? [])].filter((id) => liveIds.has(id));
+  lines.push(
+    "What the user wrote about some of these intents (a child intent's goal includes its parents'):",
+  );
+  for (const i of live) {
+    const ctx = contextLines(intents, i.id);
+    if (ctx.length) lines.push(`- ${i.id} — ${intentPath(intents, i.id)}`, ...ctx);
+  }
+  lines.push('');
+  if (filed.length) {
+    lines.push(
+      `This meeting is already filed under: ${filed.map((id) => `${id} — ${intentPath(intents, id)}`).join('; ')}. Treat that as its intent; do not guess another.`,
+      '',
+      `In the JSON object, also include "intents": [${filed.map((id) => `{"id": "${id}"}`).join(', ')}]. Do not mention intents in the markdown note.`,
+    );
+  } else {
+    lines.push(guessAsk);
+  }
+  lines.push(
+    '',
+    filed.length
+      ? "Decisions and action items (the \"## Decisions\" and \"## Action items\" sections and the \"decisions\" and \"actions\" arrays): when that intent, or one of its parents, has a goal above, keep only items relevant to that goal and worth following up; omit the rest. Never fabricate or reword an item to make it fit a goal — when nothing qualifies, leave the section out and the array empty. Every other section is unchanged."
+      : "Decisions and action items (the \"## Decisions\" and \"## Action items\" sections and the \"decisions\" and \"actions\" arrays): when the intent you pick, or one of its parents, has a goal above, keep only items relevant to that goal and worth following up; omit the rest. When no intent with a goal fits, keep the usual rules. Never fabricate or reword an item to make it fit a goal — when nothing qualifies, leave the section out and the array empty. Every other section is unchanged.",
+  );
   return lines.join('\n') + '\n';
 }
