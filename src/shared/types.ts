@@ -483,6 +483,10 @@ export interface RecordingStatus {
   // for THIS specific URL in any browser tab — keeps the recording going
   // when the user multitasks during the meeting.
   meetCode?: string;
+  // The meetCode was read off a bare-code tab title (synthesizeMeetEvent),
+  // not an event's Meet link: a targeted probe that misses it is "unknown",
+  // and a failed start does not block the room.
+  meetCodeFromTitle?: boolean;
   // Health monitor: number of consecutive seconds the m4a has been
   // growing below the silence threshold (~1.5 kB/s for AAC at 192 kbps
   // — well below speech which lands around 24 kB/s). Surfaces in the

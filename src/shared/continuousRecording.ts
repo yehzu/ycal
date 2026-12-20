@@ -750,3 +750,66 @@ export function describeIntentCarry(c: IntentCarry, targetId: string): string {
     case 'conflict': return `segments disagree — nothing carried, decide by hand: ${list(c.segments)}`;
   }
 }
+
+// ── Stop-rule follow-ups (after 0.8.63) ────────────────────────────────
+
+/** 0.8.62's ceiling for a meeting kept alive by an open tab alone. */
+export const TAB_ONLY_OVERRUN_MAX_MS = 60 * 60_000;
+
+/**
+ * The signal handler found the recording's tab still open while the
+ * detector reports no Meet. Before the scheduled end, or while the browser
+ * still holds the mic (strong presence), keep. With the open tab as the ONLY
+ * evidence, keep only up to the original end + TAB_ONLY_OVERRUN_MAX_MS — the
+ * cap 0.8.63 had dropped, which let a forgotten tab run to the silence stop
+ * or the 4 h cap.
+ */
+export function judgeTabOnlyOverrun(input: {
+  now: number;
+  originalEnd: number | null | undefined;
+  micInCall: boolean | null | undefined;
+  maxMs?: number;
+}): 'keep' | 'stop' {
+  if (input.micInCall === true) return 'keep';
+  if (input.originalEnd == null || !Number.isFinite(input.originalEnd)) return 'keep';
+  return input.now >= input.originalEnd + (input.maxMs ?? TAB_ONLY_OVERRUN_MAX_MS) ? 'stop' : 'keep';
+}
+
+/**
+ * A targeted tab probe's answer for a recording whose room code was taken
+ * from the tab TITLE (synthesizeMeetEvent): "not found" only means no Chrome
+ * / Arc tab carries that URL — the meeting may be in another browser — so it
+ * is unknown, not gone. A code from the event's Meet link keeps its answer.
+ */
+export function targetedProbeFor(probe: boolean | null, codeFromTitle: boolean): boolean | null {
+  return codeFromTitle && probe === false ? null : probe;
+}
+
+/** May a failed start block this room code until the user leaves? Not for a code read off a tab title. */
+export function blocksFailedRoom(codeFromTitle: boolean): boolean {
+  return !codeFromTitle;
+}
+
+/**
+ * The Meet code a detector signal names: the room in its URL, else a title
+ * that is a room code once "Meet - " is stripped (`tcb-hwaf-dzn`,
+ * `tcb hwaf dzn`). Anything else — a meeting subject, "Presenting…" — names
+ * no code.
+ */
+export function signalMeetCode(urlCode: string | null | undefined, title: string | null | undefined): string | null {
+  if (urlCode) return urlCode.toLowerCase();
+  const t = (title ?? '').replace(/^.*Meet\s*[-–]\s*/, '').trim();
+  return codeFromTitle(t);
+}
+
+/**
+ * The Meet signal came back while a recording was in its grace. Is it the
+ * same meeting? Only when BOTH codes are known and differ is it another
+ * meeting ('split': end this segment, record the new one). A title change
+ * — before / after joining, screen sharing, "Meet - code" vs the bare code,
+ * a presenting tab — names no code or the same one, and resumes.
+ */
+export function judgeGraceReturn(sessionCodes: readonly string[], signalCode: string | null): 'resume' | 'split' {
+  if (!signalCode || sessionCodes.length === 0) return 'resume';
+  return sessionCodes.map((c) => c.toLowerCase()).includes(signalCode.toLowerCase()) ? 'resume' : 'split';
+}
