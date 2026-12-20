@@ -6,6 +6,7 @@
 // a sweep DECIDES: which markers to drop, which to leave waiting, which to
 // retry, and what a retry is allowed to change in the recorder's state.
 
+import { titleFromSafeName } from '@shared/continuousRecording';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { RecordingStatus } from '@shared/types';
@@ -61,7 +62,13 @@ function eventIdFromAudioFile(audioFile: string): string | null {
 
 function titleFromAudioFile(audioFile: string): string {
   const parts = path.basename(audioFile, '.m4a').split('__');
-  return parts.length >= 3 ? parts.slice(1, -1).join('__').replace(/-/g, ' ') : 'Recovered recording';
+  // Its context.json (written at start) has the real title; the filename is
+  // the fallback, and a room-code title keeps its hyphens (titleFromSafeName).
+  try {
+    const ctx = JSON.parse(fs.readFileSync(audioFile.replace(/\.m4a$/, '.context.json'), 'utf8')) as { title?: unknown };
+    if (typeof ctx.title === 'string' && ctx.title.trim()) return ctx.title;
+  } catch { /* no context — use the filename */ }
+  return parts.length >= 3 ? titleFromSafeName(parts.slice(1, -1).join('__')) : 'Recovered recording';
 }
 
 /// What an AUTOMATIC retry does to the recorder's state before it runs:

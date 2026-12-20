@@ -25,6 +25,7 @@ import {
   DEFAULT_LOAD_BANDS, DEFAULT_LOAD_WINDOW, DEFAULT_MERGE_CRITERIA,
 } from '@shared/types';
 import { DEFAULT_WHISPER_MODEL_ID, WHISPER_MODELS } from '@shared/whisperModels';
+import { CONTINUOUS_DEFAULTS, CONTINUOUS_LIMITS } from '@shared/continuousRecording';
 
 export type ConfigValue = boolean | number | string | null;
 
@@ -231,6 +232,22 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     read: (s) => s.ui.recorderVoiceprint?.enabled,
     patch: (_s, v) => ({ ui: { recorderVoiceprint: { enabled: v as boolean } } }),
   },
+  ...(([
+    ['silenceMinutes', 'Auto recordings stop after this many consecutive minutes with both channels (mic + system) under recorderContinuous.silenceDb.'],
+    ['silenceDb', 'Per-channel mean level (dB) under which a minute counts as silent.'],
+    ['graceMinutes', 'An auto recording keeps going this long after the Meet signal is lost; a signal back within it continues the same file.'],
+    ['mergeGapMinutes', 'Segments of one Meet on one day with gaps up to this many minutes are merged into one transcript + summary (0 = no auto-merge).'],
+  ] as const).map(([field, description]): ConfigKeyDef => ({
+    key: `recorderContinuous.${field}`,
+    type: 'number',
+    min: CONTINUOUS_LIMITS[field].min,
+    max: CONTINUOUS_LIMITS[field].max,
+    default: CONTINUOUS_DEFAULTS[field],
+    integer: field !== 'silenceDb',
+    description,
+    read: (s) => s.ui.recorderContinuous?.[field],
+    patch: (_s, v) => ({ ui: { recorderContinuous: { [field]: v as number } } }),
+  }))),
   {
     key: 'recorderDiarize.hfToken',
     type: 'string',
