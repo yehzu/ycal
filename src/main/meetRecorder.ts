@@ -1448,7 +1448,7 @@ async function handleMeetSignal(
     for (const [id, lost] of signalLostSince) {
       const s = recordings.get(id);
       // An unconfirmed room's event code is only a guess (graceSessionCodes).
-      const codes = s ? graceSessionCodes(s.meetCode, activeMeetKeysByEventId.get(id) ?? [], roomUnconfirmed.has(id)) : [];
+      const codes = s ? graceSessionCodes(s.meetCode, activeMeetKeysByEventId.get(id) ?? [], roomUnconfirmed.has(id), s.meetCodeFromTitle === true) : [];
       if (s && s.state === 'recording' && judgeGraceReturn(codes, backCode) === 'split') {
         // A clearly different meeting (both room codes known, and they
         // differ): end this segment; the start below records the new one.

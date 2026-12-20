@@ -825,15 +825,17 @@ export function signalMeetCode(urlCode: string | null | undefined, title: string
  * title-only signal is attributed to the nearest calendar event (roomUnconfirmed);
  * that event's Meet code is a guess, not proof of the room, so it must not make a
  * returning signal look like a different meeting. Only room keys actually seen
- * for this session count then.
+ * for this session, or a code read off its own title (meetCodeFromTitle), count then.
  */
 export function graceSessionCodes(
   meetCode: string | null | undefined,
   startKeys: readonly string[],
   unconfirmed: boolean,
+  codeFromTitle = false,
 ): string[] {
   const codes = new Set<string>();
-  if (meetCode && !unconfirmed) codes.add(meetCode);
+  // A code read off this session's own title is the room itself, not a guess.
+  if (meetCode && (!unconfirmed || codeFromTitle)) codes.add(meetCode);
   for (const k of startKeys) if (k.startsWith('room:')) codes.add(k.slice('room:'.length));
   return [...codes];
 }
