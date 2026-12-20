@@ -901,6 +901,13 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3b: code from the event link, probe "not found" → gone (unchanged)', C.targetedProbeFor(false, false) === false);
   check('L3b: open / unknown pass through', C.targetedProbeFor(true, true) === true && C.targetedProbeFor(null, false) === null);
   check('L3a: a failed start blocks a link code, not a title code', C.blocksFailedRoom(false) === true && C.blocksFailedRoom(true) === false);
+  check('L5b: an unconfirmed (title-only) start does not split on its guessed event code',
+    eq(C.graceSessionCodes('aaa-bbbb-ccc', [], true), []) && C.judgeGraceReturn(C.graceSessionCodes('aaa-bbbb-ccc', [], true), 'xyz-wxyz-xyz') === 'resume');
+  check('L5b: a confirmed room still splits on a different code; seen room keys still count when unconfirmed',
+    C.judgeGraceReturn(C.graceSessionCodes('aaa-bbbb-ccc', [], false), 'xyz-wxyz-xyz') === 'split'
+    && C.judgeGraceReturn(C.graceSessionCodes('aaa-bbbb-ccc', ['room:def-ghij-klm'], true), 'xyz-wxyz-xyz') === 'split');
+  check('L5b tripwire: the grace split asks graceSessionCodes with roomUnconfirmed',
+    /graceSessionCodes\(s\.meetCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], roomUnconfirmed\.has\(id\)\)/.test(SRC));
   check('L3c: a failed title-code start arms the cooldown; a link-code failure blocks the room',
     C.startFailureAction(true) === 'cooldown' && C.startFailureAction(false) === 'block-room');
   check('L3c tripwire: a failed auto start of a title-derived room sets lastActiveMeetStopAt',

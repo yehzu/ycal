@@ -820,6 +820,24 @@ export function signalMeetCode(urlCode: string | null | undefined, title: string
  * — before / after joining, screen sharing, "Meet - code" vs the bare code,
  * a presenting tab — names no code or the same one, and resumes.
  */
+/**
+ * The rooms a recording is KNOWN to be in, for the grace split. A start from a
+ * title-only signal is attributed to the nearest calendar event (roomUnconfirmed);
+ * that event's Meet code is a guess, not proof of the room, so it must not make a
+ * returning signal look like a different meeting. Only room keys actually seen
+ * for this session count then.
+ */
+export function graceSessionCodes(
+  meetCode: string | null | undefined,
+  startKeys: readonly string[],
+  unconfirmed: boolean,
+): string[] {
+  const codes = new Set<string>();
+  if (meetCode && !unconfirmed) codes.add(meetCode);
+  for (const k of startKeys) if (k.startsWith('room:')) codes.add(k.slice('room:'.length));
+  return [...codes];
+}
+
 export function judgeGraceReturn(sessionCodes: readonly string[], signalCode: string | null): 'resume' | 'split' {
   if (!signalCode || sessionCodes.length === 0) return 'resume';
   return sessionCodes.map((c) => c.toLowerCase()).includes(signalCode.toLowerCase()) ? 'resume' : 'split';

@@ -87,7 +87,7 @@ import {
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import {
-  bareMeetCode, blocksFailedRoom, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
+  bareMeetCode, blocksFailedRoom, graceSessionCodes, startFailureAction, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
   resolveHandOffCode, signalMeetCode, targetedProbeFor, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, remapCutTranscript, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
@@ -1447,7 +1447,8 @@ async function handleMeetSignal(
     let graceSplitCode: string | null = null;
     for (const [id, lost] of signalLostSince) {
       const s = recordings.get(id);
-      const codes = s ? sessionRoomCodes(s.meetCode, activeMeetKeysByEventId.get(id)) : [];
+      // An unconfirmed room's event code is only a guess (graceSessionCodes).
+      const codes = s ? graceSessionCodes(s.meetCode, activeMeetKeysByEventId.get(id) ?? [], roomUnconfirmed.has(id)) : [];
       if (s && s.state === 'recording' && judgeGraceReturn(codes, backCode) === 'split') {
         // A clearly different meeting (both room codes known, and they
         // differ): end this segment; the start below records the new one.
