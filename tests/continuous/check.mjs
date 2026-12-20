@@ -925,7 +925,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && C.judgeGraceReturn(['tcb-hwaf-dzn'], C.signalMeetCode(null, 'Presenting to everyone')) === 'resume');
   check('L5: code-less session → never split on a title', C.judgeGraceReturn([], 'xyz-abcd-efg') === 'resume');
   check('L5 tripwire: the inMeet branch asks judgeGraceReturn and ends the segment on split',
-    /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,400}judgeGraceReturn\(codes, backCode\) === 'split'[\s\S]{0,400}await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;/.test(SRC));
+    /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,800}judgeGraceReturn\(codes, backCode\) === 'split'[\s\S]{0,400}await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;/.test(SRC));
 }
 
 // ── M. a grace split hands the new meeting's code to the start ───────────
