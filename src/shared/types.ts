@@ -969,6 +969,12 @@ export const IPC = {
   // Skips whisper entirely — for the case where the transcript is fine
   // but the user wants a new note (different prompt, updated glossary).
   RecorderResummarize: 'ycal:recorderResummarize',
+  // Intent page "Re-summarize notes": a main-side batch (summary only,
+  // behind foreground post-processing, cancellable, deduped).
+  RecorderResummarizeBatch: 'ycal:recorderResummarizeBatch',
+  RecorderResummarizeBatchCancel: 'ycal:recorderResummarizeBatchCancel',
+  RecorderResummarizeBatchStatus: 'ycal:recorderResummarizeBatchStatus',
+  RecorderResummarizeBatchChanged: 'ycal:recorderResummarizeBatchChanged',  // main → renderer push
   // People directory — plaintext (email | name | title per line) the
   // recorder consults to add job titles to the summary prompt context.
   RecorderGetPeople: 'ycal:recorderGetPeople',
@@ -1245,6 +1251,9 @@ export interface NoteOverlay {
   summary?: string[];
   decisions?: string[];
   actions?: NoteAction[];
+  // To-do ticks by action text (@shared/noteActionDone) — a tick no longer
+  // freezes the whole list, so a re-summary still updates it.
+  actionDone?: Record<string, boolean>;
   speakerNames?: Record<string, string>;   // speakerId → renamed display name
   segSpeakers?: Record<string, string>;     // segId → reassigned speakerId
   segHtml?: Record<string, string>;         // segId → edited HTML (incl. highlights)

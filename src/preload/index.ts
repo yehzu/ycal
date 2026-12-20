@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC } from '@shared/types';
+import type { ResummarizeBatchStatus, ResummarizeItem } from '@shared/resummarizeBatch';
 import type {
   AccountSummary,
   AppleCalendarMutation,
@@ -270,6 +271,17 @@ const api = {
     payload: { eventId: string; audioFile: string; title: string; accountId?: string; extraContext?: string },
   ): Promise<Result<{}>> =>
     ipcRenderer.invoke(IPC.RecorderResummarize, payload),
+  recorderResummarizeBatch: (items: ResummarizeItem[]): Promise<{ ok: true; queued: number; already: number } | { ok: false; error: string }> =>
+    ipcRenderer.invoke(IPC.RecorderResummarizeBatch, items),
+  recorderResummarizeBatchCancel: (): Promise<{ ok: true; cancelled: number }> =>
+    ipcRenderer.invoke(IPC.RecorderResummarizeBatchCancel),
+  recorderResummarizeBatchStatus: (): Promise<ResummarizeBatchStatus> =>
+    ipcRenderer.invoke(IPC.RecorderResummarizeBatchStatus),
+  onRecorderResummarizeBatchChanged: (handler: (s: ResummarizeBatchStatus) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, s: ResummarizeBatchStatus): void => handler(s);
+    ipcRenderer.on(IPC.RecorderResummarizeBatchChanged, listener);
+    return () => ipcRenderer.removeListener(IPC.RecorderResummarizeBatchChanged, listener);
+  },
   recorderGetPeople: (): Promise<{ ok: true; body: string } | { ok: false; error: string }> =>
     ipcRenderer.invoke(IPC.RecorderGetPeople),
   recorderSetPeople: (body: string): Promise<Result<{}>> =>

@@ -2,6 +2,7 @@
 // the real renderer entry. Writes (settings, overlay edits, rhythm drags)
 // stay in memory for the session; nothing reaches disk or Google.
 
+import { createResummarizeBatch } from '../../src/shared/resummarizeBatch';
 import { applyIntentCommand, applyLwwOps, emptyLww, type IntentCommand, type IntentState } from '../../src/shared/intents';
 import { seedDemoIntents } from '../../src/shared/demoData';
 import {
@@ -72,6 +73,15 @@ async function boot(): Promise<void> {
   let ui: Json = { theme: 'light', ...data.ui };
   const weekParam = new URLSearchParams(location.search).get('week');
   if (weekParam === 'monday' || weekParam === 'sunday') ui = { ...ui, weekStart: weekParam };
+  // ?theme=dark — dark mode; ?audio=1 — every other demo note gets a fake
+  // local audio path (Re-summarize then has meetings to run; the run is a stub).
+  const themeParam = new URLSearchParams(location.search).get('theme');
+  if (themeParam === 'dark' || themeParam === 'light') ui = { ...ui, theme: themeParam };
+  if (new URLSearchParams(location.search).get('audio') === '1') {
+    Object.keys(data.noteBodies).sort().forEach((id, k) => {
+      if (k % 2 === 0) data.noteBodies[id] = { ...data.noteBodies[id], audioFile: `/harness/${id}.m4a`, hasAudio: true };
+    });
+  }
   let rhythm: Json = data.rhythm;
   let overlay: Json = { version: 1, notes: {}, updatedAt: 0 };
   const emptyIntents = new URLSearchParams(location.search).get('intents') === 'empty';
@@ -107,6 +117,13 @@ async function boot(): Promise<void> {
     return Promise.resolve({ ok: true, state: emit(), ...(notice ? { notice } : {}) });
   };
   const ok = <T extends object>(v: T) => Promise.resolve({ ok: true, ...v });
+  const batchListeners = new Set<(s: Json) => void>();
+  const batch = createResummarizeBatch({
+    resummarize: () => new Promise((r) => setTimeout(r, 700)),
+    waitForegroundIdle: () => Promise.resolve(),
+    isProcessing: () => false,
+    onStatus: (st) => { for (const fn of batchListeners) fn(st); },
+  });
 
   const impl: Record<string, (...a: Json[]) => unknown> = {
     isConfigured: () => Promise.resolve(true),
@@ -160,6 +177,12 @@ async function boot(): Promise<void> {
       return Promise.resolve({ ok: true, file: overlay });
     },
     voiceprintReject: () => Promise.resolve({ ok: true }),
+    recorderResummarize: () => new Promise((r) => setTimeout(() => r({ ok: true }), 600)),
+    // The intent page's batch: the real @shared/resummarizeBatch with a fake 700 ms summary per item.
+    recorderResummarizeBatch: (items: Json[]) => Promise.resolve({ ok: true, ...batch.enqueue(items) }),
+    recorderResummarizeBatchCancel: () => Promise.resolve({ ok: true, cancelled: batch.cancel() }),
+    recorderResummarizeBatchStatus: () => Promise.resolve(batch.status()),
+    onRecorderResummarizeBatchChanged: (fn: (s: Json) => void) => { batchListeners.add(fn); return () => batchListeners.delete(fn); },
     intentsGet: () => Promise.resolve(intents),
     intentsCommand: (cmd: IntentCommand) => {
       const c = cmd.type === 'create' && !cmd.id ? { ...cmd, id: 'int_' + Math.random().toString(36).slice(2, 12) } : cmd;
@@ -168,7 +191,8 @@ async function boot(): Promise<void> {
       if (!r.ok) return Promise.resolve(r);
       intents = { ...intents, assign: r.state.assign, intents: r.state.intents };
       const changes = diffChanges('i', before, r.state.intents, touchedKeys(before, r.state.intents));
-      if (changes.length) record({ kind: 'command', changes });
+      // As in main (intentsStore TREE_COMMANDS): goal / description are never history entries.
+      if (changes.length && c.type !== 'goal' && c.type !== 'description') record({ kind: 'command', changes });
       return Promise.resolve({ ok: true, state: emit(), ...(c.type === 'create' ? { id: c.id } : {}) });
     },
     intentsApplyGroup: (bodies: IntentOpBody[], carry?: CarryRequest[]) => {

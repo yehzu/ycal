@@ -10,7 +10,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { CalendarEvent, MeetingNoteSummary, NoteAction } from '@shared/types';
 import {
-  INTENT_BACKFILL_DAYS, ancestorIds, rowOptions, descendantIds,
+  INTENT_BACKFILL_DAYS, INTENT_DESCRIPTION_MAX, INTENT_GOAL_MAX, ancestorIds, rowOptions, descendantIds,
   flattenIntentTree, isInboxCandidate, isIntentArchived,
   type Intent, type ResolvedAssignment,
 } from '@shared/intents';
@@ -19,6 +19,9 @@ import type { NotesStore } from '../notes';
 import { DOW_SHORT, MONTH_SHORT, formatTime, sameYMD } from '../dates';
 import { effectiveNote } from './NotesView';
 import { mdInline } from '../mdInline';
+import { planIntentResummarize, type ResumPlan } from '../intentResummarize';
+import type { ResummarizeBatchStatus } from '@shared/resummarizeBatch';
+import { legacyActionDone, toggleActionDone } from '@shared/noteActionDone';
 
 // ── context (calendar views + popover read it; null = feature off) ────────
 
@@ -585,6 +588,7 @@ export function IntentPage({
     const a = resolve(e);
     return a.state === 'filed' && a.ids.some((id) => scope.has(id));
   }), [winEvents, olderEvents, resolve, scope]);
+  const olderIdSet = useMemo(() => new Set(olderEvents.map((e) => e.id)), [olderEvents]);
   const nowMs = now.getTime();
   const past = useMemo(() => matching.filter((e) => Date.parse(e.start) < nowMs)
     .sort((a, b) => Date.parse(b.start) - Date.parse(a.start)), [matching, nowMs]);
@@ -643,10 +647,10 @@ export function IntentPage({
   const kids = store.intents.filter((i) => i.parent === intent.id && !i.archived);
   const md = (iso: string): string => { const d = new Date(iso); return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`; };
   const toggleTodo = (t: (typeof todoGroups)[number]['items'][number]): void => {
-    notes.patchOverlay(t.noteId, (c) => ({
-      ...c,
-      actions: t.all.map((x) => (x.id === t.a.id ? { ...x, done: !x.done } : x)),
-    }));
+    // Only the done state is recorded (@shared/noteActionDone): the list
+    // itself stays the summary's, so a re-summary still updates To do.
+    const base = notes.bases[t.noteId];
+    if (base) notes.patchOverlay(t.noteId, (c) => toggleActionDone(c, base.actions, t.a));
   };
   const open = (id: string): void => ui?.openIntent(id);
   return (
@@ -654,10 +658,11 @@ export function IntentPage({
       <div className="c-in">
         <button className="f-back" onClick={onBack}>← {backLabel}<span className="kbd">Esc</span></button>
         {crumb && <div className="c-crumb">{crumb}</div>}
-        <h1 className="c-h1"><i />{intent.name}{isIntentArchived(store.intents, intent.id) && <span className="c-arch">archived</span>}</h1>
+        <IntentContextEditor store={store} intent={intent} />
         <div className="c-stats">
           <span><b>{past.length}</b> events · <b>{hours.toFixed(1)}h</b></span>
           {kids.map((k) => <IntentTag key={k.id} intent={k} onOpen={open} />)}
+          <ResummarizeIntent past={past} notesById={notesById} notes={notes} isChild={(id) => { const a = resolve(past.find((e) => e.id === id)!); return a.state === 'filed' && !a.ids.includes(intentId); }} olderIds={olderIdSet} />
         </div>
         <div className="c-grid">
           <div>
@@ -737,6 +742,211 @@ export function IntentPage({
         </div>
       </div>
     </div>
+  );
+}
+
+// ── goal / description (in place, under the title) ─────────────────────────
+
+/**
+ * The title, then the intent's goal (one line) and description (multi-line),
+ * edited in place. Both empty → only a faint inline hint at the end of the
+ * title line, so the page takes no extra space. Saved through ordinary
+ * commands ('goal' / 'description': LWW keys `i|<id>|goal|description`).
+ */
+function IntentContextEditor({ store, intent }: { store: IntentsStore; intent: Intent }) {
+  const [edit, setEdit] = useState<'goal' | 'description' | null>(null);
+  const [draft, setDraft] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { setEdit(null); setErr(null); }, [intent.id]);
+  const goal = intent.goal ?? '';
+  const description = intent.description ?? '';
+  const start = (f: 'goal' | 'description'): void => {
+    setDraft(f === 'goal' ? goal : description); setErr(null); setEdit(f);
+  };
+  const commit = async (): Promise<void> => {
+    if (!edit) return;
+    const f = edit;
+    const before = f === 'goal' ? goal : description;
+    if (draft.trim() === before.trim()) { setEdit(null); return; }
+    const r = await store.run(f === 'goal'
+      ? { type: 'goal', id: intent.id, goal: draft }
+      : { type: 'description', id: intent.id, description: draft });
+    if (r.ok) { setEdit(null); setErr(null); } else setErr(r.error);
+  };
+  const cancel = (): void => { setEdit(null); setErr(null); };
+  const showGoal = !!goal || edit === 'goal';
+  const showDesc = !!description || edit === 'description';
+  const empty = !showGoal && !showDesc;
+  return (
+    <>
+      <h1 className="c-h1">
+        <i />{intent.name}{isIntentArchived(store.intents, intent.id) && <span className="c-arch">archived</span>}
+        {empty && (
+          <button className="c-ctx-hint" title="A goal and description are added to the meeting-notes prompt" onClick={() => start('goal')}>
+            Add a goal or description
+          </button>
+        )}
+      </h1>
+      {!empty && (
+        <div className="c-ctx">
+          {edit === 'goal' ? (
+            <input
+              className="c-ctx-goal c-ctx-in"
+              autoFocus
+              value={draft}
+              placeholder="Goal — one line"
+              maxLength={INTENT_GOAL_MAX}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={() => void commit()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); void commit(); }
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+              }}
+            />
+          ) : goal ? (
+            <div className="c-ctx-goal" title="Edit goal" onClick={() => start('goal')}>{goal}</div>
+          ) : (
+            <button className="c-ctx-hint c-ctx-line" onClick={() => start('goal')}>Add a goal</button>
+          )}
+          {edit === 'description' ? (
+            <textarea
+              className="c-ctx-desc c-ctx-in"
+              autoFocus
+              value={draft}
+              placeholder="Description — background for meeting notes"
+              maxLength={INTENT_DESCRIPTION_MAX}
+              rows={Math.min(10, Math.max(3, draft.split('\n').length + 1))}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={() => void commit()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void commit(); }
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+              }}
+            />
+          ) : description ? (
+            <div className="c-ctx-desc" title="Edit description" onClick={() => start('description')}>{description}</div>
+          ) : (
+            <button className="c-ctx-hint c-ctx-line" onClick={() => start('description')}>Add a description</button>
+          )}
+          {err && <div className="c-ctx-err">Couldn’t save: {err}</div>}
+        </div>
+      )}
+    </>
+  );
+}
+
+// ── re-summarize the meetings under an intent ──────────────────────────────
+
+function ResummarizeIntent({ past, notesById, notes, isChild, olderIds }: {
+  past: CalendarEvent[];
+  notesById: Map<string, MeetingNoteSummary>;
+  notes: NotesStore;
+  isChild: (eventId: string) => boolean;
+  olderIds: ReadonlySet<string>;
+}) {
+  const [plan, setPlan] = useState<ResumPlan | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  // The batch lives in main (@shared/resummarizeBatch): its status survives
+  // leaving the page, and a second press can't double-queue.
+  const [bs, setBs] = useState<ResummarizeBatchStatus | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void window.ycal.recorderResummarizeBatchStatus?.().then((s) => { if (alive && s) setBs(s); });
+    const off = window.ycal.onRecorderResummarizeBatchChanged?.((s) => setBs(s));
+    return () => { alive = false; off?.(); };
+  }, []);
+  // Item 8: reload each re-summarized note here, so Decisions / To do update
+  // without opening the note.
+  const { reloadNote } = notes;
+  const reloaded = useRef(new Set<string>());
+  useEffect(() => {
+    for (const id of bs?.ok ?? []) {
+      if (reloaded.current.has(id)) continue;
+      reloaded.current.add(id);
+      void reloadNote(id, notesById.get(id)?.accountId);
+    }
+    if (bs && !bs.active && bs.ok.length === 0) reloaded.current.clear();
+  }, [bs, reloadNote, notesById]);
+  const withNotes = past.filter((e) => notesById.get(e.id)?.hasSummary).length;
+  if (withNotes === 0) return null;
+  const running = !!bs?.active;
+  const open = (): void => {
+    setErr(null);
+    setPlan(planIntentResummarize(past, notesById, (id) => {
+      const base = notes.bases[id];
+      if (!base) return undefined;
+      const ov = notes.overlay.notes[id];
+      const eff = effectiveNote(base, ov);
+      return {
+        audioFile: base.audioFile, title: eff.title, extraContext: eff.reprocessContext,
+        // A legacy list frozen by ticks alone is unfrozen on load, so it isn't "hand-edited".
+        handEdited: !!(ov?.decisions?.length || (ov?.actions?.length && !legacyActionDone(ov.actions, base.actions))),
+      };
+    }, { isChild, isOlder: (id) => olderIds.has(id) }));
+  };
+  const go = async (p: ResumPlan): Promise<void> => {
+    setPlan(null);
+    const r = await window.ycal.recorderResummarizeBatch(p.run);
+    if (!r.ok) setErr(r.error);
+  };
+  const n = plan?.run.length ?? 0;
+  return (
+    <span className="c-resum">
+      {running ? (
+        <span className="c-resum-st">
+          Re-summarizing {bs!.done}/{bs!.total}{bs!.running ? ` · ${bs!.running.title}` : ''}…
+          <button className="f-lnk" onClick={() => void window.ycal.recorderResummarizeBatchCancel()} title="Stop after the meeting in progress">Cancel</button>
+        </span>
+      ) : (
+        <button className="f-lnk" onClick={open} title="Re-summarize this intent’s notes with the current goal and description (no re-transcription)">
+          Re-summarize notes
+        </button>
+      )}
+      {bs && !running && bs.total + bs.already.length + bs.cancelled > 0 && (
+        <span className="c-resum-st">
+          {bs.ok.length}/{bs.total} re-summarized
+          {bs.already.length > 0 && ` · ${bs.already.length} already processing`}
+          {bs.cancelled > 0 && ` · ${bs.cancelled} cancelled`}
+          {bs.failed.length > 0 && (
+            <span className="c-ctx-err" title={bs.failed.map((f) => `${f.title}: ${f.error}`).join('\n')}>
+              {' '}· {bs.failed.length} failed: {bs.failed.map((f) => `${f.title} (${f.error})`).join('; ')}
+            </span>
+          )}
+        </span>
+      )}
+      {err && <span className="c-ctx-err">Couldn’t start: {err}</span>}
+      {plan && (
+        <div className="c-resum-pop" role="dialog">
+          <p>
+            {n === 0 ? 'No meeting here can be re-summarized on this Mac.' : (
+              <>
+                Re-summarize <b className={n > 10 ? 'c-resum-big' : ''}>{n} meeting{n === 1 ? '' : 's'}</b> with the current goal and description?
+                {(plan.fromChildren > 0 || plan.older > 0) && (
+                  <> Includes {[plan.fromChildren > 0 && `${plan.fromChildren} from child intents`, plan.older > 0 && `${plan.older} older (loaded with “Show older”)`].filter(Boolean).join(' and ')}.</>
+                )}
+                {' '}Summary only — no re-transcription. They run one at a time after any new recording; you can cancel.
+              </>
+            )}
+          </p>
+          {n > 0 && (
+            <p className="mute">
+              Ticked to-dos stay ticked when the item is still there.
+              {plan.handEdited > 0 && ` ${plan.handEdited} of these note${plan.handEdited === 1 ? ' has' : 's have'} hand-edited Decisions or To do — those edits are kept, so that part won’t change.`}
+            </p>
+          )}
+          {plan.skipped.length > 0 && (
+            <>
+              <p className="mute">Skipped ({plan.skipped.length}):</p>
+              <ul>{plan.skipped.map((s) => <li key={s.eventId}>{s.title} — {s.reason}</li>)}</ul>
+            </>
+          )}
+          <div className="c-resum-btns">
+            <button className="f-lnk" onClick={() => setPlan(null)}>Cancel</button>
+            {n > 0 && <button className="c-resum-go" onClick={() => void go(plan)}>Re-summarize {n}</button>}
+          </div>
+        </div>
+      )}
+    </span>
   );
 }
 

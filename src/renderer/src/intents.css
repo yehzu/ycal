@@ -109,6 +109,41 @@
 .c-h1 { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; font: 600 24px/1.25 var(--b-font); color: var(--ink); }
 .c-h1 i { width: 12px; height: 12px; border-radius: 3px; background: var(--ic); }
 .c-arch { font: 400 11px var(--b-font); color: var(--ink-mute); border: 1px solid var(--b-line); border-radius: 8px; padding: 0 6px; }
+.c-ctx-hint {
+  appearance: none; border: 0; background: none; cursor: pointer; padding: 0;
+  font: 400 12px var(--b-font); color: var(--ink-faint); opacity: .7;
+}
+.c-ctx-hint:hover { opacity: 1; color: var(--ink-soft); }
+.c-ctx { margin: -2px 0 10px 22px; display: flex; flex-direction: column; gap: 4px; }
+.c-ctx-line { text-align: left; }
+.c-ctx-goal { font: 500 14px/1.45 var(--b-font); color: var(--ink); cursor: text; }
+.c-ctx-desc { font: 400 12.5px/1.6 var(--b-font); color: var(--ink-soft); white-space: pre-wrap; cursor: text; }
+.c-ctx-in { width: 100%; box-sizing: border-box; border: 1px solid var(--b-line); border-radius: 6px; padding: 4px 8px; background: var(--paper); resize: vertical; }
+:root {
+  --c-err: oklch(0.55 0.16 30);
+  --c-pop-shadow: 0 6px 24px rgb(26 24 20 / .14);
+  --c-on-ic: rgb(255 255 255);   /* text on an intent-colour fill: light in both themes */
+}
+[data-theme="dark"] {
+  --c-err: oklch(0.74 0.13 30);
+  --c-pop-shadow: 0 0 0 1px var(--rule-soft), 0 8px 28px rgb(0 0 0 / .55);
+}
+.c-ctx-err { font-size: 11.5px; color: var(--c-err); }
+.c-resum { position: relative; margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.c-resum-st { font-size: 11.5px; color: var(--ink-mute); display: inline-flex; gap: 6px; align-items: center; }
+.c-resum-pop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: 340px;
+  background: var(--paper); border: 1px solid var(--b-line); border-radius: 8px; padding: 12px 14px;
+  box-shadow: var(--c-pop-shadow); font-size: 12.5px; color: var(--ink);
+}
+.c-resum-pop p { margin: 0 0 8px; line-height: 1.5; }
+.c-resum-pop ul { margin: 0 0 8px 16px; padding: 0; max-height: 160px; overflow: auto; color: var(--ink-soft); }
+.c-resum-btns { display: flex; justify-content: flex-end; gap: 10px; }
+.c-resum-big { font-size: 15px; color: var(--c-err); }
+.c-resum-go {
+  appearance: none; border: 1px solid var(--b-line); border-radius: 6px; background: var(--ic, var(--ink));
+  color: var(--c-on-ic); font: 500 12px var(--b-font); padding: 3px 10px; cursor: pointer;
+}
 .c-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 12.5px; color: var(--ink-soft); margin-bottom: 18px; }
 .c-stats b { color: var(--ink); font-weight: 600; }
 .c-grid { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 36px; }

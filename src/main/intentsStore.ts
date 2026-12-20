@@ -10,7 +10,8 @@
 //      replacing the file with a staler blob can't revert anything.
 //
 // The two LWW files ARE the current state, written exactly as 0.8.58 writes
-// them (the only new key is `i|<id>|mergedInto`). On top of that:
+// them (new keys: `i|<id>|mergedInto`, and `i|<id>|goal` / `description` — plain
+// LWW text, never in the history). On top of that:
 //   - history: every Apply, Settings tree command, undo and redo appends ONE
 //     entry ({key, prev, next} per changed key) to this device's own
 //     `intent-ops/<deviceId>.json` (@shared/intentOps). Best effort and
@@ -274,6 +275,9 @@ function flushOwn(): void {
 
 type Result = { ok: true; state: IntentState; id?: string; notice?: string; unrecorded?: true } | { ok: false; error: string };
 
+// goal / description are descriptive text, not tree structure: written as
+// plain LWW fields, never recorded in the history (no entry, no undo-stack
+// slot, redo kept, no timeline marker). Their own undo is the input's ⌘Z.
 const TREE_COMMANDS = new Set(['create', 'rename', 'move', 'color', 'archive', 'reorder']);
 
 /** Validate + stamp one command. `create` gets its id here when absent. */

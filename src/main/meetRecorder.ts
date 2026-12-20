@@ -55,7 +55,8 @@ import {
 import { VOICE_MEETING_RETAIN_DAYS } from '@shared/voiceprint';
 import { getNotesOverlayFile } from './notesOverlayStore';
 import { getIntentState } from './intentsStore';
-import { buildIntentPromptBlock, intentsFromFile } from '@shared/intents';
+import { intentPromptBlockForEvent } from '@shared/intents';
+import { createResummarizeBatch, type ResummarizeItem } from '@shared/resummarizeBatch';
 import {
   type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
   onMeetChange, probeMeetCodeOpen, probeRoomTabs, startMeetDetector, stopMeetDetector,
@@ -926,6 +927,34 @@ export async function resummarizeRecording(
   pushStatus();
   await postProcess(eventId, safe, title, accountId, true, extraContext, true);
 }
+
+// Intent page "Re-summarize notes" (@shared/resummarizeBatch): summary-only,
+// one at a time, each item started only once the post-process queue is idle
+// so a meeting that just ended goes first; cancellable; deduped here.
+const isEventProcessing = (eventId: string): boolean => [...recordings.values()]
+  .some((r) => r.eventId === eventId && (r.state === 'processing' || r.state === 'uploading'));
+const resummarizeBatch = createResummarizeBatch({
+  resummarize: (it) => resummarizeRecording(it.eventId, it.audioFile, it.title, it.accountId, it.extraContext),
+  waitForegroundIdle: async () => {
+    while (postProcessQueue.pending > 0) await new Promise((r) => setTimeout(r, 1000));
+  },
+  isProcessing: isEventProcessing,
+  onStatus: (s) => {
+    const win = mainWindowRef;
+    if (!win || win.isDestroyed()) return;
+    try { win.webContents.send(IPC.RecorderResummarizeBatchChanged, s); } catch { /* best-effort */ }
+  },
+});
+export function enqueueResummarizeBatch(items: ResummarizeItem[]): { queued: number; already: number } {
+  const safe: ResummarizeItem[] = [];
+  for (const it of items) {
+    const audio = it && typeof it.audioFile === 'string' ? safeRecordingPath(it.audioFile) : null;
+    if (audio && typeof it.eventId === 'string') safe.push({ ...it, audioFile: audio });
+  }
+  return resummarizeBatch.enqueue(safe);
+}
+export const cancelResummarizeBatch = (): number => resummarizeBatch.cancel();
+export const resummarizeBatchStatus = () => resummarizeBatch.status();
 
 // ── Recovery ────────────────────────────────────────────────────────────
 // On startup, scan ~/.ycal/recordings for live ffmpeg processes the
@@ -2718,7 +2747,11 @@ async function postProcess(
         // (same claude call, no extra one). Only when intents exist — with
         // none, no file and the prompt is unchanged.
         try {
-          const block = buildIntentPromptBlock(intentsFromFile(getIntentState().intents));
+          // Already filed before summarizing (event entry, or the series rule
+          // via the Google instance id) → the prompt says so. Only used when
+          // an intent carries a goal / description; otherwise the block is
+          // the 0.8.60 one byte for byte.
+          const block = intentPromptBlockForEvent(getIntentState(), eventId);
           if (block) {
             intentsBlockFile = `${audioFile.replace(/\.m4a$/, '')}.intents.txt`;
             fs.writeFileSync(intentsBlockFile, block);

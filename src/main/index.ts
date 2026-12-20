@@ -56,7 +56,7 @@ import {
   setActiveProvider,
 } from './taskProviders';
 import { applyTaskOps, getTasksLocal, ingestRemoteOverlay, setTasksLocal } from './tasksStore';
-import { ingestRemoteNotesOverlay, onRemoteNotesOverlay } from './notesOverlayStore';
+import { configureNotesOverlayBackup, ingestRemoteNotesOverlay, onRemoteNotesOverlay, unfreezeLegacyActions } from './notesOverlayStore';
 import {
   applyIntentGroup, configureIntentsStore, getIntentHistory, getIntentState, ingestRemoteIntentOps, ingestRemoteIntents,
   onRemoteIntents, redoIntentOp, runIntentCommand, seedIntentsIfAbsent, undoIntentOp,
@@ -70,6 +70,7 @@ import {
 import {
   diagnoseDetection, getMeetSignal, listRecentRecordings, listRecordings,
   recordingsDir, reprocessRecording, resummarizeRecording, safeRecordingPath, startMeetRecorder,
+  enqueueResummarizeBatch, cancelResummarizeBatch, resummarizeBatchStatus,
   startRecordingManual, stopMeetRecorder, stopRecordingManual,
 } from './meetRecorder';
 import {
@@ -727,6 +728,12 @@ function registerIpc() {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
   });
+  ipcMain.handle(IPC.RecorderResummarizeBatch, (_e, items: unknown) => {
+    if (!Array.isArray(items)) return { ok: false as const, error: 'invalid batch' };
+    return { ok: true as const, ...enqueueResummarizeBatch(items as Parameters<typeof enqueueResummarizeBatch>[0]) };
+  });
+  ipcMain.handle(IPC.RecorderResummarizeBatchCancel, () => ({ ok: true as const, cancelled: cancelResummarizeBatch() }));
+  ipcMain.handle(IPC.RecorderResummarizeBatchStatus, () => resummarizeBatchStatus());
   ipcMain.handle(IPC.RecorderGetPeople, () => {
     try {
       const body = loadPeopleText();
@@ -915,6 +922,10 @@ function registerIpc() {
   ) => {
     try {
       const note = await getNote(payload.eventId, payload.accountId ?? null);
+      // A legacy frozen to-do list that only differs in ticks is unfrozen
+      // (backed up first); the renderer hears the overlay change.
+      const unfrozen = unfreezeLegacyActions(payload.eventId, note.actions);
+      if (unfrozen) for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(IPC.NotesOverlayChanged, unfrozen);
       return { ok: true as const, note };
     } catch (e) {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
@@ -957,6 +968,7 @@ function registerIpc() {
   // First run of this version backs intents.json / event-intents.json up here
   // (userData — never synced), once, tagged with this version.
   configureIntentsStore({ backupDir: app.getPath('userData'), appVersion: app.getVersion() });
+  configureNotesOverlayBackup(app.getPath('userData'));
   const intentErr = (e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) });
   ipcMain.handle(IPC.IntentsGet, () => getIntentState());
   ipcMain.handle(IPC.IntentsCommand, (_e, cmd: IntentCommand) => {
