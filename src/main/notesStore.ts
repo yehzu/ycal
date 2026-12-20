@@ -25,6 +25,8 @@
 // That split is deliberate: reprocessing a recording regenerates the base
 // note without ever clobbering the user's corrections.
 
+import { recordingDurationSec } from '@shared/recordingDuration';
+import { accountsFileReadable } from './tokenStore';
 import { demoNote, demoNotes, isDemoMode } from './demoData';
 import { parseIntentGuesses } from '@shared/intents';
 import fs from 'node:fs';
@@ -758,7 +760,10 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
     const meta = readCachedMeta(r.eventId);
     // Filename stamp first (immutable); meta can be clobbered by reprocess.
     const at = startedAt ?? meta?.startedAt ?? r.modifiedAt;
-    byEvent.set(r.eventId, buildLocalSummary(r, meta?.title || title, at, entries));
+    const durationSec = recordingDurationSec({
+      startedAt: at, metaStartedAt: meta?.startedAt, metaEndsAt: meta?.endsAt, audioMtimeMs: r.modifiedAt,
+    });
+    byEvent.set(r.eventId, buildLocalSummary(r, meta?.title || title, at, entries, durationSec));
   }
   return byEvent;
 }
@@ -801,7 +806,9 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
   // Drive archives (cross-Mac). Fill gaps + enrich titles. Network —
   // tolerate failure so the list still shows local notes when offline,
   // and say so (remoteComplete) so the renderer keeps what it had.
-  let remoteComplete = true;
+  // A corrupt accounts file lists no accounts, which must not read as
+  // "Drive has nothing" (signed out entirely is a real empty list).
+  let remoteComplete = accountsFileReadable();
   let archives: Awaited<ReturnType<typeof listAllMeetingArchives>> = [];
   try {
     archives = await listAllMeetingArchives({ onAccountError: () => { remoteComplete = false; } });
@@ -819,6 +826,9 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
       existing.hasSummary = existing.hasSummary || a.has.summary;
       const remoteAt = a.modifiedAt ? Date.parse(a.modifiedAt) : NaN;
       if (Number.isFinite(remoteAt)) existing.updatedAt = Math.max(existing.updatedAt ?? 0, remoteAt);
+      // The archive's meta knows the real start / end; prefer it.
+      const fromMeta = recordingDurationSec({ startedAt: null, metaStartedAt: a.meta?.startedAt, metaEndsAt: a.meta?.endsAt });
+      if (fromMeta > 0) existing.durationSec = fromMeta;
       continue;
     }
     // Same status rule as a local row, from the cached copy when this Mac
@@ -836,8 +846,7 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
       title: (a.meta?.title || 'Untitled meeting').trim(),
       date: localDateStr(at),
       startedAt: at,
-      durationSec: a.meta?.endsAt && a.meta?.startedAt
-        ? Math.round((a.meta.endsAt - a.meta.startedAt) / 1000) : 0,
+      durationSec: recordingDurationSec({ startedAt: null, metaStartedAt: a.meta?.startedAt, metaEndsAt: a.meta?.endsAt }),
       status: sig.status,
       updatedAt: a.modifiedAt ? Date.parse(a.modifiedAt) || null : null,
       speakerInitials: sig.speakerInitials,
@@ -905,6 +914,7 @@ function buildLocalSummary(
   title: string | null,
   at: number | null,
   entries: GlossaryEntry[],
+  durationSec = 0,
 ): MeetingNoteSummary {
   // Speaker initials + term count from cheap local reads.
   const noteFile = r.audioFile.replace(/\.m4a$/, '.note.json');
@@ -925,7 +935,7 @@ function buildLocalSummary(
     title: (title || 'Untitled meeting').trim(),
     date: localDateStr(at),
     startedAt: at,
-    durationSec: 0,
+    durationSec,
     status,
     updatedAt,
     speakerInitials,

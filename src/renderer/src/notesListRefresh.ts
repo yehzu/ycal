@@ -30,7 +30,16 @@ export function overlayRows(shown: MeetingNoteSummary[], incoming: MeetingNoteSu
     if (l && l !== n) { changed = true; return l; }
     return n;
   });
-  if (add && byId.size) { changed = true; out.push(...byId.values()); }
+  if (add && byId.size) {
+    // New rows go where the full list would put them: newest start first
+    // (main's order), not at the end. Shown rows keep their relative order.
+    changed = true;
+    for (const n of byId.values()) {
+      const at = n.startedAt ?? 0;
+      const i = out.findIndex((x) => (x.startedAt ?? 0) < at);
+      if (i < 0) out.push(n); else out.splice(i, 0, n);
+    }
+  }
   return changed ? out : shown;
 }
 

@@ -94,6 +94,51 @@ async function refresh(shown, local, full) {
   check('removals happen when the full list lands', ids(cur) === 'l1', ids(cur));
 }
 
+{
+  // Drive unreadable: a row only the full list carries is inserted where
+  // main's order (newest start first) puts it, not at the end.
+  const r = (id, at) => ({ id, eventId: id, title: id, startedAt: at });
+  const shown = [r('a', 300), r('c', 100)];
+  const { cur } = await refresh(shown, { ok: true, notes: [] }, { ok: true, notes: [r('b', 200), r('z', 50)], remoteComplete: false });
+  check('Drive unreadable: new rows land in start order, not at the end', ids(cur) === 'a,b,c,z', ids(cur));
+}
+
+// Recording length for the list row (an ad-hoc event's span).
+{
+  const D = await import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({
+    entryPoints: [path.join(ROOT, 'src/shared/recordingDuration.ts')], bundle: true, format: 'esm', platform: 'node', write: false,
+  })).outputFiles[0].text).toString('base64'));
+  const t0 = Date.parse('2026-12-17T09:50:00Z');
+  check('duration: recorder meta start/end wins', D.recordingDurationSec({ startedAt: t0, metaStartedAt: t0, metaEndsAt: t0 + 900e3, audioMtimeMs: t0 + 5e3 }) === 900);
+  check('duration: no meta → audio last write minus start', D.recordingDurationSec({ startedAt: t0, audioMtimeMs: t0 + 1200e3 }) === 1200);
+  check('duration: nothing known → 0, never a guess', D.recordingDurationSec({ startedAt: t0 }) === 0);
+  check('duration: negative or > 12 h is unknown', D.recordingDurationSec({ startedAt: t0, audioMtimeMs: t0 - 5e3 }) === 0
+    && D.recordingDurationSec({ startedAt: t0, metaStartedAt: t0, metaEndsAt: t0 + 13 * 3600e3, audioMtimeMs: t0 + 600e3 }) === 600);
+}
+
+// tokenStore.accountsFileReadable, for real against a scratch userData
+// (electron stubbed): missing = signed out = trustworthy; corrupt = not.
+{
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-tok-'));
+  globalThis.__YCAL_TEST_USERDATA = dir;
+  const T = await import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({
+    entryPoints: [path.join(ROOT, 'src/main/tokenStore.ts')], bundle: true, format: 'esm', platform: 'node', write: false,
+    plugins: [{ name: 'electron-stub', setup(b) {
+      b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub' }));
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const app = { getPath: () => globalThis.__YCAL_TEST_USERDATA }; export const safeStorage = { isEncryptionAvailable: () => false };' }));
+    } }],
+  })).outputFiles[0].text).toString('base64'));
+  const f = path.join(dir, 'accounts.json');
+  check('accounts file missing (signed out) → readable', T.accountsFileReadable() === true);
+  fs.writeFileSync(f, '{"version":1,"accounts":[]}');
+  check('accounts file valid → readable', T.accountsFileReadable() === true);
+  fs.writeFileSync(f, '{"version":1,"accou');
+  check('accounts file corrupt JSON → NOT readable (Drive list counts as incomplete)', T.accountsFileReadable() === false);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 // main: a failed Drive account list must reach the renderer as
 // remoteComplete:false (main is Electron-bound; checked at the source).
 {
@@ -105,6 +150,10 @@ async function refresh(shown, local, full) {
     /list failed for[\s\S]{0,200}opts\?\.onAccountError\?\.\(acct\.id\)/.test(arch));
   check('listNotesWithRemote turns an account error or a throw into remoteComplete=false',
     /onAccountError: \(\) => \{ remoteComplete = false; \}/.test(store) && /catch \{ remoteComplete = false; \}/.test(store));
+  check('a corrupt accounts file starts listNotesWithRemote as incomplete',
+    /let remoteComplete = accountsFileReadable\(\);/.test(store));
+  check('local rows carry a real duration (recordingDurationSec), Drive meta fills it on merge',
+    /buildLocalSummary\(r, meta\?\.title \|\| title, at, entries, durationSec\)/.test(store) && /if \(fromMeta > 0\) existing\.durationSec = fromMeta;/.test(store));
   check('the NotesList IPC answer carries remoteComplete',
     /const \{ notes, remoteComplete \} = await listNotesWithRemote\(\);\s*return \{ ok: true as const, notes, remoteComplete \}/.test(idx));
 }
