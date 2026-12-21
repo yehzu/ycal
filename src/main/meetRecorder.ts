@@ -3999,6 +3999,11 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
     return [];
   }
   if (imported) {
+    // Marked BEFORE the first request: the importer deletes a finished take
+    // once nothing is pending, and a quit during the check or the upload
+    // would otherwise leave no marker — the only copy gone, never uploaded.
+    // Success and a deliberate skip clear it; a failure keeps it for the retry.
+    markUploadPending(input, 'upload in progress');
     const archive = await archiveStateAnywhere(input.eventId);
     if (archive.exists === null) {
       rlog(`upload(${input.eventId}) meet import — could not check the archive, kept pending`);

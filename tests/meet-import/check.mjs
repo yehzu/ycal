@@ -596,7 +596,13 @@ console.log('\n── tripwires');
     /archiveStateAnywhere\(input\.eventId\)/.test(up) && /exists === null[\s\S]*markUploadPending/.test(up));
   truthy('…and never lands on a recorded note', /archive\.exists && archive\.origin !== MEET_IMPORT_ORIGIN/.test(up));
   truthy('an import uploads no audio', /const uploadAudio = imported \? false/.test(up));
+  truthy('an import\'s upload is marked pending BEFORE its first request (a quit mid-upload keeps the take)',
+    /if \(imported\) \{[\s\S]{0,600}markUploadPending\(input, 'upload in progress'\);\s*const archive = await archiveStateAnywhere/.test(up));
   const arch = src('src/main/meetingArchive.ts');
+  const anywhere = arch.slice(arch.indexOf('export async function archiveStateAnywhere'));
+  truthy('every account is asked: a recorded note anywhere outranks an import, "maybe" outranks an import',
+    /if \(origin !== MEET_IMPORT_ORIGIN\) return \{ exists: true/.test(anywhere) && /imported \?\?= acc\.id;\s*continue;/.test(anywhere)
+    && anywhere.indexOf('if (unknown)') < anywhere.indexOf('if (imported)'));
   truthy('an import records no audioBytes (a real recording may replace it)', /input\.audioFile && !input\.origin/.test(arch));
   const drv = src('src/main/meetImportDrive.ts');
   truthy('the download streams (never buffered)', /responseType: 'stream'/.test(drv) && !/arraybuffer/.test(drv));

@@ -52,6 +52,7 @@ import { getAccount, listAccounts } from './tokenStore';
 import { DriveAppDataAPI, type AppDataFile } from './driveAppData';
 import { rlog } from './recorderLog';
 import { isDiarizationSkipped, parseSpeakerSidecar } from '@shared/diarizationStatus';
+import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 
 export type ArtifactKind = 'audio' | 'transcript' | 'summary';
 
@@ -1037,12 +1038,17 @@ export async function findAccountForArchive(eventId: string): Promise<string | n
 
 // Is there a note for this event in ANY signed-in account's archive, and
 // where did it come from? Asks for the meta and the transcript by name (two
-// small queries per account). `exists: null` = some account could not be
-// asked, which callers must read as "maybe" — never as "nothing there".
+// small queries per account) in EVERY account: two Macs signed in to
+// different accounts can archive the same meeting in two places, and a
+// recorded note anywhere outranks an import anywhere — so the answer is the
+// recorded one when there is one, then "maybe" (`exists: null`, some account
+// could not be asked — never read as "nothing there"), then an import, then
+// nothing. A meta that does not read counts as recorded (the safe side).
 export async function archiveStateAnywhere(
   eventId: string,
 ): Promise<{ exists: boolean | null; origin: string | null; accountId: string | null }> {
   let unknown = false;
+  let imported: string | null = null;
   for (const acc of listAccounts()) {
     try {
       const api = new DriveAppDataAPI(authClientForAccount(acc));
@@ -1052,8 +1058,10 @@ export async function archiveStateAnywhere(
         try {
           const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
           origin = typeof meta.origin === 'string' ? meta.origin : null;
-        } catch { /* unreadable meta — still a note */ }
-        return { exists: true, origin, accountId: acc.id };
+        } catch { /* unreadable meta — still a note, taken as recorded */ }
+        if (origin !== MEET_IMPORT_ORIGIN) return { exists: true, origin, accountId: acc.id };
+        imported ??= acc.id;
+        continue;
       }
       const transcript = await api.file(nameFor(eventId, 'transcript'));
       if (transcript?.id) return { exists: true, origin: null, accountId: acc.id };
@@ -1062,5 +1070,7 @@ export async function archiveStateAnywhere(
       unknown = true;
     }
   }
-  return { exists: unknown ? null : false, origin: null, accountId: null };
+  if (unknown) return { exists: null, origin: null, accountId: null };
+  if (imported) return { exists: true, origin: MEET_IMPORT_ORIGIN, accountId: imported };
+  return { exists: false, origin: null, accountId: null };
 }
