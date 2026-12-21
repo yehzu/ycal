@@ -70,6 +70,12 @@ const GLOSSARY_SUFFIX = '.glossary.json';
 // it stays out of the tightly-typed ArtifactKind trio.
 const NOTE_SUFFIX = '.note.json';
 const PREFIX = 'meet__';
+// `meet__<id>.origin.json` — written FIRST by an import's upload, so an
+// import interrupted before its meta is never mistaken for a recorded note
+// (archiveStateAnywhere). Removed by the next upload of a real recording.
+// Not an ArtifactKind: parseName ignores it; deleteMeetingArchive removes it
+// with the rest (prefix match).
+const ORIGIN_SUFFIX = '.origin.json';
 
 export interface ArchiveMeta {
   eventId: string;
@@ -169,6 +175,10 @@ function metaNameFor(eventId: string): string {
 
 function glossaryNameFor(eventId: string): string {
   return `${PREFIX}${safeEventId(eventId)}${GLOSSARY_SUFFIX}`;
+}
+
+function originNameFor(eventId: string): string {
+  return `${PREFIX}${safeEventId(eventId)}${ORIGIN_SUFFIX}`;
 }
 
 function noteNameFor(eventId: string): string {
@@ -531,6 +541,23 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
     },
     errors: {},
   };
+
+  // Provenance before any artifact (see ORIGIN_SUFFIX). An import that
+  // cannot write it uploads nothing — the caller keeps it pending. A real
+  // recording clears a stale one, best-effort, before its own files.
+  if (input.origin) {
+    try {
+      await api.upsert(originNameFor(input.eventId), JSON.stringify({ origin: input.origin }));
+    } catch (e) {
+      result.errors.meta = `origin marker not written: ${e instanceof Error ? e.message : String(e)}`;
+      return result;
+    }
+  } else {
+    try {
+      const stale = await api.file(originNameFor(input.eventId));
+      if (stale?.id) await api.delete(stale.id);
+    } catch { /* best-effort: a meta written below outranks it anyway */ }
+  }
 
   const plan: Array<{ kind: ArtifactKind; file: string | null | undefined }> = [
     { kind: 'transcript', file: input.transcriptFile },
@@ -1064,7 +1091,16 @@ export async function archiveStateAnywhere(
         continue;
       }
       const transcript = await api.file(nameFor(eventId, 'transcript'));
-      if (transcript?.id) return { exists: true, origin: null, accountId: acc.id };
+      if (transcript?.id) {
+        // No meta yet: an interrupted upload. Its origin marker says whose.
+        const marker = await api.file(originNameFor(eventId));
+        if (marker?.id) {
+          let origin: string | null = null;
+          try { origin = (JSON.parse((await api.read(marker.id)).toString('utf-8')) as { origin?: string }).origin ?? null; } catch { /* */ }
+          if (origin === MEET_IMPORT_ORIGIN) { imported ??= acc.id; continue; }
+        }
+        return { exists: true, origin: null, accountId: acc.id };
+      }
     } catch (e) {
       rlog(`archive(${eventId}) could not ask ${acc.email}: ${e instanceof Error ? e.message : String(e)}`);
       unknown = true;

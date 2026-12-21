@@ -603,6 +603,11 @@ console.log('\n── tripwires');
   truthy('every account is asked: a recorded note anywhere outranks an import, "maybe" outranks an import',
     /if \(origin !== MEET_IMPORT_ORIGIN\) return \{ exists: true/.test(anywhere) && /imported \?\?= acc\.id;\s*continue;/.test(anywhere)
     && anywhere.indexOf('if (unknown)') < anywhere.indexOf('if (imported)'));
+  truthy('an import writes its origin marker before any artifact, and a meta-less import reads as an import',
+    /if \(input\.origin\) \{\s*try \{\s*await api\.upsert\(originNameFor/.test(arch)
+    && arch.indexOf('await api.upsert(originNameFor') < arch.indexOf("{ kind: 'transcript', file: input.transcriptFile }")
+    && /marker = await api\.file\(originNameFor\(eventId\)\)[\s\S]{0,300}origin === MEET_IMPORT_ORIGIN\) \{ imported \?\?= acc\.id; continue; \}/.test(anywhere));
+  truthy('a real recording\'s upload clears a stale origin marker', /const stale = await api\.file\(originNameFor/.test(arch));
   truthy('an import records no audioBytes (a real recording may replace it)', /input\.audioFile && !input\.origin/.test(arch));
   const drv = src('src/main/meetImportDrive.ts');
   truthy('the download streams (never buffered)', /responseType: 'stream'/.test(drv) && !/arraybuffer/.test(drv));
