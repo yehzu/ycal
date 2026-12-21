@@ -34,7 +34,7 @@
     "test:summary-retry": "node tests/summary-retry/check.mjs",
     "test:merge-pipeline": "node tests/merge-pipeline/check.mjs",
     "test:grace-relaunch": "node tests/grace-relaunch/check.mjs",
-    "test:meet-import": "node tests/meet-import/check.mjs",
+    "test:meet-import": "node tests/meet-import/check.mjs && node tests/meet-import/pipeline.mjs",
     "test:launch": "node tests/launch/check.mjs",
     "test:voiceprint": "node tests/voiceprint/check.mjs",
     "test:notes-list": "node tests/notes-list/check.mjs",
