@@ -87,6 +87,7 @@ export async function uploadMeetingNoteSidecar() { return null; }
 export async function listMeetingArchive() { return null; }
 export async function listAllMeetingArchives() { return []; }
 export async function deleteMeetingArchive() { return { ok: true }; }
+export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `);
 
 const archiveStub = {

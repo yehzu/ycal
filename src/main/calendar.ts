@@ -6,6 +6,7 @@ import { google, calendar_v3 } from 'googleapis';
 import { authClientForAccount } from './auth';
 import { listAccounts, getAccount } from './tokenStore';
 import { NETWORK_TIMEOUT_MS, withNetworkTimeout } from './networkTimeout';
+import { findMeetRecordings, type MeetRecordingRef } from '@shared/meetImport';
 import type {
   CalendarSummary,
   CalendarEvent,
@@ -623,4 +624,99 @@ export async function listEvents(req: ListEventsRequest): Promise<ListEventsResu
   }
 
   return { events: out, failures };
+}
+
+// ── Meet recordings attached to events (src/main/meetImportRunner.ts) ────
+// Read straight from the account's primary calendar, outside the agenda's
+// calendar filters and caches: the question is "which of MY meetings got a
+// recording", not what the sidebar shows. Only calendar scopes are needed
+// to see the attachment; downloading it is the runner's business.
+
+export interface RecordedMeetingEvent {
+  event: CalendarEvent;
+  organizer: string | null;
+  recordings: MeetRecordingRef[];
+}
+
+function recordedMeetingFrom(accountId: string, ev: calendar_v3.Schema$Event): RecordedMeetingEvent | null {
+  if (!ev.id || !ev.start || !ev.end || ev.status === 'cancelled') return null;
+  const recordings = findMeetRecordings(ev.attachments ?? []);
+  if (recordings.length === 0) return null;
+  const { iso: start, allDay } = isoFromGoogleDate(ev.start);
+  const { iso: end } = isoFromGoogleDate(ev.end);
+  const meet = resolveMeet(ev);
+  const attendees = resolveAttendees(ev);
+  const event: CalendarEvent = {
+    id: ev.id,
+    ...(ev.recurringEventId ? { recurringEventId: ev.recurringEventId } : {}),
+    calendarId: 'primary',
+    accountId,
+    start,
+    end,
+    allDay,
+    title: ev.summary ?? '(no title)',
+    location: ev.location ?? null,
+    description: ev.description ?? null,
+    color: '#888888',
+    colorId: ev.colorId ?? null,
+    htmlLink: ev.htmlLink ?? null,
+    status: ev.status ?? 'confirmed',
+    eventType: ev.eventType ?? 'default',
+    rsvp: resolveRsvp(ev),
+    ...(meet.meetUrl ? { meetUrl: meet.meetUrl } : {}),
+    ...(meet.meetLabel ? { meetLabel: meet.meetLabel } : {}),
+    ...(attendees ? { attendees } : {}),
+  };
+  return { event, organizer: ev.organizer?.email ?? null, recordings };
+}
+
+/** Events on the account's primary calendar in [timeMin, timeMax) that carry
+ * a Meet recording. Throws on any fetch failure — the caller must not read a
+ * failed scan as "no recordings". */
+export async function listMeetRecordingEvents(
+  accountId: string,
+  timeMin: string,
+  timeMax: string,
+): Promise<RecordedMeetingEvent[]> {
+  if (isDemoMode()) return [];
+  const out: RecordedMeetingEvent[] = [];
+  let pageToken: string | undefined;
+  do {
+    const pt = pageToken;
+    const res = await withTransientRetry(`${accountId}/meet-recordings`, () =>
+      withNetworkTimeout(`${accountId}/meet-recordings`, () =>
+        cal(accountId).events.list(
+          {
+            calendarId: 'primary',
+            timeMin,
+            timeMax,
+            singleEvents: true,
+            orderBy: 'startTime',
+            maxResults: 2500,
+            pageToken: pt,
+          },
+          { timeout: NETWORK_TIMEOUT_MS },
+        ),
+      ),
+    );
+    for (const ev of res.data.items ?? []) {
+      const r = recordedMeetingFrom(accountId, ev);
+      if (r) out.push(r);
+    }
+    pageToken = res.data.nextPageToken ?? undefined;
+  } while (pageToken);
+  return out;
+}
+
+/** One event by id on the account's primary calendar; null when this account
+ * cannot see it or it carries no recording. */
+export async function getMeetRecordingEvent(accountId: string, eventId: string): Promise<RecordedMeetingEvent | null> {
+  if (isDemoMode()) return null;
+  try {
+    const res = await withNetworkTimeout(`${accountId}/events.get`, () =>
+      cal(accountId).events.get({ calendarId: 'primary', eventId }, { timeout: NETWORK_TIMEOUT_MS }));
+    return recordedMeetingFrom(accountId, res.data);
+  } catch {
+    return null;
+  }
 }

@@ -207,6 +207,9 @@ export function setUiSettings(patch: Partial<UiSettings>): void {
   if (patch.recorderVoiceprint !== undefined) {
     next.recorderVoiceprint = { enabled: patch.recorderVoiceprint.enabled === true };
   }
+  if (patch.recorderMeetImport !== undefined) {
+    next.recorderMeetImport = { ...(next.recorderMeetImport ?? {}), ...patch.recorderMeetImport };
+  }
   if (patch.recorderContinuous !== undefined) {
     // Per-field merge: a patch carrying one field keeps the others.
     next.recorderContinuous = { ...(next.recorderContinuous ?? {}), ...patch.recorderContinuous };

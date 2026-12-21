@@ -533,7 +533,9 @@ function NoteCard({
     >
       <div className="nt-card-top">
         {start && <span className="nt-card-time">{start}</span>}
-        <span className="nt-card-cal"><span className="sw" />{note.hasAudio ? 'Recording' : 'Drive'}</span>
+        <span className="nt-card-cal" title={note.origin === 'meet-recording' ? 'Made from the Google Meet recording' : undefined}>
+          <span className="sw" />{note.origin === 'meet-recording' ? 'Meet recording' : note.hasAudio ? 'Recording' : 'Drive'}
+        </span>
       </div>
       <div className="nt-card-ttl">{ov?.title ?? note.title}</div>
       <div className="nt-card-meta">
@@ -777,10 +779,20 @@ function NoteDoc({
     return () => window.clearTimeout(id);
   }, [reproc]);
 
-  const reprocBlocked = !base.audioFile;
+  // A note made from a Meet recording keeps no audio: its Reprocess
+  // downloads the recording again (any kind — it is a full run).
+  const fromMeet = base.origin === 'meet-recording' && !base.audioFile;
+  const reprocBlocked = !base.audioFile && !fromMeet;
   const kickReprocess = async (
     kind: 'note' | 'transcript' | 'all', contextOverride?: string,
   ): Promise<void> => {
+    if (fromMeet) {
+      setReproc({ kind });
+      const extraContext = (contextOverride ?? note.reprocessContext).trim() || undefined;
+      const res = await window.ycal.meetImportReprocess({ eventId: base.id, extraContext });
+      if (!res.ok) { setReproc(null); window.alert('Can’t reprocess: ' + res.error); }
+      return;
+    }
     if (!base.audioFile) {
       window.alert('No local audio on this Mac — open this meeting on the Mac that recorded it to reprocess.');
       return;
@@ -800,6 +812,17 @@ function NoteDoc({
       : await window.ycal.recorderReprocess(payload);
     if (!res.ok) { setReproc(null); window.alert('Reprocess failed: ' + res.error); }
   };
+  // A Meet re-download that fails after it was queued: say why, stop the spinner.
+  useEffect(() => {
+    if (!reproc || !fromMeet) return undefined;
+    return window.ycal.onMeetImportStatusChanged((st) => {
+      const j = st.jobs.find((x) => x.eventId === base.id);
+      if (j && (j.state === 'waiting' || j.state === 'gave-up' || j.state === 'failed' || j.state === 'skipped' || j.state === 'needs-permission')) {
+        setReproc(null);
+        window.alert('Can’t reprocess: ' + (j.detail ?? j.state));
+      }
+    });
+  }, [reproc, fromMeet, base.id]);
   const doApplyDictionary = (): void => applyFixes(dictResolvableFixes());
 
   // ── highlight selection toolbar ──
@@ -969,7 +992,9 @@ function NoteDoc({
       <div className="nt-doc-inner">
         {/* masthead */}
         <div className="nt-mast-eyebrow">
-          <span className="sw" />{base.hasAudio ? 'Recorded minutes' : 'Drive minutes'}
+          <span className="sw" />{base.origin === 'meet-recording'
+            ? 'Minutes from the Meet recording'
+            : base.hasAudio ? 'Recorded minutes' : 'Drive minutes'}
         </div>
         <Editable tag="h1" className="nt-title" singleLine text={note.title}
           placeholder="Untitled meeting"

@@ -1,6 +1,7 @@
 import type { IntentsStore } from '../intents';
 import { IntentsSettings } from './IntentsUI';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MeetImportStatus } from '@shared/meetImport';
 import type {
   AccountSummary, AppleCalendarAutoStatus, AppleCalendarStatus,
   AttendeeSuggestion, CalendarSummary, CloudStorageInfo,
@@ -282,6 +283,7 @@ export function SettingsModal(props: Props) {
                 setVoiceprint={props.setRecorderVoiceprint}
               />
             )}
+            {tab === 'recording' && <MeetImportPrefs onSignInAgain={props.onAddAccount} />}
             {tab === 'shortcuts' && <PrefsShortcuts />}
             {tab === 'updates' && <PrefsUpdates />}
             {tab === 'intents' && props.intents && <IntentsSettings store={props.intents} />}
@@ -3502,6 +3504,111 @@ function humaniseBaseName(base: string): string {
                  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][parseInt(mo, 10) - 1] ?? mo;
   const title = slug.replace(/-/g, ' ');
   return `${month} ${parseInt(d, 10)} ${hh}:${mm} · ${title}`;
+}
+
+// Notes from Google Meet recordings (src/main/meetImportRunner.ts). Self-
+// contained: it reads the importer's status from main and writes its one
+// setting straight through setUiSettings (main merges per key, so App's own
+// settings saves never touch it).
+function MeetImportPrefs({ onSignInAgain }: { onSignInAgain: () => void }) {
+  const [st, setSt] = useState<MeetImportStatus | null | undefined>(undefined);
+  const [checking, setChecking] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void window.ycal.meetImportStatus().then((s) => { if (live) setSt(s); });
+    const off = window.ycal.onMeetImportStatusChanged((s) => setSt(s));
+    return () => { live = false; off(); };
+  }, []);
+  if (st === undefined) return null;
+  if (st === null) {
+    return (
+      <>
+        <h3 className="pref-h" style={{ marginTop: 18 }}>Notes from Meet recordings</h3>
+        <p className="pref-row-hint">Not running on this Mac.</p>
+      </>
+    );
+  }
+  const setEnabled = async (v: boolean): Promise<void> => {
+    await window.ycal.setUiSettings({ recorderMeetImport: { enabled: v } });
+    setSt({ ...st, enabled: v });
+  };
+  const checkNow = async (): Promise<void> => {
+    setChecking(true);
+    try {
+      const r = await window.ycal.meetImportScanNow();
+      if (r.ok && r.status) setSt(r.status);
+    } finally { setChecking(false); }
+  };
+  const missing = st.accounts.filter((a) => a.scope === 'missing');
+  const stateLabel: Record<string, string> = {
+    queued: 'Queued', downloading: 'Downloading', extracting: 'Extracting audio', processing: 'Transcribing',
+    done: 'Done', waiting: 'Will retry', failed: 'Failed', 'gave-up': 'Gave up', skipped: 'Skipped',
+    'needs-permission': 'Needs permission',
+  };
+  const when = (ms?: number | null) => (ms ? new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
+  return (
+    <>
+      <h3 className="pref-h" style={{ marginTop: 18 }}>Notes from Meet recordings</h3>
+      <PrefRow
+        label="Make notes from Meet recordings"
+        hint={st.enabled
+          ? 'When a meeting nobody recorded with yCal gets a Google Meet recording, it is downloaded once (by one of your Macs), transcribed and summarised like a recording, then the video and audio are deleted.'
+          : 'Off — Meet recordings are never downloaded.'}
+      >
+        <PrefSwitch value={st.enabled} onChange={(v) => { void setEnabled(v); }} />
+      </PrefRow>
+      {st.enabled && (
+        <>
+          {st.accounts.map((a) => (
+            <PrefRow
+              key={a.accountId}
+              label={a.email}
+              hint={a.scope === 'ok'
+                ? 'Can read Meet recordings.'
+                : a.scope === 'missing'
+                  ? 'Signed in before this feature existed — sign in again to enable it for this account.'
+                  : 'Permission not checked yet.'}
+            >
+              {a.scope === 'missing' && (
+                <button className="pref-btn" onClick={onSignInAgain}>Sign in again to enable</button>
+              )}
+            </PrefRow>
+          ))}
+          {!st.capable && (
+            <p className="pref-row-hint" style={{ color: 'var(--warn, #b5532a)' }}>
+              This Mac can’t transcribe ({st.capableReason ?? 'recorder not set up'}); another Mac will handle the recordings.
+            </p>
+          )}
+          {st.lastScanError && <p className="pref-row-hint" style={{ color: 'var(--warn, #b5532a)' }}>Last check: {st.lastScanError}</p>}
+          <PrefRow
+            label="Recent"
+            hint={`Meetings that ended after ${when(st.since)} · last checked ${when(st.lastScanAt)}${st.scanning ? ' · checking now' : ''}`}
+          >
+            <button className="pref-btn" disabled={checking || st.scanning || missing.length === st.accounts.length}
+              onClick={() => { void checkNow(); }}>Check now</button>
+          </PrefRow>
+          {st.jobs.length > 0 && (
+            <div className="pref-row-hint" style={{ display: 'grid', gap: 4, marginTop: 4 }}>
+              {st.jobs.slice(0, 8).map((j) => (
+                <div key={j.eventId} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
+                  <span style={{ minWidth: 110, fontWeight: 600 }}>
+                    {stateLabel[j.state] ?? j.state}
+                    {j.state === 'downloading' && j.received !== undefined
+                      ? (j.total ? ` ${Math.floor((j.received / j.total) * 100)}%` : ` ${Math.round(j.received / 1e6)} MB`)
+                      : ''}
+                  </span>
+                  <span>{j.title}</span>
+                  <span style={{ color: 'var(--ink-mute)' }}>
+                    {[j.retryAt ? `retry ${when(j.retryAt)}` : '', j.detail ?? ''].filter(Boolean).join(' · ')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
 }
 
 // 記住講者的聲音 — cross-meeting voiceprints. Default off; needs speaker
