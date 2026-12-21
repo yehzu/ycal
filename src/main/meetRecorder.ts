@@ -3990,6 +3990,14 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
   // archived while this one was downloading — asked again right here, so a
   // retried upload asks too. Can't ask → stays pending, retried later.
   const imported = isMeetImportTake(input.audioFile);
+  if (imported && !input.transcriptFile && !input.summaryFile) {
+    // Nothing made (whisper failed): an import uploads no audio, so this
+    // would be an empty note — and its meta alone would read as "archived",
+    // stopping every retry. The importer retries instead.
+    rlog(`upload(${input.eventId}) meet import produced nothing — not uploaded`);
+    clearUploadPending(input.audioFile);
+    return [];
+  }
   if (imported) {
     const archive = await archiveStateAnywhere(input.eventId);
     if (archive.exists === null) {

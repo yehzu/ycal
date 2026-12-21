@@ -592,7 +592,9 @@ export async function deleteNote(
     if (!error) error = e instanceof Error ? e.message : String(e);
   }
   // Deleted means deleted: the Meet-recording importer must not bring it back.
-  try { await markMeetImportDeclined(eventId); } catch { /* best-effort */ }
+  // In the background — it is a Drive round trip per account — and never for
+  // an ad-hoc Meet (`meet-…`), which no calendar event carries a recording for.
+  if (!isAdhocRecordingId(eventId)) void markMeetImportDeclined(eventId).catch(() => { /* best-effort */ });
 
   return { ok: true, removed: local.removed, driveDeleted, error };
 }

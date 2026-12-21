@@ -174,7 +174,9 @@ function fakeDrive() {
         return [...files.values()].filter((f) => f.account === accountId)
           .map((f) => ({ fileId: f.id, name: f.name, createdAt: f.createdAt, body: null }));
       },
+      readFails: false,
       async read(_a, file) {
+        if (this.readFails) throw new Error('429 rate limited');
         const f = files.get(file.fileId);
         return { ...file, body: f ? R.parseClaimBody(f.text) : null };
       },
@@ -221,16 +223,19 @@ function mac(drive, deviceId, opts = {}) {
     enabled: () => true,
     capable: () => ({ ok: true }),
     since: () => T0 - 24 * HOUR,
-    accounts: () => [{ id: 'acct-work', email: 'me@work.example' }],
+    accounts: () => opts.accounts ?? [{ id: 'acct-work', email: 'me@work.example' }],
     scopes: async () => (opts.scopes === undefined ? ['openid', R.DRIVE_READONLY_SCOPE] : opts.scopes),
     scopeStateOf: R.scopeState,
-    listCandidates: async () => (opts.listFails ? Promise.reject(new Error('calendar down')) : [MEETING]),
+    listCandidates: async (accountId) => (opts.listFails ? Promise.reject(new Error('calendar down'))
+      : [{ ...MEETING, accountId, accountEmail: accountId === 'acct-work' ? 'me@work.example' : `${accountId}@x.example` }]),
     getCandidate: async () => MEETING,
     archived: async () => (typeof archive === 'function' ? archive() : archive),
     inPipeline: () => false,
     claims: drive.store,
-    download: async (_acct, fileId, dest, o) => {
+    download: async (acct, fileId, dest, o) => {
       calls.download++;
+      (calls.downloadAccounts ||= []).push(acct);
+      if (opts.noAccessFor?.includes(acct)) { const e = new Error('access denied for this account'); e.noAccess = true; throw e; }
       if (opts.beforeDownload) await opts.beforeDownload(o);
       if (opts.downloadFails) { fs.writeFileSync(dest, 'partial'); throw new Error('download stalled'); }
       fs.writeFileSync(dest, `video ${fileId}`);
@@ -442,7 +447,9 @@ function mac(drive, deviceId, opts = {}) {
   await new Promise((r) => setTimeout(r, 20));
   A.importer.stop();
   await p;
-  check('stop() aborts the download, temp emptied, retry kept', [A.workFiles(), drive.claimsOf(MEETING.eventId)[0].state], [[], 'waiting']);
+  const c = drive.claimsOf(MEETING.eventId)[0];
+  check('stop() aborts the download and empties temp; quitting costs no attempt and lets go at once',
+    [A.workFiles(), c.state, c.attempts, c.expiresAt <= T0], [[], 'waiting', 0, true]);
 }
 
 {
@@ -480,6 +487,66 @@ function mac(drive, deviceId, opts = {}) {
   await X.importer.scan();
   truthy('a calendar that cannot be read is reported, not read as "no recordings"',
     /calendar down/.test(X.importer.status().lastScanError ?? ''));
+}
+
+{
+  // A claim that cannot be READ is not "no claim": the meeting is skipped.
+  const drive = fakeDrive();
+  await drive.store.write('acct-work', R.claimFileName(MEETING.eventId, 'mac-B'),
+    R.doneClaim(R.workingClaim(MEETING.eventId, 'mac-B', 'b', 0, T0 - 2 * HOUR), T0 - HOUR), null);
+  drive.store.readFails = true;
+  const A = mac(drive, 'mac-A');
+  await A.importer.scan();
+  check('claims unreadable (429) → no download, no new claim', [A.calls.download, drive.files.size], [0, 1]);
+}
+
+{
+  // The recording is not shared with the claim's account, but with another.
+  const drive = fakeDrive();
+  const accounts = [{ id: 'acct-work', email: 'me@work.example' }, { id: 'acct-home', email: 'me@home.example' }];
+  const A = mac(drive, 'mac-A', { accounts, noAccessFor: ['acct-work'] });
+  await A.importer.scan();
+  check('403 on one account → the other account downloads it', [A.calls.downloadAccounts, A.calls.process], [['acct-work', 'acct-home'], 1]);
+  const B = mac(fakeDrive(), 'mac-B', { noAccessFor: ['acct-work'] });
+  await B.importer.scan();
+  const c = B.importer.status().jobs[0];
+  const claim = [...B.importer.status().jobs][0];
+  check('no account may read it → "needs permission", NOT a counted attempt, looked at again in 4 h',
+    [c.state, c.attempts ?? 0, c.retryAt - T0], ['needs-permission', 0, C.NO_ACCESS_RETRY_MS]);
+}
+
+{
+  // A double click on Reprocess queues one job.
+  const drive = fakeDrive();
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const A = mac(drive, 'mac-A', { beforeDownload: () => gate });
+  const first = A.importer.scan();
+  await new Promise((r) => setTimeout(r, 20));
+  const r1 = await A.importer.request('other-event'.replace('other-event', MEETING.eventId), { force: true });
+  check('a request while that meeting runs → busy', r1.reason, 'busy');
+  release();
+  await first;
+  const B = mac(fakeDrive(), 'mac-B');
+  const q1 = await B.importer.request(MEETING.eventId);
+  const q2 = await B.importer.request(MEETING.eventId);
+  await B.importer.scan();
+  check('two requests in a row → one queued, one "busy", one download', [q1.ok, q2.reason, B.calls.download], [true, 'busy', 1]);
+}
+
+{
+  // Quit mid-transcription, relaunch, the resumed run fails with no
+  // transcript: the take is deleted AND the claim goes back to a retry.
+  const drive = fakeDrive();
+  const A = mac(drive, 'mac-A');
+  const base = R.takeBaseName(MEETING.title, MEETING.eventId, MEETING.start);
+  fs.writeFileSync(path.join(A.rec, `${base}.m4a`), 'audio');
+  fs.writeFileSync(path.join(A.rec, `${base}.meet-import.json`), JSON.stringify({ eventId: MEETING.eventId, accountId: 'acct-work' }));
+  await drive.store.write('acct-work', R.claimFileName(MEETING.eventId, 'mac-A'),
+    R.doneClaim(R.workingClaim(MEETING.eventId, 'mac-A', 'a', 0, T0 - HOUR), T0 - HOUR), null);
+  await A.importer.sweepAndRevert();
+  const c = drive.claimsOf(MEETING.eventId)[0];
+  check('failed resumed run → take deleted, claim back to waiting (attempt counted)', [A.files(), c.state, c.attempts], [[], 'waiting', 1]);
 }
 
 // ── 3. ffmpeg ───────────────────────────────────────────────────────────
@@ -533,7 +600,13 @@ console.log('\n── tripwires');
   truthy('an import records no audioBytes (a real recording may replace it)', /input\.audioFile && !input\.origin/.test(arch));
   const drv = src('src/main/meetImportDrive.ts');
   truthy('the download streams (never buffered)', /responseType: 'stream'/.test(drv) && !/arraybuffer/.test(drv));
-  truthy('deleting a note leaves the "leave it alone" claim', /await markMeetImportDeclined\(eventId\)/.test(src('src/main/notesStore.ts')));
+  truthy('deleting a note leaves the "leave it alone" claim (in the background, never for ad-hoc ids)',
+    /if \(!isAdhocRecordingId\(eventId\)\) void markMeetImportDeclined\(eventId\)/.test(src('src/main/notesStore.ts')));
+  truthy('an import that made nothing is not uploaded (its meta would block every retry)',
+    /imported && !input\.transcriptFile && !input\.summaryFile/.test(up));
+  truthy('claim reads that fail throw (never "no body")', !/catch \{\s*return \{ \.\.\.file, body: null \};/.test(drv));
+  truthy('the streamed request has a deadline before its headers arrive', /const headerDeadline = setTimeout/.test(drv));
+  truthy('claims are listed by name, not by paging the whole appdata', /q: "name contains 'meet-import-claim\.'"/.test(drv));
   const idx = src('src/main/index.ts');
   truthy('the importer stops with the app', /stopMeetImport\(\)/.test(idx));
   truthy('…and never runs on demo data', /if \(!demo\) startMeetImport\(win\)/.test(idx));

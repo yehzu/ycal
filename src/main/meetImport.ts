@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  MEET_IMPORT_HEARTBEAT_MS, MEET_IMPORT_LOOKBACK_MS, MEET_IMPORT_MIN_AGE_MS, MEET_IMPORT_ORIGIN,
+  MEET_IMPORT_CLAIM_TTL_MS, MEET_IMPORT_HEARTBEAT_MS, MEET_IMPORT_LOOKBACK_MS, MEET_IMPORT_MIN_AGE_MS, MEET_IMPORT_ORIGIN,
   claimFileName, claimNamePrefix, claimsToPrune, doneClaim, failedClaim, judgeClaims, judgeEligibility,
   safeClaimId, takeBaseName, workingClaim,
   type ClaimBody, type ClaimFile, type ImportCandidate, type IneligibleReason, type MeetImportJob,
@@ -154,6 +154,16 @@ export function extractAudioArgs(inputs: string[], out: string): string[] {
   return [...args, '-filter_complex', graph, '-map', '[a]', '-vn', '-c:a', 'aac', '-b:a', '192k', '-f', 'mp4', out];
 }
 
+/** A download refused by Drive for THIS account (403 / 404): another account
+ * may still read it, and signing in again later may fix it — so it is not a
+ * counted failure. The Drive port marks such errors. */
+export function isNoAccessError(e: unknown): boolean {
+  return !!e && typeof e === 'object' && (e as { noAccess?: unknown }).noAccess === true;
+}
+
+/** Wait before trying a meeting this Mac's accounts may not read. */
+export const NO_ACCESS_RETRY_MS = 4 * 60 * 60_000;
+
 // ── The importer ─────────────────────────────────────────────────────────
 
 export interface ImportRequestResult {
@@ -176,12 +186,15 @@ export function createMeetImporter(deps: MeetImportDeps) {
   const running = new Map<string, AbortController>();
   let chain: Promise<unknown> = Promise.resolve();
   let toldNoPermission = false;
+  // Requests queued behind the running job (a double click must not queue two).
+  const queued = new Set<string>();
 
   const status = (): MeetImportStatus => ({
     enabled: deps.enabled(),
     capable: deps.capable().ok,
     capableReason: deps.capable().reason,
-    since: deps.since(),
+    // Asked only when on: asking stamps it, and the feature has not started.
+    since: deps.enabled() ? deps.since() : null,
     lastScanAt,
     lastScanError,
     scanning,
@@ -251,8 +264,11 @@ export function createMeetImporter(deps: MeetImportDeps) {
   ): Promise<ImportRequestResult> {
     const owner = claimAccountOf(seen);
     const c = owner;
-    const dl = seen.find((s) => s.accountId === owner.accountId && accountStates.get(s.accountId)?.scope === 'ok')
-      ?? seen.find((s) => accountStates.get(s.accountId)?.scope === 'ok');
+    // Every account here that may read Drive, the claim's own first: the
+    // recording is shared with attendees, not necessarily with each account.
+    const able = [...seen].sort((x, y) => (x.accountId === owner.accountId ? -1 : y.accountId === owner.accountId ? 1 : 0))
+      .filter((s) => accountStates.get(s.accountId)?.scope === 'ok');
+    const dl = able[0];
     if (!dl && seen.some((s) => accountStates.get(s.accountId)?.scope !== 'missing')) {
       // The permission check itself failed (offline, token refresh): not the
       // user's to fix — try again next scan, and say nothing.
@@ -314,10 +330,23 @@ export function createMeetImporter(deps: MeetImportDeps) {
 
     const ac = new AbortController();
     running.set(c.eventId, ac);
+    // Renewals stop for good before any final write, and a renewal already in
+    // flight is waited for — or it could land after "done" / "waiting" and
+    // turn the claim back into a working lease.
+    let renewing: Promise<unknown> = Promise.resolve();
+    let finished = false;
     let heartbeat: NodeJS.Timeout | null = setInterval(() => {
+      if (finished) return;
       const body = workingClaim(c.eventId, self, deps.host, attempts, deps.now());
-      deps.claims.write(owner.accountId, ownName, body, own).then((f) => { own = f; }, (e) => log(c.eventId, `claim renew failed: ${msg(e)}`));
+      renewing = deps.claims.write(owner.accountId, ownName, body, own)
+        .then((f) => { if (!finished) own = f; }, (e) => log(c.eventId, `claim renew failed: ${msg(e)}`));
     }, MEET_IMPORT_HEARTBEAT_MS);
+    const stopRenewing = async () => {
+      finished = true;
+      if (heartbeat) clearInterval(heartbeat);
+      heartbeat = null;
+      await renewing;
+    };
     const safe = safeClaimId(c.eventId);
     const videos: string[] = [];
     const base = takeBaseName(c.title, c.eventId, c.start);
@@ -333,15 +362,27 @@ export function createMeetImporter(deps: MeetImportDeps) {
         setJob(c, { state: 'downloading', attempts, received: 0, total: null,
           detail: c.recordings.length > 1 ? `Recording ${i + 1} of ${c.recordings.length}` : undefined });
         let lastEmit = 0;
-        await deps.download(dl.accountId, r.fileId, part, {
-          signal: ac.signal,
-          onProgress: (received, total) => {
-            const t = deps.now();
-            if (t - lastEmit < 1000 && received !== total) return;
-            lastEmit = t;
-            setJob(c, { state: 'downloading', received, total });
-          },
-        });
+        let noAccess: unknown = null;
+        for (const acc of able) {
+          try {
+            await deps.download(acc.accountId, r.fileId, part, {
+              signal: ac.signal,
+              onProgress: (received, total) => {
+                const t = deps.now();
+                if (t - lastEmit < 1000 && received !== total) return;
+                lastEmit = t;
+                setJob(c, { state: 'downloading', received, total });
+              },
+            });
+            noAccess = null;
+            break;
+          } catch (e) {
+            if (!isNoAccessError(e)) throw e;
+            noAccess = e;
+            log(c.eventId, `${acc.accountEmail} may not download ${r.fileId}: ${msg(e)}`);
+          }
+        }
+        if (noAccess) throw noAccess;
         const video = part.replace(/\.part$/, '');
         moveFile(part, video);
         videos.push(video);
@@ -354,6 +395,7 @@ export function createMeetImporter(deps: MeetImportDeps) {
       const again = await deps.archived(c.eventId);
       if (again.exists === true && !(opts.force && again.origin === MEET_IMPORT_ORIGIN)) {
         log(c.eventId, 'a note appeared in the archive meanwhile — import dropped');
+        await stopRenewing();
         own = await deps.claims.write(owner.accountId, ownName, doneClaim(own.body ?? workingClaim(c.eventId, self, deps.host, attempts, deps.now()), deps.now()), own);
         setJob(c, { state: 'done', detail: 'Already recorded elsewhere' });
         return { ok: true, message: 'A note appeared meanwhile — nothing imported.' };
@@ -369,8 +411,7 @@ export function createMeetImporter(deps: MeetImportDeps) {
       // The audio is on this Mac now: no other Mac should fetch it again,
       // even if this one quits mid-transcription (the recorder resumes the
       // take at launch). A failure below turns the claim back into a retry.
-      if (heartbeat) clearInterval(heartbeat);
-      heartbeat = null;
+      await stopRenewing();
       own = await deps.claims.write(owner.accountId, ownName, doneClaim(own.body ?? workingClaim(c.eventId, self, deps.host, attempts, deps.now()), deps.now()), own);
       setJob(c, { state: 'processing' });
       const outcome = await deps.process({ candidate: { ...c, accountId: owner.accountId }, audioFile, extraContext: opts.extraContext });
@@ -380,20 +421,36 @@ export function createMeetImporter(deps: MeetImportDeps) {
       succeeded = true;
       return { ok: true, message: 'Done — the note is in Notes.' };
     } catch (e) {
-      const error = ac.signal.aborted ? 'cancelled' : msg(e);
+      const cancelled = ac.signal.aborted;
+      const error = cancelled ? 'cancelled' : msg(e);
       log(c.eventId, `failed: ${error}`);
       if (placed) deleteTake(deps.recordingsDir, base);
       else { try { fs.unlinkSync(meetImportMarkerPath(audioFile)); } catch { /* */ } }
-      const failedAttempts = attempts + 1;
-      const body = failedClaim(own?.body ?? workingClaim(c.eventId, self, deps.host, attempts, deps.now()), failedAttempts, error, deps.now());
+      await stopRenewing();
+      const now = deps.now();
+      const prev = own?.body ?? workingClaim(c.eventId, self, deps.host, attempts, now);
+      let body: ClaimBody;
+      if (cancelled) {
+        // Quitting is not a failure: let go (any Mac may take it, this one at
+        // its next launch) without spending an attempt.
+        body = { ...prev, state: 'waiting', attempts, lastError: error, updatedAt: now, retryAt: now, expiresAt: now };
+        setJob(c, { state: 'waiting', attempts, retryAt: now, detail: 'Stopped when yCal quit — will continue' });
+      } else if (isNoAccessError(e)) {
+        // No account here may read the file: not counted (signing in again,
+        // or the organizer sharing it, may fix it) — looked at again later.
+        const retryAt = now + NO_ACCESS_RETRY_MS;
+        body = { ...prev, state: 'waiting', attempts, lastError: error, updatedAt: now, retryAt, expiresAt: retryAt + MEET_IMPORT_CLAIM_TTL_MS };
+        setJob(c, { state: 'needs-permission', retryAt, detail: `No account here may download the recording: ${error}` });
+      } else {
+        body = failedClaim(prev, attempts + 1, error, now);
+        setJob(c, body.state === 'gave-up'
+          ? { state: 'gave-up', attempts: attempts + 1, detail: error }
+          : { state: 'waiting', attempts: attempts + 1, retryAt: body.retryAt, detail: error });
+      }
       try { await deps.claims.write(owner.accountId, ownName, body, own); } catch (we) { log(c.eventId, `claim update failed: ${msg(we)}`); }
-      setJob(c, body.state === 'gave-up'
-        ? { state: 'gave-up', attempts: failedAttempts, detail: error }
-        : { state: 'waiting', attempts: failedAttempts, retryAt: body.retryAt, detail: error });
       return { ok: false, message: `Failed: ${error}` };
     } finally {
-      if (heartbeat) clearInterval(heartbeat);
-      heartbeat = null;
+      await stopRenewing();
       running.delete(c.eventId);
       for (const v of videos) { try { fs.unlinkSync(v); } catch { /* */ } }
       for (let i = 0; i < c.recordings.length; i++) {
@@ -402,15 +459,26 @@ export function createMeetImporter(deps: MeetImportDeps) {
       }
       try { fs.unlinkSync(staged); } catch { /* */ }
       // Delete the finished take now (it is no longer "running").
-      if (succeeded) sweepTakes();
+      if (succeeded) void sweepAndRevert();
       emit();
     }
   }
 
-  /** Delete finished imports from this Mac: done, uploaded, nothing pending. */
+  /**
+   * Delete finished imports from this Mac: done, uploaded, nothing pending.
+   * An import with audio but no transcript and nothing pending FAILED in a
+   * run this module did not watch (resumed at launch after a quit): it is
+   * deleted too, and returned so its claim — "done" since the audio landed —
+   * goes back to a retry (sweepAndRevert).
+   */
   function sweepTakes(): number {
+    return sweepCollect().removed;
+  }
+
+  function sweepCollect(): { removed: number; abandoned: Array<{ eventId: string; accountId: string | null }> } {
+    const abandoned: Array<{ eventId: string; accountId: string | null }> = [];
     let names: string[];
-    try { names = fs.readdirSync(deps.recordingsDir); } catch { return 0; }
+    try { names = fs.readdirSync(deps.recordingsDir); } catch { return { removed: 0, abandoned }; }
     let removed = 0;
     for (const n of names) {
       if (!n.endsWith('.meet-import.json')) continue;
@@ -426,11 +494,34 @@ export function createMeetImporter(deps: MeetImportDeps) {
         if (age < STALE_SUMMARY_PENDING_MS) continue;
       }
       if (!fs.existsSync(audio) && !has('.transcript.txt')) { deleteTake(deps.recordingsDir, base); continue; }
+      if (!has('.transcript.txt')) {
+        let accountId: string | null = null;
+        try { accountId = (JSON.parse(fs.readFileSync(path.join(deps.recordingsDir, n), 'utf8')) as { accountId?: string }).accountId ?? null; } catch { /* */ }
+        abandoned.push({ eventId, accountId });
+        deps.log(`meet-import(${eventId}) processing failed after a relaunch — take deleted, claim back to a retry`);
+      }
       const k = deleteTake(deps.recordingsDir, base);
       if (k > 0) {
         removed++;
         deps.log(`meet-import(${eventId}) local take deleted (${k} files) — the note stays in the archive`);
         try { deps.onTakeDeleted?.(eventId); } catch { /* */ }
+      }
+    }
+    return { removed, abandoned };
+  }
+
+  async function sweepAndRevert(): Promise<number> {
+    const { removed, abandoned } = sweepCollect();
+    for (const a of abandoned) {
+      if (!a.accountId) continue;
+      try {
+        const name = claimFileName(a.eventId, deps.deviceId());
+        const mine = (await claimsFor(a.accountId, a.eventId)).find((f) => f.name === name);
+        if (!mine?.body) continue;
+        const body = failedClaim(mine.body, mine.body.attempts + 1, 'processing failed after a relaunch', deps.now());
+        await deps.claims.write(a.accountId, name, body, mine);
+      } catch (e) {
+        log(a.eventId, `claim could not be turned back into a retry: ${msg(e)}`);
       }
     }
     return removed;
@@ -454,7 +545,7 @@ export function createMeetImporter(deps: MeetImportDeps) {
     if (stopped) return;
     const now = deps.now();
     for (const [id, j] of jobs) if (now - j.updatedAt > JOB_RETAIN_MS) jobs.delete(id);
-    sweepTakes();
+    await sweepAndRevert();
     if (!deps.enabled()) { lastScanError = null; emit(); return; }
     const cap = deps.capable();
     if (!cap.ok) { lastScanError = `This Mac cannot transcribe: ${cap.reason ?? 'recorder not set up'}`; emit(); return; }
@@ -515,6 +606,7 @@ export function createMeetImporter(deps: MeetImportDeps) {
     /** One scan (queued behind any running import). */
     scan: () => serial(scanOnce),
     sweepTakes,
+    sweepAndRevert,
     /**
      * `ycal recordings from-meet <eventId>`: check, claim and start one
      * meeting now. Resolves once it has started (or was refused); the import
@@ -524,7 +616,7 @@ export function createMeetImporter(deps: MeetImportDeps) {
       if (!deps.enabled()) return { ok: false, reason: 'disabled', message: 'Meet recording notes are turned off (recorderMeetImport.enabled).' };
       const cap = deps.capable();
       if (!cap.ok) return { ok: false, reason: 'not-capable', message: `This Mac cannot transcribe: ${cap.reason ?? 'recorder not set up'}` };
-      if (running.has(eventId)) return { ok: false, reason: 'busy', message: 'Already in progress.' };
+      if (running.has(eventId) || queued.has(eventId)) return { ok: false, reason: 'busy', message: 'Already in progress.' };
       await refreshScopes();
       const seen: SeenCandidate[] = [];
       for (const a of deps.accounts()) {
@@ -578,12 +670,15 @@ export function createMeetImporter(deps: MeetImportDeps) {
       }
       setJob(c, { state: 'queued', manual: true, detail: undefined });
       const busy = running.size > 0 || scanning;
+      queued.add(eventId);
       void serial(async () => {
         try {
           const r = await runOne(seen, { manual: true, force: !!opts.force, extraContext: opts.extraContext });
           if (!r.ok) setJob(c, { detail: r.message });
         } catch (e) {
           setJob(c, { state: 'failed', detail: msg(e) });
+        } finally {
+          queued.delete(eventId);
         }
       });
       return {
