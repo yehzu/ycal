@@ -475,8 +475,8 @@ export function createMeetImporter(deps: MeetImportDeps) {
     return sweepCollect().removed;
   }
 
-  function sweepCollect(): { removed: number; abandoned: Array<{ eventId: string; accountId: string | null }> } {
-    const abandoned: Array<{ eventId: string; accountId: string | null }> = [];
+  function sweepCollect(): { removed: number; abandoned: Array<{ eventId: string; accountId: string | null; base: string }> } {
+    const abandoned: Array<{ eventId: string; accountId: string | null; base: string }> = [];
     let names: string[];
     try { names = fs.readdirSync(deps.recordingsDir); } catch { return { removed: 0, abandoned }; }
     let removed = 0;
@@ -495,10 +495,12 @@ export function createMeetImporter(deps: MeetImportDeps) {
       }
       if (!fs.existsSync(audio) && !has('.transcript.txt')) { deleteTake(deps.recordingsDir, base); continue; }
       if (!has('.transcript.txt')) {
+        // Kept until its claim is turned back into a retry (sweepAndRevert):
+        // deleted first, an offline sweep would lose the only record of it.
         let accountId: string | null = null;
         try { accountId = (JSON.parse(fs.readFileSync(path.join(deps.recordingsDir, n), 'utf8')) as { accountId?: string }).accountId ?? null; } catch { /* */ }
-        abandoned.push({ eventId, accountId });
-        deps.log(`meet-import(${eventId}) processing failed after a relaunch — take deleted, claim back to a retry`);
+        abandoned.push({ eventId, accountId, base });
+        continue;
       }
       const k = deleteTake(deps.recordingsDir, base);
       if (k > 0) {
@@ -511,17 +513,28 @@ export function createMeetImporter(deps: MeetImportDeps) {
   }
 
   async function sweepAndRevert(): Promise<number> {
-    const { removed, abandoned } = sweepCollect();
-    for (const a of abandoned) {
-      if (!a.accountId) continue;
+    const swept = sweepCollect();
+    let removed = swept.removed;
+    for (const a of swept.abandoned) {
       try {
-        const name = claimFileName(a.eventId, deps.deviceId());
-        const mine = (await claimsFor(a.accountId, a.eventId)).find((f) => f.name === name);
-        if (!mine?.body) continue;
-        const body = failedClaim(mine.body, mine.body.attempts + 1, 'processing failed after a relaunch', deps.now());
-        await deps.claims.write(a.accountId, name, body, mine);
+        if (a.accountId) {
+          const name = claimFileName(a.eventId, deps.deviceId());
+          const mine = (await claimsFor(a.accountId, a.eventId)).find((f) => f.name === name);
+          if (mine?.body && mine.body.state !== 'waiting' && mine.body.state !== 'gave-up') {
+            const body = failedClaim(mine.body, mine.body.attempts + 1, 'processing failed after a relaunch', deps.now());
+            await deps.claims.write(a.accountId, name, body, mine);
+          }
+        }
       } catch (e) {
-        log(a.eventId, `claim could not be turned back into a retry: ${msg(e)}`);
+        // Offline: keep the take (and so this record) for the next sweep.
+        log(a.eventId, `claim could not be turned back into a retry yet: ${msg(e)}`);
+        continue;
+      }
+      const k = deleteTake(deps.recordingsDir, a.base);
+      if (k > 0) {
+        removed++;
+        log(a.eventId, `processing failed after a relaunch — take deleted (${k} files), claim back to a retry`);
+        try { deps.onTakeDeleted?.(a.eventId); } catch { /* */ }
       }
     }
     return removed;
@@ -571,7 +584,8 @@ export function createMeetImporter(deps: MeetImportDeps) {
       }
       const ordered = [...byEvent.values()].sort((x, y) => x[0].end - y[0].end);
       for (const seen of ordered) {
-        if (stopped) break;
+        // Turned off mid-scan: start nothing more (the running one finishes).
+        if (stopped || !deps.enabled()) break;
         const c = claimAccountOf(seen);
         const el = await eligibility(c, false, false);
         if (!el.ok) {
@@ -673,6 +687,10 @@ export function createMeetImporter(deps: MeetImportDeps) {
       queued.add(eventId);
       void serial(async () => {
         try {
+          if (!deps.enabled() || stopped) {
+            setJob(c, { state: 'skipped', detail: 'Turned off before it started' });
+            return;
+          }
           const r = await runOne(seen, { manual: true, force: !!opts.force, extraContext: opts.extraContext });
           if (!r.ok) setJob(c, { detail: r.message });
         } catch (e) {

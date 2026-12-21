@@ -220,14 +220,14 @@ function mac(drive, deviceId, opts = {}) {
     deviceId: () => deviceId,
     host: `${deviceId}.local`,
     log: (l) => log.push(l),
-    enabled: () => true,
+    enabled: () => (opts.enabled ? opts.enabled() : true),
     capable: () => ({ ok: true }),
     since: () => T0 - 24 * HOUR,
     accounts: () => opts.accounts ?? [{ id: 'acct-work', email: 'me@work.example' }],
     scopes: async () => (opts.scopes === undefined ? ['openid', R.DRIVE_READONLY_SCOPE] : opts.scopes),
     scopeStateOf: R.scopeState,
     listCandidates: async (accountId) => (opts.listFails ? Promise.reject(new Error('calendar down'))
-      : [{ ...MEETING, accountId, accountEmail: accountId === 'acct-work' ? 'me@work.example' : `${accountId}@x.example` }]),
+      : (opts.meetings ?? [MEETING]).map((m) => ({ ...m, accountId, accountEmail: accountId === 'acct-work' ? 'me@work.example' : `${accountId}@x.example` }))),
     getCandidate: async () => MEETING,
     archived: async () => (typeof archive === 'function' ? archive() : archive),
     inPipeline: () => false,
@@ -544,9 +544,25 @@ function mac(drive, deviceId, opts = {}) {
   fs.writeFileSync(path.join(A.rec, `${base}.meet-import.json`), JSON.stringify({ eventId: MEETING.eventId, accountId: 'acct-work' }));
   await drive.store.write('acct-work', R.claimFileName(MEETING.eventId, 'mac-A'),
     R.doneClaim(R.workingClaim(MEETING.eventId, 'mac-A', 'a', 0, T0 - HOUR), T0 - HOUR), null);
+  const write = drive.store.write;
+  drive.store.write = async () => { throw new Error('offline'); };
+  await A.importer.sweepAndRevert();
+  check('offline: the abandoned take is KEPT (it is the only record of the failure)', A.files().length, 2);
+  drive.store.write = write;
   await A.importer.sweepAndRevert();
   const c = drive.claimsOf(MEETING.eventId)[0];
-  check('failed resumed run → take deleted, claim back to waiting (attempt counted)', [A.files(), c.state, c.attempts], [[], 'waiting', 1]);
+  check('online again → take deleted, claim back to waiting (attempt counted)', [A.files(), c.state, c.attempts], [[], 'waiting', 1]);
+}
+
+{
+  // Turned off while a scan is working through several meetings.
+  const drive = fakeDrive();
+  let on = true;
+  const second = { ...MEETING, eventId: 'ev2_20261222T030000Z', end: MEETING.end + 10 * MIN,
+    recordings: [{ fileId: 'vid-2', title: 'r2', mimeType: 'video/mp4' }] };
+  const A = mac(drive, 'mac-A', { meetings: [MEETING, second], enabled: () => on, beforeDownload: () => { on = false; } });
+  await A.importer.scan();
+  check('switched off during the first import → the second is not started', A.calls.download, 1);
 }
 
 // ── 3. ffmpeg ───────────────────────────────────────────────────────────
