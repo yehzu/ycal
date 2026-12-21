@@ -23,6 +23,12 @@
 //   A  graceSplit on,  back as the adopted room       → same file continues
 //   B  graceSplit on,  back as a third room            → segment ends (control)
 //   C  graceSplit off, back as a third room            → same file continues
+//   D  graceSplit on, "just left" across a relaunch: in `start` the call
+//      moves from the adopted room to a third one (a grace split, so the
+//      adopted room is recorded as left); after the relaunch the signal is
+//      lost and comes back as the room just left (its tab still open, the
+//      browser holding the mic) → the new meeting's file continues, because
+//      the left room is read back from recorder-state.json (recorderMemory)
 //
 // Stubs: `electron`; ./meetDetector (signals are fired by hand, the targeted
 // tab probe answers "gone"); ./calendar (one account, one event); and
@@ -97,12 +103,34 @@ function parent() {
       JSON.stringify({ state: B.relaunch.state, reasons: B.relaunch.stopReasons, log: B.relaunch.log.slice(-6) }));
   }
 
+  if (!B.error) {
+    const next = B.relaunch.rows.find((r) => r.eventId !== EVENT_ID && r.state === 'recording');
+    const calls = B.relaunch.scriptCalls;
+    check('B (control): …and the next meeting starts at once, in its own file',
+      !!next && calls.indexOf(`stop ${EVENT_ID}`) >= 0 && calls.indexOf(`start ${next.eventId}`) > calls.indexOf(`stop ${EVENT_ID}`),
+      JSON.stringify({ rows: B.relaunch.rows, calls }));
+  }
+
   const C = run('C');
   check('C: harness ran both phases', !C.error, C.error);
   if (!C.error) {
     check('C: graceSplit off (the default) → a third room still continues the same file',
-      C.relaunch.recovered2 && !C.relaunch.splitLogged && C.relaunch.state === 'recording',
-      JSON.stringify({ state: C.relaunch.state, log: C.relaunch.log.slice(-6) }));
+      C.relaunch.recovered2 && !C.relaunch.splitLogged && C.relaunch.state === 'recording' && !C.relaunch.scriptCalls.some((c) => c.startsWith('stop ')),
+      JSON.stringify({ state: C.relaunch.state, calls: C.relaunch.scriptCalls, log: C.relaunch.log.slice(-6) }));
+  }
+
+  const D = run('D');
+  check('D: harness ran both phases', !D.error, D.error);
+  if (!D.error) {
+    check('D: before the relaunch the call moved to the third room and the left rooms are on disk',
+      D.start.movedTo === OTHER && D.start.leftOnDisk.includes(ADOPTED) && D.start.leftOnDisk.includes(GUESSED),
+      JSON.stringify(D.start));
+    check('D: after the relaunch the third room\'s recording is adopted and the lost signal enters the grace',
+      D.relaunch.recovered && D.relaunch.recoveredMeetCode === OTHER && D.relaunch.graceEntered,
+      JSON.stringify({ recovered: D.relaunch.recovered, code: D.relaunch.recoveredMeetCode, log: D.relaunch.log.slice(-5) }));
+    check('D: back as the room just left → no split, the same file continues',
+      D.relaunch.recovered2 && !D.relaunch.splitLogged && D.relaunch.state === 'recording' && !D.relaunch.scriptCalls.slice(D.start.callCount).some((c) => c.startsWith('stop ')),
+      JSON.stringify({ state: D.relaunch.state, calls: D.relaunch.scriptCalls, log: D.relaunch.log.slice(-6) }));
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);
@@ -223,7 +251,10 @@ export function findEventAccount() { return 'acc-1'; }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // Bounded waits: a broken build must turn into a FAIL, never a hang.
   const waitFor = async (cond, tries = 100) => { for (let i = 0; i < tries; i++) { if (cond()) return true; await sleep(30); } return cond(); };
-  const row = () => MR.listRecordings().find((r) => r.eventId === EVENT_ID);
+  // The recording under test: EVENT_ID, except in D after the move, where it
+  // is the third room's (a synthesized ad-hoc id).
+  let watchId = EVENT_ID;
+  const row = () => MR.listRecordings().find((r) => r.eventId === watchId);
   const logLines = () => { try { return fs.readFileSync(LOG, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
   const readMeta = () => { try { return JSON.parse(fs.readFileSync(path.join(STATE, `${EVENT_ID}.meta.json`), 'utf8')); } catch { return null; } };
   const finish = (res) => {
@@ -246,28 +277,47 @@ export function findEventAccount() { return 'acc-1'; }
     await waitFor(() => logLines().some((l) => l.includes(`room ${ADOPTED} is now known to be its room`)));
     await sleep(50);
     const meta = readMeta();
-    finish({ started, metaKeys: meta?.meetKeys ?? [], metaRoomUnconfirmed: meta?.roomUnconfirmed ?? null, metaMeetCode: meta?.meetCode ?? null });
+    const res = { started, metaKeys: meta?.meetKeys ?? [], metaRoomUnconfirmed: meta?.roomUnconfirmed ?? null, metaMeetCode: meta?.meetCode ?? null };
+    if (sc === 'D') {
+      // 2b. The call moves on: signal lost, then back as a third room with the
+      //     mic held → a grace split; the rooms left are remembered.
+      globalThis.__fireSignal({ inMeet: false, title: null, source: null, roomCode: null, micInCall: null, roomTab: null });
+      await waitFor(() => logLines().some((l) => l.includes(`grace(${EVENT_ID}) enter`)));
+      globalThis.__fireSignal({ inMeet: true, title: `Meet - ${OTHER}`, source: 'chrome', roomCode: OTHER, micInCall: true, micHeldSince: Date.now() - 5_000 });
+      await waitFor(() => MR.listRecordings().some((r) => r.eventId !== EVENT_ID && r.state === 'recording' && !!r.audioFile));
+      await sleep(50);
+      const next = MR.listRecordings().find((r) => r.eventId !== EVENT_ID && r.state === 'recording');
+      res.movedTo = next?.meetCode ?? null;
+      res.nextId = next?.eventId ?? null;
+      let mem = null;
+      try { mem = JSON.parse(fs.readFileSync(path.join(USERDATA, 'recorder-state.json'), 'utf8')); } catch { /* none */ }
+      res.leftOnDisk = Object.keys(mem?.leftRooms ?? {});
+      res.callCount = (() => { try { return fs.readFileSync(CALLS, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } })();
+    }
+    finish(res);
   }
 
   // relaunch
+  if (sc === 'D') watchId = JSON.parse(fs.readFileSync(path.join(HOME, 'start.result.json'), 'utf8')).nextId ?? '';
   const recovered = row()?.state === 'recording';
   const recoveredMeetCode = row()?.meetCode ?? null;
   // 3. The Meet signal drops; the targeted probe for the event's code says
   //    gone → the grace starts instead of a stop.
   globalThis.__fireSignal({ inMeet: false, title: null, source: null, roomCode: null, micInCall: null, roomTab: null });
-  const graceEntered = await waitFor(() => logLines().some((l) => l.includes(`grace(${EVENT_ID}) enter`)));
+  const graceEntered = await waitFor(() => logLines().some((l) => l.includes(`grace(${watchId}) enter`)));
   // 4. It comes back inside the grace.
-  const back = sc === 'A' ? ADOPTED : OTHER;
+  const back = sc === 'A' || sc === 'D' ? ADOPTED : OTHER;
   globalThis.__fireSignal({ inMeet: true, title: `Meet - ${back}`, source: 'chrome', roomCode: back, micInCall: true, micHeldSince: Date.now() - 5_000 });
-  await waitFor(() => logLines().some((l) => l.includes(`grace(${EVENT_ID}) recovered`) || l.includes(`grace(${EVENT_ID}) ended`)));
+  await waitFor(() => logLines().some((l) => l.includes(`grace(${watchId}) recovered`) || l.includes(`grace(${watchId}) ended`)));
   await sleep(100);
   const log = logLines();
   finish({
     recovered, recoveredMeetCode, graceEntered,
-    recovered2: log.some((l) => l.includes(`grace(${EVENT_ID}) recovered`)),
-    splitLogged: log.some((l) => l.includes(`grace(${EVENT_ID}) ended`)),
-    stopReasons: log.map((l) => /stopRecording\(evt-weekly, reason=([\w-]+)\)/.exec(l)?.[1]).filter(Boolean),
+    recovered2: log.some((l) => l.includes(`grace(${watchId}) recovered`)),
+    splitLogged: log.some((l) => l.includes(`grace(${watchId}) ended`)),
+    stopReasons: log.map((l) => l.startsWith(`stopRecording(${watchId}, reason=`) || l.includes(` stopRecording(${watchId}, reason=`) ? /reason=([\w-]+)/.exec(l)?.[1] : null).filter(Boolean),
     state: row()?.state ?? null,
+    rows: MR.listRecordings().map((r) => ({ eventId: r.eventId, state: r.state, meetCode: r.meetCode ?? null })),
     scriptCalls: (() => { try { return fs.readFileSync(CALLS, 'utf8').split('\n').filter(Boolean); } catch { return []; } })(),
     log: log.map((l) => l.slice(0, 220)),
   });

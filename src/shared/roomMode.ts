@@ -78,6 +78,13 @@ export const ROOM_TAB_GONE_DEBOUNCE_MS = 90_000;
 export const ROOM_HANDOVER_MAX_MS = 7 * 60_000;
 /** How long an ended room stays closed to room mode when its tab is never closed. */
 export const ROOM_BLOCK_TTL_MS = 4 * 60 * 60_000;
+/**
+ * A room the recorder switched away from (a hand-over, or a grace split) is
+ * not switched back to for this long — MEET_SWITCH_BACK_TTL_MS in
+ * @shared/backToBack reads it from here, so the in-memory rule and what
+ * recorderMemory keeps across a relaunch cannot drift apart.
+ */
+export const LEFT_ROOM_TTL_MS = 60 * 60_000;
 /** The prompt waits this long after the event starts, so a Meet join can win. */
 export const ROOM_PROMPT_GRACE_MS = 3 * 60_000;
 /** No prompt this close to the event's end. */
@@ -805,13 +812,23 @@ export interface RecorderMemory {
   prompted: Record<string, number>;
   /** event id → when the owner stopped its recording by hand. */
   manuallyStopped: Record<string, number>;
+  /**
+   * room code → when the recorder switched away from it (a hand-over or a
+   * grace split). Without it a relaunch forgot "just left": the still-open
+   * tab of the previous meeting could take the recording back.
+   */
+  leftRooms: Record<string, number>;
 }
 
 export function emptyRecorderMemory(): RecorderMemory {
-  return { endedRooms: {}, prompted: {}, manuallyStopped: {} };
+  return { endedRooms: {}, prompted: {}, manuallyStopped: {}, leftRooms: {} };
 }
 
-/** Drop what has lapsed: ended rooms and manual stops after ROOM_BLOCK_TTL_MS, prompts once their event is over. */
+/**
+ * Drop what has lapsed: ended rooms and manual stops after ROOM_BLOCK_TTL_MS,
+ * prompts once their event is over, left rooms after LEFT_ROOM_TTL_MS (and a
+ * time in the future, which would otherwise never lapse).
+ */
 export function pruneRecorderMemory(memory: RecorderMemory, now: number): RecorderMemory {
   const out = emptyRecorderMemory();
   for (const [code, e] of Object.entries(memory.endedRooms)) {
@@ -822,6 +839,9 @@ export function pruneRecorderMemory(memory: RecorderMemory, now: number): Record
   }
   for (const [id, at] of Object.entries(memory.manuallyStopped)) {
     if (now - at < ROOM_BLOCK_TTL_MS) out.manuallyStopped[id] = at;
+  }
+  for (const [code, at] of Object.entries(memory.leftRooms ?? {})) {
+    if (at <= now && now - at < LEFT_ROOM_TTL_MS) out.leftRooms[code] = at;
   }
   return out;
 }
@@ -846,5 +866,7 @@ export function parseRecorderMemory(raw: string | null | undefined, now: number)
   }
   for (const [id, end] of entries(p.prompted)) if (num(end)) out.prompted[id] = end;
   for (const [id, at] of entries(p.manuallyStopped)) if (num(at)) out.manuallyStopped[id] = at;
+  // Older files have no leftRooms: nothing was left, as before.
+  for (const [code, at] of entries(p.leftRooms)) if (code && num(at)) out.leftRooms[code] = at;
   return pruneRecorderMemory(out, now);
 }
