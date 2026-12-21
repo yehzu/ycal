@@ -23,7 +23,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 const built = await esbuild.build({
   stdin: {
-    contents: "export * from '@shared/roomMode'; export { resumeKeys } from '@shared/activeMeetPresence';",
+    contents: "export * from '@shared/roomMode'; export { resumeKeys } from '@shared/activeMeetPresence'; export { MEET_SWITCH_BACK_TTL_MS } from '@shared/backToBack';",
     resolveDir: ROOT,
     loader: 'ts',
   },
@@ -47,6 +47,7 @@ const {
   ROOM_OVERRUN_MAX_MS, ROOM_TAB_GONE_DEBOUNCE_MS, ROOM_HANDOVER_MAX_MS,
   ROOM_HANDOVER_CHECK_MS, ROOM_PROMOTE_DEBOUNCE_MS,
   ROOM_BLOCK_TTL_MS, ROOM_PROMPT_GRACE_MS, ROOM_PROMPT_TAIL_MS,
+  LEFT_ROOM_TTL_MS, MEET_SWITCH_BACK_TTL_MS,
 } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64')
 );
@@ -705,7 +706,29 @@ const CASES = [
       prompted: { over: NOW - 1, running: NOW + MIN },
       manuallyStopped: { old: NOW - ROOM_BLOCK_TTL_MS, recent: NOW - HOUR },
     }), NOW),
-    { endedRooms: { [OTHER]: { at: NOW - HOUR, reason: 'room-tab-gone' } }, prompted: { running: NOW + MIN }, manuallyStopped: { recent: NOW - HOUR } }],
+    { endedRooms: { [OTHER]: { at: NOW - HOUR, reason: 'room-tab-gone' } }, prompted: { running: NOW + MIN }, manuallyStopped: { recent: NOW - HOUR }, leftRooms: {} }],
+  ['a room switched away from is still "just left" after a restart, for the switch-back TTL only',
+    () => {
+      const memory = emptyRecorderMemory();
+      memory.leftRooms[ROOM] = NOW - 10 * MIN;
+      memory.leftRooms[OTHER] = NOW - LEFT_ROOM_TTL_MS;        // lapsed exactly now
+      const back = parseRecorderMemory(JSON.stringify(pruneRecorderMemory(memory, NOW - 10 * MIN)), NOW);
+      return [back.leftRooms, LEFT_ROOM_TTL_MS === MEET_SWITCH_BACK_TTL_MS, LEFT_ROOM_TTL_MS];
+    }, [{ [ROOM]: NOW - 10 * MIN }, true, HOUR]],
+  ['a file from before leftRooms reads as nothing left; the rest of it still loads',
+    () => parseRecorderMemory(JSON.stringify({ endedRooms: {}, prompted: { running: NOW + MIN }, manuallyStopped: {} }), NOW),
+    { endedRooms: {}, prompted: { running: NOW + MIN }, manuallyStopped: {}, leftRooms: {} }],
+  ['a broken leftRooms is dropped entry by entry, never a throw: wrong types, NaN, a time in the future',
+    () => [
+      parseRecorderMemory(JSON.stringify({ leftRooms: [ROOM] }), NOW).leftRooms,
+      parseRecorderMemory(JSON.stringify({ leftRooms: 'x' }), NOW).leftRooms,
+      parseRecorderMemory(JSON.stringify({ leftRooms: null }), NOW).leftRooms,
+      parseRecorderMemory(JSON.stringify({ leftRooms: { [ROOM]: 'soon', [OTHER]: null, a: { at: NOW } } }), NOW).leftRooms,
+      parseRecorderMemory(`{"leftRooms":{"${ROOM}":NaN}}`, NOW).leftRooms,
+      parseRecorderMemory(JSON.stringify({ leftRooms: { [ROOM]: NOW + MIN, [OTHER]: NOW - MIN } }), NOW).leftRooms,
+      pruneRecorderMemory({ endedRooms: {}, prompted: {}, manuallyStopped: {} }, NOW).leftRooms,
+    ],
+    [{}, {}, {}, {}, {}, { [OTHER]: NOW - MIN }, {}]],
   ['a missing, empty, corrupt or wrongly-shaped file is an empty memory, not a throw',
     () => [null, '', '{not json', '[]', '"x"', JSON.stringify({ endedRooms: { [ROOM]: 'yes' }, prompted: [1], manuallyStopped: { a: 'b' } })]
       .map((raw) => JSON.stringify(parseRecorderMemory(raw, NOW)) === JSON.stringify(emptyRecorderMemory())),

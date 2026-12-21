@@ -1050,8 +1050,9 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       B2B.switchWorthProbing({ ...b2b, leftCodes: new Map([['aaa-bbbb-ccc', NOW - 59_000]]) }) === false
       && B2B.switchWorthProbing({ ...b2b, leftCodes: new Map() }) === true);
   }
-  check('L5c tripwire: the grace split records the rooms it leaves before it stops (as handOverRecording does)',
-    /for \(const c of codes\) meetSwitchLeftCodes\.set\(c, Date\.now\(\)\);\n        await stopRecording\(id, 'grace-meet-changed'/.test(SRC));
+  check('L5c tripwire: the grace split records (and saves) the rooms it leaves before it stops (as handOverRecording does)',
+    /for \(const c of codes\) meetSwitchLeftCodes\.set\(c, Date\.now\(\)\);\n        rememberOnDisk\(\);\n        await stopRecording\(id, 'grace-meet-changed'/.test(SRC)
+    && /for \(const c of fromCodes\) meetSwitchLeftCodes\.set\(c, Date\.now\(\)\);\n    rememberOnDisk\(\);/.test(SRC));
 }
 
 // ── M. a grace split hands the new meeting's code to the start ───────────

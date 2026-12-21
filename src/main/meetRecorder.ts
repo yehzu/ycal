@@ -458,6 +458,7 @@ function rememberOnDisk(): void {
     endedRooms: Object.fromEntries(roomModeEndedCodes),
     prompted: Object.fromEntries(roomPrompted),
     manuallyStopped: Object.fromEntries(manuallyStopped),
+    leftRooms: Object.fromEntries(meetSwitchLeftCodes),
   }, Date.now());
 }
 function recallFromDisk(): void {
@@ -468,6 +469,9 @@ function recallFromDisk(): void {
     manuallyStopped.set(id, at);
     skipped.add(id);
   }
+  // "Just left" survives a relaunch: neither a grace return nor a mid-meeting
+  // switch takes the recording back to the previous meeting's open tab.
+  for (const [code, at] of Object.entries(memory.leftRooms)) meetSwitchLeftCodes.set(code, at);
 }
 // fetchCandidates() result shared by the room-mode start and the prompt, so
 // the two together cost one calendar read a minute, not one per signal.
@@ -1489,6 +1493,7 @@ async function handleMeetSignal(
         // As handOverRecording does: remember the room left, so selecting its
         // still-open tab does not hand straight back (switchWorthProbing).
         for (const c of codes) meetSwitchLeftCodes.set(c, Date.now());
+        rememberOnDisk();
         await stopRecording(id, 'grace-meet-changed', { handOver: true });
         lastActiveMeetStopAt = 0;
         graceSplitCode = backCode;
@@ -1981,6 +1986,7 @@ async function handOverRecording(s: RecordingStatus, toCode: string): Promise<vo
   try {
     rlog(`Meet room changed under ${s.eventId} "${s.title}": ${fromCodes.join(',') || 'n/a'} → ${toCode} — ending it and starting the next meeting`);
     for (const c of fromCodes) meetSwitchLeftCodes.set(c, Date.now());
+    rememberOnDisk();
     meetSwitchPending = null;
     await stopRecording(s.eventId, 'meet-room-changed', { handOver: true });
     lastActiveMeetStopAt = 0;

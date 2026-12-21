@@ -27,12 +27,12 @@
 // Pure, like activeMeetPresence and roomMode (tests/back-to-back/check.mjs).
 
 import type { CalendarEvent, RecordingStatus } from './types';
-import { meetCodeOf } from './roomMode';
+import { LEFT_ROOM_TTL_MS, meetCodeOf } from './roomMode';
 
 /** How long a different room must stay detected before the recording is split. */
 export const MEET_SWITCH_DEBOUNCE_MS = 60_000;
 /** A room that was switched away from is not switched back to for this long. */
-export const MEET_SWITCH_BACK_TTL_MS = 60 * 60_000;
+export const MEET_SWITCH_BACK_TTL_MS = LEFT_ROOM_TTL_MS;
 
 /**
  * Does a recording in this state stop a NEW one from starting? Only a live
