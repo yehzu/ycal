@@ -98,6 +98,10 @@ export interface ArchiveMeta {
   // "remote" | "room" | "mono" — which channel layout post-meet.sh found.
   // "room" means the transcript has no [Me]: everyone was on the mic.
   speakerMode?: string;
+  // "meet-recording" when the note was made from the Google Meet recording
+  // attached to the event (src/main/meetImport.ts) rather than captured by
+  // yCal. Absent on every recording yCal captured itself.
+  origin?: string;
 }
 
 // What post-meet.sh's <base>.speakers.json says about this recording. The
@@ -434,6 +438,10 @@ export interface UploadInput {
   uploadAudio: boolean;
   // Bypass the overwrite guard: the user explicitly reprocessed this file.
   force?: boolean;
+  // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
+  // has no capture of its own: no audioBytes is recorded, so the overwrite
+  // guard never protects it from a real recording uploaded later.
+  origin?: string;
 }
 
 export interface UploadResult {
@@ -478,7 +486,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
   // a clearly bigger archived take unless the user explicitly reprocessed.
   let localAudioBytes: number | undefined;
   try {
-    if (input.audioFile) localAudioBytes = fs.statSync(input.audioFile).size;
+    if (input.audioFile && !input.origin) localAudioBytes = fs.statSync(input.audioFile).size;
   } catch { /* missing audio → no guard basis */ }
   if (!input.force && localAudioBytes !== undefined) {
     const archived = await archivedCaptureBytes(api, input.eventId);
@@ -518,6 +526,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
       hostname: os.hostname(),
       diarization: speakers.diarization,
       speakerMode: speakers.speakerMode,
+      ...(input.origin ? { origin: input.origin } : {}),
     },
     errors: {},
   };
@@ -1024,4 +1033,34 @@ export async function findAccountForArchive(eventId: string): Promise<string | n
     } catch { /* try next account */ }
   }
   return null;
+}
+
+// Is there a note for this event in ANY signed-in account's archive, and
+// where did it come from? Asks for the meta and the transcript by name (two
+// small queries per account). `exists: null` = some account could not be
+// asked, which callers must read as "maybe" — never as "nothing there".
+export async function archiveStateAnywhere(
+  eventId: string,
+): Promise<{ exists: boolean | null; origin: string | null; accountId: string | null }> {
+  let unknown = false;
+  for (const acc of listAccounts()) {
+    try {
+      const api = new DriveAppDataAPI(authClientForAccount(acc));
+      const metaFile = await api.file(metaNameFor(eventId));
+      if (metaFile?.id) {
+        let origin: string | null = null;
+        try {
+          const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
+          origin = typeof meta.origin === 'string' ? meta.origin : null;
+        } catch { /* unreadable meta — still a note */ }
+        return { exists: true, origin, accountId: acc.id };
+      }
+      const transcript = await api.file(nameFor(eventId, 'transcript'));
+      if (transcript?.id) return { exists: true, origin: null, accountId: acc.id };
+    } catch (e) {
+      rlog(`archive(${eventId}) could not ask ${acc.email}: ${e instanceof Error ? e.message : String(e)}`);
+      unknown = true;
+    }
+  }
+  return { exists: unknown ? null : false, origin: null, accountId: null };
 }

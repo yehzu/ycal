@@ -40,8 +40,10 @@ import { getCaptureMic, getCaptureVoiceProcessing } from './device';
 import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
-import { getActiveModelPath, getDiarizeVenvPython, isDiarizeVenvReady } from './recorderSetup';
-import { deleteMeetingArchive, listAllMeetingArchives, listMeetingArchive, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady } from './recorderSetup';
+import { archiveStateAnywhere, deleteMeetingArchive, listAllMeetingArchives, listMeetingArchive, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { isMeetImportTake } from './meetImport';
+import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 import { listAccounts } from './tokenStore';
 import {
   applyGlossaryToSummaryPrompt, buildRuntimeFiles, getEffectiveEntries,
@@ -1042,6 +1044,71 @@ export async function reprocessRecording(
   recordings.set(eventId, status);
   pushStatus();
   await postProcess(eventId, safe, title, accountId, false, extraContext, true);
+}
+
+// Notes from a Meet recording (src/main/meetImport.ts): the importer has
+// put the recording's audio in the recordings folder as an ordinary take
+// (`<base>.meet-import.json` beside it). Give it the context a capture would
+// have written and run the normal post-processing on it — transcript,
+// summary, voiceprints, intents, upload — behind the same queue. Resolves
+// when post-processing is over, with how it ended.
+export async function processMeetImport(
+  event: CalendarEvent,
+  audioFile: string,
+  extraContext?: string,
+): Promise<{ ok: boolean; error?: string; transcript: boolean }> {
+  const startedAt = Date.parse(event.start) || Date.now();
+  const endsAt = Date.parse(event.end) || startedAt;
+  try {
+    writeRecordingContext(audioFile, event, startedAt, endsAt);
+  } catch (e) {
+    rlog(`meet-import(${event.id}) context not written: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const status: RecordingStatus = {
+    eventId: event.id,
+    title: event.title,
+    state: 'processing',
+    startedAt,
+    endsAt,
+    audioFile,
+    accountId: event.accountId,
+  };
+  recordings.set(event.id, status);
+  pushStatus();
+  await postProcess(event.id, audioFile, event.title, event.accountId, false, extraContext);
+  const final = recordings.get(event.id);
+  return {
+    ok: final?.state === 'done',
+    error: final?.state === 'done' ? undefined : (final?.error ?? 'post-processing did not finish'),
+    transcript: fs.existsSync(audioFile.replace(/\.m4a$/, '.transcript.txt')),
+  };
+}
+
+/** The recorder is capturing or post-processing this event right now. */
+export function isEventInPipeline(eventId: string): boolean {
+  const r = recordings.get(eventId);
+  return !!r && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading');
+}
+
+/** Drop a finished status row whose files are gone (an import's take). */
+export function forgetRecordingStatus(eventId: string): void {
+  const r = recordings.get(eventId);
+  if (r && (r.state === 'done' || r.state === 'failed') && recordings.delete(eventId)) pushStatus();
+}
+
+/** The pipeline's own tools are installed on this Mac. */
+export function recorderPipelineReady(): { ok: boolean; reason?: string; ffmpeg: string | null } {
+  const st = getRecorderSetupStatus();
+  const missing = [
+    !st.ffmpeg.installed && 'ffmpeg',
+    !st.whisperCli.installed && 'whisper-cli',
+    !st.whisperModel.installed && 'the whisper model',
+    !st.claude.installed && 'claude',
+    !st.scripts.installed && 'the recording scripts',
+  ].filter(Boolean);
+  return missing.length === 0
+    ? { ok: true, ffmpeg: st.ffmpeg.path }
+    : { ok: false, reason: `missing ${missing.join(', ')} (Settings → Recording)`, ffmpeg: st.ffmpeg.path };
 }
 
 // Re-run ONLY the claude summarization step against the existing
@@ -2994,6 +3061,9 @@ function resumePendingPostProcess(): void {
 // gaps ≤ recorderContinuous.mergeGapMinutes); a hand-edited note anywhere in
 // it refuses the merge with one log line.
 function autoMergeAfter(eventId: string, audioFile: string): void {
+  // A take made from a Meet recording is the whole meeting already; never
+  // merged with anything (src/main/meetImport.ts).
+  if (isMeetImportTake(audioFile)) return;
   const cfg = resolveContinuous(getUiSettings().recorderContinuous);
   if (cfg.mergeGapMinutes <= 0) return;
   try {
@@ -3243,6 +3313,13 @@ async function postProcess(
           envExtras.YCAL_TRANSCRIPT_FILTER = glossaryRuntime.filterFile;
         }
         if (summaryOnly) envExtras.YCAL_SUMMARY_ONLY = '1';
+        // A take made from the event's Meet recording (src/main/meetImport.ts)
+        // holds the whole call mixed on the left channel and digital silence
+        // on the right: nobody in it is "Me", so it is read as a room —
+        // everyone diarized as SPKn, the owner's voiceprint naming the user.
+        // Forced, not guessed: the guess would land on room anyway, but a
+        // forced mode is never "corrected" back to remote.
+        if (isMeetImportTake(audioFile)) envExtras.YCAL_SPEAKER_MODE = 'room';
         // Long silent stretches are cut from what whisper hears (B').
         // Opt-in (recorderContinuous.gapCut, default off): off, nothing below
         // runs and post-meet.sh decodes the recording as in 0.8.62.
@@ -3907,7 +3984,26 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
   }
 
   const ui = getUiSettings();
-  const uploadAudio = ui.recordingUploadAudio ?? true;
+  // An import (made from the event's Meet recording) keeps no audio anywhere:
+  // the recording is still in the organizer's Drive, and "delete it when
+  // done" was the ask. Nor may it land on a real recording another Mac
+  // archived while this one was downloading — asked again right here, so a
+  // retried upload asks too. Can't ask → stays pending, retried later.
+  const imported = isMeetImportTake(input.audioFile);
+  if (imported) {
+    const archive = await archiveStateAnywhere(input.eventId);
+    if (archive.exists === null) {
+      rlog(`upload(${input.eventId}) meet import — could not check the archive, kept pending`);
+      markUploadPending(input, 'could not check the archive for an existing note');
+      return [];
+    }
+    if (archive.exists && archive.origin !== MEET_IMPORT_ORIGIN) {
+      rlog(`upload(${input.eventId}) meet import not uploaded — the archive already holds a recorded note`);
+      clearUploadPending(input.audioFile);
+      return [];
+    }
+  }
+  const uploadAudio = imported ? false : (ui.recordingUploadAudio ?? true);
 
   try {
     const res = await uploadMeetingArtifacts({
@@ -3921,6 +4017,7 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
       summaryFile: input.summaryFile,
       uploadAudio,
       force: input.force,
+      ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
     if (res.skipped) {
       // A deliberate refusal, not a failure: don't retry it forever.

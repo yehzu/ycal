@@ -57,6 +57,11 @@ interface DeviceState {
   /// missing or evicted own file can never make the device reuse an id, and
   /// so "id exists, file missing" can tell a lost file from a fresh device.
   dirSeqHigh?: Record<string, number>;
+  /// Notes from Meet recordings (src/main/meetImportRunner.ts): meetings
+  /// that ended before this moment (ms) are left alone — the first time the
+  /// feature ran on this Mac. Per device on purpose: a backlog is never
+  /// downloaded just because a Mac was upgraded.
+  meetImportSince?: number;
 }
 
 const DEFAULTS: DeviceState = {
@@ -95,6 +100,8 @@ function read(): DeviceState {
       ...(parsed.dirSeqHigh && typeof parsed.dirSeqHigh === 'object'
         ? { dirSeqHigh: Object.fromEntries(Object.entries(parsed.dirSeqHigh).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) }
         : {}),
+      ...(typeof parsed.meetImportSince === 'number' && Number.isFinite(parsed.meetImportSince)
+        ? { meetImportSince: parsed.meetImportSince } : {}),
     };
   } catch {
     return { ...DEFAULTS };
@@ -241,4 +248,14 @@ export function raiseDirSeqHigh(dir: string, seq: number): void {
 export function adoptLegacyCloudPref(legacyPref: CloudStorage | undefined): void {
   if (existsSync(FILE())) return;
   write({ ...DEFAULTS, cloudStorage: legacyPref === 'icloud' ? 'icloud' : 'local' });
+}
+
+// ── Notes from Meet recordings ─────────────────────────────────────────
+
+/** When the feature first ran here; stored on the first call. */
+export function getMeetImportSince(now: number = Date.now()): number {
+  const cur = read();
+  if (typeof cur.meetImportSince === 'number') return cur.meetImportSince;
+  write({ ...cur, meetImportSince: now });
+  return now;
 }

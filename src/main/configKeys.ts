@@ -232,6 +232,14 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     read: (s) => s.ui.recorderVoiceprint?.enabled,
     patch: (_s, v) => ({ ui: { recorderVoiceprint: { enabled: v as boolean } } }),
   },
+  {
+    key: 'recorderMeetImport.enabled',
+    type: 'boolean',
+    default: true,
+    description: 'Make notes from the Google Meet recording attached to a meeting nobody recorded (downloads it once, deletes the video and audio afterwards; needs Drive read permission — sign in again once).',
+    read: (s) => s.ui.recorderMeetImport?.enabled,
+    patch: (_s, v) => ({ ui: { recorderMeetImport: { enabled: v as boolean } } }),
+  },
   ...(([
     ['autoMerge', 'Merge the segments of one Meet into one transcript + summary after each recording (off: nothing merges by itself; `ycal recordings merge` still works).'],
     ['gapCut', 'Cut silent stretches ≥ recorderContinuous.gapCutMinutes from what is transcribed (off: the whole recording is transcribed, as before).'],

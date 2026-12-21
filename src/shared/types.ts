@@ -302,6 +302,13 @@ export interface UiSettings {
     gapCut?: boolean;
     graceSplit?: boolean;
   };
+  // Notes from Google Meet recordings (src/main/meetImportRunner.ts):
+  // meetings nobody recorded with yCal whose event later carries a Meet
+  // recording are transcribed from it automatically. Default ON; absent =
+  // on. Needs the drive.readonly scope (sign in again once).
+  recorderMeetImport?: {
+    enabled?: boolean;
+  };
 }
 
 // Recording-pipeline dependency status. Surfaced to the Settings →
@@ -1010,6 +1017,11 @@ export const IPC = {
   RecorderMeetSignal: 'ycal:recorderMeetSignal',
   RecorderMeetSignalChanged: 'ycal:recorderMeetSignalChanged',   // main → renderer push
   RecorderDiagnoseDetection: 'ycal:recorderDiagnoseDetection',
+  // Notes from Google Meet recordings (src/main/meetImportRunner.ts).
+  MeetImportStatus: 'ycal:meetImportStatus',
+  MeetImportScanNow: 'ycal:meetImportScanNow',
+  MeetImportReprocess: 'ycal:meetImportReprocess',   // re-download a Meet-recording note's source
+  MeetImportStatusChanged: 'ycal:meetImportStatusChanged',   // main → renderer push
   // Per-event meeting archive on the event-owning account's Drive
   // appdata. Used by the popover + CLI to read transcripts/summaries
   // from any Mac signed in to that same Google account.
@@ -1239,6 +1251,10 @@ export interface MeetingNoteSummary {
   // Absent when note.json is absent or carries none.
   intentGuesses?: string[];
   summaryHead?: string;
+  // 'meet-recording' = made from the Google Meet recording attached to the
+  // event (nobody recorded it with yCal) — @shared/meetImport. Absent for
+  // every note yCal recorded itself.
+  origin?: 'meet-recording';
 }
 
 // The full structured note for one meeting (base, pre-overlay).

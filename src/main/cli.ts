@@ -60,6 +60,8 @@ import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
 } from './meetingArchive';
 import { getNote, listNotes } from './notesStore';
+import { meetImportRequest, meetImportScanStart, meetImportStatus } from './meetImportRunner';
+import type { MeetImportStatus } from '@shared/meetImport';
 import { peekIntentState } from './intentsStore';
 import { noteOnlyEvents } from '@shared/noteEvent';
 import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
@@ -1125,8 +1127,65 @@ async function cmdRecordingsMerge(args: ParsedArgs, io: CliIo): Promise<number> 
   return res.ok ? 0 : 1;
 }
 
+// `ycal recordings from-meet <event-id> [--force]` — make the note from the
+// Meet recording attached to one event now; `--status` shows what the
+// automatic importer is doing; `--scan` starts a scan without waiting.
+// Both start work in the running app and return at once (the import
+// itself takes minutes) — follow it with --status.
+function renderMeetImportStatus(st: MeetImportStatus): string {
+  const t = (ms: number | null | undefined) => (ms ? new Date(ms).toLocaleString() : '—');
+  const lines = [
+    `Notes from Meet recordings: ${st.enabled ? 'on' : 'off'}${st.capable ? '' : ` — this Mac cannot transcribe (${st.capableReason ?? 'recorder not set up'})`}`,
+    `Meetings ending after: ${t(st.since)}    last scan: ${t(st.lastScanAt)}${st.scanning ? ' (scanning now)' : ''}`,
+  ];
+  if (st.lastScanError) lines.push(`Last scan problem: ${st.lastScanError}`);
+  for (const a of st.accounts) {
+    lines.push(`  ${a.email}: ${a.scope === 'ok' ? 'Drive read permission granted' : a.scope === 'missing' ? 'NO Drive read permission — sign in again to enable (Settings → Recording)' : 'permission not checked yet'}`);
+  }
+  if (st.jobs.length === 0) lines.push('No meetings handled yet.');
+  for (const j of st.jobs) {
+    const pct = j.state === 'downloading' && j.received !== undefined
+      ? (j.total ? ` ${Math.floor((j.received / j.total) * 100)}%` : ` ${Math.round(j.received / 1e6)} MB`) : '';
+    const extra = [
+      j.attempts ? `attempt ${j.attempts}` : '',
+      j.retryAt ? `retry ${t(j.retryAt)}` : '',
+      j.detail ?? '',
+    ].filter(Boolean).join(' · ');
+    lines.push(`  [${j.state}${pct}] ${j.title} (${j.eventId})${extra ? ` — ${extra}` : ''}`);
+  }
+  return lines.join('\n');
+}
+
+async function cmdRecordingsFromMeet(args: ParsedArgs, io: CliIo): Promise<number> {
+  const format = getFormat(args);
+  if (args.flags.status !== undefined || args.flags.scan !== undefined) {
+    if (args.flags.scan !== undefined && !meetImportScanStart()) {
+      io.err.write('The yCal app is not running the importer here — start the app and try again.\n');
+      return 1;
+    }
+    const st = meetImportStatus();
+    if (!st) {
+      io.err.write('The yCal app is not running the importer here — start the app and try again.\n');
+      return 1;
+    }
+    emit({ command: 'recordings from-meet', status: st }, format, () => renderMeetImportStatus(st), io);
+    return 0;
+  }
+  // `--force <id>` reads the id as the flag's value; take it from there too.
+  const eventId = args.positional[1] ?? (typeof args.flags.force === 'string' ? args.flags.force : undefined);
+  if (!eventId || args.positional.length > 2) {
+    throw new CliError('usage: ycal recordings from-meet <event-id> [--force] | --status | --scan');
+  }
+  ensureConfigured();
+  ensureAccounts();
+  const res = await meetImportRequest(eventId, { force: args.flags.force !== undefined });
+  emit({ command: 'recordings from-meet', eventId, ...res }, format, () => res.message, io);
+  return res.ok ? 0 : 1;
+}
+
 async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   if (args.positional[0] === 'merge') return cmdRecordingsMerge(args, io);
+  if (args.positional[0] === 'from-meet') return cmdRecordingsFromMeet(args, io);
   if (args.positional[0] === 'unmerge') {
     const id = args.positional[1];
     if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run]');
@@ -2025,6 +2084,15 @@ COMMANDS
                             Undo a merge (primary = earliest segment, or the
                             --into event): segments shown again, a --into
                             record removed. Flags: --dry-run
+  recordings from-meet <event-id>
+                            Make the note from the Google Meet recording
+                            attached to that event (nobody recorded it with
+                            yCal). Downloads it once, deletes the video and
+                            audio afterwards; one Mac per meeting. Returns
+                            when started. Flags: --force (redo an earlier
+                            import; never replaces a recorded note).
+                            Also: --status (what the automatic importer is
+                            doing), --scan (check for new recordings now)
   transcript <event-id>     Print the transcript for one recording.
                             Or: --query "<title-substring>"  (must be unique)
   summary    <event-id>     Print the raw summary artifact (Markdown note).

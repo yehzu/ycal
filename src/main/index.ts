@@ -11,6 +11,7 @@ const execFile = promisify(execFileCb);
 import { IPC, type TaskProviderId } from '@shared/types';
 import { isConfigured } from './config';
 import { forgetAuthClient, startAddAccount } from './auth';
+import { meetImportRequest, meetImportScanNow, meetImportStatus, startMeetImport, stopMeetImport } from './meetImportRunner';
 import { removeAccount } from './tokenStore';
 import {
   fetchColors, listAccountSummaries, listAllCalendars, listEvents,
@@ -812,6 +813,25 @@ function registerIpc() {
     }
   });
   ipcMain.handle(IPC.RecorderMeetSignal, () => getMeetSignal());
+  // Notes from Meet recordings: status for Settings, and "Check now".
+  ipcMain.handle(IPC.MeetImportStatus, () => meetImportStatus());
+  // Reprocess of a note made from a Meet recording: no audio is kept, so it
+  // downloads the recording again (answers at once with why it can't).
+  ipcMain.handle(IPC.MeetImportReprocess, async (_e, req: { eventId: string; extraContext?: string }) => {
+    try {
+      const r = await meetImportRequest(req.eventId, { force: true, reprocess: true, extraContext: req.extraContext });
+      return r.ok ? { ok: true as const, message: r.message } : { ok: false as const, error: r.message };
+    } catch (e) {
+      return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+  ipcMain.handle(IPC.MeetImportScanNow, async () => {
+    try {
+      return { ok: true as const, status: await meetImportScanNow() };
+    } catch (e) {
+      return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
   ipcMain.handle(IPC.RecorderDiagnoseDetection, async () => {
     try {
       const dump = await diagnoseDetection();
@@ -1170,6 +1190,7 @@ if (isCliInvocation(process.argv)) {
     startCliServer();
     startTray(win);
     if (!demo) startMeetRecorder(win);
+    if (!demo) startMeetImport(win);
     bindRecorderSetup(win);
     // First run of the installed app registers it as a login item, once.
     // After that only the Settings switch does. /Applications builds only.
@@ -1233,6 +1254,7 @@ if (isCliInvocation(process.argv)) {
     globalShortcut.unregisterAll();
     stopTray();
     stopMeetRecorder();
+    stopMeetImport();
     stopAppleCalendarAutoSync();
   });
 }

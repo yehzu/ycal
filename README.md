@@ -113,6 +113,20 @@ Add more accounts via the **+** in the account stack. Each account's calendars a
 - Click event → detail popover with metadata + "Open in Google" link
 - Keyboard navigation: ←/→ to step, T jumps to today, Esc closes
 - Refresh tokens encrypted at rest via Electron `safeStorage`
+- **Notes from Google Meet recordings.** A meeting nobody recorded with yCal
+  whose calendar event later carries a Meet recording (Meet attaches it
+  minutes to hours after the call) is downloaded once, transcribed and
+  summarised by the normal pipeline (speakers, voiceprints, intents), and
+  shows in Notes as *Meet recording*. Checked every 15 minutes for meetings
+  that ended at least an hour ago and after the feature first ran on that
+  Mac; one of your Macs takes each meeting (a claim in Drive appdata), a
+  failure is retried 3 times over ~5 hours, and the video and the audio are
+  deleted afterwards. The note keeps no audio: its Reprocess downloads the
+  recording again (and says why when it can't — deleted, no longer shared).
+  A note you delete is not brought back by the recording.
+  Needs Drive read permission: accounts signed in before it existed show
+  *Sign in again to enable* in Settings → Recording. Off with
+  `ycal config set recorderMeetImport.enabled false`.
 - **Cross-calendar duplicate merging.** Events with the same title and time slot across multiple calendars collapse into a single rendering with a `×N` badge; the popover lists all source calendars. Duplicates are matched on `title + start + end + allDay` (case-insensitive title, trimmed). Color of the kept rendering prefers the primary calendar's.
 - **Seven-day weather strip** powered by [weather-in-calendar.com](https://weather-in-calendar.com). Generate your per-location iCal feed at that site, paste the URL into the sidebar's *Forecast · Seven Days* section, and the strip updates with daily glyph + high/low. Click the **✎ change** link to update the location (re-generate at the site → paste new URL). The feed is cached for 30 minutes per fetch.
 - **Auto-update against GitHub releases.** On startup, every 30 minutes, and whenever the window comes back into focus, yCal polls the repo's latest release via the GitHub API. When a newer version is found a toast appears; clicking **Install & restart** downloads the arch-matched `.zip`, extracts it, strips macOS' Gatekeeper quarantine attribute, swaps the bundle in place, and relaunches — no manual `xattr -cr` or drag-into-Applications step. The flow is robust against unsigned builds (no Apple Developer Program required); on failure the previous bundle is restored so the user is never appless. Skipping a version with **Later** suppresses the toast for that version only.
@@ -191,6 +205,7 @@ For dev work, `npm run ycal -- <args>` runs the CLI from the freshly built sourc
 | `ycal recordings` | List archived meeting recordings (Drive appdata). `--limit <n>`. |
 | `ycal recordings unmerge <primary-id>` | Undo a merge (primary = the earliest segment, or the `--into` event): segments shown again, a `--into` record removed. `--dry-run`. |
 | `ycal recordings merge <id> <id> [...]` | Experimental — run with `--dry-run` first. Join segments of one Meet recorded separately (local files; id = the event id after the last `__` in the `.m4a` name): one merged transcript with `[gap HH:MM–HH:MM]` markers and one new summary (one extra summary run). Audio stays separate. `--dry-run` prints the plan and a transcript preview without writing; a segment whose note was edited by hand is refused unless `--force`. `--into <calendar-event-id> [--title "…"]` gives the merged note to that calendar event and hides the segments from Notes (files kept); it refuses when Drive already holds a note for that event from another Mac (or can't be checked) unless `--force`, and `--dry-run` shows that check. A segment without a transcript is skipped and shown as a gap. Set `YCAL_TIMEOUT_MS=600000` for the socket client — the summary can outlast its 30 s budget. |
+| `ycal recordings from-meet <event-id>` | Make the note from the Google Meet recording attached to that event (a meeting nobody recorded with yCal) now, instead of waiting for the automatic check. Starts it in the running app and returns; `--status` shows what the importer is doing (per-account permission, downloads, retries), `--scan` checks for new recordings now. Refused when the meeting already has a note, a take on this Mac, or another Mac is on it; `--force` redoes an earlier import (never a recorded note). |
 | `ycal transcript <event-id>` | Raw transcript text. Or `--query "<title>"`. |
 | `ycal summary <event-id>` | Raw summary artifact (Markdown note). Or `--query "<title>"`. |
 | `ycal note <event-id>` | **Structured** meeting note for AI use (summary / decisions / actions / open questions / follow-ups / speakers / terms). JSON by default. `--include-transcript` folds in timed lines. Or `--query "<title>"`. |
@@ -544,7 +559,7 @@ It uses the installed Google Chrome and a temporary profile; set `CHROME_PATH` i
 
 ## Privacy & security notes
 
-- The app has read-only access to your Google Calendar.
+- The app has read-only access to your Google Calendar, and read-only access to your Google Drive, used only to download the Meet recording of a meeting nobody recorded (Notes from Meet recordings); the downloaded video and its audio are deleted once the note is made.
 - `ycal config` never prints a secret setting's value — only whether it is set and its length.
 - Refresh tokens are encrypted via the OS keystore (Keychain on macOS) before being written to disk.
 - The renderer process runs with `contextIsolation: true` and `nodeIntegration: false`. All Google API calls happen in the main process; the renderer only sees event objects via IPC.

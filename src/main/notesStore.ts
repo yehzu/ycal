@@ -25,6 +25,9 @@
 // That split is deliberate: reprocessing a recording regenerates the base
 // note without ever clobbering the user's corrections.
 
+import { isMeetImportTake } from './meetImport';
+import { markMeetImportDeclined } from './meetImportDrive';
+import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 import { recordingDurationSec, transcriptEndSec } from '@shared/recordingDuration';
 import { isAdhocRecordingId } from '@shared/noteEvent';
 import { accountsFileReadable } from './tokenStore';
@@ -588,6 +591,8 @@ export async function deleteNote(
   } catch (e) {
     if (!error) error = e instanceof Error ? e.message : String(e);
   }
+  // Deleted means deleted: the Meet-recording importer must not bring it back.
+  try { await markMeetImportDeclined(eventId); } catch { /* best-effort */ }
 
   return { ok: true, removed: local.removed, driveDeleted, error };
 }
@@ -741,6 +746,8 @@ export async function getNote(
     ...(noteJson && parseIntentGuesses(noteJson.intents).length
       ? { intentGuesses: parseIntentGuesses(noteJson.intents) } : {}),
     ...(summary[0] ? { summaryHead: summary[0] } : {}),
+    ...((src?.audioFile && isMeetImportTake(src.audioFile)) || meta?.origin === MEET_IMPORT_ORIGIN
+      ? { origin: MEET_IMPORT_ORIGIN } : {}),
   };
 }
 
@@ -855,6 +862,7 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
       // The local row measured its own audio; the archive only fills a gap
       // (its meta end is the scheduled stop, not the real one).
       if (!existing.durationSec) existing.durationSec = driveDurationSec(a);
+      if (a.meta?.origin === MEET_IMPORT_ORIGIN) existing.origin = MEET_IMPORT_ORIGIN;
       continue;
     }
     // Same status rule as a local row, from the cached copy when this Mac
@@ -884,6 +892,7 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
       hue: stableHue(a.eventId),
       ...(sig.intentGuesses ? { intentGuesses: sig.intentGuesses } : {}),
       ...(sig.summaryHead ? { summaryHead: sig.summaryHead } : {}),
+      ...(a.meta?.origin === MEET_IMPORT_ORIGIN ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
   }
 
@@ -982,5 +991,6 @@ function buildLocalSummary(
     hue: stableHue(r.eventId!),
     ...(intentGuesses ? { intentGuesses } : {}),
     ...(summaryHead ? { summaryHead } : {}),
+    ...(isMeetImportTake(r.audioFile) ? { origin: MEET_IMPORT_ORIGIN } : {}),
   };
 }

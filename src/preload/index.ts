@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC } from '@shared/types';
 import type { ResummarizeBatchStatus, ResummarizeItem } from '@shared/resummarizeBatch';
+import type { MeetImportStatus } from '@shared/meetImport';
 import type {
   AccountSummary,
   AppleCalendarMutation,
@@ -310,6 +311,18 @@ const api = {
   },
   recorderDiagnoseDetection: (): Promise<Result<{ dump: string }>> =>
     ipcRenderer.invoke(IPC.RecorderDiagnoseDetection),
+
+  // Notes from Google Meet recordings (null = not running on this Mac).
+  meetImportStatus: (): Promise<MeetImportStatus | null> => ipcRenderer.invoke(IPC.MeetImportStatus),
+  meetImportReprocess: (req: { eventId: string; extraContext?: string }): Promise<Result<{ message: string }>> =>
+    ipcRenderer.invoke(IPC.MeetImportReprocess, req),
+  meetImportScanNow: (): Promise<Result<{ status: MeetImportStatus | null }>> =>
+    ipcRenderer.invoke(IPC.MeetImportScanNow),
+  onMeetImportStatusChanged: (handler: (s: MeetImportStatus) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: MeetImportStatus): void => handler(payload);
+    ipcRenderer.on(IPC.MeetImportStatusChanged, listener);
+    return () => ipcRenderer.removeListener(IPC.MeetImportStatusChanged, listener);
+  },
 
   // Glossary — transcription correction feedback.
   glossaryGet: (): Promise<GlossaryFile> => ipcRenderer.invoke(IPC.GlossaryGet),

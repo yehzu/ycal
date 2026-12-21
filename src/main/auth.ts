@@ -7,6 +7,7 @@ import type { OAuth2Client } from 'google-auth-library';
 import { loadOAuthConfig } from './config';
 import { upsertAccount, type StoredAccount } from './tokenStore';
 import { NETWORK_TIMEOUT_MS, withNetworkTimeout } from './networkTimeout';
+import { DRIVE_READONLY_SCOPE } from '@shared/meetImport';
 
 const SCOPES = [
   'https://www.googleapis.com/auth/calendar.readonly',
@@ -17,6 +18,12 @@ const SCOPES = [
   // Macs + iPhone. Existing accounts authorized before this scope was
   // added will need to be removed + re-added for sync to work.
   'https://www.googleapis.com/auth/drive.appdata',
+  // Read-only access to the user's whole Drive — used ONLY to download the
+  // Google Meet recording attached to a calendar event the user could not
+  // record (src/main/meetImportRunner.ts). Accounts signed in before this
+  // scope existed keep working for everything else; they simply sit out of
+  // that feature until they sign in again (accountHasScope below).
+  DRIVE_READONLY_SCOPE,
   'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/userinfo.profile',
   'openid',
@@ -204,6 +211,7 @@ const clientCache = new Map<
 // the opposite of what tokenStore's encrypt-at-rest design is for.
 export function forgetAuthClient(accountId: string): void {
   clientCache.delete(accountId);
+  scopeCache.delete(accountId);
 }
 
 export function authClientForAccount(account: StoredAccount): OAuth2Client {
@@ -225,4 +233,32 @@ export function authClientForAccount(account: StoredAccount): OAuth2Client {
     client: oauth2,
   });
   return oauth2;
+}
+
+// Which scopes this account's refresh token actually carries. Nothing on
+// disk records it (accounts.json predates the question), and asking the
+// token itself is the only answer that cannot drift: tokeninfo on a fresh
+// access token. Cached per account for SCOPE_CACHE_MS; a re-added account
+// gets a new refresh token, which misses the cache. null = could not ask
+// (offline, revoked) — the caller treats that as "unknown", never as
+// "missing", so an offline Mac is not told to sign in again.
+const SCOPE_CACHE_MS = 30 * 60_000;
+const scopeCache = new Map<string, { refreshToken: string; at: number; scopes: string[] }>();
+
+export async function accountGrantedScopes(account: StoredAccount): Promise<string[] | null> {
+  const hit = scopeCache.get(account.id);
+  if (hit && hit.refreshToken === account.refreshToken && Date.now() - hit.at < SCOPE_CACHE_MS) {
+    return hit.scopes;
+  }
+  try {
+    const client = authClientForAccount(account);
+    const { token } = await withNetworkTimeout(`${account.email}/accessToken`, () => client.getAccessToken());
+    if (!token) return null;
+    const info = await withNetworkTimeout(`${account.email}/tokeninfo`, () => client.getTokenInfo(token));
+    const scopes = Array.isArray(info.scopes) ? info.scopes : [];
+    scopeCache.set(account.id, { refreshToken: account.refreshToken, at: Date.now(), scopes });
+    return scopes;
+  } catch {
+    return null;
+  }
 }
