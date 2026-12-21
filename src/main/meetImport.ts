@@ -424,8 +424,7 @@ export function createMeetImporter(deps: MeetImportDeps) {
       const cancelled = ac.signal.aborted;
       const error = cancelled ? 'cancelled' : msg(e);
       log(c.eventId, `failed: ${error}`);
-      if (placed) deleteTake(deps.recordingsDir, base);
-      else { try { fs.unlinkSync(meetImportMarkerPath(audioFile)); } catch { /* */ } }
+      if (!placed) { try { fs.unlinkSync(meetImportMarkerPath(audioFile)); } catch { /* */ } }
       await stopRenewing();
       const now = deps.now();
       const prev = own?.body ?? workingClaim(c.eventId, self, deps.host, attempts, now);
@@ -447,7 +446,13 @@ export function createMeetImporter(deps: MeetImportDeps) {
           ? { state: 'gave-up', attempts: attempts + 1, detail: error }
           : { state: 'waiting', attempts: attempts + 1, retryAt: body.retryAt, detail: error });
       }
-      try { await deps.claims.write(owner.accountId, ownName, body, own); } catch (we) { log(c.eventId, `claim update failed: ${msg(we)}`); }
+      let reverted = false;
+      try { await deps.claims.write(owner.accountId, ownName, body, own); reverted = true; } catch (we) { log(c.eventId, `claim update failed: ${msg(we)}`); }
+      // A placed take is the only local record that the Drive claim still says
+      // "done": it goes only once the claim is a retry again. Otherwise the
+      // next sweep (sweepAndRevert) turns the claim back and deletes it.
+      if (placed && reverted) deleteTake(deps.recordingsDir, base);
+      else if (placed) log(c.eventId, 'take kept until its claim can be turned back into a retry');
       return { ok: false, message: `Failed: ${error}` };
     } finally {
       await stopRenewing();

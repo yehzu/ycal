@@ -555,6 +555,37 @@ function mac(drive, deviceId, opts = {}) {
 }
 
 {
+  // Processing fails with no transcript AND the retry-claim write fails
+  // (offline): the take must survive — the claim still says "done", so it is
+  // the only local record — and the next sweep turns the claim back.
+  const drive = fakeDrive();
+  const A = mac(drive, 'mac-A', { processFails: true });
+  const write = drive.store.write;
+  drive.store.write = async (a, n, body, ex) => {
+    if (body.state !== 'done' && body.state !== 'working') throw new Error('offline');
+    return write.call(drive.store, a, n, body, ex);
+  };
+  await A.importer.scan();
+  check('retry claim not written → take kept (audio + marker)', A.files().length, 2);
+  check('…and the claim still says done', drive.claimsOf(MEETING.eventId).map((c) => c.state), ['done']);
+  await A.importer.scan();
+  check('still offline: next scan keeps it and downloads nothing more', [A.files().length, A.calls.download], [2, 1]);
+  drive.store.write = write;
+  await A.importer.sweepAndRevert();
+  const c = drive.claimsOf(MEETING.eventId)[0];
+  check('online again → take deleted, claim back to waiting', [A.files(), c.state, c.attempts], [[], 'waiting', 1]);
+}
+
+{
+  // Same failure online: the claim goes back to a retry and the take goes.
+  const drive = fakeDrive();
+  const A = mac(drive, 'mac-A', { processFails: true });
+  await A.importer.scan();
+  const c = drive.claimsOf(MEETING.eventId)[0];
+  check('online failure → take deleted at once, claim waiting', [A.files(), c.state], [[], 'waiting']);
+}
+
+{
   // Turned off while a scan is working through several meetings.
   const drive = fakeDrive();
   let on = true;
