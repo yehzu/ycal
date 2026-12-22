@@ -831,8 +831,19 @@ const orphaned = (m: Record<string, unknown>, dir: string): boolean =>
   typeof m.primaryKey === 'string' && !(['merge.json', 'm4a'].every((x) => fs.existsSync(path.join(dir, `${m.primaryKey}.${x}`))));   // follows links: one to deleted audio is no audio
 
 /**
- * File stems of takes a merge hid (`--into` members, retired primaries).
- * `retired: false` leaves out retired plain-merge primaries (`replaced`).
+ * Is this take one of the recordings the user chose for a merge that keeps
+ * their edits? The merged note holds all of it, so its own row is one too
+ * many. The app's marker says `hidden`; the CLI's never did. Not a calendar
+ * event's own take under an ad-hoc one: that event would show no note at all.
+ */
+const inChosenMerge = (key: string, m: Record<string, unknown>, dir: string): boolean =>
+  typeof m.primaryKey === 'string' && isAdHocId(key.slice(key.lastIndexOf('__') + 2))
+    && hasMergeEdits(path.join(dir, m.primaryKey)) && previousMemberKeys(readJson(path.join(dir, `${m.primaryKey}.merge.json`))).includes(key);
+
+/**
+ * File stems of takes a merge hid (`--into` members, retired primaries, the
+ * other recordings of a chosen merge). `retired: false` leaves out those of a
+ * plain merge (`replaced`).
  */
 export function hiddenMergedSegments(dir: string, opts: { retired?: boolean } = {}): Set<string> {
   const out = new Set<string>();
@@ -840,11 +851,11 @@ export function hiddenMergedSegments(dir: string, opts: { retired?: boolean } = 
   try { names = fs.readdirSync(dir); } catch { return out; }
   for (const n of names) {
     if (!n.endsWith('.merged-into.json')) continue;
-    const m = readJson(path.join(dir, n));
-    if (m?.hidden !== true) continue;
+    const m = readJson(path.join(dir, n)), key = n.replace(/\.merged-into\.json$/, '');
+    if (!m || (m.hidden !== true && (opts.retired === false || !inChosenMerge(key, m, dir)))) continue;
     if (opts.retired === false && m.replaced === true) continue;
     if (orphaned(m, dir)) continue;
-    out.add(n.replace(/\.merged-into\.json$/, ''));
+    out.add(key);
   }
   return out;
 }
