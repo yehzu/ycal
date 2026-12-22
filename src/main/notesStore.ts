@@ -830,7 +830,7 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
   // What another Mac merged. A request to unmerge that could not be read may
   // be for any of them: nothing is hidden then.
   const seen = mergesSeen(
-    archives.map((a) => ({ eventId: a.eventId, startedAt: a.meta?.startedAt ?? null, hasTranscript: a.has.transcript, hasSummary: a.has.summary })),
+    archives.map((a) => ({ eventId: a.eventId, startedAt: a.meta?.startedAt ?? null, hasTranscript: a.has.transcript, hasSummary: a.has.summary, transcriptAt: a.transcriptAt ?? null })),
     unreadAsk ? [] : marks, asks, new Set([...byEvent.keys(), ...hiddenMerged]), peekDeviceId(),
   );
   for (const a of archives) {
@@ -880,7 +880,7 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
       ...(sig.intentGuesses ? { intentGuesses: sig.intentGuesses } : {}),
       ...(sig.summaryHead ? { summaryHead: sig.summaryHead } : {}),
       ...(a.meta?.origin === MEET_IMPORT_ORIGIN ? { origin: MEET_IMPORT_ORIGIN } : {}),
-      ...(seen.merged.has(a.eventId) ? { mergedOn: { hostname: seen.merged.get(a.eventId)!.hostname, unmerging: seen.merged.get(a.eventId)!.unmerging } } : {}),
+      ...(seen.merged.has(a.eventId) ? { mergedOn: seen.merged.get(a.eventId)! } : {}),
     });
   }
 

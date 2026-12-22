@@ -1275,7 +1275,7 @@ export interface MeetingNoteSummary {
   outsideCount?: number;
   // A merged note whose recordings are on another Mac: that Mac's name, and
   // whether it was asked to unmerge it (it does when it is next online).
-  mergedOn?: { hostname: string; unmerging: boolean };
+  mergedOn?: { mergeId: string; hostname: string; unmerging: boolean };
 }
 
 // The full structured note for one meeting (base, pre-overlay).

@@ -495,9 +495,10 @@ export function removingFrom(base: string): Record<string, string> {
   const x = readJson(`${base}.merge.json`)?.removing;
   return x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, string> : {};
 }
-/** The merged note is whole on Drive again. */
-export function clearRemoving(base: string): void {
-  if (readJson(`${base}.merge.json`)?.removing) stampMerge(base, { removing: undefined });
+/** The merged note is whole on Drive (again): what it was to replace is replaced. */
+export function mergedNoteIsUp(base: string): void {
+  const info = readJson(`${base}.merge.json`);
+  if (info?.removing || info?.replaces) stampMerge(base, { removing: undefined, replaces: undefined });
 }
 export function noteRemoving(base: string, accountId: string, modifiedAt: string): void {
   stampMerge(base, { removing: { ...removingFrom(base), [accountId]: modifiedAt } });
@@ -879,8 +880,12 @@ export function betterNoteTake(a: { audioFile: string; sizeBytes: number }, b: {
 export interface LocalMerge {
   eventId: string;
   mergeId: string;
-  /** Its summary is made and nothing of it still waits to go to Drive. */
-  ready: boolean;
+  /** Its summary is still to be made, or something of it to go to Drive. */
+  owes: boolean;
+  /** Being unmerged, or stopped half-way at it: nothing is hidden for it. */
+  ending: boolean;
+  /** The merged transcript as it is here, null = can't be read. */
+  transcript(): string | null;
   /** The hidden recordings with a note of their own, at the time their archive carries (the file name's minute). */
   hides: Array<{ eventId: string; startedAt: number }>;
 }
@@ -898,7 +903,8 @@ export function localMerges(dir: string): LocalMerge[] {
       .map((s) => ({ eventId: s.eventId, startedAt: Math.floor(s.startedAt / 60_000) * 60_000 }));
     out.push({
       eventId: p.eventId, mergeId: mergeIdOf(p.key, info.mergedAt), hides,
-      ready: info.summarized === true && info.unmerging !== true && !info.removing && !fs.existsSync(uploadPendingPath(p.audioFile)),
+      owes: info.summarized !== true || fs.existsSync(uploadPendingPath(p.audioFile)), ending: info.unmerging === true || !!info.removing,
+      transcript: () => { try { return fs.readFileSync(`${p.base}.transcript.txt`, 'utf8'); } catch { return null; } },
     });
   }
   return out;
@@ -1353,18 +1359,24 @@ export async function checkIntoRemote(eventId: string, drive: IntoDrive): Promis
 /**
  * Everything `ycal recordings merge` does short of the summary run: the
  * Drive pre-check for `--into` (refuses on "exists" and on "couldn't check"
- * unless --force; --dry-run shows the answer), then mergeSegmentsFor.
+ * unless --force; --dry-run shows the answer), then mergeSegmentsFor. A merge
+ * without `--into` is refused for any note that can't be told to be this Mac's
+ * (`othersNote`); when Drive can't be asked it goes on, and its upload asks again.
  */
 export async function mergeForCli(
   opts: Omit<MergeOptions, 'gapMinutes'> & { eventIds: string[] },
-  deps: { drive: IntoDrive; localHostname: string; log?: (line: string) => void; intents?: IntentsPort },
+  deps: {
+    drive: IntoDrive; localHostname: string; log?: (line: string) => void; intents?: IntentsPort;
+    othersNote?: (primary: SegmentFile) => Promise<{ hostname: string | null; uploadedAt: string | null } | null>;
+  },
 ): Promise<{ ok: boolean; text: string; plan: MergePlan | null }> {
   const head = `${EXPERIMENTAL_LINE}\n` + (opts.dryRun ? 'DRY RUN — nothing written\n' : '');
   let remoteLine = '';
-  let driveEmpty = false;
+  let driveEmpty = false, replaces = false;
   if (opts.into) {
     const remote = await checkIntoRemote(opts.into.eventId, deps.drive);
     driveEmpty = remote.state === 'none';
+    replaces = opts.force === true && !driveEmpty;
     const verdict = judgeIntoRemote({
       remote,
       localHostname: deps.localHostname,
@@ -1377,10 +1389,24 @@ export async function mergeForCli(
       return { ok: false, text: head + remoteLine + `REFUSED: ${verdict.detail}\n`, plan: null };
     }
   }
+  if (!opts.into && deps.othersNote) {
+    const ahead = mergeSegmentsFor({ ...opts, gapMinutes: Number.MAX_SAFE_INTEGER, dryRun: true });
+    const other = ahead.ok && ahead.primary && (!ahead.upToDate || opts.force) ? await deps.othersNote(ahead.primary) : null;
+    if (other) {
+      const detail = `Drive already holds a note for this event from ${other.hostname ? `another Mac (${other.hostname}${other.uploadedAt ? `, uploaded ${other.uploadedAt}` : ''})` : 'a Mac it does not name'}, and the merged note would replace it. To use this Mac's recordings instead, Re-summarize the event's own recording here first, then merge`;
+      if (!opts.force) {
+        if (!opts.dryRun) deps.log?.(`merge(cli) ${ahead.primary!.eventId} refused — ${detail}`);
+        const refused = `${detail} — use --force to merge on this Mac only`;
+        return { ok: false, text: head + `REFUSED: ${refused}\n`, plan: null };
+      }
+      remoteLine = `drive    another Mac's note stays on Drive — --force given, merging on this Mac only\n`;
+    }
+  }
   const plan = mergeSegmentsFor({ ...opts, gapMinutes: Number.MAX_SAFE_INTEGER });
   if (!opts.dryRun && plan.refused) deps.log?.(`merge(cli) not merged — ${plan.refused}`);
   if (plan.written && plan.primary) deps.log?.(`merge(cli) merged ${plan.segments.length} segments into ${plan.primary.eventId}${opts.force ? ' (--force)' : ''}`);
   if (plan.written && plan.primary && driveEmpty) noteDriveEmpty(plan.primary.base);
+  if (plan.written && plan.primary && replaces) stampMerge(plan.primary.base, { replaces: true });
   let intentLine = '';
   if (opts.into && deps.intents && plan.ok && plan.segments.length > 1) {
     intentLine = carryIntentInto(deps.intents, opts.into.eventId, plan.segments.map((x) => x.eventId),
@@ -1582,6 +1608,24 @@ export function mergeAwareDuration(audioFile: string, superseded?: ReadonlySet<s
   if (sum > 0 || info.into === true) return { seconds: Math.round(sum) };
   try { return { transcriptText: fs.readFileSync(`${base}.segment-transcript.txt`, 'utf8') }; }
   catch { return { transcriptText: null }; }
+}
+
+/** A merged note gives way to another Mac's on Drive — unless it was made with `--force` to replace that one, and hasn't yet. */
+export function keepsOffOthers(audioFile: string): boolean {
+  const info = readJson(`${audioFile.replace(/\.m4a$/, '')}.merge.json`);
+  return info !== null && info.replaces !== true;
+}
+
+/** Every transcript this Mac may have uploaded for its event: each of its recordings', as it is now and from before a merge. */
+export function ownTranscripts(audioFile: string): string[] {
+  const bases = new Set([audioFile.replace(/\.m4a$/, '')]);
+  try {
+    const all = loadSegments(path.dirname(audioFile)), ev = all.find((x) => path.resolve(x.audioFile) === path.resolve(audioFile))?.eventId;
+    for (const x of all) if (ev && x.eventId === ev) bases.add(x.base);
+  } catch { /* this one's own, then */ }
+  return [...bases].flatMap((b) => [`${b}.transcript.txt`, `${b}.segment-transcript.txt`]).flatMap((f) => {
+    try { return [fs.readFileSync(f, 'utf8')]; } catch { return []; }
+  });
 }
 
 /** Does this recording hold a merge result (plain primary or --into record)? */

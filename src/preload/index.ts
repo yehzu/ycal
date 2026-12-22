@@ -292,7 +292,7 @@ const api = {
   recordingsMergeCandidates: (eventId: string): Promise<Result<{ candidates: MergeCandidate[] }>> =>
     ipcRenderer.invoke(IPC.RecordingsMergeCandidates, eventId),
   recordingsMerge: (req: MergeRequest): Promise<MergeResult> => ipcRenderer.invoke(IPC.RecordingsMerge, req),
-  recordingsAskUnmerge: (eventId: string): Promise<AskUnmergeResult> => ipcRenderer.invoke(IPC.RecordingsAskUnmerge, eventId),
+  recordingsAskUnmerge: (eventId: string, mergeId?: string): Promise<AskUnmergeResult> => ipcRenderer.invoke(IPC.RecordingsAskUnmerge, eventId, mergeId),
   onRecordingsChanged: (cb: () => void): (() => void) => {
     const h = (): void => cb();
     ipcRenderer.on(IPC.RecordingsChanged, h);

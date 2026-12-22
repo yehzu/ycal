@@ -160,7 +160,7 @@ async function boot(): Promise<void> {
     // ?mergedOn=1: the newest note was merged on another Mac, its recordings listed again once asked to unmerge
     notesList: () => {
       const n = data.notes[0];
-      if (new URLSearchParams(location.search).get('mergedOn') && n && !n.mergedOn) n.mergedOn = { hostname: 'MacBook-M5', unmerging: false };
+      if (new URLSearchParams(location.search).get('mergedOn') && n && !n.mergedOn) n.mergedOn = { mergeId: 'm', hostname: 'MacBook-M5', unmerging: false };
       return ok({ notes: [...data.notes] });
     },
     recordingsAskUnmerge: (eventId: string) => {

@@ -890,12 +890,12 @@ function NoteDoc({
     onUnmerged();
   };
   // Its recordings are on another Mac: only that one can take the note apart.
-  const askUnmerge = async (on: string): Promise<void> => {
+  const askUnmerge = async (on: string, mergeId: string): Promise<void> => {
     if (!window.confirm(`Split this note back into its recordings?\n\nThey are on ${on}. They show in Notes again right away; `
       + `the merged note goes when ${on} is online with yCal open.\n\n`
       + `Edits made on the merged note itself will not move to the single recordings. A copy is kept on ${on}.`)) return;
     setUnmerging(true);
-    const r = await window.ycal.recordingsAskUnmerge(base.id);
+    const r = await window.ycal.recordingsAskUnmerge(base.id, mergeId);
     setUnmerging(false);
     if (!r.ok) window.alert('Could not unmerge: ' + r.error);
     onUnmerged();
@@ -1144,7 +1144,7 @@ function NoteDoc({
                   onClick={() => void unmerge()}>{unmerging ? 'Unmerging…' : 'Unmerge'}</button>
               : mergedOn ? <button className="nt-btn" disabled={unmerging || mergedOn.unmerging}
                   title={mergedOn.unmerging ? `Finishes when ${mergedOn.hostname || 'the other Mac'} is online` : 'Split this note back into its recordings'}
-                  onClick={() => void askUnmerge(mergedOn.hostname || 'the other Mac')}>{unmerging || mergedOn.unmerging ? 'Unmerging…' : 'Unmerge'}</button>
+                  onClick={() => void askUnmerge(mergedOn.hostname || 'the other Mac', mergedOn.mergeId)}>{unmerging || mergedOn.unmerging ? 'Unmerging…' : 'Unmerge'}</button>
               : base.audioFile && !fromMeet && <button className="nt-btn" disabled={busy} title="Join recordings of the same meeting into one note"
                   onClick={() => setMergeOpen(true)}>Merge with…</button>}
             <button className="nt-btn nt-btn-danger" title="Delete this recording permanently"

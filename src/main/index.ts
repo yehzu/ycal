@@ -782,9 +782,9 @@ function registerIpc() {
       return r.ok || r.unmerged ? { ok: true as const, notes: r.notes ?? [] } : { ok: false as const, error: (/REFUSED: ([^]*)/.exec(r.text)?.[1] ?? r.text).trim(), ...(r.edited ? { edited: r.edited } : {}) };
     } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
   });
-  ipcMain.handle(IPC.RecordingsAskUnmerge, async (_e, eventId: string): Promise<AskUnmergeResult> => {
+  ipcMain.handle(IPC.RecordingsAskUnmerge, async (_e, eventId: string, mergeId?: string): Promise<AskUnmergeResult> => {
     try {
-      const r = await askOtherMacToUnmerge(eventId);
+      const r = await askOtherMacToUnmerge(eventId, mergeId);
       return r.ok ? { ok: true, on: r.on } : { ok: false, error: r.error ?? 'the other Mac could not be asked' };
     } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   });

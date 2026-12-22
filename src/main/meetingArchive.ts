@@ -144,6 +144,8 @@ export interface ArchivedRecording {
   // Modified time (ISO) of the most recent file in the trio, used for
   // ordering "recent recordings" lists.
   modifiedAt: string | null;
+  // Drive's time (ISO) for the transcript: which note this is (@shared/noteMerge).
+  transcriptAt?: string | null;
 }
 
 function safeEventId(eventId: string): string {
@@ -169,6 +171,8 @@ function startedAtFromAudioFile(audioFile: string | null | undefined): number | 
 function nameFor(eventId: string, kind: ArtifactKind): string {
   return `${PREFIX}${safeEventId(eventId)}${KIND_SUFFIX[kind]}`;
 }
+
+export const archivedTranscriptName = (eventId: string): string => nameFor(eventId, 'transcript');
 
 function metaNameFor(eventId: string): string {
   return `${PREFIX}${safeEventId(eventId)}${META_SUFFIX}`;
@@ -456,8 +460,17 @@ export interface UploadInput {
   // The user asked for this file at this time (ISO) and the upload failed:
   // as `force`, unless the archive was written again since.
   asked?: string;
-  // Not over a note another Mac uploaded, whatever the sizes.
-  yields?: boolean;
+  // The note of recordings merged on this Mac: it never replaces another Mac's
+  // note, unless the user asked for this note itself (`force` / `asked`)...
+  merged?: boolean;
+  // ...and the merge's own summary run is not that, though it comes as `force`.
+  mergeRun?: boolean;
+  // Forced because an unmerge left it owing: over the merged note, whatever the
+  // size, but another Mac's note there is not that one (the size decides).
+  owed?: boolean;
+  // The transcripts this Mac may have uploaded for the event: they tell its own
+  // files there from another Mac's when the metadata does not.
+  ownTranscripts?: string[];
   // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
   // has no capture of its own: no audioBytes is recorded, so the overwrite
   // guard never protects it from a real recording uploaded later.
@@ -470,6 +483,49 @@ export interface UploadResult {
   errors: Partial<Record<ArtifactKind | 'meta', string>>;
   // Set when the overwrite guard refused the upload (nothing was written).
   skipped?: string;
+  // ...because the note there is another Mac's (`merged`).
+  otherMac?: OtherMacsNote;
+  // Stopped half-way: another Mac began to upload its own note meanwhile.
+  otherWriter?: boolean;
+  // Is the note still as this upload left it? Asked before its sidecars change.
+  unchanged?: () => Promise<boolean>;
+}
+
+export interface OtherMacsNote {
+  hostname: string | null;
+  uploadedAt: string | null;
+  // false = another Mac may be half-way through its upload (the metadata comes
+  // last), so nobody can tell yet. Its metadata there but naming no Mac (before
+  // 2026-12-04) is as clear as it gets: true.
+  known: boolean;
+}
+export class NobodysNote extends Error { constructor() { super('Drive holds files for this event that do not say which Mac they are from'); } }
+
+/**
+ * The note Drive holds for this event, unless it is this Mac's. Ours = our
+ * name in its metadata, the size of this very recording, or a transcript this
+ * Mac has (its name changes with the network) — and no newer transcript of
+ * somebody else's beside it. A note made from the event's Meet recording is
+ * nobody's: any real recording replaces it, as ever. One that can't be placed
+ * is not ours: wrongly kept, it is one Re-summarize away; wrongly replaced, it
+ * is gone from Drive unnoticed. Throws when Drive can't be asked.
+ */
+export async function otherMacsNote(
+  eventId: string, accountId: string, own: { audioBytes?: number; transcripts?: string[] },
+): Promise<OtherMacsNote | null> {
+  const api = await apiFor(accountId);
+  const metaFile = await api.file(metaNameFor(eventId));
+  const transcript = await api.file(nameFor(eventId, 'transcript'));
+  if (!transcript && !(await api.file(nameFor(eventId, 'summary')))) return null;
+  const meta = metaFile ? JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta> : null;
+  if (meta?.origin === MEET_IMPORT_ORIGIN) return null;
+  const mineByMeta = meta !== null && (meta.hostname === os.hostname() || (own.audioBytes !== undefined && meta.audioBytes === own.audioBytes));
+  // A whole upload writes the metadata last.
+  const since = !!(transcript?.modifiedTime && metaFile?.modifiedTime && transcript.modifiedTime > metaFile.modifiedTime);
+  if (mineByMeta && !since) return null;
+  if (transcript && own.transcripts?.includes((await api.read(transcript.id)).toString('utf-8'))) return null;
+  if (!meta || mineByMeta) return { hostname: null, uploadedAt: null, known: false };
+  return { hostname: meta.hostname ?? null, uploadedAt: meta.hostname ? meta.uploadedAt ?? null : null, known: true };
 }
 
 // Allowance before a smaller take counts as "a different, shorter take"
@@ -477,16 +533,18 @@ export interface UploadResult {
 const OVERWRITE_GUARD_RATIO = 1.05;
 
 // How big is the take already archived for this event? The audio file's own
-// size when audio was uploaded, else the meta's audioBytes. null = nothing
+// size, or the meta's audioBytes if that is more: a small take's audio, minutes
+// on its way, can land on a note that another Mac finished meanwhile. null = nothing
 // archived yet, or Drive couldn't say (the guard then fails open).
 async function archivedCaptureBytes(api: DriveAppDataAPI, eventId: string): Promise<number | null> {
   try {
     const audio = await api.file(nameFor(eventId, 'audio'));
-    if (audio?.size) return Number(audio.size);
+    const uploaded = audio?.size ? Number(audio.size) : null;
     const metaFile = await api.file(metaNameFor(eventId));
-    if (!metaFile) return null;
+    if (!metaFile) return uploaded;
     const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
-    return typeof meta.audioBytes === 'number' ? meta.audioBytes : meta.sizes?.audio ?? null;
+    const said = typeof meta.audioBytes === 'number' ? meta.audioBytes : meta.sizes?.audio ?? null;
+    return uploaded === null || said === null ? uploaded ?? said : Math.max(uploaded, said);
   } catch (e) {
     rlog(`archive guard: could not read the archived take for ${eventId} — uploading anyway:`, e);
     return null;
@@ -494,45 +552,71 @@ async function archivedCaptureBytes(api: DriveAppDataAPI, eventId: string): Prom
 }
 
 // Was this event's note uploaded after `at`, other than by an earlier, partly
-// failed try of this same recording? Drive can't say = no, as above.
-async function archivedAfter(api: DriveAppDataAPI, eventId: string, at: string, ownAudioBytes: number | undefined): Promise<boolean> {
+// failed try of this same recording? Its files count too: another Mac's can be
+// there while its metadata did not get through, and ours is still the one that
+// is. Drive can't say = no, as above.
+async function archivedAfter(api: DriveAppDataAPI, eventId: string, at: string, ownAudioBytes: number | undefined, ownTranscripts: string[]): Promise<boolean> {
   try {
     const metaFile = await api.file(metaNameFor(eventId));
-    if (!metaFile) return false;
-    const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
-    const own = meta.hostname === os.hostname() && meta.audioBytes === ownAudioBytes;
-    return !own && typeof meta.uploadedAt === 'string' && meta.uploadedAt > at;
+    if (metaFile) {
+      const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
+      const own = meta.hostname === os.hostname() && meta.audioBytes === ownAudioBytes;
+      if (!own && typeof meta.uploadedAt === 'string' && meta.uploadedAt > at) return true;
+    }
+    const audio = await api.file(nameFor(eventId, 'audio'));
+    if (audio?.modifiedTime && audio.modifiedTime > at && ownAudioBytes !== undefined && Number(audio.size) !== ownAudioBytes) return true;
+    const transcript = await api.file(nameFor(eventId, 'transcript'));
+    return !!transcript?.modifiedTime && transcript.modifiedTime > at && ownTranscripts.length > 0
+      && !ownTranscripts.includes((await api.read(transcript.id)).toString('utf-8'));
   } catch { return false; }
-}
-
-async function archivedHost(api: DriveAppDataAPI, eventId: string): Promise<string | null> {
-  const metaFile = await api.file(metaNameFor(eventId));
-  if (!metaFile) return null;
-  return (JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>).hostname ?? null;
 }
 
 // Two Macs may upload the same event's note at once, file by file. Before
 // each file: is every one of them as it was when this upload began, or as this
-// upload wrote it? If not, somebody else is at it: stop, or Drive ends up with
+// Mac wrote it? If not, somebody else is at it: stop, or Drive ends up with
 // half of each note under one name. (A listing may lag behind our own write,
 // so what was there before counts as unchanged too.)
 class OneWriter {
-  private constructor(private api: DriveAppDataAPI, private safe: string, private known: Map<string, Set<string>>) {}
+  // Drive's times for what this yCal wrote, by file id: an upload right after
+  // another may still be shown the state before it.
+  private static readonly wrote = new Map<string, Set<string>>();
+  // Written by us, but Drive did not say when: nothing to compare with.
+  private readonly untimed = new Set<string>();
+  private readonly known = new Map<string, Set<string>>();
+  private constructor(private readonly api: DriveAppDataAPI, private readonly safe: string) {}
   static async begin(api: DriveAppDataAPI, eventId: string): Promise<OneWriter> {
-    const w = new OneWriter(api, safeEventId(eventId), new Map());
-    for (const f of await w.files()) w.saw(f.name, f.modifiedTime);
+    const w = new OneWriter(api, safeEventId(eventId));
+    for (const f of await w.files()) if (f.modifiedTime) w.known.set(f.id, new Set([f.modifiedTime]));
     return w;
   }
-  private async files(): Promise<AppDataFile[]> { return (await this.api.list()).filter((f) => parseName(f.name)?.eventIdSafe === this.safe); }
-  private saw(name: string, at: string | null | undefined): void { if (at) this.known.set(name, (this.known.get(name) ?? new Set()).add(at)); }
+  private async files(): Promise<AppDataFile[]> {
+    const note = `${PREFIX}${this.safe}${NOTE_SUFFIX}`;
+    return (await this.api.list()).filter((f) => f.name === note || parseName(f.name)?.eventIdSafe === this.safe);
+  }
+  async unchanged(): Promise<boolean> {
+    return (await this.files()).every((f) => !f.modifiedTime || this.untimed.has(f.id)
+      || !!this.known.get(f.id)?.has(f.modifiedTime) || !!OneWriter.wrote.get(f.id)?.has(f.modifiedTime));
+  }
   async put(name: string, body: Buffer | string): Promise<string> {
-    for (const f of await this.files()) if (f.modifiedTime && !this.known.get(f.name)?.has(f.modifiedTime)) throw new OtherWriter();
+    if (!(await this.unchanged())) throw new OtherWriter();
     const id = await this.api.upsert(name, body);
-    this.saw(name, await this.api.modifiedTime(id));
+    let at: string | null | undefined = null;
+    try { at = await this.api.modifiedTime(id); } catch { /* it is there all the same */ }
+    if (at) OneWriter.wrote.set(id, (OneWriter.wrote.get(id) ?? new Set()).add(at)); else this.untimed.add(id);
     return id;
   }
 }
 class OtherWriter extends Error { constructor() { super('another upload of this note is under way'); } }
+
+const refusal = (input: UploadInput, reason: string): UploadResult => ({
+  uploaded: {},
+  meta: {
+    eventId: input.eventId, title: input.title, startedAt: input.startedAt,
+    accountId: input.accountId, uploadedAt: new Date().toISOString(), sizes: {},
+  },
+  errors: {},
+  skipped: reason,
+});
 
 // Upload whichever of {audio, transcript, summary} are present on disk
 // to the event-owning account's appdata. Best-effort: a failure on one
@@ -550,27 +634,24 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
     if (input.audioFile && !input.origin) localAudioBytes = fs.statSync(input.audioFile).size;
   } catch { /* missing audio → no guard basis */ }
   const drive = await OneWriter.begin(api, input.eventId);
-  const skip = (reason: string): UploadResult => {
-    rlog(`upload(${input.eventId}) skipped — ${reason}`);
-    return {
-      uploaded: {},
-      meta: {
-        eventId: input.eventId, title: input.title, startedAt: input.startedAt,
-        accountId: input.accountId, uploadedAt: new Date().toISOString(), sizes: {},
-      },
-      errors: {},
-      skipped: reason,
-    };
-  };
-  if (input.yields) {
-    const host = await archivedHost(api, input.eventId);
-    if (host && host !== os.hostname()) return skip(`the note there is ${host}'s`);
+  let forced = input.force || (!!input.asked && !(await archivedAfter(api, input.eventId, input.asked, localAudioBytes, input.ownTranscripts ?? [])));
+  const others = (): Promise<OtherMacsNote | null> => otherMacsNote(input.eventId, input.accountId, { audioBytes: localAudioBytes, transcripts: input.ownTranscripts });
+  if (forced && input.owed && !input.merged && (await others())?.known) forced = false;
+  if (input.merged && (!forced || input.mergeRun)) {
+    const other = await others();
+    if (other && !other.known) throw new NobodysNote();
+    if (other) {
+      const reason = `the note on Drive is another Mac's (${other.hostname ?? 'it does not say which'}) and this one is a merged note`;
+      rlog(`upload(${input.eventId}) skipped — ${reason}`);
+      return { ...refusal(input, reason), otherMac: other };
+    }
   }
-  const forced = input.force || (!!input.asked && !(await archivedAfter(api, input.eventId, input.asked, localAudioBytes)));
   if (!forced && localAudioBytes !== undefined) {
     const archived = await archivedCaptureBytes(api, input.eventId);
     if (archived !== null && archived > localAudioBytes * (input.outranked ? 1 : OVERWRITE_GUARD_RATIO)) {
-      return skip(`archive already holds a bigger take (${archived} B > ${localAudioBytes} B)`);
+      const reason = `archive already holds a bigger take (${archived} B > ${localAudioBytes} B)`;
+      rlog(`upload(${input.eventId}) skipped — ${reason}`);
+      return refusal(input, reason);
     }
   }
   // Preserve the real meeting start across reprocesses. The filename stamp is
@@ -634,7 +715,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
     } catch (e) {
       result.errors[kind] = e instanceof Error ? e.message : String(e);
       // The meta would claim the other's files: it is not written. Tried again later.
-      if (e instanceof OtherWriter) return result;
+      if (e instanceof OtherWriter) return { ...result, otherWriter: true };
     }
   }
 
@@ -648,6 +729,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
   try {
     await drive.put(metaNameFor(input.eventId), JSON.stringify(result.meta, null, 2));
   } catch (e) {
+    if (e instanceof OtherWriter) return { ...result, errors: { ...result.errors, meta: e.message }, otherWriter: true };
     result.errors.meta = e instanceof Error ? e.message : String(e);
   }
 
@@ -677,7 +759,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
     console.error('[yCal meetingArchive] cache seed failed', e);
   }
 
-  return result;
+  return { ...result, unchanged: () => drive.unchanged() };
 }
 
 // ── Reads ────────────────────────────────────────────────────────────────
@@ -856,6 +938,7 @@ export async function listAllMeetingArchives(
       const rows = [] as Array<{
         has: Record<ArtifactKind, boolean>;
         modifiedAt: string | null;
+        transcriptAt: string | null;
         // Usually 0 or 1. Can be >1: Drive appdata permits duplicate
         // names and upsert() has no atomic create-if-absent (it does a
         // file(name) lookup then create), so a GUI upload racing a
@@ -876,6 +959,7 @@ export async function listAllMeetingArchives(
           audio: false, transcript: false, summary: false,
         };
         let modifiedAt: string | null = null;
+        let transcriptAt: string | null = null;
         const metaFiles: Array<{ id: string; modifiedTime: string | null }> = [];
         for (const f of group) {
           const parsed = parseName(f.name);
@@ -884,6 +968,7 @@ export async function listAllMeetingArchives(
             if (f.id) metaFiles.push({ id: f.id, modifiedTime: f.modifiedTime ?? null });
           } else {
             has[parsed.kind] = true;
+            if (parsed.kind === 'transcript') transcriptAt = f.modifiedTime ?? null;
           }
           if (f.modifiedTime && (!modifiedAt || f.modifiedTime > modifiedAt)) {
             modifiedAt = f.modifiedTime;
@@ -892,6 +977,7 @@ export async function listAllMeetingArchives(
         rows.push({
           has,
           modifiedAt,
+          transcriptAt,
           metaFiles,
           eventIdSafe,
           // eventIdSafe — best we can do when the meta sidecar is missing.
@@ -982,6 +1068,7 @@ export async function listAllMeetingArchives(
           meta,
           has: r.has,
           modifiedAt: r.modifiedAt,
+          transcriptAt: r.transcriptAt,
         });
       });
     } catch (e) {

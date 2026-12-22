@@ -1,0 +1,95 @@
+// Several Macs on one Drive, each with its own recordings, device id, name and
+// settings, around the REAL recorder, archive and Notes list. `on('A')` makes
+// this process Mac A. Drive is a Map with Drive's own times; `drive.hook` runs
+// before each call (throw = that call fails), `drive.down` = offline,
+// `drive.listing` = what a listing shows; `time.off` moves every clock.
+import * as fs from 'node:fs';
+import os from 'node:os';
+import * as path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-macs-home-'));
+export const USERDATA = path.join(HOME, 'userData'), REC = path.join(HOME, 'Recordings'), YCAL = path.join(HOME, '.ycal');
+fs.mkdirSync(path.join(YCAL, 'recordings'), { recursive: true }); fs.mkdirSync(path.join(YCAL, 'bin'), { recursive: true });
+Object.assign(process.env, { HOME, CFFIXED_USER_HOME: HOME, YCAL_RECORDING_DIR: REC });
+fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
+base="\${1%.m4a}"
+printf '## TL;DR\\nsummary of %s\\n' "$(basename "$base")" > "$base.summary.md"
+echo "$base.summary.md"
+`, { mode: 0o755 });
+fs.writeFileSync(path.join(YCAL, 'record-meet.sh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+// clock
+const realNow = Date.now.bind(Date); export const time = { off: 0 }; Date.now = () => realNow() + time.off;
+const RD = Date; globalThis.Date = class extends RD { constructor(...a) { a.length ? super(...a) : super(RD.now()); } static now() { return RD.now(); } };
+// macs
+const ids = { A: '1', B: '2', C: '3', D: '4' }; let cur = null;
+os.hostname = () => `mac-${cur}`; syncBuiltinESMExports();
+const uuid = (c) => `${c.repeat(8)}-${c.repeat(4)}-4${c.repeat(3)}-8${c.repeat(3)}-${c.repeat(12)}`;
+const put1 = (m) => { for (const [d, n] of [[REC, 'rec'], [USERDATA, 'ud']]) { const p = path.join(HOME, `${m}-${n}`); if (!fs.existsSync(p)) fs.mkdirSync(p); fs.renameSync(p, d); } if (!fs.existsSync(path.join(USERDATA, 'device.json'))) { fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local', deviceId: uuid(ids[m]) })); fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: false } })); } cur = m; };
+export const on = (m) => { if (cur === m) return; if (cur) { fs.renameSync(REC, path.join(HOME, `${cur}-rec`)); fs.renameSync(USERDATA, path.join(HOME, `${cur}-ud`)); } put1(m); };
+on('A');
+export const drive = globalThis.__ycalMacs = new Map(); drive.calls = [];
+let clk = 0;
+drive.put = (n, b) => { const old = drive.get(n); clk = Math.max(clk + 1, Date.now()); drive.set(n, { body: Buffer.from(b), at: new Date(clk).toISOString(), born: old?.born ?? new Date(clk).toISOString() }); };
+const stubs = {
+  electron: `const noop = () => {};
+    export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
+    export class Notification { constructor(o) { (globalThis.__ycalMacs.told ??= []).push(o.title); } show() {} on() {} close() {} static isSupported() { return true; } }
+    export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false };
+    export const powerMonitor = { on: noop, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
+    export const shell = { openPath: async () => '', openExternal: async () => {} };
+    export class BrowserWindow { static getAllWindows() { return []; } }
+    export const safeStorage = { isEncryptionAvailable: () => false };
+    export const ipcMain = { handle: noop, on: noop }; export const net = {}; export const nativeTheme = { on: noop };
+    export const dialog = {}; export const globalShortcut = { register: noop }; export const protocol = {}; export const systemPreferences = {};
+    export default { app, Notification, powerSaveBlocker, powerMonitor, shell, BrowserWindow, safeStorage, ipcMain };`,
+  './auth': 'export const authClientForAccount = () => ({});',
+  './tokenStore': `const a = { id: 'acct', email: 'a@example.com' }; export const listAccounts = () => [a]; export const getAccount = () => a; export const accountsFileReadable = () => true;`,
+  './driveAppData': `const d = globalThis.__ycalMacs; const f = (n) => ({ id: n, name: n, size: String(d.get(n).body.length), modifiedTime: d.get(n).at, createdTime: d.get(n).born });
+    const h = async (op, n) => { d.calls.push(op + ' ' + n); if (d.down) throw new Error('offline'); await d.hook?.(op, n); };
+    export class DriveAppDataAPI {
+      async list() { await h('list', ''); return d.listing ? d.listing([...d.keys()].map(f)) : [...d.keys()].map(f); }
+      async file(n) { await h('file', n); return d.has(n) ? f(n) : null; }
+      async modifiedTime(n) { await h('mtime', n); return d.get(n).at; }
+      async read(n) { await h('read', n); return d.get(n).body; }
+      async upsert(n, b) { await h('upsert', n); d.put(n, b); return n; }
+      async delete(n) { await h('delete', n); d.delete(n); }
+    }`,
+};
+const built = await esbuild.build({
+  stdin: { contents: `export * as MR from './src/main/meetRecorder.ts'; export * as M from './src/main/recordingMerge.ts'; export * as N from './src/main/notesStore.ts'; export * as AR from './src/main/meetingArchive.ts';`, resolveDir: ROOT, loader: 'ts' },
+  bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent', alias: { '@shared': path.join(ROOT, 'src/shared') },
+  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+  plugins: [{ name: 'stubs', setup(b) {
+    b.onResolve({ filter: /^(electron|\.\/(auth|tokenStore|driveAppData))$/ }, (x) => (x.path === 'electron' || /(meetingArchive|meetRecorder|mergeSyncDrive|notesStore)\.ts$/.test(x.importer) ? { path: x.path, namespace: 'stub' } : undefined));
+    b.onLoad({ filter: /.*/, namespace: 'stub' }, (x) => ({ contents: stubs[x.path], loader: 'js' }));
+  } }],
+});
+const bundle = path.join(HOME, 'bundle.mjs'); fs.writeFileSync(bundle, built.outputFiles[0].text);
+export const { MR, M, N, AR } = await import(bundle);
+if (os.homedir() !== HOME || MR.recordingsDir() !== REC) { console.error('STOP: HOME not switched'); process.exit(2); }
+export const at = (hm) => RD.parse(`2026-12-20T${hm}:00+08:00`);
+export const take = (hhmm, eventId, { size, summary = true, note, pending = true } = {}) => {
+  const stem = `2026-12-20_${hhmm}__Club__${eventId}`, b = path.join(REC, stem), hm = `${hhmm.slice(0, 2)}:${hhmm.slice(2)}`;
+  fs.writeFileSync(`${b}.m4a`, size ? 'x'.repeat(size) : `audio ${stem}`);
+  fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: mac-${cur} in ${stem}\n`);
+  if (summary) fs.writeFileSync(`${b}.summary.md`, `## TL;DR\nmac-${cur} summary of ${stem}\n`);
+  if (note) fs.writeFileSync(`${b}.note.json`, JSON.stringify({ summary: [`note by mac-${cur}`] }));
+  M.writeSegmentInfo(`${b}.m4a`, { eventId, title: 'Club', meetCode: null, startedAt: at(hm) + 26_812, endedAt: at(hm) + 20 * 60_000, reason: 'x' });
+  if (pending) fs.writeFileSync(`${b}.upload-pending.json`, JSON.stringify({ eventId, title: 'Club', accountId: 'acct', startedAt: at(hm) }));
+  return stem;
+};
+export const retry = () => MR.retryPendingUploads();
+export const mergeInto = (stems, into) => MR.mergeRecordingsCli(stems, { dryRun: false, force: false, into, title: 'Club', accountId: 'acct', hideSegments: true });
+export const mergePlain = (stems) => MR.mergeRecordingsCli(stems, { dryRun: false, force: false, accountId: 'acct', hideSegments: true });
+export const sync = async () => { if (!MR.syncMergeMarks) return; await MR.syncMergeMarks(); await MR.syncMergeMarks(); };
+export const own = () => { for (const n of fs.readdirSync(REC)) if (n.endsWith('.upload-pending.json')) { const f = path.join(REC, n), m = JSON.parse(fs.readFileSync(f, 'utf8')); fs.writeFileSync(f, JSON.stringify({ ...m, accountId: m.accountId ?? 'acct' })); } };
+export const rows = async () => (await N.listNotesWithRemote()).notes;
+export const rowIds = async () => (await rows()).map((n) => n.eventId).sort().join();
+export const body = (n) => String(drive.get(n)?.body ?? '(none)');
+export const pendings = () => fs.readdirSync(REC).filter((n) => n.endsWith('.upload-pending.json')).map((n) => n.slice(16, -20));
+export const reset = () => { drive.clear(); drive.hook = drive.listing = null; drive.told = []; drive.down = false; drive.calls.length = 0; time.off = 0; for (const m of ['A', 'B', 'C', 'D']) { on(m); for (const n of fs.readdirSync(REC)) fs.rmSync(path.join(REC, n), { force: true, recursive: true }); fs.rmSync(path.join(USERDATA, 'meeting-cache'), { recursive: true, force: true }); } on('A'); };
+export const cleanup = () => fs.rmSync(HOME, { recursive: true, force: true });
