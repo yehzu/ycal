@@ -67,7 +67,7 @@
 .imap .cv.panning { cursor: grabbing; }
 .imap .world { position: absolute; left: 0; top: 0; width: 1px; height: 1px; transform-origin: 0 0; }
 .imap .world svg { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
-.imap .nd { position: absolute; left: 0; top: 0; background: var(--imap-node); border-radius: 8px; box-shadow: 0 0 0 1px var(--imap-line), 0 1px 2px rgba(26, 24, 20, .05); padding: 6px 11px 6px 9px; display: flex; align-items: center; gap: 8px; white-space: nowrap; z-index: 5; cursor: grab; transition: opacity .28s, box-shadow .15s; }
+.imap .nd { position: absolute; left: 0; top: 0; transform-origin: 0 50%; background: var(--imap-node); border-radius: 8px; box-shadow: 0 0 0 1px var(--imap-line), 0 1px 2px rgba(26, 24, 20, .05); padding: 6px 11px 6px 9px; display: flex; align-items: center; gap: 8px; white-space: nowrap; z-index: 5; cursor: grab; transition: opacity .28s, box-shadow .15s; }
 .imap .past .nd { cursor: default; }
 .imap .nd .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--ic); flex: none; }
 .imap .nd .n { font-size: 12.5px; font-weight: 600; color: var(--imap-ink); }
@@ -86,7 +86,9 @@
 .imap .nd.ghost.drafted { outline-color: var(--imap-df); outline-offset: -1px; }
 .imap .nd.dragsrc { opacity: .38; outline: 1.5px dashed var(--ink-faint); outline-offset: -1px; box-shadow: none; }
 .imap .nd.fading { opacity: 0 !important; }
-.imap .nd.gone { opacity: 0; pointer-events: none; }
+/* the transition sets this one's opacity frame by frame (intentsMap.ts draw) */
+.imap .nd.tw { transition: box-shadow .15s; }
+.imap .nd.gone { pointer-events: none; }
 .imap .nd.dim { opacity: .3; }
 .imap .nd.hl { box-shadow: 0 0 0 2px var(--imap-ink), 0 0 0 6px var(--rule-faint); }
 .imap .nd.pulse { animation: imap-pulse .7s ease-out; }
