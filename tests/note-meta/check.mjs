@@ -63,7 +63,7 @@ function stub(o = {}) {
     isDemoMode: () => false, demoNote: () => null, demoNotes: () => [],
     listRecentRecordings: () => o.recents ?? [], recordingsDir: () => tmp,
     supersededTakes: () => new Set(), hasMergeRecords: () => false, betterNoteTake: () => false,
-    hiddenEventIds: () => new Set(), mergeAwareDuration: () => null, isMergedRecord: () => false, mergedSummaryMissing: () => o.unsummarized === true, mergedParts: () => null,
+    hiddenEventIds: () => new Set(), mergeAwareDuration: () => null, isMergedRecord: () => false, mergedSummaryMissing: () => o.unsummarized === true, awaitsOwnSummary: () => o.unmerged === true, mergedParts: () => null, takesOutside: () => [],
     findAccountForArchive: async () => 'acct',
     fetchMeetingArtifact: async (_e, _a, kind) => { if (kind !== 'transcript') throw new Error('none'); const p = path.join(tmp, 't.txt'); fs.writeFileSync(p, '[00:05] SPK1: hello'); return p; },
     fetchMeetingNoteSidecar: async () => JSON.stringify({ summary: ['s'], decisions: [], actions: [] }),
@@ -118,6 +118,13 @@ function stub(o = {}) {
   check('merged, its summary still missing → no summary shown, not one part\'s, not Drive\'s', [n.summary, n.decisions, n.hasSummary, n.source], [[], [], false, 'transcript-only']);
   stub({ recents: [rec] });
   check('…once it has landed it shows', (await N.getNote(EVENT, 'acct')).summary, ['one part only']);
+  // Unmerged, and its own summary has not worked yet: Drive still has the merged one.
+  const bare = { ...rec, summaryFile: null, hasSummary: false };
+  fs.rmSync(`${base}.note.json`);
+  stub({ recents: [bare], unmerged: true });
+  check('unmerged with no summary of its own → none shown, not the merged one from Drive', (await N.getNote(EVENT, 'acct')).summary, []);
+  stub({ recents: [bare] });
+  check('…any other recording without one still shows what Drive has', (await N.getNote(EVENT, 'acct')).summary, ['s']);
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

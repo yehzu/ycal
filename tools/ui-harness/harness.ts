@@ -196,11 +196,22 @@ async function boot(): Promise<void> {
         data.noteBodies[id] = { ...data.noteBodies[id], merged: [
           { startedAt: at, endedAt: at + 42 * 60_000, edited: ['summary'], summary: ['Chapter one, **corrected** by hand.'], decisions: ['Meet again in January'], actions: [{ text: 'Send the reading list', owner: 'Me', done: false }] },
           { startedAt: at + 49 * 60_000, endedAt: at + 110 * 60_000, edited: [], summary: ['Chapters two to four.'], decisions: [], actions: [] },
-        ] };
+        ],
+        // ?outside=1: recorded again since; =blocked: one that can't be added
+        ...(new URLSearchParams(location.search).get('outside') ? { outsideCount: 1, outside: [{ key: 'late', startedAt: at + 180 * 60_000, endedAt: at + 200 * 60_000, blocked: new URLSearchParams(location.search).get('outside') === 'blocked' ? 'it overlaps the recordings in the note' : null }] } : {}) };
+        const row = data.notes.find((x: Json) => x.id === id);
+        if (row && data.noteBodies[id].outsideCount) row.outsideCount = 1;
       }
       r({ ok: true, eventId: id, kept: [{ key: 'self', text: '2 speaker names, edited summary (given to the new summary)' }, { key: 'meet-p2', text: '13 edited lines' }].filter((k) => req.keys.includes(k.key)), terms: 7, notes: [] });
     }, 200)),
     recordingsUnmerge: (eventId: string, force?: boolean) => { if (!force && overlay.notes[eventId]?.segHtml) return Promise.resolve({ ok: false, error: 'edited since the merge', edited: ['segHtml'] }); const { merged: _m, ...n } = data.noteBodies[eventId]; data.noteBodies[eventId] = n; return ok({}); },
+    recordingsAddToMerge: (eventId: string, _key: string, sure?: boolean) => new Promise((r) => setTimeout(() => {
+      if (!sure && overlay.notes[eventId]?.summary) { r({ ok: false, error: 'edited', ask: ['summary'] }); return; }
+      const { outside, outsideCount: _c, ...n } = data.noteBodies[eventId];
+      data.noteBodies[eventId] = { ...n, merged: [...n.merged, { startedAt: outside[0].startedAt, endedAt: outside[0].endedAt, edited: [], summary: ['The late part.'], decisions: [], actions: [] }] };
+      const row = data.notes.find((x: Json) => x.id === eventId); if (row) delete row.outsideCount;
+      r({ ok: true });
+    }, 300)),
     voiceprintReject: () => Promise.resolve({ ok: true }),
     recorderResummarize: () => new Promise((r) => setTimeout(() => r({ ok: true }), 600)),
     // The intent page's batch: the real @shared/resummarizeBatch with a fake 700 ms summary per item.

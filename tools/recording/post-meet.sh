@@ -35,6 +35,8 @@
 #                          transcript.txt (a merged note's transcript with
 #                          the user's corrections in it). transcript.txt
 #                          itself is never changed.
+#   YCAL_SUMMARY_HAND_LINES  path to the numbers of that text's lines the
+#                          user corrected: YCAL_TRANSCRIPT_FILTER skips them.
 #   YCAL_MERGE_CONTEXT     path to the joined recordings' own notes as the
 #                          user left them; folded into __CONTEXT__.
 #   YCAL_EXTRA_CONTEXT     path to a text file of user-supplied context
@@ -1213,14 +1215,22 @@ fi
 # uses literal substring matching since \b is meaningless there. Uses
 # Python 3 (ships with macOS); failure here is non-fatal — we keep the
 # unfiltered transcript.
-if [[ -n "${YCAL_TRANSCRIPT_FILTER:-}" && -s "${YCAL_TRANSCRIPT_FILTER:-/dev/null}" ]]; then
+# A merged note's summary reads a transcript of its own (YCAL_SUMMARY_TRANSCRIPT):
+# it gets the same pass, except for the lines the user corrected by hand.
+apply_glossary() {   # <transcript> [<file with the line numbers to leave alone>]
   if command -v python3 >/dev/null 2>&1; then
-    filtered="${transcript}.filtered"
-    if python3 - "$YCAL_TRANSCRIPT_FILTER" "$transcript" "$filtered" <<'PY' 2>&2; then
+    local filtered="${1}.filtered"
+    if python3 - "$YCAL_TRANSCRIPT_FILTER" "$1" "$filtered" "${2:-}" <<'PY' 2>&2; then
 import json, re, sys
-filter_path, src_path, dst_path = sys.argv[1], sys.argv[2], sys.argv[3]
+filter_path, src_path, dst_path, hand_path = sys.argv[1:5]
 with open(src_path, "r", encoding="utf-8") as f:
     text = f.read()
+hand = {}
+if hand_path:
+    with open(hand_path, "r", encoding="utf-8") as f:
+        numbers = [int(x) for x in f.read().split()]
+    before = text.split("\n")
+    hand = {n - 1: before[n - 1] for n in numbers if 0 < n <= len(before)}
 applied = 0
 with open(filter_path, "r", encoding="utf-8") as f:
     for line in f:
@@ -1245,17 +1255,28 @@ with open(filter_path, "r", encoding="utf-8") as f:
         if n > 0:
             applied += n
         text = new_text
+if hand:
+    after = text.split("\n")
+    for i, line in hand.items():
+        after[i] = line
+    text = "\n".join(after)
 with open(dst_path, "w", encoding="utf-8") as f:
     f.write(text)
 sys.stderr.write(f"[post-meet] applied {applied} glossary substitution(s)\n")
 PY
-      mv "$filtered" "$transcript"
+      mv "$filtered" "$1"
     else
       echo "[post-meet] glossary substitution failed — keeping raw transcript" >&2
       rm -f "$filtered"
     fi
   else
     echo "[post-meet] python3 not available — skipping substitution pass" >&2
+  fi
+}
+if [[ -n "${YCAL_TRANSCRIPT_FILTER:-}" && -s "${YCAL_TRANSCRIPT_FILTER:-/dev/null}" ]]; then
+  apply_glossary "$transcript"
+  if [[ -n "${YCAL_SUMMARY_TRANSCRIPT:-}" && -s "${YCAL_SUMMARY_TRANSCRIPT}" ]]; then
+    apply_glossary "$YCAL_SUMMARY_TRANSCRIPT" "${YCAL_SUMMARY_HAND_LINES:-}"
   fi
 fi
 

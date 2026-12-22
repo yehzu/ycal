@@ -632,6 +632,28 @@ export const MERGED_SPEAKER_NOTE = (n: number): string =>
 export const GAP_LINE_RE = /^\[gap \d{2}:\d{2}[–-]\d{2}:\d{2}\]/;
 
 /**
+ * One segment's lines as a merged transcript holds them: stamps shifted by
+ * `offsetSec`, labels through `relabel` (the text after the stamp), its own
+ * `[gap …]` / header lines left out.
+ */
+export function transcriptPart(text: string, offsetSec: number, long: boolean, relabel: (rest: string) => string): string[] {
+  const out: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    if (!line) continue;
+    if (GAP_LINE_RE.test(line) || line.startsWith('[merged transcript of ')) continue;   // a re-merge never nests old markers
+    const m = LINE_RE.exec(line);
+    if (!m) { out.push(line); continue; }
+    const sec = m[3] ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
+    out.push(`[${stamp(sec + offsetSec, long)}] ${relabel(m[4])}`);
+  }
+  return out;
+}
+
+/** The `[gap HH:MM–HH:MM]` line between two segments (local clock). */
+export const gapLine = (from: number, to: number, tzOffsetMin: number): string => `[gap ${clock(from, tzOffsetMin)}–${clock(to, tzOffsetMin)}]`;
+
+/**
  * One transcript for the whole Meet: every `[MM:SS]` / `[H:MM:SS]` stamp is
  * shifted by its segment's start relative to the first segment, and a
  * `[gap HH:MM–HH:MM]` line (local clock: previous end – next start) sits
@@ -653,18 +675,9 @@ export function mergeTranscripts(
   sorted.forEach((p, k) => {
     if (k > 0) {
       const prev = sorted[k - 1].segment;
-      out.push(`[gap ${clock(prev.endedAt, tzOffsetMin)}–${clock(p.segment.startedAt, tzOffsetMin)}]`);
+      out.push(gapLine(prev.endedAt, p.segment.startedAt, tzOffsetMin));
     }
-    const offset = (p.segment.startedAt - t0) / 1000;
-    for (const raw of p.text.split(/\r?\n/)) {
-      const line = raw.trimEnd();
-      if (!line) continue;
-      if (GAP_LINE_RE.test(line) || line.startsWith('[merged transcript of ')) continue;   // a re-merge never nests old markers
-      const m = LINE_RE.exec(line);
-      if (!m) { out.push(line); continue; }
-      const sec = m[3] ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
-      out.push(`[${stamp(sec + offset, long)}] ${many ? namespaceSpeaker(m[4], k + 1, split) : m[4]}`);
-    }
+    out.push(...transcriptPart(p.text, (p.segment.startedAt - t0) / 1000, long, (rest) => (many ? namespaceSpeaker(rest, k + 1, split) : rest)));
   });
   return out.join('\n') + '\n';
 }

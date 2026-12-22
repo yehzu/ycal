@@ -167,7 +167,7 @@ async function refresh(shown, local, full) {
   check('a corrupt accounts file starts listNotesWithRemote as incomplete',
     /let remoteComplete = accountsFileReadable\(\);/.test(store));
   check('local rows: duration from transcript (a merged one\'s own) / .m4a mtime; Drive only fills a missing one',
-    /buildLocalSummary\(r, meta\?\.title \|\| title, at, entries, durationSec\)/.test(store)
+    /buildLocalSummary\(r, meta\?\.title \|\| takeTitle\(r\.audioFile, title\), at, entries, durationSec\)/.test(store)
     // A merged recording reads its own time (recordingMerge.ts#mergeAwareDuration, tests/continuous H).
     && /transcriptEndSec\(merged \? merged\.transcriptText : readFileSafe\(r\.transcriptFile\)\)/.test(store)
     && /transcriptEndSec: tEnd, audioMtimeMs: r\.modifiedAt/.test(store)
