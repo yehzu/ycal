@@ -64,6 +64,8 @@ MIN_SPEAKER_S = 5.0
 # qualifying turns while the phantom stays at ~2 s, but 0.5 s stitches the
 # phantom's bursts into ~9 s and it would pass as a person.
 MERGE_GAP_S = 0.3
+# A line said in a gap between turns belongs to the nearest one within this.
+SNAP_S = 2.0
 
 
 def parse_transcript(path: Path) -> list[tuple[float, str, str]]:
@@ -153,7 +155,7 @@ def make_labeler(
             if s <= t <= e:
                 return seen[lab]
             d = min(abs(t - s), abs(t - e))
-            if d < best_dist and d <= 2.0:
+            if d < best_dist and d <= SNAP_S:
                 best_dist = d
                 best = seen[lab]
         if any(s <= t <= e for s, e in dropped_spans):
@@ -236,7 +238,7 @@ def run_model(audio_path: str) -> list[dict] | int:
     return raw
 
 
-def split_room(args, segments: list[dict], sys_raw: list[dict]) -> tuple[dict, list | None]:
+def split_room(args, segments: list[dict], sys_raw: list[dict], label_at) -> tuple[dict, list | None]:
     """The voices on the mic (voiceprint.py#split_mic): other people in the
     user's room, and the loudspeakers. Relabels the [Me] entries of `segments`
     in place; playback heard by a user alone is marked on the entry
@@ -275,19 +277,29 @@ def split_room(args, segments: list[dict], sys_raw: list[dict]) -> tuple[dict, l
             lines=[(d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0) for d in mine],
             lag_s=None if lag_ms is None else lag_ms / 1000.0,
             library_path=args.voice_library, say=say,
-            room_speakers=args.room_speakers, relabel_playback=args.relabel_playback)
+            room_speakers=args.room_speakers, lag_measured=args.bleed_lag_ms is not None)
         if got is None:
             return {}, speech
         # Playback: the system channel says it `lag` later, which need not be
         # the offset the transcript was aligned by. No known lag: nobody can
         # be looked up, the line stays [Other].
         at = lambda d: None if lag_ms is None else (d["off"] + lag_ms - max(0, args.sys_offset_ms)) / 1000.0
+        kept = defaultdict(int)
         for d, hit in zip(mine, got.get("playback") or []):
             if hit is None:
                 continue
             d["playback"] = {**hit, "at": at(d)}
-            if args.relabel_playback and not hit["own"]:
+            # Nobody online was speaking there: then it was not them either.
+            if not hit["keep"] and not label_at(at(d)):
+                d["playback"]["keep"] = "nobody"
+            kept[d["playback"]["keep"]] += 1
+            if args.relabel_playback and not d["playback"]["keep"]:
                 d["label"], d["at"] = "Other", at(d)
+        if kept:
+            say(f"{kept[None]} of {len(mine)} [Me] lines are loudspeaker playback" + (
+                " → the remote speaker" if args.relabel_playback else " — left as [Me], relabelling is switched off"))
+            say(f"under a playback voice but kept as [Me]: {kept['own']} sound like the owner, {kept['short']} under"
+                f" {voiceprint.LINE_VOICE_MIN_S} s, {kept['nobody']} with no remote speaker within {SNAP_S} s")
         for d, lab in zip(mine, got.get("labels") or []):
             d["label"] = lab
             if lab == "Other":
@@ -311,8 +323,8 @@ def write_playback_report(path: str, segments: list[dict], label_at) -> None:
             continue
         a, b = (hit["at"] * 1000.0, hit["at"] * 1000.0 + d["dur"]) if hit["at"] is not None else (0, 0)
         rows.append({
-            "off": d["off"], "dur": d["dur"], "text": d["text"], "like": hit["like"],
-            "to": "Me" if hit["own"] else (label_at(hit["at"]) if hit["at"] is not None else None) or "Other",
+            "off": d["off"], "dur": d["dur"], "text": d["text"], "like": hit["like"], "keep": hit["keep"],
+            "to": label_at(hit["at"]) if hit["at"] is not None else None,
             "remote": " ".join(t for s, e, t in remote if s < b and e > a),
         })
     mine = sum(1 for d in segments if d["label"] == "Me" or "playback" in d)
@@ -339,8 +351,8 @@ def write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech)
                 turns[names[s["Speaker"]]].append((float(s["Start"]), float(s["End"])))
         me_segments: list[tuple[float, float]] = []
         for d in segments:
-            if "playback" in d and not d["playback"]["own"]:
-                continue   # not the user's voice, relabelled or not
+            if "playback" in d and d["playback"]["keep"] != "own":
+                continue   # not (surely) the user's voice, relabelled or not
             if d.get("label") == "Me" and d.get("dur"):
                 me_segments.append((d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0))
         voiceprint.compute(
@@ -492,7 +504,7 @@ def main() -> int:
     upgraded, unmatched, written = write_out()
     if ((args.room_speakers or args.relabel_playback or args.playback_report)
             and args.mic_audio and args.voice_library and args.voice_mode != "room"):
-        room_vectors, mic_speech = split_room(args, segments, raw)
+        room_vectors, mic_speech = split_room(args, segments, raw, label_at)
         if args.playback_report:
             write_playback_report(args.playback_report, segments, label_at)
         upgraded, unmatched, written = write_out()

@@ -543,9 +543,39 @@ print(json.dumps(V.owner_spans(me, sys_raw, 0.0, 5.0)))
     const r = S.deleteVoiceSample('me', 'bad-1:Me');
     check('samples: one is deleted, the others and the person stay', r.ok && r.left === list.length - 1 && !S.listVoiceSamples('me').some((x) => x.meetingId === 'bad-1') && S.listVoicePeople().some((p) => p.owner));
     S.ingestRemoteVoiceprints(peer);
+    const kept = path.join(userData, 'voiceprint-removed.json');
+    check('samples: the deleted one is kept on this Mac only, readable by the user only', S.voiceSamplesAside('me').removed.map((x) => x.id).join() === 'bad-1:Me' && (fs.statSync(kept).mode & 0o077) === 0);
     check('samples: another Mac\'s older copy does not bring it back', !S.listVoiceSamples('me').some((x) => x.meetingId === 'bad-1') && S.listVoiceSamples('me').length === list.length - 1);
   }
+  {
+    const kept = path.join(userData, 'voiceprint-removed.json');
+    const ids = () => S.listVoiceSamples('me').map((x) => x.id).sort().join();
+    const old = ids();
+    check('samples: a deleted one can be put back, once', S.restoreVoiceSample('me', 'bad-1:Me').ok && S.listVoiceSamples('me').some((x) => x.id === 'bad-1:Me' && x.secs === 12)
+      && !S.restoreVoiceSample('me', 'bad-1:Me').ok && S.voiceSamplesAside('me').removed.length === 0 && !fs.existsSync(kept));
+    S.deleteVoiceSample('me', 'bad-1:Me');
+    check('samples: …and the delete again leaves the same print', ids() === old);
+    writeSidecar({ ...SIDE, speakers: {}, matches: {}, refused: { Me: { like: 0.31, secs: 44.2 } } });
+    S.ingestVoicesSidecar('odd-1', sidecar, T0 + 13);
+    writeSidecar({ ...SIDE, speakers: {}, matches: {}, refused: { Me: { like: 0.29, secs: 44 } } });
+    S.ingestVoicesSidecar('odd-1', sidecar, T0 + 13);
+    check('samples: a refused sample is listed (once per meeting) and not stored', eq(S.voiceSamplesAside('me').refused, [{ eventId: 'odd-1', at: T0 + 13, like: 0.29, secs: 44 }]) && ids() === old, JSON.stringify(S.voiceSamplesAside('me')));
+    // Cleared on another Mac: the vector kept here must not outlive it.
+    const before = read(path.join(userData, 'voiceprints.json'));
+    S.ingestRemoteVoiceprints(JSON.stringify(clearKeyed(JSON.parse(before), T0 + 99)));
+    check('samples: a clear on another Mac also drops the deleted sample kept here', !fs.existsSync(kept) && S.voiceSamplesAside('me').removed.length === 0);
+    writeSidecar({ ...SIDE, matches: {} }); S.ingestVoicesSidecar('good-9', sidecar, T0 + 14);
+    writeSidecar({ ...SIDE, matches: {} }); S.ingestVoicesSidecar('good-8', sidecar, T0 + 15);
+    S.deleteVoiceSample('me', 'good-8:Me');
+    const had = fs.existsSync(kept);
+    S.ingestRemoteVoiceprints(JSON.stringify(tombstoneGroup(JSON.parse(read(path.join(userData, 'voiceprints.json'))), 'p:owner', T0 + 100)));
+    check('samples: so does forgetting the person on another Mac', had && !fs.existsSync(kept));
+    writeSidecar({ ...SIDE, matches: {} }); S.ingestVoicesSidecar('good-7', sidecar, T0 + 16);
+    writeSidecar({ ...SIDE, matches: {} }); S.ingestVoicesSidecar('good-6', sidecar, T0 + 17);
+    S.deleteVoiceSample('me', 'good-6:Me');
+  }
   check('AC6: forget "me" removes the owner print', S.deleteVoicePerson('me').ok && !S.listVoicePeople().some((p) => p.owner));
+  check('samples: forget "me" takes the kept and the refused along', !fs.existsSync(path.join(userData, 'voiceprint-removed.json')) && !fs.existsSync(path.join(userData, 'voiceprint-refused.json')));
   fs.rmSync(userData, { recursive: true, force: true });
   fs.rmSync(stubDir, { recursive: true, force: true });
   fs.rmSync(sidecarDir, { recursive: true, force: true });
@@ -793,8 +823,26 @@ function remoteMeeting(seedShift = 0) {
     const solo = alone(sys2, on2);
     check('alone: playback goes to the remote speaker, everything else stays Me (no Room, no Unsure)',
       /\] SPK2: played back/.test(solo) && /\] Me: owner faint/.test(solo) && !/Room·|\] Unsure/.test(solo) && /1 of 3 \[Me\] lines are loudspeaker playback/.test(solo), solo);
-    const over = alone([...sys2, { Start: 49, End: 71, Speaker: 0 }], on2);
-    check('alone: the user talking over the others all along is never called playback', /\] Me: owner faint/.test(over), over);
+    // Everything the user says lies under the others' speech, and long enough to hear whose voice it is.
+    const all = [...sys2, { Start: 49, End: 75, Speaker: 0 }];
+    const over = alone(all, on2);
+    const cover = (r, v) => Number(new RegExp(`voice ${v}: [\\d.]+ s, (\\d+)% under system speech`).exec(r)?.[1]);
+    check('alone: the user talking over the others all along is never called playback',
+      cover(over, 1) >= 90 && /voice 1: .*owner score 0\.[5-9]\d* → unknown|voice 1: .*owner score 1\.00 → unknown/.test(over) && /\] Me: owner faint/.test(over), over);
+    // The same with 6 s of it: too little to compare, so nothing is moved on that voice.
+    const few = f('few.json', JSON.stringify([{ Start: 0.5, End: 25, Speaker: 0 }, { Start: 45, End: 51, Speaker: 1 }]));
+    const brief = alone(all, [...on2, '--mic-turns', few, '--segments', f('few.jsonl', [line(12, 15, 'played back'), line(46, 50, 'owner')].join('\n'))]);
+    check('alone: a voice under the others with too little speech to compare with the user is left alone',
+      cover(brief, 1) >= 90 && /voice 1: too little of it is clear/.test(brief) && /\] Me: owner/.test(brief) && /\] SPK2: played back/.test(brief), brief);
+    // The lag was not measured: the offset the transcript was aligned by is no stand-in for it.
+    const noLag = (() => { const r = spawnSync('python3', [DIARIZE_PY, '--audio', wav, '--mic-audio', wav, '--transcript', f('t.txt', ''), '--out', path.join(dir, 'o.txt'),
+      '--segments', f('s.jsonl', [line(12, 15, 'played back'), line(46, 60, 'owner')].join('\n')), '--turns', f('sys.json', JSON.stringify(sys2)),
+      '--mic-turns', f('mic.json', JSON.stringify([{ Start: 0.5, End: 25, Speaker: 0 }, { Start: 45, End: 65, Speaker: 1 }])),
+      '--voices-out', path.join(dir, 'v.json'), '--voice-library', libFile, '--voice-mode', 'remote', '--sys-offset-ms', '5000', ...on2], { encoding: 'utf-8', env: { ...process.env, YCAL_VOICEPRINT_FAKE_EMBED: '1' } }); return read(path.join(dir, 'o.txt')) + r.stderr; })();
+    check('alone: the lag not measured, only an alignment offset — no line moves', /\] Me: played back owner/.test(noLag) && /voice 0: .*→ echo/.test(noLag) && /channel lag not measured/.test(noLag), noLag);
+    // Under the playback voice, but nobody online within 2 s (sys 5–14 and 20–30 = mic 0–9 and 15–25).
+    const empty = alone([{ Start: 5, End: 14, Speaker: 0 }, { Start: 20, End: 30, Speaker: 1 }], [...on2, '--segments', f('gap.jsonl', [line(11.5, 14, 'into the gap'), line(18, 21, 'played back'), line(46, 60, 'owner')].join('\n'))]);
+    check('alone: nobody online at that moment — the line stays Me, never Other', /\] Me: into the gap/.test(empty) && /\] SPK2: played back/.test(empty) && !/\] Other/.test(empty) && /1 with no remote speaker/.test(empty), empty);
     // The model put one sentence of the user's under the playback voice.
     const mixed = track(110);
     voice(mixed, 5, 25, { f0: 220, seed: 21, amp: 0.05 }); mixed.fill(0, 12 * SR, 15 * SR); voice(mixed, 12, 15, { f0: 140, seed: 22 }); voice(mixed, 45, 65, { f0: 140, seed: 22 });
@@ -802,8 +850,10 @@ function remoteMeeting(seedShift = 0) {
     const mixedWav = path.join(dir, 'mixed.wav');
     spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, 'mixed.m4a'), '-af', 'pan=mono|c0=c0', '-ar', '16000', mixedWav]);
     const own = alone(sys2, [...on2, '--mic-audio', mixedWav]);
+    const yes = alone(sys2, [...on2, '--mic-audio', mixedWav, '--segments', f('yes.jsonl', [line(13, 14, 'yes'), line(20, 23, 'played back'), line(46, 60, 'owner')].join('\n'))]);
+    check('alone: a one-second "yes" of the user under a playback voice stays Me', /\] Me: yes/.test(yes) && /\] SPK2: played back/.test(yes), yes);
     check('alone: a line under a playback voice that itself sounds like the user stays Me',
-      /\] Me: played back/.test(own) && /1 lines under a playback voice sound like the owner/.test(own), own);
+      /\] Me: played back/.test(own) && /kept as \[Me\]: 1 sound like the owner/.test(own), own);
     // One line that runs on 25 s after the user stopped: the sample is the speech.
     const long = f('long.jsonl', line(46, 90, 'a line that runs on'));
     const secs = (extra) => { alone(sys2, ['--segments', long, ...extra]); return JSON.parse(read(path.join(dir, 'v.json'))).speakers.Me?.secs; };
@@ -821,15 +871,15 @@ function remoteMeeting(seedShift = 0) {
     const report = (extra) => { const text = alone(sys2, ['--segments', short, '--playback-report', rep, ...extra]); return { text, r: JSON.parse(read(rep)) }; };
     const dry = report(['--room-speakers']);
     check('report: lists the lines, changes none', /\] Me: played back/.test(dry.text) && !/SPK\d: (played back|brief)/.test(dry.text) && dry.r.me === 3
-      && dry.r.lines.map((l) => `${l.text}→${l.to}`).join() === 'played back→SPK2,brief→SPK2', JSON.stringify(dry.r) + dry.text);
+      && dry.r.lines.map((l) => `${l.text}→${l.to} ${l.keep}`).join() === 'played back→SPK2 null,brief→SPK2 short', JSON.stringify(dry.r) + dry.text);
     check('report: a line too short to check says so, a longer one has its likeness', dry.r.lines[1].like === null && dry.r.lines[0].like < 0.5, JSON.stringify(dry.r));
     check('report: what was said online at that moment', dry.r.lines[0].remote === 'said online', JSON.stringify(dry.r));
     check('report: the same with relabelling on, and without the room setting', eq(report(on2).r, dry.r) && eq(report([]).r, dry.r));
     const kept = (alone(sys2, ['--room-speakers', '--playback-report', rep, '--mic-audio', mixedWav]), JSON.parse(read(rep)));
-    check('report: a line that sounds like the user is listed as staying Me', kept.lines[0].to === 'Me' && kept.lines[0].like >= 0.5, JSON.stringify(kept));
+    check('report: a line that sounds like the user is listed as staying Me', kept.lines[0].keep === 'own' && kept.lines[0].like >= 0.5, JSON.stringify(kept));
     const c = sortPlaybackLines(dry.r);
     const md = renderPlaybackCheck('Weekly', c, new Map([['SPK2', 'Pat | Example']]));
-    check('report: worded as a list, the unchecked lines apart', /2 of 3 "Me" lines .* Nothing was changed/.test(md) && /## Checked[^\n]*\(1\)[\s\S]*\| 00:12 \| played back \| Pat \\\| Example \(SPK2\) \| said online \|[\s\S]*## Too short[^\n]*\(1\)[\s\S]*\| 00:20 \| brief/.test(md), md);
+    check('report: worded as a list, the unchecked lines apart', /1 of 3 "Me" lines .* Nothing was changed/.test(md) && /## Would change \(1\)[\s\S]*\| 00:12 \| played back \| Pat \\\| Example \(SPK2\) \| said online \|[\s\S]*## Stays Me, not checked \(1\)[\s\S]*\| 00:20 \| brief/.test(md), md);
     const unknown = run([]);
     check('room: with no known lag, playback names no remote speaker', /\] Other: played back/.test(unknown) && /\] Room·1: guest/.test(unknown), unknown);
   }
@@ -904,6 +954,7 @@ kill -9 $pid; wait $pid
     const no = stranger(three);
     check('owner print: a [Me] voice unlike three stored samples is not kept, and the log says so',
       no.code === 0 && no.voices && !no.voices.speakers.Me && /not kept as a sample of the owner/.test(no.stderr), no.stderr.slice(-500));
+    check('owner print: what was refused is handed on, for `voiceprint samples` to show', no.voices.refused?.Me.like < 0.5 && no.voices.refused.Me.secs > 8 && !JSON.stringify(no.voices.refused).includes('"v"'), JSON.stringify(no.voices.refused));
     check('owner print: the transcript is the same either way', no.transcript === stranger(emptyKeyed()).transcript);
     check('owner print: with fewer than three samples every one is kept (a bad first one must not lock the real voice out)', !!stranger(lib).voices?.speakers.Me);
     check('owner print: the user\'s own voice is still added', !!runPost({ ...remoteMeeting(), env: env(three, false) }).voices?.speakers.Me);

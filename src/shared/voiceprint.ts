@@ -532,6 +532,8 @@ export interface VoicesSidecar {
   mode?: string;
   speakers: Record<string, { v: number[]; secs: number }>;
   matches: Record<string, VoiceMatch>;
+  /** Samples not kept because they don't sound like the print (today only `Me`). */
+  refused?: Record<string, { like: number; secs: number }>;
 }
 
 export interface MeetingVoices {

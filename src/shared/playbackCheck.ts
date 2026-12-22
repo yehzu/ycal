@@ -7,21 +7,18 @@ export interface PlaybackLine {
   dur: number;
   text: string;
   like: number | null;       // how much the line sounds like the user; null = too short to tell
-  to: string;                // the label it gets: SPKn, Other, or Me (sounds like the user: stays)
+  /** Why it stays `Me` although it lies under a loudspeaker voice; null = it is playback. */
+  keep: 'own' | 'short' | 'nobody' | null;
+  to: string | null;         // the remote speaker at that moment
   remote: string;            // what the remote side was saying at that moment
 }
 export interface PlaybackReport { version: number; me: number; lines: PlaybackLine[] }
 
-export interface PlaybackCheck { me: number; checked: PlaybackLine[]; tooShort: PlaybackLine[]; kept: PlaybackLine[] }
+export interface PlaybackCheck { me: number; changes: PlaybackLine[]; tooShort: PlaybackLine[]; nobody: PlaybackLine[]; own: PlaybackLine[] }
 
 export function sortPlaybackLines(r: PlaybackReport): PlaybackCheck {
-  const moved = r.lines.filter((l) => l.to !== 'Me');
-  return {
-    me: r.me,
-    checked: moved.filter((l) => l.like !== null),
-    tooShort: moved.filter((l) => l.like === null),
-    kept: r.lines.filter((l) => l.to === 'Me'),
-  };
+  const by = (keep: PlaybackLine['keep']): PlaybackLine[] => r.lines.filter((l) => l.keep === keep);
+  return { me: r.me, changes: by(null), tooShort: by('short'), nobody: by('nobody'), own: by('own') };
 }
 
 const clock = (ms: number): string => {
@@ -40,22 +37,23 @@ export function renderPlaybackCheck(title: string, c: PlaybackCheck, names: Read
     const name = names.get(label);
     return name && name !== label ? `${name} (${label})` : label;
   };
-  const table = (rows: PlaybackLine[]): string[] => [
-    '| Time | Line now under Me | Would go to | Said online at that moment |', '| --- | --- | --- | --- |',
-    ...rows.map((l) => `| ${clock(l.off)} | ${cell(l.text)} | ${cell(who(l.to))} | ${cell(l.remote) || '—'} |`),
+  const table = (rows: PlaybackLine[], to: string): string[] => [
+    `| Time | Line now under Me | ${to} | Said online at that moment |`, '| --- | --- | --- | --- |',
+    ...rows.map((l) => `| ${clock(l.off)} | ${cell(l.text)} | ${l.to ? cell(who(l.to)) : '—'} | ${cell(l.remote) || '—'} |`),
   ];
-  const n = c.checked.length + c.tooShort.length;
+  const n = c.changes.length;
   const out = [`# ${title}`, '', n
     ? `${n} of ${c.me} "Me" lines are the loudspeakers and would go to the remote speaker. Nothing was changed.`
     : `None of the ${c.me} "Me" lines would change.`];
-  if (c.checked.length) out.push('', `## Checked: the line does not sound like you (${c.checked.length})`, '', ...table(c.checked));
+  if (n) out.push('', `## Would change (${n})`, '', ...table(c.changes, 'Would go to'));
   if (c.tooShort.length) {
-    out.push('', `## Too short to check on its own (${c.tooShort.length})`, '',
-      'Under 1.5 s. These follow the voice they were grouped with; please judge them yourself.', '', ...table(c.tooShort));
+    out.push('', `## Stays Me, not checked (${c.tooShort.length})`, '',
+      'Probably the loudspeakers too, but too short (under 1.5 s) to tell from your voice.', '', ...table(c.tooShort, 'Probably'));
   }
-  if (c.kept.length) {
-    out.push('', `## Stays Me: grouped with the loudspeakers, but sounds like you (${c.kept.length})`, '',
-      ...c.kept.map((l) => `- ${clock(l.off)} ${cell(l.text)}`));
-  }
+  const list = (rows: PlaybackLine[], why: string): void => {
+    if (rows.length) out.push('', `## Stays Me: ${why} (${rows.length})`, '', ...rows.map((l) => `- ${clock(l.off)} ${cell(l.text)}`));
+  };
+  list(c.own, 'grouped with the loudspeakers, but sounds like you');
+  list(c.nobody, 'nobody online was speaking at that moment');
   return out.join('\n');
 }
