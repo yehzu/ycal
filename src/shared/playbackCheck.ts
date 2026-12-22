@@ -31,6 +31,10 @@ const cell = (s: string, max = 120): string => {
   return (chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : one).replace(/\|/g, '\\|');
 };
 
+/** Transcript label → the name Notes shows: one the user gave (the overlay's `speakerNames`) beats the voice's and the summary's. */
+export const namesByLabel = (speakers: ReadonlyArray<{ id: string; label: string; name: string }>, given: Record<string, string> = {}): Map<string, string> =>
+  new Map(speakers.map((s) => [s.label, given[s.id] || s.name]));
+
 /** Markdown. `names`: the note's name for a transcript label, where it has one. */
 export function renderPlaybackCheck(title: string, c: PlaybackCheck, names: ReadonlyMap<string, string> = new Map()): string {
   const who = (label: string): string => {
