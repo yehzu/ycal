@@ -45,6 +45,7 @@ const ui = {
   calRoles: { 'home-acct|holidays': 'holiday' },
 };
 
+let knownDelay = 0;      // how long main takes to answer `cachedOnly`
 /** Open yCal on `mac`. online=false: macOS says there is no network. */
 async function open(mac, { online = true } = {}) {
   const main = await launch(mac, bundle);
@@ -56,6 +57,7 @@ async function open(mac, { online = true } = {}) {
     // As in src/main/index.ts.
     try {
       if (method === 'listCalendars') return { ok: true, calendars: await main.listAllCalendars({ keepExpired: true }) };
+      if (req.cachedOnly && knownDelay) await sleep(knownDelay);
       return { ok: true, ...(await main.listEvents(req, { keepExpired: true })) };
     } catch (e) { return { ok: false, error: e.message }; }
   });
@@ -172,6 +174,22 @@ try {
     await shot(page, '4-paged-ahead-during-a-slow-refresh');
     await page6(page, 'Previous month');
     await shown('and back again: December is there', page, [WORK, HOME], 5000);
+    await page.close();
+  }
+  {
+    // One month queued behind a slow refresh, then on to another, whose known
+    // events are still being read when that refresh ends.
+    add('far', 'Far planning', 2027, 12, 8);
+    const { page } = await syncedMac();
+    G.set({ delay: 300 });
+    await setOnline(page, true);
+    await sleep(30);
+    await page6(page, 'Next month');
+    await sleep(50);
+    knownDelay = 700;
+    await page6(page, 'Next month');
+    await shown('paged on while another month was queued: the last one wins', page, ['December 2027', 'Far planning'], 5000);
+    knownDelay = 0;
     await page.close();
   }
   {

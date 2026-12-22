@@ -190,6 +190,8 @@ export function useStore(
     const req = { timeMin: new Date(startTs).toISOString(), timeMax: new Date(endTs).toISOString() };
     if (!wanted()) {
       wantedRangeRef.current = range;
+      // Whatever was queued is for a window the user has left.
+      queuedRef.current = null;
       // What is known of a window not shown yet, before the network has a
       // say: it may take many seconds, or not be there.
       const known = await window.ycal.listEvents({ ...req, cachedOnly: true });
