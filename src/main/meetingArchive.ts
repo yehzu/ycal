@@ -597,6 +597,10 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
     }
   }
 
+  // Not one file got through: the note on Drive is still whosever it was, and
+  // its meta must go on saying so.
+  if (Object.keys(result.errors).length > 0 && Object.keys(result.uploaded).length === 0) return result;
+
   // Write meta last so a partial upload doesn't leave fake "completed"
   // breadcrumbs. If meta fails, the artifacts are still readable; the
   // CLI listing will fall back to enumerating files by prefix.

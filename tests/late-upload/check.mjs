@@ -120,11 +120,11 @@ for (const since of [false, true]) {
     waits && onDrive() === (since ? '1000,1000' : '1100,1100') && !fs.existsSync(`${l}.upload-pending.json`), { waits, now: onDrive() });
 }
 {
-  // Drive takes everything but the audio, twice: the note's metadata is this very recording's by then
+  // Drive takes the transcript and the metadata only, twice: the metadata is this very recording's by then
   fresh();
   const a = take('1000', 1000), l = take('1100', 900);
   await sent(a);
-  drive.onUpsert = (n) => { if (/transcript|summary|audio/.test(n)) throw new Error('503'); };
+  drive.onUpsert = (n) => { if (/summary|audio/.test(n)) throw new Error('503'); };
   await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct');
   await MR.retryPendingUploads();
   const waits = fs.existsSync(`${l}.upload-pending.json`);
@@ -132,12 +132,12 @@ for (const since of [false, true]) {
   await MR.retryPendingUploads();
   check('…while only part of it gets through, twice: the rest follows', waits && onDrive() === '1100,1100' && [undefined, 900].includes(drive.get(`meet__${EV}.audio.m4a`)?.length), { waits, now: onDrive() });
 }
-{
-  // another Mac's note lands while the upload is still waiting to fail
+for (const metaToo of [true, false]) {
+  // another Mac's note lands while the upload is still waiting to fail (all of it, or all but the metadata)
   fresh();
   const l = take('1100', 900), name = (k) => `meet__${EV}.${k}`;
   let landed = false;
-  drive.onUpsert = async () => {
+  drive.onUpsert = async (n) => {
     if (!landed) {
       landed = true;
       await new Promise((r) => setTimeout(r, 5));
@@ -145,12 +145,12 @@ for (const since of [false, true]) {
       put(name('meta.json'), JSON.stringify({ hostname: 'air', audioBytes: 2000, uploadedAt: new Date().toISOString() }));
       await new Promise((r) => setTimeout(r, 5));
     }
-    throw new Error('timeout');
+    if (metaToo || !/meta/.test(n)) throw new Error('timeout');
   };
   await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct');
   drive.onUpsert = undefined;
   await MR.retryPendingUploads();
-  check('…while another Mac\'s bigger note lands during the failing upload: that one stays', landed && onDrive() === '0900,0900', { landed, now: onDrive() });
+  check(`…while another Mac\'s bigger note lands during the failing upload${metaToo ? '' : ', of which only the metadata could get through'}: that one stays`, landed && onDrive() === '0900,0900', { landed, now: onDrive() });
 }
 {
   fresh();
