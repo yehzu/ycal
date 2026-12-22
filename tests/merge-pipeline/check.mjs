@@ -679,6 +679,28 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   await settled();
 }
 
+// ── 15. Re-summarize of an ordinary note with a speaker the user added ────
+{
+  clean();
+  const b = take('2026-12-18_1300__Solo__cal-15', 'cal-15', '13:00', '13:20');
+  const given = () => read(path.join(HOME, 'read-transcript'));
+  const forget = () => { for (const f of ['read-transcript', 'read-context']) fs.rmSync(path.join(HOME, f), { force: true }); };
+  const file = path.join(USERDATA, 'meeting-notes.json');
+  const note = (n) => fs.writeFileSync(file, JSON.stringify({ version: 1, updatedAt: Date.now(), notes: { 'cal-15': { ...n, updatedAt: Date.now() } } }));
+  forget(); note({ segHtml: { g1: 'fixed words' } });
+  await MR.resummarizeRecording('cal-15', `${b}.m4a`, 'Solo', 'acct');
+  check('15: without an added speaker the summary reads transcript.txt, as before', !given(), given());
+  note({ segSpeakers: { g1: 'sp-new-0000000a' }, speakerNames: { 'sp-new-0000000a': 'Gina' } });
+  await MR.resummarizeRecording('cal-15', `${b}.m4a`, 'Solo', 'acct');
+  check('15: with one, it reads that line under the name, the words corrected earlier included; transcript.txt is untouched and nothing is left behind',
+    given() === '[00:01] Gina: fixed words\n' && /- \[Gina\]/.test(read(path.join(HOME, 'read-context'))) && /^\[00:01\] Me: in /.test(read(`${b}.transcript.txt`))
+      && !fs.existsSync(`${b}.corrected-transcript.txt`), given());
+  forget();
+  await MR.reprocessRecording('cal-15', `${b}.m4a`, 'Solo', 'acct');
+  check('15: a Reprocess transcribes again and is not given the old text', !given(), given());
+  forget(); fs.rmSync(file, { force: true });
+}
+
 fs.rmSync(stubDir, { recursive: true, force: true });
 fs.rmSync(HOME, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);

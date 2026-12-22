@@ -34,6 +34,7 @@ import { htmlToPlainText } from './htmlText';
 import { parseTranscript, segIdOf, segNumber, type RawLine } from './noteTranscript';
 import { isNumberedSpeaker } from './continuousRecording';
 import { speakerIdOf } from './voiceprint';
+import { addedLabel, addedSpeakers, addedSpeakersText, isAddedSpeaker } from './addedSpeaker';
 
 /** What a merge knows about one part's transcript, kept in merge.json. */
 export interface PartShape {
@@ -59,9 +60,10 @@ export interface PartEdits {
   names: Record<string, string>;                              // label → name
   html: Record<number, string>;                               // line → html
   speakers: Record<number, { key: string; label: string }>;   // line → whose label
+  added: Record<number, { id: string; name: string }>;        // line → a speaker the user added
 }
 
-const emptyEdits = (): PartEdits => ({ names: {}, html: {}, speakers: {} });
+const emptyEdits = (): PartEdits => ({ names: {}, html: {}, speakers: {}, added: {} });
 
 export function shapeOf(key: string, transcript: string): PartShape {
   const { lines, labels } = parseTranscript(transcript);
@@ -112,6 +114,7 @@ export function editsFromOverlay(overlay: NoteOverlay | undefined, shape: PartSh
     return n !== null && n <= shape.lines ? n : null;
   };
   for (const [id, name] of Object.entries(overlay?.speakerNames ?? {})) {
+    if (isAddedSpeaker(id)) continue;   // goes with its lines, below
     const label = labelFor(id);
     if (label === undefined) dropped.push(`speakerNames.${id}`); else edits.names[label] = name;
   }
@@ -121,6 +124,7 @@ export function editsFromOverlay(overlay: NoteOverlay | undefined, shape: PartSh
   }
   for (const [id, spk] of Object.entries(overlay?.segSpeakers ?? {})) {
     const n = lineOf(id);
+    if (n !== null && isAddedSpeaker(spk)) { edits.added[n] = { id: spk, name: overlay?.speakerNames?.[spk] ?? '' }; continue; }
     const label = labelFor(spk);
     if (n === null || label === undefined) dropped.push(`segSpeakers.${id}`);
     else edits.speakers[n] = { key: shape.key, label };
@@ -167,6 +171,13 @@ export function composeOverlay(
       const known = k !== undefined && parts[k - 1].shape.labels.includes(who.label);
       if (+n > p.shape.lines || !known) dropped.push(`${p.shape.key}: speaker of line ${n}`);
       else segSpeakers[segIdOf(offset + +n)] = speakerIdOf(mergedLabel(who.label, k, split));
+    }
+    for (const [n, who] of Object.entries(p.edits.added)) {
+      if (+n > p.shape.lines) { dropped.push(`${p.shape.key}: speaker of line ${n}`); continue; }
+      // One id, two names: renamed differently from part to part — kept apart.
+      const id = speakerNames[who.id] === undefined || speakerNames[who.id] === who.name ? who.id : `${who.id}-s${i + 1}`;
+      segSpeakers[segIdOf(offset + +n)] = id;
+      if (who.name) speakerNames[id] = who.name;
     }
     offset += p.shape.lines;
   });
@@ -276,6 +287,7 @@ export function correctedTranscript(merged: string, overlay: NoteOverlay | undef
   if (!Object.keys(html).length && !Object.keys(who).length) return { text: merged, byHand: [] };
   const { labels } = parseTranscript(merged);
   const labelById = new Map(labels.map((l) => [speakerIdOf(l), l] as const));
+  for (const s of addedSpeakers(overlay, Object.keys(who))) labelById.set(s.id, addedLabel(s.name));
   const out: string[] = [];
   const byHand: number[] = [];
   let n = 0;
@@ -297,6 +309,20 @@ export function correctedTranscript(merged: string, overlay: NoteOverlay | undef
     if (replaced) byHand.push(out.length);
   }
   return { text: out.join('\n'), byHand };
+}
+
+const addedNames = (overlay: NoteOverlay | undefined): string[] =>
+  [...new Set(addedSpeakers(overlay, Object.keys(overlay?.segSpeakers ?? {})).map((s) => addedLabel(s.name)))];
+
+/**
+ * An ordinary note's summary reads transcript.txt as it is — except when the
+ * user gave lines to somebody the transcript has no label for: without the
+ * corrected text those words stay credited to the wrong person. null = as is.
+ */
+export function editedSummaryInput(transcript: string, overlay: NoteOverlay | undefined): { text: string; byHand: number[]; context: string } | null {
+  const names = addedNames(overlay);
+  if (!names.length) return null;
+  return { ...correctedTranscript(transcript, overlay), context: addedSpeakersText(names).join('\n').trim() };
 }
 
 /**
@@ -328,6 +354,7 @@ export function mergeContextText(input: {
     out.push('', 'Speaker names confirmed by the user (FIXED: use them for these labels and put them in speakerMap exactly as written):');
     for (const l of confirmed) out.push(`- [${l}] — ${oneLine(names[speakerIdOf(l)])}`);
   }
+  out.push(...addedSpeakersText(addedNames(input.overlay)));
   if (guesses.length) {
     out.push('', 'Names an earlier note guessed for these labels (not confirmed; use them only if the transcript agrees):');
     for (const [l, name] of guesses) out.push(`- [${l}] — ${oneLine(name)}`);

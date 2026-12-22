@@ -23,7 +23,7 @@ import { diffNoteOverlay } from '@shared/notesOverlayMerge';
 import { deriveTermsFromGlossary, termsFromNoteJson } from '@shared/noteTranscript';
 import {
   type MergeShape, type PartNote, type PartShape,
-  alignmentProblem, composeOverlay, correctedTranscript, editsFromOverlay, effectiveLists, labelsToSplit,
+  alignmentProblem, composeOverlay, correctedTranscript, editedSummaryInput, editsFromOverlay, effectiveLists, labelsToSplit,
   mergeContextText, resolvedIdsFor, settledWords, shapeOf, termsByState,
 } from '@shared/mergeEdits';
 
@@ -184,7 +184,7 @@ export function planCarry(input: {
 
   const kept: MergeKept[] = [];
   for (const p of parts) {
-    const n = { names: Object.keys(p.edits.names).length, lines: Object.keys(p.edits.html).length, who: Object.keys(p.edits.speakers).length };
+    const n = { names: Object.keys(p.edits.names).length, lines: Object.keys(p.edits.html).length, who: Object.keys(p.edits.speakers).length + Object.keys(p.edits.added).length };
     const noteEdited = p.note.edited.filter((f) => (NOTE_LISTS as readonly string[]).includes(f));
     const bits = [
       n.names ? `${n.names} speaker name${n.names === 1 ? '' : 's'}` : '',
@@ -200,7 +200,7 @@ export function planCarry(input: {
   if (settled.length) lines.push(`keeps     ${settled.length} confirmed term${settled.length === 1 ? '' : 's'}`);
   if (split.size) lines.push(`speakers  ${[...split].join(', ')}: named differently from part to part — kept apart per part`);
 
-  const hasEdits = parts.some((p) => Object.keys(p.edits.html).length || Object.keys(p.edits.speakers).length || Object.keys(p.edits.names).length);
+  const hasEdits = parts.some((p) => Object.keys(p.edits.html).length || Object.keys(p.edits.speakers).length || Object.keys(p.edits.added).length || Object.keys(p.edits.names).length);
   const problem = hasEdits ? alignmentProblem(input.build(split), parts.map((p) => ({ key: p.take.key, text: p.transcript })), split) : null;
   refused ??= problem && `the hand edits can't be placed safely: ${problem}`;
   return {
@@ -363,6 +363,17 @@ export function prepareMergedSummary(base: string, notes: NotesPort, tzOffsetMin
   // The dictionary is applied to the rest of it (post-meet.sh): these lines are the user's words.
   fs.writeFileSync(handLinesPath(base), corrected.byHand.join('\n'));
   fs.writeFileSync(contextPath(base), mergeContextText({ parts: f.parts, shape: f.shape, overlay, hm }));
+  return { transcript: correctedPath(base), handLines: handLinesPath(base), context: contextPath(base) };
+}
+
+/** Re-summarize of an ordinary note with speakers the user added (@shared/mergeEdits editedSummaryInput); null = transcript.txt as it is. */
+export function prepareEditedSummary(base: string, eventId: string, notes: NotesPort): { transcript: string; handLines: string; context: string } | null {
+  if (!notes.readable()) return null;
+  const got = editedSummaryInput(readText(`${base}.transcript.txt`) ?? '', notes.overlay(eventId));
+  if (!got) return null;
+  fs.writeFileSync(correctedPath(base), got.text);
+  fs.writeFileSync(handLinesPath(base), got.byHand.join('\n'));
+  fs.writeFileSync(contextPath(base), got.context);
   return { transcript: correctedPath(base), handLines: handLinesPath(base), context: contextPath(base) };
 }
 
