@@ -465,7 +465,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('E --into: this Mac\'s own earlier --into → rebuild allowed', R({ state: 'exists', hostname: 'mac-a', uploadedAt: null }, { ownLocalInto: true }).ok
     && !R({ state: 'exists', hostname: 'mac-a', uploadedAt: null }).ok);
   check('E tripwire: mergeRecordingsCli goes through mergeForCli with the real Drive (behaviour in F1)',
-    /const res = await mergeForCli\(\{[\s\S]{0,400}\}, \{ drive: intoDrive,/.test(SRC) && /archive: async \(eventId, accountId\) => \{\s*const arch = await listMeetingArchive\(eventId, accountId\);/.test(SRC));
+    /res = await mergeForCli\(\{[\s\S]{0,400}\}, \{ drive: intoDrive,/.test(SRC) && /archive: async \(eventId, accountId\) => \{\s*const arch = await listMeetingArchive\(eventId, accountId\);/.test(SRC));
   const dryUn = M.unmergeSegments(dir, 'cal123', { dryRun: true });
   check('E unmerge dry-run: plan only', dryUn.ok && M.hiddenMergedSegments(dir).size === 3);
   const un = M.unmergeSegments(dir, 'cal123');
@@ -483,7 +483,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     plain.written && un2.ok && un2.resummarize?.eventId === 'meet-1' && noted.unmerged === true && noted.attempts === 0 && owed.force === true && fs.readFileSync(`${base['meet-1']}.transcript.txt`, 'utf8') === '[00:01] Me: in meet-1\n' && snap() === s0, snap());
   fs.rmSync(dir, { recursive: true, force: true });
   check('E tripwire: Notes list hides merged-into segments (local + Drive rows)',
-    /if \(hidden\.has\(r\.baseName\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')) && /if \(hiddenMerged\.has\(a\.eventId\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
+    /if \(hidden\.has\(r\.baseName\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')) && /if \(hiddenMerged\.has\(a\.eventId\) \|\| seen\.hidden\.has\(a\.eventId\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
 }
 
 // ── F. round-2 review: --into wiring, calendar boundaries, re-merge ─────

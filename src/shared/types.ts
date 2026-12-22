@@ -1278,6 +1278,9 @@ export interface MeetingNoteSummary {
   // A merged note: how many recordings of its event are not in it (recorded
   // after the merge, or left out). They are on this Mac only. Absent = none.
   outsideCount?: number;
+  // A merged note whose recordings are on another Mac: only there can it be
+  // unmerged.
+  mergedOn?: { hostname: string };
 }
 
 // The full structured note for one meeting (base, pre-overlay).

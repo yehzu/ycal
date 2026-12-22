@@ -69,7 +69,7 @@ import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
 import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
   type BackfillReport,
-  addToMergedNote, mergeRecordingsCli, unmergeRecordingCli,
+  addToMergedNote, mergedOnAnotherMac, mergeRecordingsCli, unmergeRecordingCli,
   checkPlayback,
 } from './meetRecorder';
 import { namesByLabel, renderPlaybackCheck, sortPlaybackLines } from '@shared/playbackCheck';
@@ -1229,6 +1229,8 @@ async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
     const id = args.positional[1];
     if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run] [--force]');
     const res = await unmergeRecordingCli(id, { dryRun: args.flags['dry-run'] === true, force: args.flags.force === true });
+    const on = !res.ok && /no merge recorded/.test(res.text) ? await mergedOnAnotherMac(id) : null;
+    if (on) { io.err.write(`REFUSED: this note was merged on ${on}, which has its recordings — unmerge it there\n`); return 1; }
     (res.ok ? io.out : io.err).write(res.text);
     return res.ok ? 0 : 1;
   }
@@ -2176,7 +2178,8 @@ COMMANDS
                             uploaded) removed. Refuses when the merged note
                             was edited since the merge, or Drive can't be
                             asked. Flags: --dry-run, --force (unmerge an
-                            edited one; its edits are kept in a file)
+                            edited one; its edits are kept in a file).
+                            Merged on another Mac: refused, and it says which
   recordings from-meet <event-id>
                             Make the note from the Google Meet recording
                             attached to that event (nobody recorded it with

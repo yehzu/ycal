@@ -398,6 +398,7 @@ export function NotesView({
     if (!ok) return;
     const res = await deleteStore(id, accountId ?? null);
     if (!res.ok) window.alert('Could not delete: ' + (res.error ?? 'unknown error'));
+    else if (res.keptOn) window.alert(`This Mac’s recording is deleted. The merged note made on ${res.keptOn} stays, with its edits — delete it again to remove that one too.`);
   }, [deleteStore]);
 
   return (
@@ -428,6 +429,7 @@ export function NotesView({
           eventsBetween={eventsBetween}
           onMerged={(id, gone) => { void store.recordingsChanged(id, gone).then(() => onSelectId(id)); }}
           onUnmerged={() => { void store.recordingsChanged(base.id, [base.id]); }}
+          mergedOn={selSummary?.mergedOn}
         />
       ) : selSummary ? (
         <div className="nt-doc"><div className="nt-doc-empty">
@@ -608,8 +610,9 @@ function MergedParts({ parts }: { parts: MergedPart[] }) {
 // ── right document ──────────────────────────────────────────────────────
 function NoteDoc({
   base, overlay, recStatus, patchOverlay, glossary, savedTick, flash, onDelete, onReload,
-  eventsBetween, onMerged, onUnmerged,
+  eventsBetween, onMerged, onUnmerged, mergedOn,
 }: {
+  mergedOn: MeetingNoteSummary['mergedOn'];
   eventsBetween: (from: number, to: number) => Promise<CalendarEvent[]>;
   onMerged: (eventId: string, gone: string[]) => void;
   onUnmerged: () => void;
@@ -1117,6 +1120,8 @@ function NoteDoc({
           <span className="nt-status-badge" style={{ ['--st' as never]: st.dot }}>
             <span className="d" />{st.label}
           </span>
+          {mergedOn && <span className="nt-status-sub" title={`Its recordings are on ${mergedOn.hostname || 'another Mac'}. Open this note there and choose Unmerge.`}>
+            Merged on {mergedOn.hostname || 'another Mac'} — unmerge it there</span>}
           {note.status === 'corrected' && note.correctedBy
             ? <span className="nt-status-sub">Reviewed by {note.correctedBy}</span>
             : <span className="nt-status-sub">{pendTerms.length > 0

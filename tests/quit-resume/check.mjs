@@ -186,6 +186,7 @@ export async function listEvents() { return { events: [ev], errors: [] }; }
 export function cachedEventSeries() { return null; }
 export function findEventAccount() { return 'acc-1'; }
 `);
+  fs.writeFileSync(path.join(stubDir, 'mergeSyncDrive.mjs'), "export const syncDrive = { accountIds: () => [], list: async () => [], read: async () => '', put: async () => {}, remove: async () => {} };");   // no other Mac
   fs.writeFileSync(path.join(stubDir, 'meetingArchive.mjs'), `
 export async function uploadMeetingArtifacts(i) { (globalThis.__uploads ||= []).push({ eventId: i.eventId, accountId: i.accountId, force: i.force === true }); return { uploaded: { transcript: 't', summary: 's' }, errors: {} }; }
 export async function uploadMeetingNoteSidecar() { return null; }
@@ -197,6 +198,8 @@ export async function listAllMeetingArchives() { return []; }
 export async function deleteMeetingArchive() { return { driveDeleted: 0 }; }
 export async function archiveWrittenSince() { return false; }
 export async function otherMacsNote() { return null; }
+export class NobodysNote extends Error {}
+export const archivedTranscriptName = (id) => 'meet__' + id + '.transcript.txt';
 export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `);
   const built = await esbuild.build({
@@ -204,7 +207,7 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent',
     alias: { '@shared': path.join(ROOT, 'src/shared'), electron: path.join(stubDir, 'electron.mjs') },
     plugins: [{ name: 'stubs', setup(b) {
-      b.onResolve({ filter: /^\.\/(meetDetector|calendar|meetingArchive)$/ }, (a) => ({ path: path.join(stubDir, `${a.path.slice(2)}.mjs`) }));
+      b.onResolve({ filter: /^\.\/(meetDetector|calendar|meetingArchive|mergeSyncDrive)$/ }, (a) => ({ path: path.join(stubDir, `${a.path.slice(2)}.mjs`) }));
     } }],
     banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   });

@@ -22,6 +22,7 @@ export interface AppDataFile {
   name: string;
   size?: string;
   modifiedTime?: string;
+  createdTime?: string;
 }
 
 // Ceiling on how many pages list() will follow. At Drive's max pageSize
@@ -57,7 +58,7 @@ export class DriveAppDataAPI {
             pageSize: 1000,
             spaces: 'appDataFolder',
             pageToken,
-            fields: 'nextPageToken, files(id, name, size, modifiedTime)',
+            fields: 'nextPageToken, files(id, name, size, modifiedTime, createdTime)',
           },
           { timeout: NETWORK_TIMEOUT_MS },
         ),
@@ -133,6 +134,12 @@ export class DriveAppDataAPI {
   /// Create-if-missing-or-update-existing on `name`. Returns the resulting
   /// file id. Mirrors iOS DriveAppDataAPI's `upsert(name:body:)`.
   async upsert(name: string, body: Buffer | string): Promise<string> {
+    return (await this.write(name, body)).id;
+  }
+
+  /// `upsert`, with the time Drive gave this very write. Asked for afterwards
+  /// it could already be somebody else's.
+  async write(name: string, body: Buffer | string): Promise<{ id: string; modifiedTime: string | null }> {
     const existing = await this.file(name);
     // The 10 s ceiling is for small JSON round-trips. A meeting's audio is
     // 20-200 MB: under 10 s it timed out on every try, so those recordings
@@ -154,13 +161,13 @@ export class DriveAppDataAPI {
           {
             fileId: existing.id,
             media,
-            fields: 'id',
+            fields: 'id, modifiedTime',
           },
           { timeout: timeoutMs },
         ),
         timeoutMs,
       );
-      return existing.id ?? (res.data.id ?? '');
+      return { id: existing.id ?? (res.data.id ?? ''), modifiedTime: res.data.modifiedTime ?? null };
     }
     const res = await withNetworkTimeout(`drive.create(${name})`, () =>
       this.drive.files.create(
@@ -172,14 +179,14 @@ export class DriveAppDataAPI {
             parents: ['appDataFolder'],
           },
           media,
-          fields: 'id',
+          fields: 'id, modifiedTime',
         },
         { timeout: timeoutMs },
       ),
       timeoutMs,
     );
     if (!res.data.id) throw new Error('Drive create returned no file id');
-    return res.data.id;
+    return { id: res.data.id, modifiedTime: res.data.modifiedTime ?? null };
   }
 
   async delete(fileId: string): Promise<void> {

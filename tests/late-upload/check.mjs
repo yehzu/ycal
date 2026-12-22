@@ -37,7 +37,7 @@ drive.put = put;
 const stubs = {
   electron: `const noop = () => {};
     export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
-    export class Notification { show() {} on() {} close() {} static isSupported() { return true; } }
+    export class Notification { constructor(o) { (globalThis.__told ??= []).push(o.title); } show() {} on() {} close() {} static isSupported() { return true; } }
     export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false };
     export const powerMonitor = { on: noop, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
     export const shell = { openPath: async () => '', openExternal: async () => {} };
@@ -53,7 +53,8 @@ const stubs = {
     async file(name) { return d.has(name) ? { id: name, name, size: String(d.get(name).length), modifiedTime: d.at.get(name) } : null; }
     async modifiedTime(id) { return d.at.get(id); }
     async read(id) { return d.get(id); }
-    async upsert(name, body) { await d.onUpsert?.(name); if (d.down) throw new Error('offline'); d.put(name, body); return name; }
+    async upsert(name, body) { return (await this.write(name, body)).id; }
+    async write(name, body) { await d.onUpsert?.(name); if (d.down) throw new Error('offline'); d.put(name, body); return { id: name, modifiedTime: d.at.get(name) }; }
     async delete(id) { if (d.stuck?.test(id)) throw new Error('503'); d.delete(id); }
   }`,
 };
@@ -63,7 +64,7 @@ const built = await esbuild.build({
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   plugins: [{ name: 'stubs', setup(b) {
     // Only the archive's own Drive access; the rest of the recorder asks for none here.
-    b.onResolve({ filter: /^(electron|\.\/(auth|tokenStore|driveAppData))$/ }, (x) => (x.path === 'electron' || /(meetingArchive|meetRecorder)\.ts$/.test(x.importer) ? { path: x.path, namespace: 'stub' } : undefined));
+    b.onResolve({ filter: /^(electron|\.\/(auth|tokenStore|driveAppData))$/ }, (x) => (x.path === 'electron' || /(meetingArchive|meetRecorder|mergeSyncDrive)\.ts$/.test(x.importer) ? { path: x.path, namespace: 'stub' } : undefined));
     b.onLoad({ filter: /.*/, namespace: 'stub' }, (x) => ({ contents: stubs[x.path], loader: 'js' }));
   } }],
 });
@@ -151,6 +152,30 @@ for (const metaToo of [true, false]) {
   drive.onUpsert = undefined;
   await MR.retryPendingUploads();
   check(`…while another Mac\'s bigger note lands during the failing upload${metaToo ? '' : ', of which only the metadata could get through'}: that one stays`, landed && onDrive() === '0900,0900', { landed, now: onDrive() });
+}
+{
+  // …between this Mac's transcript and its summary, which then fails: half of each would be left, and the retry would finish ours
+  fresh();
+  const l = take('1100', 900), name = (k) => `meet__${EV}.${k}`;
+  let landed = false;
+  drive.onUpsert = async (n) => {
+    if (!/summary/.test(n)) return;
+    if (!landed) {
+      landed = true;
+      await new Promise((r) => setTimeout(r, 5));
+      put(name('transcript.txt'), '2026-12-18_0900'); put(name('summary.md'), '2026-12-18_0900'); if (drive.has(name('audio.m4a')) || process.argv[2] === 'audio') put(name('audio.m4a'), 'x'.repeat(2000));
+      put(name('meta.json'), JSON.stringify({ hostname: 'air', audioBytes: 2000, uploadedAt: new Date().toISOString() }));
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error('timeout');
+  };
+  await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct');
+  drive.onUpsert = undefined;
+  const meta = () => JSON.parse(String(drive.get(name('meta.json')))).hostname;
+  const first = [onDrive(), meta(), fs.existsSync(`${l}.upload-pending.json`)].join();
+  await MR.retryPendingUploads();
+  check('…while another Mac\'s bigger note lands after part of ours got through: that one stays whole, now and after the retry',
+    landed && first === '0900,0900,air,true' && onDrive() === '0900,0900' && meta() === 'air', { landed, first, now: onDrive(), meta: meta() });
 }
 {
   fresh();
@@ -310,7 +335,7 @@ for (const size of [5000, 10]) {
   fresh();
   const [a, l] = pair(); air(5000, false);
   const r = await merge([a, l]);
-  const kept = !r.ok && /unknown Mac/.test(r.refused);
+  const kept = !r.ok && /a Mac it does not name/.test(r.refused);
   drive.clear(); drive.down = true; await merge([a, l]); drive.down = false;
   air(5000, false);
   await MR.retryPendingUploads();
@@ -340,6 +365,94 @@ for (const size of [5000, 10]) {
   drive.onUpsert = undefined;
   await MR.retryPendingUploads();
   check('…also on a retry, where the note there is this Mac\'s bigger second recording', r.ok && mergedUp() && !pendingOf(a), { r, now: onDrive() });
+}
+
+// ── somebody else's files where our metadata still is, and what a retry may do ──
+const AUDIO = process.argv[2] === 'audio';
+const tick = () => new Promise((r) => setTimeout(r, 5));
+{
+  // The user's request failed; on its retry another Mac's note lands between two files.
+  fresh();
+  const l = take('1100', 900);
+  drive.down = true; await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct'); drive.down = false;
+  let landed = false;
+  drive.onUpsert = async (n) => { if (!landed && /summary/.test(n)) { landed = true; await tick(); air(2000); await tick(); } };
+  await MR.retryPendingUploads(); drive.onUpsert = undefined;
+  await MR.retryPendingUploads(); await MR.retryPendingUploads();
+  check('…also when it lands during a retry of what the user asked for: that one stays', landed && !pendingOf(l) && /0900/.test(String(drive.get(name('transcript.txt')))) && JSON.parse(String(drive.get(name('meta.json')))).hostname === 'air', { landed, now: onDrive() });
+}
+if (AUDIO) {
+  // Its files got there, its metadata did not: ours, from a half-done try, still says "this Mac".
+  fresh();
+  const l = take('1100', 900);
+  drive.onUpsert = (n) => { if (/audio/.test(n)) throw new Error('503'); };
+  await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct'); drive.onUpsert = undefined;
+  const waits = pendingOf(l);
+  await tick(); air(2000, false); put(name('audio.m4a'), 'y'.repeat(2000));
+  await MR.retryPendingUploads();
+  check('another Mac\'s bigger recording is there under this Mac\'s metadata: a retry of what the user asked for leaves it', waits && onDrive() === '0900,0900' && drive.get(name('audio.m4a')).length === 2000, { waits, now: onDrive() });
+}
+{
+  // Asked for, failed, and then something else of yCal's uploads the same recording.
+  fresh();
+  const a = take('1000', 1000), l = take('1100', 900); await sent(a);
+  drive.down = true; await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct'); drive.down = false;
+  fs.rmSync(`${l}.summary.md`); due(l); await MR.retryPendingSummaries();
+  check('the user\'s request still waits when a later automatic run uploads the recording: it is done, not dropped', onDrive() === '1100,1100' && !pendingOf(l), onDrive());
+}
+// ── whose note is it, when the metadata does not settle it ──
+{
+  fresh();
+  const [a, l] = [take('1000', 900), take('1100', 5000)]; await sent(l);
+  const m = JSON.parse(String(drive.get(name('meta.json')))); m.hostname = 'mac.lan'; delete m.deviceId; put(name('meta.json'), JSON.stringify(m));
+  const r = await merge([a, l]);
+  check('this Mac had another name when it uploaded the other of the two recordings: still its own, the merge goes up', r.ok && mergedUp() && !pendingOf(a), { r, now: onDrive() });
+}
+{
+  fresh();
+  const [a, l] = pair(); air(); put(name('meta.json'), JSON.stringify({ hostname: 'air', uploadedAt: new Date().toISOString(), origin: 'meet-recording' }));
+  const r = await merge([a, l]);
+  check('a note made from the Meet recording is nobody\'s: replaced, as by any real recording', r.ok && mergedUp() && !pendingOf(a), { r, now: onDrive() });
+}
+{
+  fresh();
+  const [a, l] = pair(); air(); put(name('meta.json'), JSON.stringify({ audioBytes: 5000, uploadedAt: new Date().toISOString() }));
+  const r = await merge([a, l]);
+  drive.down = true; await merge([a, l]); drive.down = false; await MR.retryPendingUploads();
+  check('an old note that names no Mac and matches nothing here: not replaced, and the refusal says why', !r.ok && /a Mac it does not name/.test(r.refused) && onDrive() === '0900,0900' && !pendingOf(a), { r, now: onDrive() });
+}
+{
+  fresh();
+  const [a, l] = pair();
+  drive.down = true; await merge([a, l]); drive.down = false; air(5000, false);
+  globalThis.__told = [];
+  for (let i = 0; i < 3; i++) await MR.retryPendingUploads();
+  const f = `${a}.upload-pending.json`, m = JSON.parse(fs.readFileSync(f)), quiet = globalThis.__told.length === 0;
+  fs.writeFileSync(f, JSON.stringify({ ...m, unclearSince: m.unclearSince - 25 * 3600_000 }));
+  for (let i = 0; i < 3; i++) await MR.retryPendingUploads();
+  check('files that never say whose they are: tried for a day without a word, then given up and told once', quiet && !pendingOf(a) && onDrive() === '0900,0900' && globalThis.__told.length === 1, { told: globalThis.__told, now: onDrive() });
+}
+{
+  // This Mac's note was there first, metadata and all; then another Mac's files, and not (yet) its metadata.
+  fresh();
+  const [a, l] = pair(); await sent(a);
+  drive.down = true; const r = await merge([a, l]); drive.down = false; await tick(); air(5000, false);
+  await MR.retryPendingUploads();
+  const waits = pendingOf(a) && onDrive() === '0900,0900';
+  await tick(); air(); await MR.retryPendingUploads();
+  check('another Mac\'s files newer than this Mac\'s metadata there: the merged note waits, and stays here once theirs arrives', r.ok && waits && onDrive() === '0900,0900' && !pendingOf(a), { r, waits, now: onDrive() });
+}
+for (const force of [false, true]) {
+  // Merged into another event; a note of an older yCal, which knows no marks, came first.
+  fresh();
+  const ids = pair().map((b) => path.basename(b)), into = 'cal-club', file = `meet__${into}.transcript.txt`;
+  const theirs = () => { put(file, '2026-12-18_0900'); put(`meet__${into}.summary.md`, 'air'); put(`meet__${into}.meta.json`, JSON.stringify({ hostname: 'air', audioBytes: 10, uploadedAt: new Date().toISOString() })); };
+  if (force) theirs();
+  const run = MR.mergeRecordingsCli(ids, { dryRun: false, force, into, title: 'Club', accountId: 'acct', hideSegments: true });
+  if (!force) { for (let i = 0; i < 400 && !fs.readdirSync(REC).some((n) => n.endsWith(`__${into}.merge.json`)); i++) await new Promise((r) => setTimeout(r, 1)); theirs(); }
+  const r = await run;
+  const up = /merged transcript/.test(String(drive.get(file)));
+  check(force ? 'merged into an event with --force: the note there is replaced, as it says' : 'merged into another event, whose note from another Mac landed during the summary: it stays', r.ok && up === force, { r, up });
 }
 
 fs.rmSync(HOME, { recursive: true, force: true });

@@ -1091,7 +1091,7 @@ function registerIpc() {
     try {
       const res = await deleteNote(payload.eventId, payload.accountId ?? null);
       return res.ok
-        ? { ok: true as const, removed: res.removed, driveDeleted: res.driveDeleted }
+        ? { ok: true as const, removed: res.removed, driveDeleted: res.driveDeleted, keptOn: res.keptOn }
         : { ok: false as const, error: res.error ?? 'delete failed' };
     } catch (e) {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };

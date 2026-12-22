@@ -157,7 +157,12 @@ async function boot(): Promise<void> {
       return ok({ data: rhythm });
     },
     rhythmSetDefault: () => ok({ data: rhythm }),
-    notesList: () => ok({ notes: data.notes }),
+    // ?mergedOn=1: the newest note was merged on another Mac
+    notesList: () => {
+      const n = data.notes[0];
+      if (new URLSearchParams(location.search).get('mergedOn') && n && !n.mergedOn) n.mergedOn = { hostname: 'MacBook-M5' };
+      return ok({ notes: [...data.notes] });
+    },
     notesListLocal: () => ok({ notes: data.notes }),
     noteGet: ({ eventId }: Json) => (data.noteBodies[eventId]
       ? ok({ note: data.noteBodies[eventId] })
