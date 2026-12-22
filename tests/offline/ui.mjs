@@ -56,9 +56,9 @@ async function open(mac, { online = true } = {}) {
     if (method === 'listAccounts') return main.listAccountSummaries();
     // As in src/main/index.ts.
     try {
-      if (method === 'listCalendars') return { ok: true, calendars: await main.listAllCalendars({ keepExpired: true }) };
+      if (method === 'listCalendars') return { ok: true, calendars: await main.listAllCalendars({ keep: 'events' }) };
       if (req.cachedOnly && knownDelay) await sleep(knownDelay);
-      return { ok: true, ...(await main.listEvents(req, { keepExpired: true })) };
+      return { ok: true, ...(await main.listEvents(req, { keep: 'events' })) };
     } catch (e) { return { ok: false, error: e.message }; }
   });
   await page.evaluateOnNewDocument((on) => {
@@ -94,6 +94,8 @@ const shot = async (page, name) => {
   fs.mkdirSync(SHOTS, { recursive: true });
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 };
+const unread = (page) => page.evaluate(() => [document.querySelectorAll('.month-cell.unread, .tv-col.unread').length, document.querySelectorAll('.month-cell, .tv-col').length]);
+const show = (page, view) => page.evaluate((v) => [...document.querySelectorAll('.b-seg button')].find((b) => b.textContent.trim().toLowerCase() === v).click(), view);
 const dot = (page) => page.$eval('.b-sync', (e) => e.dataset.tip);
 const page6 = async (page, label) => {
   for (let i = 0; i < 6; i++) await page.evaluate((l) => document.querySelector(`[aria-label="${l}"]`).click(), label);
@@ -132,6 +134,26 @@ try {
     await setOnline(page, true);
     await shown('network back: updated by itself', page, ['Added while offline', WORK, HOME]);
     truthy('network back: no longer says offline', !/Offline ·/.test(await text(page)) && /^Synced/.test(await dot(page)), await dot(page));
+    await page.close();
+  }
+  {
+    // Only the menu bar ever ran here: it read a few days of December.
+    G.set('ok');
+    const mac = newMac(G.base);
+    const main = await launch(mac, bundle);
+    await main.listEvents({ timeMin: new Date(2026, 11, 14).toISOString(), timeMax: new Date(2026, 11, 19).toISOString() }, { keep: 'events' });
+    await settled();
+    G.set('reset');
+    const page = await open(mac, { online: false });
+    await shown('opened offline, a few days known: they show', page, [HOME]);
+    await sleep(1500);
+    const [n, all] = await unread(page);
+    truthy('… and only the others are shaded', all === 35 && n === 30 && /events from [^,]+, shaded days never synced/.test(await text(page)), `${n} of ${all}; ${(await text(page)).match(/Offline.*/)?.[0]}`);
+    await shot(page, '6-a-few-days-known');
+    await show(page, 'week');
+    await sleep(1500);
+    truthy('… in the week view too: Sunday and Saturday', (await unread(page)).join() === '2,7', (await unread(page)).join());
+    await shot(page, '7-a-few-days-known-week');
     await page.close();
   }
   {
@@ -203,9 +225,13 @@ try {
     await setOnline(page, false);
     await page6(page, 'Next month');
     await shown('offline, paged ahead: what is known of that month', page, ['June 2027'], 1000);
-    await sleep(300);
+    await sleep(1500);
+    const [n, all] = await unread(page);
+    truthy('offline, a month never read: every day is shaded, and it says so', n === all && n >= 28 && /these days were never synced/.test(await text(page)), `${n} of ${all}`);
+    await shot(page, '5-a-month-never-read');
     await page6(page, 'Previous month');
     await shown('offline, and back again: December is still there', page, [WORK, HOME], 1000);
+    truthy('offline, a month read in full: no day is shaded', (await unread(page))[0] === 0 && !/never synced/.test(await text(page)));
     truthy('refresh fails while open: the dot is red', (await page.$eval('.b-sync', (e) => e.dataset.state)) === 'error');
     await page.close();
   }

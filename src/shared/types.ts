@@ -139,16 +139,22 @@ export interface CalendarFetchFailure {
 
 // Wire shape returned by ListEvents IPC. Failures live alongside events
 // so a partial fetch still renders what we have AND surfaces the missing
-// calendars. A calendar in `failures` contributes the events it had the last
-// time it could be read: its rows are real but may be out of date, so nothing
-// that acts on an ABSENT or CHANGED event may trust them.
+// calendars.
+//
+// A calendar in `failures` contributes nothing — unless the caller asked for
+// the last known events (`keep: 'events'` in main: the window and the menu
+// bar, which only show them).
 export interface ListEventsResult {
   events: CalendarEvent[];
   failures: CalendarFetchFailure[];
-  // Epoch ms: every calendar shown is at least this fresh. Null = nothing
-  // was ever read.
-  syncedAt: number | null;
+  // What `events` rests on, per calendar asked for (@shared/eventsSnapshot).
+  read: CalendarRead[];
 }
+
+/** A time range read in full, and when. Epoch ms, [min, max). */
+export interface ReadSpan { min: number; max: number; at: number }
+/** The ranges read of one calendar: in order, not overlapping; none = never read. */
+export interface CalendarRead { accountId: string; calendarId: string; spans: ReadSpan[] }
 
 export interface WeatherDay {
   date: string; // YYYY-MM-DD

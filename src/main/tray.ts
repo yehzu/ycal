@@ -206,7 +206,7 @@ function focusMainWindow(): void {
 async function fetchAgenda(): Promise<CalendarEvent[]> {
   const accounts = listAccountSummaries();
   if (accounts.length === 0) return [];
-  const allCals = await listAllCalendars();
+  const allCals = await listAllCalendars({ keep: 'events' });
   const ui = getUiSettings();
 
   const targets = allCals.filter((c) => {
@@ -233,7 +233,7 @@ async function fetchAgenda(): Promise<CalendarEvent[]> {
     timeMin: start.toISOString(),
     timeMax: end.toISOString(),
     calendarIds,
-  });
+  }, { keep: 'events' });
   // Tray surfaces the next event; failures don't need a banner here, the
   // main window already shows them. Silently consume the failure array.
   let events = fetch.events.filter((ev) => pairKeys.has(`${ev.accountId}|${ev.calendarId}`));

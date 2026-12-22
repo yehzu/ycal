@@ -4,12 +4,14 @@ import type {
   CalendarSummary,
   CalendarEvent,
   CalendarFetchFailure,
+  CalendarRead,
   MergeCriteria,
   UiSettings,
   WeatherDay,
 } from '@shared/types';
 import { addDays, fmtDate, startOfMonth } from './dates';
 import { dedupEvents } from '@shared/dedup';
+import { coverageOf, type Coverage } from '@shared/eventsSnapshot';
 
 // Calendar visibility is keyed per (account, calendar) because shared/public
 // calendars (e.g. holiday calendars) carry the same Google calendarId across
@@ -28,9 +30,9 @@ export interface Store {
   // Per-calendar/account fetch failures from the last refresh. Drives the
   // "N calendars couldn't sync — Retry" banner. Empty array when healthy.
   eventFailures: CalendarFetchFailure[];
-  // How fresh the events on screen are: epoch ms, null = never synced. Moves
-  // on only when a sync really succeeded.
-  lastSyncAt: number | null;
+  // When the events of [min, max) were read, and which part never was — over
+  // the calendars that are switched on. Epoch ms.
+  coverage: (min: number, max: number) => Coverage;
 
   // Visibility toggles, keyed by id. Defaults to whatever Google says.
   accountsActive: Record<string, boolean>;
@@ -101,7 +103,8 @@ export function useStore(
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [eventFailures, setEventFailures] = useState<CalendarFetchFailure[]>([]);
-  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
+  // What `events` rests on; always set together with them.
+  const [read, setRead] = useState<CalendarRead[]>([]);
 
   const [accountsActive, setAccountsActiveState] =
     useState<Record<string, boolean>>(() => ({ ...initialUi.accountsActive }));
@@ -196,9 +199,9 @@ export function useStore(
       // say: it may take many seconds, or not be there.
       const known = await window.ycal.listEvents({ ...req, cachedOnly: true });
       if (!wanted()) return;
-      if (known.ok && known.events.length > 0 && !same(fetchedRangeRef.current)) {
+      if (known.ok && !same(fetchedRangeRef.current)) {
         setEvents(known.events);
-        setLastSyncAt(known.syncedAt);
+        setRead(known.read);
         // The window fetched before is no longer on screen: going back to it
         // has to paint it again.
         fetchedRangeRef.current = null;
@@ -224,15 +227,10 @@ export function useStore(
         return;
       }
       fetchedRangeRef.current = range;
-      // Main fills in the last known events of whatever it could not read,
-      // so an empty answer with failures means it knows none: keep what is
-      // on screen rather than make a transient Google outage look like the
-      // user's calendar was deleted. The failure banner still tells the
-      // user that the data is stale and offers Retry.
-      if (res.events.length > 0 || res.failures.length === 0) {
-        setEvents(res.events);
-        setLastSyncAt(res.syncedAt);
-      }
+      // Main fills in the last known events of whatever it could not read;
+      // the banner and `read` say how old they are.
+      setEvents(res.events);
+      setRead(res.read);
       setEventFailures(res.failures);
       setError(null);
       // The list is otherwise only read at launch and sign-in.
@@ -366,6 +364,7 @@ export function useStore(
     if (configured === false) return;
     if (accounts.length === 0) {
       setEvents([]);
+      setRead([]);
       fetchedRangeRef.current = null;
       wantedRangeRef.current = null;
       queuedRef.current = null;
@@ -421,6 +420,13 @@ export function useStore(
     return dedupEvents(filtered, calendars, mergeCriteria);
   }, [events, accountsActive, calVisible, calendars, mergeCriteria]);
 
+  const coverage = useCallback((min: number, max: number): Coverage => {
+    const on = read.filter((r) => accountsActive[r.accountId] && calVisible[calKey(r.accountId, r.calendarId)]);
+    // Every calendar switched off: empty is what was asked for.
+    if (on.length === 0 && read.length > 0) return { syncedAt: null, missing: [] };
+    return coverageOf(on, min, max);
+  }, [read, accountsActive, calVisible]);
+
   return {
     configured,
     accounts,
@@ -429,7 +435,7 @@ export function useStore(
     loading,
     error,
     eventFailures,
-    lastSyncAt,
+    coverage,
     accountsActive,
     calVisible,
     setAccountActive,

@@ -23,6 +23,7 @@ import { MergeBadge } from './MergeBadge';
 import { WeatherChip } from './WeatherChip';
 import { DayLoadGauge } from './DayLoad';
 import { computeDayLoad } from '../dayLoad';
+import { UNREAD_TITLE, useUnread } from '../unread';
 
 interface Props {
   today: Date;
@@ -396,6 +397,8 @@ const Cell = memo(function Cell({
   if (isWeekend && hInfo?.kind !== 'workday') cls.push('weekend');
   if (hInfo) cls.push('h-' + hInfo.kind);
   if (isOOO) cls.push('is-ooo');
+  const unread = useUnread(fmtDate(day));
+  if (unread) cls.push('unread');
 
   return (
     <div
@@ -403,7 +406,7 @@ const Cell = memo(function Cell({
       style={hInfo?.color ? ({ ['--h-color' as never]: hInfo.color }) : undefined}
       onClick={() => setSelected(day)}
       onDoubleClick={() => goToDayView(day)}
-      title={hInfo?.label || 'Double-click to open day view'}
+      title={unread ? UNREAD_TITLE : hInfo?.label || 'Double-click to open day view'}
     >
       <div className="day-head">
         <div className="day-num">{day.getDate()}</div>

@@ -1,0 +1,99 @@
+// `ycal watch` on a bad network: the real watchRunner.ts on the real
+// calendar.ts, the fake Google behind it. Its way of being wrong is telling
+// the user about invitations and changes that never happened.
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+process.env.YCAL_OFFLINE_REAL_CLOCK = '1';
+const { buildMain, launch, newMac, sleep, startGoogle } = await import('./backend.mjs');
+
+let pass = 0;
+let fail = 0;
+const truthy = (name, cond, detail = '') => {
+  if (cond) pass++; else fail++;
+  console.log(`${cond ? 'ok  ' : 'FAIL'} ${name}${cond || !detail ? '' : `\n       ${detail}`}`);
+};
+console.error = () => {}; console.warn = () => {};
+
+const G = await startGoogle();
+const bundle = await buildMain({
+  also: "export * as watch from './watchRunner';",
+  extra: { './settings': 'export const getUiSettings = () => ({ accountsActive: {}, calVisible: {}, calRoles: {} });' },
+});
+// Invitations on both accounts, over the next days.
+const at = (days, h) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(h, 0, 0, 0); return { dateTime: d.toISOString() }; };
+const invite = (id, calendarId, days) => ({
+  id, calendarId, summary: id, status: 'confirmed', start: at(days, 10), end: at(days, 11),
+  attendees: [{ email: 'me@example.com', self: true, responseStatus: 'needsAction' }, { email: 'boss@example.com', organizer: true, responseStatus: 'accepted' }],
+});
+const EVENTS = [1, 2, 3, 4, 5].flatMap((d) => [invite(`work${d}`, 'work', d), invite(`family${d}`, 'family', d)]);
+const until = async (cond, ms = 12_000) => { for (const end = performance.now() + ms; !cond() && performance.now() < end;) await sleep(30); return !!cond(); };
+
+async function start(mac) {
+  const main = await launch(mac, bundle);
+  const seen = [];
+  const stop = main.watch.subscribeWatch({ ...main.watch.DEFAULT_WATCH_RUNNER, pollSeconds: 0.2, filter: {} }, (e) => seen.push(e));
+  const kinds = (k) => seen.filter((e) => e.kind === k);
+  return { main, seen, kinds, stop: async () => { stop(); await sleep(1500); } };
+}
+const baseline = (mac) => fs.existsSync(path.join(mac.userData, 'watch-state.json'));
+const quiet = (w) => w.kinds('new-invite').length + w.kinds('time-changed').length + w.kinds('cancelled').length === 0;
+const summary = (w) => JSON.stringify(w.seen.map((e) => [e.kind, e.id ?? e.detail]).slice(0, 14));
+
+for (const [name, rule] of [
+  ['everything is unreachable', () => 'reset'],
+  ['one account is', (q) => (q.accountId === 'home-acct' ? 'reset' : 'ok')],
+  ['one calendar is', (q) => (q.calendarId === 'family' ? 503 : 'ok')],
+]) {
+  G.data.events = [...EVENTS];
+  G.set(rule);
+  const mac = newMac(G.base);
+  const w = await start(mac);
+  await until(() => w.kinds('watch-error').length > 0);
+  await sleep(600);
+  truthy(`first start while ${name}: no baseline is kept, and it says so`,
+    !baseline(mac) && w.kinds('watch-armed').length === 0 && w.kinds('watch-error').length > 0, summary(w));
+  G.set('ok');
+  w.main.invalidateCalendarCache();                    // or half a minute later
+  await until(() => w.kinds('watch-armed').length > 0);
+  await sleep(800);
+  truthy(`… back online: armed with all ${EVENTS.length}, none announced as new`,
+    w.kinds('watch-armed')[0]?.tracked === EVENTS.length && quiet(w), summary(w));
+  if (name.startsWith('one account')) {
+    // Now with a baseline: the account goes away and comes back.
+    G.set(rule);
+    w.main.invalidateCalendarCache(); w.main.invalidateEventsCache();
+    const n = w.kinds('watch-error').length;
+    await until(() => w.kinds('watch-error').length > n);
+    G.set('ok');
+    w.main.invalidateCalendarCache();
+    await sleep(1200);
+    truthy('an account gone for a while and back: nothing cancelled, nothing new', quiet(w) && w.kinds('watch-error').length > n, summary(w));
+    G.data.events = [...EVENTS, invite('really-new', 'family', 6)];
+    w.main.invalidateEventsCache();
+    await until(() => w.kinds('new-invite').length > 0);
+    truthy('a real invitation is still announced', w.kinds('new-invite').map((e) => e.id).join() === 'really-new', summary(w));
+  }
+  await w.stop();
+}
+{
+  // The window has an old copy of a meeting that was moved since.
+  G.data.events = [...EVENTS];
+  G.set('ok');
+  const mac = newMac(G.base);
+  const w = await start(mac);
+  await until(() => w.kinds('watch-armed').length > 0);
+  G.data.events = EVENTS.map((e) => (e.id === 'family2' ? { ...e, start: at(2, 15), end: at(2, 16) } : e));
+  w.main.invalidateEventsCache();
+  await until(() => w.kinds('time-changed').length > 0);
+  await w.stop();
+  const file = path.join(mac.userData, 'events-cache.json');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll(at(2, 15).dateTime, at(2, 10).dateTime));
+  G.set((q) => (q.calendarId === 'family' ? 503 : 'ok'));
+  const again = await start(mac);
+  await until(() => again.kinds('watch-error').length > 1);
+  truthy('an older copy of a meeting is not reported as a change', quiet(again) && again.kinds('watch-error').length > 0, summary(again));
+  await again.stop();
+}
+G.close();
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

@@ -13,7 +13,7 @@
 import { app } from 'electron';
 import * as path from 'node:path';
 import { promises as fsp, readFileSync } from 'node:fs';
-import { listAllCalendars, listEvents } from './calendar';
+import { calendarListsComplete, listAllCalendars, listEvents } from './calendar';
 import { getUiSettings } from './settings';
 import { resolveTargets, calKey, type TargetFilter } from './calendarTargets';
 import {
@@ -141,13 +141,16 @@ async function fetchSnapshot(opts: WatchRunnerOptions): Promise<Fetched> {
   const timeMin = startOfDay(addDays(now, opts.fromDays));
   const timeMax = endOfDay(addDays(now, opts.toDays));
 
-  const all = await listAllCalendars();
+  // An account that can't be reached keeps its calendars in the watched set:
+  // without them its events would be evicted, and come back as new.
+  const all = await listAllCalendars({ keep: 'calendars' });
   const ui = getUiSettings();
   const targets = resolveTargets(all, ui, opts.filter);
   if (targets.pairs.length === 0) {
     return {
       events: [],
-      partial: false,
+      // Nothing to watch, or an account whose calendars nobody has seen yet.
+      partial: !calendarListsComplete(),
       windowFrom: timeMin.toISOString(),
       windowTo: timeMax.toISOString(),
       watched: targets.pairKeys,
@@ -162,19 +165,13 @@ async function fetchSnapshot(opts: WatchRunnerOptions): Promise<Fetched> {
     timeMin: timeMin.toISOString(),
     timeMax: timeMax.toISOString(),
     calendarIds: targets.calendarIds,
-  });
+  }, { keep: 'calendars' });
 
   // NOTE: declined events are deliberately NOT filtered out here, unlike the
   // events commands. Declining an invite would otherwise look exactly like the
   // event being deleted.
-  //
-  // A calendar that could not be read hands over the events it had last time
-  // (ListEventsResult). They prove nothing here — an old start time would read
-  // as a change — so it contributes none, and `partial` withholds judgement.
-  const unread = new Set(res.failures.map((f) => calKey(f.accountId, f.calendarId ?? '*')));
   const events = res.events
     .filter((ev) => targets.pairKeys.has(calKey(ev.accountId, ev.calendarId)))
-    .filter((ev) => !unread.has(calKey(ev.accountId, ev.calendarId)) && !unread.has(calKey(ev.accountId, '*')))
     .map((ev) => toWatchInput(ev, byId.get(ev.calendarId)?.name ?? ev.calendarId));
 
   return {
@@ -226,9 +223,24 @@ async function loop(opts: WatchRunnerOptions): Promise<void> {
   loopRunning = true;
   try {
     let state = loadState();
-    if (!state) {
+    while (!state && !stopRequested) {
       // Seed: record the world as it is; do NOT replay history as events.
-      const first = await fetchSnapshot(opts);
+      // The WHOLE world: whatever is missing from the baseline is announced
+      // as new once it can be read, so an incomplete one is not kept.
+      let first: Fetched;
+      try {
+        first = await fetchSnapshot(opts);
+        if (first.partial) throw new Error('not every calendar could be read — nothing is watched until they all are');
+      } catch (e) {
+        broadcast({
+          kind: 'watch-error',
+          at: new Date().toISOString(),
+          what: 'fetch',
+          detail: `no baseline yet: ${e instanceof Error ? e.message : String(e)}`,
+        });
+        if (!stopRequested) await sleep(opts.pollSeconds * 1000);
+        continue;
+      }
       state = emptyState();
       const now = Date.now();
       state.events = snapshotOf(first.events, opts.config, now);
@@ -246,7 +258,7 @@ async function loop(opts: WatchRunnerOptions): Promise<void> {
       });
     }
 
-    while (!stopRequested) {
+    while (state && !stopRequested) {
       let nextDue: number | null = null;
       try {
         const got = await fetchSnapshot(opts);

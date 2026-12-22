@@ -389,6 +389,12 @@ button.b-dot:hover { transform: scale(1.25); }
   padding: 6px 8px 8px; background: transparent; cursor: pointer;
 }
 .month-cell:first-of-type { border-left: 0; }
+/* Days never synced. A second late, so a month on its way doesn't flash. */
+.month-cell.unread, .tv-col.unread { animation: b-unread .2s 1s both; }
+@keyframes b-unread {
+  from { background-image: none; }
+  to { background-image: repeating-linear-gradient(135deg, var(--b-line) 0 1px, transparent 1px 8px); }
+}
 .month-cell:hover { background: rgba(38,38,31,.02); }
 .month-cell.weekend, .month-cell.other-month { background: transparent; }
 .month-cell.today { background: var(--b-today); }

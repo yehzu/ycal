@@ -5,15 +5,14 @@
 // Kept per calendar, and a fetch replaces only the time range it asked for:
 // the window reads eight months, the menu bar 36 hours and `ycal watch` two
 // weeks, and the smallest of them used to overwrite the one copy there was.
-import type { CalendarEvent, CalendarSummary, GoogleColors } from './types';
-
-/** A time range read in full from one calendar, and when. Epoch ms, [min, max). */
-interface Span { min: number; max: number; at: number }
+import type { CalendarEvent, CalendarRead, CalendarSummary, GoogleColors, ReadSpan } from './types';
 
 interface CalendarCopy {
   accountId: string;
   calendarId: string;
-  spans: Span[];
+  // Which time ranges were read, and when: in order, never overlapping. A
+  // time in none of them was never read — no events there means nothing.
+  spans: ReadSpan[];
   events: CalendarEvent[];
 }
 
@@ -26,7 +25,7 @@ export interface EventsSnapshot {
 }
 
 const DAY = 24 * 60 * 60 * 1000;
-const MAX_SPANS = 12;
+const MAX_SPANS = 40;
 // What the file keeps around today. The window reaches 5 months ahead.
 const KEEP_PAST = 400 * DAY;
 const KEEP_AHEAD = 400 * DAY;
@@ -79,11 +78,39 @@ export function serializeSnapshot(s: EventsSnapshot, now: number): string {
   for (const [k, c] of Object.entries(s.cals)) {
     cals[k] = {
       ...c,
-      spans: c.spans.filter((x) => x.min < max && x.max > min),
+      // Cut like the events, or the days left out would read as free ones.
+      spans: c.spans.filter((x) => x.min < max && x.max > min)
+        .map((x) => ({ ...x, min: Math.max(x.min, min), max: Math.min(x.max, max) })),
       events: c.events.filter((e) => inRange(e, min, max)),
     };
   }
   return JSON.stringify({ ...s, cals });
+}
+
+/**
+ * Lay a newly read range over the ones before it: each time keeps the moment
+ * it was last read. The recorder and the menu bar ask for a range that slides
+ * along with the clock, which leaves a sliver behind each time; past the
+ * limit, the two touching ranges closest in age become one, as old as the
+ * older of them — never newer than it is.
+ */
+function layOver(spans: readonly ReadSpan[], next: ReadSpan): ReadSpan[] {
+  const out: ReadSpan[] = [next];
+  for (const s of spans) {
+    if (s.min < next.min) out.push({ ...s, max: Math.min(s.max, next.min) });
+    if (s.max > next.max) out.push({ ...s, min: Math.max(s.min, next.max) });
+  }
+  out.sort((a, b) => a.min - b.min);
+  while (out.length > MAX_SPANS) {
+    let k = -1;
+    for (let i = 1; i < out.length; i++) {
+      if (out[i - 1].max !== out[i].min) continue;
+      if (k < 0 || Math.abs(out[i].at - out[i - 1].at) < Math.abs(out[k].at - out[k - 1].at)) k = i;
+    }
+    if (k < 0) { out.splice(out.findIndex((s) => s.at === Math.min(...out.map((x) => x.at))), 1); continue; }
+    out.splice(k - 1, 2, { min: out[k - 1].min, max: out[k].max, at: Math.min(out[k - 1].at, out[k].at) });
+  }
+  return out;
 }
 
 /** Comparable whatever order the rows came in: overlapping ranges shuffle what is kept. */
@@ -102,7 +129,7 @@ export function putEvents(
   const gone = new Set(replaced);
   const changed = inOrder(replaced) !== inOrder(events);
   c.events = [...c.events.filter((e) => !gone.has(e)), ...events];
-  c.spans = [...c.spans.filter((x) => x.min < min || x.max > max), { min, max, at: now }].slice(-MAX_SPANS);
+  c.spans = layOver(c.spans, { min, max, at: now });
   return changed;
 }
 
@@ -122,12 +149,51 @@ export function forgetAccount(s: EventsSnapshot, accountId: string): void {
   for (const [k, c] of Object.entries(s.cals)) if (c.accountId === accountId) delete s.cals[k];
 }
 
-/** What is kept of one calendar in [min, max), and how old the oldest part of it is (null = never read). */
+/** What is kept of one calendar in [min, max), and what of it was ever read. */
 export function keptEvents(
   s: EventsSnapshot, accountId: string, calendarId: string, min: number, max: number,
-): { events: CalendarEvent[]; syncedAt: number | null } {
+): { events: CalendarEvent[]; read: CalendarRead } {
   const c = s.cals[keyOf(accountId, calendarId)];
-  if (!c) return { events: [], syncedAt: null };
-  const at = c.spans.filter((x) => x.min < max && x.max > min).map((x) => x.at);
-  return { events: c.events.filter((e) => inRange(e, min, max)), syncedAt: at.length ? Math.min(...at) : null };
+  return {
+    events: c ? c.events.filter((e) => inRange(e, min, max)) : [],
+    read: { accountId, calendarId, spans: c?.spans ?? [] },
+  };
+}
+
+export interface Coverage {
+  /** When the oldest of it was read; null = none of it ever was. */
+  syncedAt: number | null;
+  /** The parts at least one calendar was not read for, in order. */
+  missing: Array<{ min: number; max: number }>;
+}
+
+/**
+ * How far the events on screen can be trusted, for the time range on screen.
+ * A calendar never read at all would leave every day open for as long as it
+ * keeps failing; the failure banner names it, so it only counts when there is
+ * nothing else.
+ */
+export function coverageOf(read: readonly CalendarRead[], min: number, max: number): Coverage {
+  const known = read.filter((r) => r.spans.length > 0);
+  if (known.length === 0) return { syncedAt: null, missing: [{ min, max }] };
+  let syncedAt: number | null = null;
+  const gaps: Coverage['missing'] = [];
+  for (const r of known) {
+    let from = min;
+    for (const s of [...r.spans].sort((a, b) => a.min - b.min)) {
+      if (s.max <= min || s.min >= max) continue;
+      if (s.min > from) gaps.push({ min: from, max: s.min });
+      from = Math.max(from, s.max);
+      syncedAt = syncedAt === null ? s.at : Math.min(syncedAt, s.at);
+    }
+    if (from < max) gaps.push({ min: from, max });
+  }
+  gaps.sort((a, b) => a.min - b.min);
+  const missing: Coverage['missing'] = [];
+  for (const g of gaps) {
+    const last = missing[missing.length - 1];
+    if (last && g.min <= last.max) last.max = Math.max(last.max, g.max);
+    else missing.push({ ...g });
+  }
+  return { syncedAt, missing };
 }

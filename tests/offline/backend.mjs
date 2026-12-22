@@ -23,10 +23,11 @@ export const ACCOUNTS = [
 const OWNER = { work: 'work-acct', oneone: 'work-acct', personal: 'home-acct', family: 'home-acct', holidays: 'home-acct' };
 
 // The fictional calendar's "now", so the suite gives the same answer in any
-// year. The clock still ticks.
-const offset = new Date(loadIntentsDemo().now).getTime() - Date.now();
+// year. The clock still ticks. YCAL_OFFLINE_REAL_CLOCK=1 leaves it alone.
+const offset = process.env.YCAL_OFFLINE_REAL_CLOCK ? 0 : new Date(loadIntentsDemo().now).getTime() - Date.now();
 const realNow = Date.now.bind(Date);
-Date.now = () => realNow() + offset;
+export const clock = { ahead: 0 };
+Date.now = () => realNow() + offset + clock.ahead;
 
 /** The harness's fictional calendar, as Google would send it. */
 function seedGoogle() {
@@ -96,9 +97,12 @@ const kindOf = (url) => (url.pathname === '/token' ? 'token'
 // Built inside node_modules so the external `googleapis` import resolves.
 const OUT = path.join(ROOT, 'node_modules/.cache/ycal-offline');
 
-export async function buildMain() {
+/** calendar.ts, plus whatever `also` exports. `extra`: more stubs, by import path. */
+export async function buildMain({ also = '', extra = {} } = {}) {
   fs.mkdirSync(OUT, { recursive: true });
   const outfile = path.join(OUT, `calendar-${process.pid}.mjs`);
+  // Not there yet in the versions this suite is meant to fail on.
+  const snapshot = fs.existsSync(path.join(ROOT, 'src/shared/eventsSnapshot.ts')) ? "export * from '@shared/eventsSnapshot';" : '';
   const stubs = {
     // Each launch holds on to its own Mac: a late write must not land on the next one's disk.
     electron: 'const o = globalThis.__offline; export const app = { isPackaged: true, getPath: () => o.userData };',
@@ -117,15 +121,17 @@ export async function buildMain() {
         return o.clients.get(a.id);
       };
       export const renewAuthClient = (id) => { o.clients.delete(id); };`,
+    ...extra,
   };
   await esbuild.build({
-    entryPoints: [path.join(ROOT, 'src/main/calendar.ts')],
+    stdin: { contents: `export * from './calendar'; ${snapshot} ${also}`, resolveDir: path.join(ROOT, 'src/main'), loader: 'ts' },
     bundle: true, format: 'esm', platform: 'node', outfile, external: ['googleapis'], logLevel: 'error',
+    banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
     alias: { '@shared': path.join(ROOT, 'src/shared') },
     plugins: [{
       name: 'offline-stubs',
       setup(b) {
-        b.onResolve({ filter: /^(electron|\.\/tokenStore|\.\/auth)$/ }, (a) => ({ path: a.path, namespace: 'stub' }));
+        b.onResolve({ filter: /.*/ }, (a) => (a.path in stubs ? { path: a.path, namespace: 'stub' } : undefined));
         b.onLoad({ filter: /.*/, namespace: 'stub' }, (a) => ({ contents: stubs[a.path], loader: 'js', resolveDir: ROOT }));
         // Only shortens the wait before the write; a version without it writes at once.
         b.onLoad({ filter: /main\/calendar\.ts$/ }, (a) => ({

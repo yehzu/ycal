@@ -16,6 +16,7 @@ import type {
   CalendarSummary,
   CalendarEvent,
   CalendarFetchFailure,
+  CalendarRead,
   EventAttendee,
   GoogleColors,
   ListEventsRequest,
@@ -285,15 +286,28 @@ async function askGoogle<T>(
 }
 
 export interface ReadOptions {
-  // Also the last known calendars and events of an account whose sign-in has
-  // expired, with a failure that says so. Only the window asks for this: the
-  // user sees the banner there. For the others an expired account is simply
-  // not there — a failure that lasts until somebody signs in again would keep
-  // the Apple mirror and `ycal watch` stopped for all accounts.
-  keepExpired?: boolean;
+  // What to make of a calendar or account that can't be read. It is in
+  // `failures` either way.
+  //
+  // (absent)     nothing of it. The recorder must not start on a meeting that
+  //              may have been cancelled since; the CLI prints facts.
+  // 'calendars'  an unreachable account still has the calendars it had, no
+  //              events: for whoever compares with what was there before (the
+  //              Apple mirror, `ycal watch`), it must not look signed out.
+  // 'events'     its last known events too, also when its sign-in has expired.
+  //              Only for showing them: the window and the menu bar.
+  //
+  // To the first two, an account whose sign-in has expired is simply not
+  // there, without a failure: one that lasts until somebody signs in again
+  // would keep the mirror and the watcher stopped for all accounts.
+  keep?: 'calendars' | 'events';
 }
 
-/** Every calendar; an account that can't be reached has the ones it had last time. */
+/** Whether every account's calendars could be listed the last time (an expired sign-in aside). */
+export function calendarListsComplete(): boolean {
+  return ![...(calendarCache?.data.unanswered.values() ?? [])].some((why) => !isNeedsReauth(why));
+}
+
 export async function listAllCalendars(opts: ReadOptions = {}): Promise<CalendarSummary[]> {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
   if (isDemoMode()) return demoCalendars();
@@ -301,8 +315,8 @@ export async function listAllCalendars(opts: ReadOptions = {}): Promise<Calendar
 }
 
 function calendarRows(lists: CalendarLists, opts: ReadOptions): CalendarSummary[] {
-  const kept = [...lists.unanswered]
-    .filter(([, why]) => opts.keepExpired || !isNeedsReauth(why))
+  const kept = !opts.keep ? [] : [...lists.unanswered]
+    .filter(([, why]) => opts.keep === 'events' || !isNeedsReauth(why))
     .flatMap(([accountId]) => lastKnown().lists[accountId] ?? []);
   return kept.length > 0 ? [...lists.rows, ...kept] : answeredRows(lists);
 }
@@ -315,9 +329,11 @@ function answeredRows(lists: CalendarLists): CalendarSummary[] {
   return lists.rows;
 }
 
-async function readCalendarLists(): Promise<CalendarLists> {
+async function readCalendarLists(force = false): Promise<CalendarLists> {
   const cached = calendarCache;
-  if (cached && Date.now() - cached.at < (cached.data.unanswered.size > 0 ? CALENDAR_RETRY_MS : CALENDAR_CACHE_TTL_MS)) {
+  const missing = !!cached && cached.data.unanswered.size > 0;
+  // Retry means retry: an account that did not answer is asked again at once.
+  if (cached && !(force && missing) && Date.now() - cached.at < (missing ? CALENDAR_RETRY_MS : CALENDAR_CACHE_TTL_MS)) {
     return cached.data;
   }
   const accounts = listAccounts();
@@ -502,7 +518,10 @@ function isoFromGoogleDate(g: calendar_v3.Schema$EventDateTime | undefined): {
 
 export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {}): Promise<ListEventsResult> {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
-  if (isDemoMode()) return { events: demoEvents(req), failures: [], syncedAt: Date.now() };
+  if (isDemoMode()) {
+    const spans = [{ min: Date.parse(req.timeMin), max: Date.parse(req.timeMax), at: Date.now() }];
+    return { events: demoEvents(req), failures: [], read: demoCalendars().map((c) => ({ accountId: c.accountId, calendarId: c.id, spans })) };
+  }
   const filterIds = req.calendarIds && req.calendarIds.length > 0
     ? new Set(req.calendarIds)
     : null;
@@ -510,19 +529,25 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
   const max = Date.parse(req.timeMax);
   if (req.cachedOnly) {
     const known = new Set(listAccounts().map((a) => a.id));
-    const kept = Object.values(lastKnown().cals)
+    const { cals, lists } = lastKnown();
+    const never = Object.values(lists).flat()
+      .filter((c) => !Object.values(cals).some((k) => k.accountId === c.accountId && k.calendarId === c.id))
+      .map((c) => ({ accountId: c.accountId, calendarId: c.id }));
+    const kept = [...Object.values(cals), ...never]
       .filter((c) => known.has(c.accountId) && (!filterIds || filterIds.has(c.calendarId)))
       .map((c) => keptEvents(lastKnown(), c.accountId, c.calendarId, min, max));
-    return { events: kept.flatMap((k) => k.events), failures: [], syncedAt: oldest(kept) };
+    return { events: kept.flatMap((k) => k.events), failures: [], read: kept.map((k) => k.read) };
   }
   // Build the set of (accountId, calendarId) we need to query.
-  const lists = await readCalendarLists();
+  const lists = await readCalendarLists(req.force);
   const calendars = calendarRows(lists, opts);
 
   const targets = calendars.filter((c) => {
     if (filterIds && !filterIds.has(c.id)) return false;
     return true;
   });
+
+  const readAt = (c: CalendarSummary, at: number): CalendarRead => ({ accountId: c.accountId, calendarId: c.id, spans: [{ min, max, at }] });
 
   // Cache key: stable across calendarIds order so back-to-back queries with
   // the same set hit the cache.
@@ -534,7 +559,7 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
   if (!req.force) {
     const cached = eventsCache.get(cacheKey);
     if (cached && Date.now() - cached.at < EVENTS_CACHE_TTL_MS) {
-      return { events: cached.data, failures: [], syncedAt: cached.at };
+      return { events: cached.data, failures: [], read: targets.map((c) => readAt(c, cached.at)) };
     }
   }
 
@@ -559,15 +584,15 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
 
   const out: FlatEventRow[] = [];
   const failures: CalendarFetchFailure[] = [];
-  const stale: Array<{ syncedAt: number | null }> = [];
+  const read: CalendarRead[] = [];
   let changed = false;
 
   // An account that could not even list its calendars, and of which none are
-  // known: nothing below asks for it, so say here that it is missing.
+  // known or wanted: nothing below asks for it, so say here that it is missing.
   for (const [accountId, why] of lists.unanswered) {
     const needsReauth = isNeedsReauth(why);
     const acc = accounts.find((a) => a.id === accountId);
-    if (!acc || lastKnown().lists[accountId]?.length || (needsReauth && !opts.keepExpired)) continue;
+    if (!acc || calendars.some((c) => c.accountId === accountId) || (needsReauth && opts.keep !== 'events')) continue;
     failures.push({
       accountId, calendarId: null, accountEmail: acc.email, calendarName: null,
       message: friendlyAuthError(acc.email, why).message,
@@ -653,12 +678,15 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
         const r = perCal[i];
         if (r.status === 'fulfilled') {
           out.push(...r.value);
+          read.push(readAt(cal, Date.now()));
           if (putEvents(lastKnown(), accountId, cal.id, min, max, r.value, Date.now())) changed = true;
         } else {
-          // Not read is not empty: it keeps what it had. The failure says so.
-          const kept = keptEvents(lastKnown(), accountId, cal.id, min, max);
-          out.push(...kept.events);
-          stale.push(kept);
+          // Not read is not empty: what is shown keeps what it had.
+          if (opts.keep === 'events') {
+            const kept = keptEvents(lastKnown(), accountId, cal.id, min, max);
+            out.push(...kept.events);
+            read.push(kept.read);
+          }
           const needsReauth = isNeedsReauth(r.reason);
           // An invalid_grant surfacing on a per-calendar fetch means the
           // token died mid-fan-out — record once at account scope, then
@@ -684,22 +712,15 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
     }),
   );
 
-  if (accountIds.length > 0 && (changed || stale.length === 0)) saveLastKnown(changed);
+  if (read.length > 0) saveLastKnown(changed);
 
   // Only cache when fully successful. A partial-failure result needs to
   // retry on the next refresh — caching it would mean the user clicks
   // "Retry" and instantly gets back the same gap.
   if (failures.length === 0) {
     eventsCache.set(cacheKey, { at: Date.now(), data: out });
-    return { events: out, failures, syncedAt: Date.now() };
   }
-  return { events: out, failures, syncedAt: oldest(stale) ?? (stale.length < targets.length ? Date.now() : null) };
-}
-
-/** The oldest of what is shown; a calendar never read has nothing to show. */
-function oldest(kept: ReadonlyArray<{ syncedAt: number | null }>): number | null {
-  const at = kept.flatMap((k) => (k.syncedAt === null ? [] : [k.syncedAt]));
-  return at.length > 0 ? Math.min(...at) : null;
+  return { events: out, failures, read };
 }
 
 // ── Meet recordings attached to events (src/main/meetImportRunner.ts) ────

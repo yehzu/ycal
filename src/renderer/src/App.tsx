@@ -6,7 +6,8 @@ import type {
 import {
   DEFAULT_LOAD_BANDS, DEFAULT_LOAD_WINDOW, DEFAULT_MERGE_CRITERIA,
 } from '@shared/types';
-import { addDays, addMonths, formatSyncedAt, startOfMonth, startOfWeek } from './dates';
+import { addDays, addMonths, startOfMonth, startOfWeek } from './dates';
+import { UnreadCtx, syncedText, unreadDays } from './unread';
 import { useStore } from './store';
 import { useTasks } from './tasks';
 import type { CalRole, CalRoles } from './calRoles';
@@ -18,7 +19,8 @@ import { LeftColumn } from './components/LeftColumn';
 import { dedupEvents } from '@shared/dedup';
 import { calKey } from './store';
 import { useMeetingNotes } from './notes';
-import { type WeekStartPref, monthGridStart, startOfWeekOn, weekStartDay } from '@shared/weekStart';
+import { type WeekStartPref, monthGridRows, monthGridStart, startOfWeekOn, weekStartDay } from '@shared/weekStart';
+import type { Coverage } from '@shared/eventsSnapshot';
 import { MonthGrid } from './components/MonthGrid';
 import { TimeView } from './components/TimeView';
 import { EventPopover } from './components/EventPopover';
@@ -769,8 +771,29 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     return Array.from({ length: 7 }, (_, i) => addDays(ws, i));
   }, [anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), weekStart]);
 
+  // The days on screen (the month around them outside the calendar views).
+  const daysOnScreen = useMemo(() => {
+    if (view === 'week') return weekDays;
+    if (view === 'day') return [anchor];
+    const first = monthGridStart(anchor, weekStart);
+    return Array.from({ length: monthGridRows(anchor, weekStart) * 7 }, (_, i) => addDays(first, i));
+  }, [view, weekDays, weekStart]);
+  const { coverage } = store;
+  const covered = useMemo(() => {
+    const first = daysOnScreen[0];
+    const last = daysOnScreen[daysOnScreen.length - 1];
+    return coverage(
+      new Date(first.getFullYear(), first.getMonth(), first.getDate()).getTime(),
+      new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1).getTime(),
+    );
+  }, [coverage, daysOnScreen]);
+  const unread = useMemo(
+    () => (store.accounts.length > 0 ? unreadDays(daysOnScreen, covered) : new Set<string>()),
+    [daysOnScreen, covered, store.accounts.length],
+  );
 
   return (
+    <UnreadCtx.Provider value={unread}>
     <IntentCtx.Provider value={intentUi}>
     <FreshCtx.Provider value={intents.freshIds}>
     <div className="desktop">
@@ -783,7 +806,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           goToToday={goToToday}
           loading={store.loading}
           online={store.online}
-          lastSyncAt={store.lastSyncAt}
+          covered={covered}
           syncError={store.error
             ?? (store.eventFailures.length > 0
               ? `${store.eventFailures[0].accountEmail}${store.eventFailures[0].calendarName ? ' · ' + store.eventFailures[0].calendarName : ''}: ${store.eventFailures[0].message}`
@@ -813,7 +836,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
         {store.eventFailures.length > 0 && (
           <SyncFailureBanner
             failures={store.eventFailures}
-            lastSyncAt={store.lastSyncAt}
+            covered={covered}
             onRetry={() => { void store.refreshEvents(); }}
             busy={store.loading}
           />
@@ -1061,6 +1084,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     </div>
     </FreshCtx.Provider>
     </IntentCtx.Provider>
+    </UnreadCtx.Provider>
   );
 }
 
@@ -1070,12 +1094,12 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
 /// replaces eventFailures wholesale on every fetch).
 function SyncFailureBanner({
   failures,
-  lastSyncAt,
+  covered,
   onRetry,
   busy,
 }: {
   failures: CalendarFetchFailure[];
-  lastSyncAt: number | null;
+  covered: Coverage;
   onRetry: () => void;
   busy: boolean;
 }) {
@@ -1106,7 +1130,7 @@ function SyncFailureBanner({
     <div className={'b-banner' + (needsReauth ? ' warn' : ' err')} role="alert">
       <span style={{ flex: 1 }}>
         {summary}
-        {lastSyncAt !== null && ` Showing events from ${formatSyncedAt(lastSyncAt)}.`}
+        {covered.syncedAt !== null ? ` Showing ${syncedText(covered)}.` : covered.missing.length > 0 && ' These days were never synced.'}
       </span>
       <button
         type="button"

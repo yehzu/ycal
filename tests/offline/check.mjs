@@ -7,7 +7,7 @@
 // Google (backend.mjs); ui.mjs does the same through the real window.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ACCOUNTS, buildMain, launch, newMac, settled, startGoogle } from './backend.mjs';
+import { ACCOUNTS, buildMain, clock, launch, newMac, settled, startGoogle } from './backend.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -21,7 +21,7 @@ console.error = () => {}; console.warn = () => {};
 const iso = (m, d, y = 2026) => new Date(y, m - 1, d).toISOString();
 const WINDOW = { timeMin: iso(9, 8), timeMax: iso(4, 20, 2027) };        // what the window asks for in December
 const FORCE = { ...WINDOW, force: true };
-const FOR_WINDOW = { keepExpired: true };                                  // index.ts passes this for the window
+const FOR_WINDOW = { keep: 'events' };                                    // what the window and the menu bar pass
 
 const G = await startGoogle();
 const bundle = await buildMain();
@@ -54,11 +54,10 @@ for (const [name, how] of [['connection reset', 'reset'], ['timeout', 'hang'], [
   const r = await ask(again, WINDOW);
   check(`launch, ${name}: events from last time`, ids(r), ALL);
   truthy(`launch, ${name}: reported as failed`, r.failures.length > 0);
-  const cals = await again.listAllCalendars().catch((e) => e.message);
+  const cals = await again.listAllCalendars(FOR_WINDOW).catch((e) => e.message);
   check(`launch, ${name}: calendars from last time`, Array.isArray(cals) && cals.map((c) => c.id).sort(), G.data.calendars.map((c) => c.id).sort());
   G.set('ok');
-  again.invalidateCalendarCache();
-  const back = await ask(again, FORCE);
+  const back = await ask(again, FORCE);                                   // Retry, seconds later
   check(`back after ${name}: clean`, [ids(back), back.failures], [ALL, []]);
 }
 
@@ -91,7 +90,12 @@ for (const [name, how] of [['reset', 'reset'], ['timeout', 'hang']]) {
   truthy(`one account unreachable (${name}): reported, for that account only`,
     r.failures.length > 0 && r.failures.every((f) => f.accountId === 'home-acct'), JSON.stringify(r.failures));
   const plain = await ask(main, WINDOW, {});
-  truthy(`one account unreachable (${name}): the Apple mirror and the watcher hear of it too`, plain.failures.length > 0);
+  check(`one account unreachable (${name}): whoever acts on events is told, and gets none of the old ones`,
+    [ids(plain), plain.failures.map((f) => f.accountId)], [of('work', 'oneone'), ['home-acct']]);
+  const compare = await ask(main, WINDOW, { keep: 'calendars' });
+  truthy(`one account unreachable (${name}): the Apple mirror and the watcher still see its calendars, without events`,
+    (await main.listAllCalendars({ keep: 'calendars' })).some((c) => c.id === 'family')
+    && compare.failures.length > 0 && !ids(compare).includes('dinner'));
 }
 {
   const { mac } = await syncedMac();
@@ -102,6 +106,12 @@ for (const [name, how] of [['reset', 'reset'], ['timeout', 'hang']]) {
   truthy('sign-in expired: the window is told to reconnect', r.failures.some((f) => f.needsReauth && f.accountId === 'home-acct'), JSON.stringify(r.failures));
   const plain = await ask(main, WINDOW, {});
   check('sign-in expired: the others go on without that account, as before', [ids(plain), plain.failures], [of('work', 'oneone'), []]);
+}
+{
+  const { mac } = await syncedMac();
+  G.set('reset');
+  const r = await ask(await launch(mac, bundle), WINDOW, {});
+  truthy('nobody answers: whoever acts on events gets an error, as before', !!r.error && r.events.length === 0);
 }
 {
   G.set((q) => (q.accountId === 'home-acct' ? 'reset' : 'ok'));
@@ -126,6 +136,8 @@ for (const [name, how] of [['reset', 'reset'], ['timeout', 'hang']]) {
   check('one calendar fails: only that one is reported', r.failures.map((f) => f.calendarId), ['family']);
   truthy('a moved event is in one place only', r.events.filter((e) => e.id === 'evalh').length === 1
     && r.events.find((e) => e.id === 'evalh').start === new Date(2026, 11, 23, 9).toISOString());
+  check('one calendar fails: the recorder and the CLI get none of its old events',
+    [ids(await ask(main, FORCE, {})).includes('dinner'), ids(await ask(main, FORCE, { keep: 'calendars' })).includes('dinner')], [false, false]);
   const same = await ask(main, { ...FORCE });
   truthy('one calendar fails, same range: a deleted event does not linger', !ids(same).includes('metrics'), ids(same).join());
   G.data.events = kept;
@@ -170,7 +182,8 @@ for (const [name, how] of [['reset', 'reset'], ['timeout', 'hang']]) {
   const r = await ask(main, { ...WINDOW, cachedOnly: true });
   check('cachedOnly: last known events, no request', [ids(r), G.requests.length - before], [ALL, 0]);
   truthy('cachedOnly: at once', Date.now() - t < 200);
-  truthy('cachedOnly: says how old they are', typeof r.syncedAt === 'number' && t - r.syncedAt > 0 && t - r.syncedAt < 60_000, String(r.syncedAt));
+  const c = main.coverageOf?.(r.read, Date.parse(WINDOW.timeMin), Date.parse(WINDOW.timeMax));
+  truthy('cachedOnly: says how old they are', c && c.missing.length === 0 && t - c.syncedAt > 0 && t - c.syncedAt < 60_000, JSON.stringify(c));
 }
 {
   // What 0.8.75 leaves behind.
@@ -180,13 +193,74 @@ for (const [name, how] of [['reset', 'reset'], ['timeout', 'hang']]) {
     cachedAt: 1_797_900_000_000, timeMin: iso(12, 10), timeMax: iso(12, 25), events: [row('a', 18, 'work-acct', 'work'), row('b', 19, 'gone-acct', 'x')],
   }));
   const r = await ask(await launch(mac, bundle), { ...WINDOW, cachedOnly: true });
-  check('a cache of the version before is read (not for an account that is gone)', [ids(r), r.syncedAt], [['a'], 1_797_900_000_000]);
+  check('a cache of the version before is read (not for an account that is gone)', [ids(r), r.read?.[0]?.spans[0].at], [['a'], 1_797_900_000_000]);
 }
 {
   const mac = newMac(G.base);
   fs.writeFileSync(path.join(mac.userData, 'events-cache.json'), '{"version":2,"cals":{"x":{"ev');
   G.set('ok');
   check('a broken cache file is ignored', ids(await ask(await launch(mac, bundle), WINDOW)), ALL);
+}
+
+// ── how old is what the screen shows ────────────────────────────────────
+const DEC = [Date.parse(iso(11, 29)), Date.parse(iso(1, 3, 2027))];         // December's month grid
+const DAY = 24 * 60 * 60 * 1000;
+const covered = async (main, [min, max] = DEC, req = WINDOW) => {
+  const r = await ask(main, { ...req, cachedOnly: true });
+  return main.coverageOf?.(r.read ?? [], min, max) ?? {};
+};
+{
+  const { main } = await syncedMac();                                      // read once …
+  clock.ahead = 22 * DAY;
+  const at = Date.now();
+  const next = { timeMin: iso(10, 8), timeMax: iso(5, 20, 2027), force: true };
+  await ask(main, next);                                                  // … and three weeks later, one month further
+  G.set('reset');
+  const c = await covered(main, DEC, next);
+  truthy('a range read again is as new as the last time, not the first', c.syncedAt >= at && c.missing.length === 0, JSON.stringify([c, at]));
+  const both = await covered(main, [Date.parse(iso(9, 20)), DEC[1]]);
+  truthy('days only the first one read keep its time', both.syncedAt < at - 21 * DAY && both.missing.length === 0, JSON.stringify([both, at]));
+  clock.ahead = 0;
+}
+{
+  const { mac, main } = await syncedMac();
+  const first = Date.now();
+  // Three days with the window closed: the recorder and the menu bar go on
+  // asking for a few hours around the present, which slides along.
+  clock.ahead = 3 * DAY;
+  for (let i = 0; i < 60; i++) {
+    clock.ahead += 60_000;
+    await ask(main, { timeMin: new Date(Date.now() - 5 * 60_000).toISOString(), timeMax: new Date(Date.now() + 4 * 3600_000).toISOString(), force: true }, {});
+  }
+  G.set('reset');
+  const c = await covered(main);
+  truthy('small sliding reads do not make the month look new', c.syncedAt <= first && first - c.syncedAt < 60_000 && c.missing.length === 0, JSON.stringify([c, first]));
+  const today = await covered(main, [Date.now(), Date.now() + 3600_000]);
+  truthy('what they did read is new', today.syncedAt > Date.now() - 5 * 60_000, JSON.stringify([today, Date.now()]));
+  const r = await ask(main, { ...WINDOW, cachedOnly: true });
+  truthy('and the list of ranges stays short', r.read?.every((x) => x.spans.length <= 40));
+  await settled();
+  const back = await covered(await launch(mac, bundle));
+  truthy('the same after a relaunch', back.syncedAt <= first && back.missing.length === 0, JSON.stringify([back, first]));
+  clock.ahead = 0;
+}
+{
+  G.set('ok');
+  const main = await launch(newMac(G.base), bundle);
+  await ask(main, { timeMin: iso(12, 14), timeMax: iso(12, 19) }, {});
+  G.set('reset');
+  check('days never read are told apart from free ones', (await covered(main)).missing,
+    [{ min: DEC[0], max: Date.parse(iso(12, 14)) }, { min: Date.parse(iso(12, 19)), max: DEC[1] }]);
+  const none = await covered(await launch(newMac(G.base), bundle));
+  check('nothing ever read: all of it is', [none.syncedAt, none.missing], [null, [{ min: DEC[0], max: DEC[1] }]]);
+}
+{
+  const { main } = await syncedMac();
+  const s = main.emptySnapshot?.();
+  const now = Date.now();
+  if (s) main.putEvents(s, 'a', 'c', now - 900 * DAY, now + 900 * DAY, [], now);
+  const kept = s && main.parseSnapshot(main.serializeSnapshot(s, now)).cals['a|c'].spans;
+  check('days the file leaves out read as never read', kept?.map((x) => [x.min, x.max]), [[now - 400 * DAY, now + 400 * DAY]]);
 }
 
 // ── whose note is it: an account that can't be asked is still no answer ──

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AccountSummary } from '@shared/types';
+import type { Coverage } from '@shared/eventsSnapshot';
+import { syncedText } from '../unread';
 import { MONTH_NAMES, MONTH_SHORT, addDays, addMonths, formatSyncedAt } from '../dates';
 import { Icon } from './Icon';
 import { avatarBg, initials } from './MacTitleBar';
@@ -19,7 +21,7 @@ interface Props {
   goToToday: () => void;
   loading: boolean;
   online: boolean;
-  lastSyncAt: number | null;
+  covered: Coverage;       // of the days on screen
   // Why the last sync failed (fetch error or per-calendar failures); null
   // when it succeeded. Drives the red dot + tooltip reason.
   syncError: string | null;
@@ -40,7 +42,7 @@ const VIEW_KEY: Record<ViewMode, string> = {
 };
 
 export function TopBar({
-  view, setView, anchor, setAnchor, goToToday, loading, online, lastSyncAt, syncError,
+  view, setView, anchor, setAnchor, goToToday, loading, online, covered, syncError,
   accounts, accountsActive, onPickerOpen, onOpenSettings, onOpenSearch, showIntents = false,
 }: Props) {
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
@@ -56,6 +58,7 @@ export function TopBar({
     else setAnchor(addDays(anchor, dir));
   };
 
+  const lastSyncAt = covered.syncedAt;
   // Three states: ok (green), syncing (pulse), offline/error (red).
   const lastTxt = lastSyncAt
     ? `Last synced ${formatSyncedAt(lastSyncAt)}`
@@ -127,7 +130,7 @@ export function TopBar({
         <div className="b-sp" />
         {!online && (
           <span className="b-offline">
-            Offline{lastSyncAt ? ` · events from ${formatSyncedAt(lastSyncAt)}` : ''}
+            {['Offline', syncedText(covered)].filter(Boolean).join(' · ')}
           </span>
         )}
         <span

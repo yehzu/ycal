@@ -176,7 +176,7 @@ async function canonicalMirrorEvents(
   start: Date,
   end: Date,
 ): Promise<CalendarEvent[]> {
-  const calendars = await listAllCalendars();
+  const calendars = await listAllCalendars({ keep: 'calendars' });
   const ui = getUiSettings();
   const targets = calendars.filter((calendar) => {
     if (ui.accountsActive[calendar.accountId] === false) return false;
@@ -202,7 +202,7 @@ async function canonicalMirrorEvents(
     timeMax: end.toISOString(),
     calendarIds,
     force: true,
-  });
+  }, { keep: 'calendars' });
   if (fetched.failures.length > 0) {
     const failed = fetched.failures
       .map((failure) => failure.calendarName

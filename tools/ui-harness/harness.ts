@@ -195,7 +195,8 @@ async function boot(): Promise<void> {
           message: 'HTTP 503 Service Unavailable', transient: false, needsReauth: false,
         }]
         : [];
-      return ok({ events: data.events, failures, syncedAt: Date.now() });
+      const spans = [{ min: 0, max: Infinity, at: Date.now() }];
+      return ok({ events: data.events, failures, read: data.calendars.map((c: Json) => ({ accountId: c.accountId, calendarId: c.id, spans })) });
     },
     getUiSettings: () => Promise.resolve(ui),
     setUiSettings: (next: Json) => { ui = { ...ui, ...next }; return Promise.resolve({ ok: true }); },
