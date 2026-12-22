@@ -90,10 +90,10 @@ export async function uploadMeetingArtifacts(i) {
 export async function uploadMeetingNoteSidecar() { return null; }
 export async function removeMeetingNoteSidecar(id) { (globalThis.__ycalSidecars ||= []).push(id); }
 export async function removeMeetingSummary(id) { (globalThis.__ycalNoSummary ||= []).push(id); if (globalThis.__ycalDrive?.failRemove) throw new Error('offline'); }
-export async function listMeetingArchive(id, acct) { const d = globalThis.__ycalDrive; if (!d) return null; if (d.offline) throw new Error('offline'); return d.archive ? { has: { transcript: true, summary: true }, meta: { hostname: d.archive.hostname } } : null; }
+export async function listMeetingArchive(id, acct) { const d = globalThis.__ycalDrive; if (!d) return null; if (d.offline) throw new Error('offline'); return d.archive ? { has: { transcript: d.archive.transcript !== undefined, summary: true }, meta: { hostname: d.archive.hostname }, modifiedAt: d.archive.at ?? '2026-12-20T00:00:00.000Z' } : null; }
 export async function fetchMeetingArtifact() { globalThis.__ycalDrive.whileAsked?.(); const f = '${HOME}/archived-transcript'; fsMod.writeFileSync(f, globalThis.__ycalDrive.archive.transcript); return f; }
 export async function listAllMeetingArchives() { return []; }
-export async function deleteMeetingArchive() { if (globalThis.__ycalDrive) { globalThis.__ycalDrive.archive = null; globalThis.__ycalDrive.onDeleted?.(); } return { driveDeleted: 1 }; }
+export async function deleteMeetingArchive() { if (globalThis.__ycalDrive?.half) { delete globalThis.__ycalDrive.archive.transcript; return { driveDeleted: 1, failed: 1 }; } if (globalThis.__ycalDrive) { globalThis.__ycalDrive.archive = null; globalThis.__ycalDrive.onDeleted?.(); } return { driveDeleted: 1 }; }
 export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `);
 
@@ -633,6 +633,39 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   const sp = `${og}.summary-pending.json`; fs.writeFileSync(sp, JSON.stringify({ ...JSON.parse(read(sp)), lastAttemptAt: '2026-01-01T00:00:00Z' }));
   const sr = await MR.retryPendingSummaries();
   check('14: cut short with only the merge record left: the recording taking its place still goes up, and gets its summary', quit2 && stuck && went && sr.retried === 1 && fs.existsSync(`${og}.summary.md`) && !fs.existsSync(sp), JSON.stringify({ quit2, stuck, went, sr, u: uploads() }));
+
+  // Drive deletes the transcript but not the summary; unmerged again at once, before any upload retry
+  for (const other of [false, true]) {
+    ({ a, ids } = two(other ? 'cal-14k' : 'cal-14j'));
+    const evj = other ? 'cal-14x' : 'cal-14w', d = globalThis.__ycalDrive;
+    await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, into: evj, title: 'Club', accountId: 'acct', hideSegments: true });
+    const recj = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${evj}.m4a`)).replace('.m4a', ''));
+    d.archive = { transcript: read(`${recj}.transcript.txt`), hostname: os.hostname() }; d.half = true;
+    const first = await MR.unmergeRecordingCli(evj, { dryRun: false });
+    const still = !!info(recj); d.half = false;
+    if (other) d.archive = { hostname: 'air', at: '2026-12-21T00:00:00.000Z' };   // meanwhile another Mac's own note, not transcribed yet
+    const second = await MR.unmergeRecordingCli(evj, { dryRun: false });
+    check(`14: only half of the merged note could be deleted, unmerged again at once: ${other ? 'another Mac\'s note put there since stays' : 'the rest goes too'}`,
+      !first.ok && /could not be deleted/.test(first.text) && still && second.ok && !info(recj) && (d.archive === null) === !other, JSON.stringify({ first, second, left: d.archive }));
+  }
+
+  // cut short once the edits went back: nothing may write to them until it is finished
+  ({ a, ids } = two('cal-14m'));
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, hideSegments: true });
+  const lm = take('2026-12-18_1100__W__cal-14m', 'cal-14m', '11:00', '11:29');
+  const rm3 = fsd.rmSync;
+  fsd.rmSync = (f, ...o) => { if (/\.merged-into\.json$/.test(String(f))) throw new Error('quit'); return rm3(f, ...o); };
+  try { await MR.unmergeRecordingCli('cal-14m', { dryRun: false }); } catch { /* quit */ } finally { fsd.rmSync = rm3; }
+  const cutFiles = JSON.stringify(fs.readdirSync(REC).sort().map((n) => [n, read(path.join(REC, n))]));
+  const said = [];
+  for (const f of [() => MR.resummarizeRecording('cal-14m', `${a}.m4a`, 'W'), () => MR.reprocessRecording('cal-14m', `${a}.m4a`, 'W', 'acct')]) { try { await f(); said.push(''); } catch (e) { said.push(e.message); } }
+  said.push((await MR.addToMergedNote('cal-14m', path.basename(lm), { dryRun: false })).refused);
+  const untouched = cutFiles === JSON.stringify(fs.readdirSync(REC).sort().map((n) => [n, read(path.join(REC, n))]));
+  const fin = await MR.unmergeRecordingCli('cal-14m', { dryRun: false });
+  check('14: cut short: Re-summarize, Reprocess and adding a recording say to finish it first, and change nothing; run again it finishes, asking nothing',
+    said.length === 3 && said.every((x) => /unmerge it again to finish/.test(x ?? '')) && untouched && fin.ok && !fin.edited && !info(a), JSON.stringify({ said, untouched, fin }));
+  await MR.resummarizeRecording('cal-14m', `${a}.m4a`, 'W');
+  check('14: …and then Re-summarize works again', MR.listRecordings().find((x) => x.eventId === 'cal-14m')?.state === 'done');
 
   // started by hand beside a merged note: it can't be added, so the notice does not say to
   ({ a, ids } = two('cal-14f'));
