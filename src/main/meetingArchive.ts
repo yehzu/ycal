@@ -1070,9 +1070,13 @@ export async function deleteMeetingArchive(
     const files = await api.list();
     let driveDeleted = 0;
     let failed = 0;
-    for (const f of files) {
+    // The metadata last, and only once the rest is gone: it says whose note
+    // the files left by a failed delete are (removeMergedArchive).
+    const isMeta = (f: AppDataFile): boolean => f.name === `${PREFIX}${safe}${META_SUFFIX}`;
+    for (const f of [...files.filter((x) => !isMeta(x)), ...files.filter(isMeta)]) {
       if (!f.id) continue;
       if (!f.name.startsWith(prefix)) continue;
+      if (failed && isMeta(f)) continue;
       try { await api.delete(f.id); driveDeleted += 1; } catch { failed += 1; /* skip one, keep going */ }
     }
     return { driveDeleted, ...(failed ? { failed } : {}) };

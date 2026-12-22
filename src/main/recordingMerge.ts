@@ -1364,7 +1364,9 @@ export interface ArchiveDrive extends IntoDrive {
  * is judged before the first delete; `beforeRemoving` runs before each, so
  * that a delete cut short is made good (the note is still merged here).
  * `begun` = the accounts an earlier try began to delete in: what is left there
- * without a transcript, and no other Mac's, is the rest of that same note.
+ * without a transcript is the rest of that same note when its metadata (which
+ * a delete takes last) names this Mac. Metadata that is missing or can't be
+ * read proves nothing — another Mac's note may have come since: not ok.
  */
 export async function removeMergedArchive(
   eventId: string, drive: ArchiveDrive, localHostname: string, own: string | null, beforeRemoving?: (accountId: string) => void, begun: readonly string[] = [],
@@ -1378,10 +1380,12 @@ export async function removeMergedArchive(
     for (const id of ids) {
       const arch = await drive.archive(eventId, id);
       const holds = !!arch && (arch.has.transcript || arch.has.summary);
-      if (!holds && !begun.includes(id)) continue;
-      const text = arch?.has.transcript ? await drive.transcript(eventId, id) : null;
-      const rest = begun.includes(id) && !arch?.has.transcript && (arch?.meta?.hostname ?? localHostname) === localHostname;
-      const ourMerge = rest || !!text?.startsWith('[merged transcript of ') && (text === own || arch?.meta?.hostname === localHostname);
+      if (!arch || (!holds && !begun.includes(id))) continue;
+      const text = arch.has.transcript ? await drive.transcript(eventId, id) : null;
+      const left = begun.includes(id) && !arch.has.transcript;
+      if (left && !arch.meta?.hostname) throw new Error('can\'t tell which Mac the files left there are from');
+      const mine = arch.meta?.hostname === localHostname;
+      const ourMerge = (left && mine) || (!!text?.startsWith('[merged transcript of ') && (text === own || mine));
       if (ourMerge) ours.push(id); else if (holds) kept++;
     }
     for (const id of ours) {

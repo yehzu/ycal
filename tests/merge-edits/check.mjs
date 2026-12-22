@@ -887,6 +887,66 @@ for (const into of [null, INTO]) {
   }
 }
 
+// ── 9c. a delete Drive cut short, then unmerged again ────────────────────
+{
+  // the real meetingArchive.ts over a Drive kept in memory
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-mea-'));
+  const g = globalThis.__ycalMea = { home, files: [], stuck: [], unreadable: false };
+  const stubs = {
+    electron: `export const app = { getPath: () => globalThis.__ycalMea.home };`,
+    './auth': 'export const authClientForAccount = () => ({});',
+    './tokenStore': `export const getAccount = (id) => ({ id }); export const listAccounts = () => [{ id: 'a' }];`,
+    './recorderLog': 'export const rlog = () => {};',
+    './driveAppData': `const g = globalThis.__ycalMea; export class DriveAppDataAPI {
+      async list() { return g.files.map((f) => ({ id: f.name, name: f.name })); }
+      async file(name) { const f = g.files.find((x) => x.name === name); return f ? { id: f.name, name } : null; }
+      async read(id) { if (g.unreadable && /meta/.test(id)) throw new Error('timeout'); return Buffer.from(g.files.find((f) => f.name === id).body); }
+      async delete(id) { if (g.stuck.some((x) => id.includes(x))) throw new Error('503'); g.files = g.files.filter((f) => f.name !== id); }
+    }`,
+  };
+  const A = await import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({
+    entryPoints: [path.join(ROOT, 'src/main/meetingArchive.ts')], bundle: true, format: 'esm', platform: 'node', write: false, alias: { '@shared': path.join(ROOT, 'src/shared') },
+    plugins: [{ name: 'stubs', setup(b) {
+      b.onResolve({ filter: /^(electron|\.\/(auth|tokenStore|recorderLog|driveAppData))$/ }, (x) => ({ path: x.path, namespace: 'stub' }));
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, (x) => ({ contents: stubs[x.path], loader: 'js' }));
+    } }],
+  })).outputFiles[0].text).toString('base64'));
+  const MERGED = '[merged transcript of 2 segments — x]\n[00:01] Me: a\n';
+  const put = (hostname, kinds) => { g.files = Object.entries({ 'meta.json': JSON.stringify({ hostname }), 'transcript.txt': MERGED, 'summary.md': `by ${hostname}` })
+    .filter(([k]) => kinds.includes(k.split('.')[0])).map(([k, body]) => ({ name: `meet__cal-book.${k}`, body })); };
+  const drive = {
+    accountIds: () => ['a'],
+    archive: (e, id) => A.listMeetingArchive(e, id),
+    transcript: async () => MERGED,
+    remove: async (e, id) => { const r = await A.deleteMeetingArchive(e, id); return r.error ? { error: r.error } : r.failed ? { error: `${r.failed} left` } : {}; },
+  };
+  const run = (begun) => M.removeMergedArchive('cal-book', drive, 'mini', MERGED, () => {}, begun);
+  const left = () => g.files.map((f) => f.name.split('.')[1]).sort();
+  put('mini', ['meta', 'transcript', 'summary']); g.stuck = ['summary'];
+  const cut = await run([]);
+  check('9c: the summary could not be deleted: what says whose note it is stays with it', !cut.ok && eq(left(), ['meta', 'summary']), { cut, left: left() });
+  g.unreadable = true;
+  const blind = await run(['a']);
+  check('9c: …unmerged again, but whose note is left can\'t be read: not ok, nothing deleted', !blind.ok && /which Mac/.test(blind.line) && eq(left(), ['meta', 'summary']), { blind, left: left() });
+  g.unreadable = false; g.stuck = [];
+  const done = await run(['a']);
+  check('9c: …read again: the rest goes, metadata too', done.ok && done.removed === 1 && eq(left(), []), { done, left: left() });
+  const none = await run(['a']);
+  check('9c: …and nothing left there is fine', none.ok && none.kept === 0, none);
+  put('air', ['summary']);
+  const early = await run(['a']);
+  check('9c: another Mac\'s summary is up before its metadata: not ok, it stays', !early.ok && eq(left(), ['summary']), { early, left: left() });
+  put('air', ['meta', 'summary']); g.unreadable = true;
+  const other = await run(['a']);
+  g.unreadable = false;
+  const kept = await run(['a']);
+  check('9c: another Mac\'s note without a transcript stays, whether or not its metadata can be read', !other.ok && kept.ok && kept.kept === 1 && eq(left(), ['meta', 'summary']), { other, kept, left: left() });
+  put('mini', ['meta', 'summary']); g.stuck = ['meta'];
+  const metaOnly = await run(['a']); g.stuck = [];
+  check('9c: only the metadata was left: the next try takes it', !metaOnly.ok && eq(left(), ['meta']) && (await run(['a'])).ok && eq(left(), []), { metaOnly, left: left() });
+  fs.rmSync(home, { recursive: true, force: true }); delete globalThis.__ycalMea;
+}
+
 // ── 10. the real post-meet.sh prompt (stub claude) ───────────────────────
 {
   const dir = fs.mkdtempSync('/tmp/ycal-mep-');
