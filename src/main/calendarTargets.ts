@@ -46,6 +46,14 @@ export interface ResolvedTargets {
   pairKeys: Set<string>;
 }
 
+/** Whether calendars of this account can be among the targets at all. For an
+ * account that can't be reached and whose calendars nobody has seen. */
+export function accountInScope(ui: UiSettings, filter: TargetFilter, accountId: string): boolean {
+  if (filter.accountIds && !filter.accountIds.includes(accountId)) return false;
+  const explicit = !!filter.calendarIds?.length || !!filter.allCalendars;
+  return explicit || ui.accountsActive[accountId] !== false;
+}
+
 export class UnknownCalendarError extends Error {}
 
 export function resolveTargets(

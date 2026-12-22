@@ -109,6 +109,10 @@ export interface ListEventsRequest {
   // Skip the in-memory events cache. Used by the renderer's focus/poll
   // refresh so a Google-side edit shows up without a full app restart.
   force?: boolean;
+  // Answer at once with the last known events, without asking Google. The
+  // window paints these first, so a slow or missing network never leaves it
+  // blank.
+  cachedOnly?: boolean;
 }
 
 // Per-calendar (or per-account) fetch failure surfaced to the renderer so
@@ -131,15 +135,30 @@ export interface CalendarFetchFailure {
   // True when the failure is `invalid_grant` style — user needs to
   // remove + re-add the account in Settings before more retries make sense.
   needsReauth: boolean;
+  // True when Google answered that it won't give this one out (404, no
+  // access any more): it will say the same next time.
+  gone: boolean;
 }
 
 // Wire shape returned by ListEvents IPC. Failures live alongside events
 // so a partial fetch still renders what we have AND surfaces the missing
 // calendars.
+//
+// A calendar in `failures` contributes nothing — unless the caller asked for
+// the last known events (`keep: 'events'` in main: the window and the menu
+// bar, which only show them).
 export interface ListEventsResult {
   events: CalendarEvent[];
   failures: CalendarFetchFailure[];
+  // What `events` rests on, per calendar asked for (@shared/eventsSnapshot).
+  read: CalendarRead[];
 }
+
+/** A time range read in full, and when. Epoch ms, [min, max). */
+export interface ReadSpan { min: number; max: number; at: number }
+/** The ranges read of one calendar: in order, not overlapping; none = never read.
+ * calendarId '' = an account whose calendars were never even listed. */
+export interface CalendarRead { accountId: string; calendarId: string; spans: ReadSpan[] }
 
 export interface WeatherDay {
   date: string; // YYYY-MM-DD

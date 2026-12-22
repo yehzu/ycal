@@ -4,12 +4,14 @@ import type {
   CalendarSummary,
   CalendarEvent,
   CalendarFetchFailure,
+  CalendarRead,
   MergeCriteria,
   UiSettings,
   WeatherDay,
 } from '@shared/types';
 import { addDays, fmtDate, startOfMonth } from './dates';
 import { dedupEvents } from '@shared/dedup';
+import { coverageOf, type Coverage } from '@shared/eventsSnapshot';
 
 // Calendar visibility is keyed per (account, calendar) because shared/public
 // calendars (e.g. holiday calendars) carry the same Google calendarId across
@@ -28,6 +30,9 @@ export interface Store {
   // Per-calendar/account fetch failures from the last refresh. Drives the
   // "N calendars couldn't sync — Retry" banner. Empty array when healthy.
   eventFailures: CalendarFetchFailure[];
+  // When the events of [min, max) were read, and which part never was — over
+  // the calendars that are switched on. Epoch ms.
+  coverage: (min: number, max: number) => Coverage;
 
   // Visibility toggles, keyed by id. Defaults to whatever Google says.
   accountsActive: Record<string, boolean>;
@@ -98,6 +103,8 @@ export function useStore(
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [eventFailures, setEventFailures] = useState<CalendarFetchFailure[]>([]);
+  // What `events` rests on; always set together with them.
+  const [read, setRead] = useState<CalendarRead[]>([]);
 
   const [accountsActive, setAccountsActiveState] =
     useState<Record<string, boolean>>(() => ({ ...initialUi.accountsActive }));
@@ -145,7 +152,9 @@ export function useStore(
       }
       setCalendars(res.calendars);
       setCalVisibleState((prev) => {
-        const next: Record<string, boolean> = {};
+        // Keep what is not listed: an account that didn't answer must not
+        // lose its toggles, or its events are filtered off the grid.
+        const next: Record<string, boolean> = { ...prev };
         for (const c of res.calendars) {
           const k = calKey(c.accountId, c.id);
           next[k] = prev[k] ?? c.selected;
@@ -162,45 +171,80 @@ export function useStore(
   // network round-trip when the requested window is already covered.
   const fetchedRangeRef = useRef<{ start: number; end: number } | null>(null);
 
-  const inFlightRef = useRef(false);
+  // The window the user is looking at, fetched or not: what a refresh asks
+  // for, so a window that could not be read at first is read later on.
+  const wantedRangeRef = useRef<{ start: number; end: number } | null>(null);
+
+  const inFlightRef = useRef<{ start: number; end: number } | null>(null);
+  // Asked for while another window was on its way (on a bad network that
+  // takes many seconds); fetched right after it.
+  const queuedRef = useRef<{ start: number; end: number; force: boolean } | null>(null);
+
+  const calendarsRef = useRef<CalendarSummary[]>([]);
+  useEffect(() => { calendarsRef.current = calendars; }, [calendars]);
 
   const fetchRange = useCallback(async (
     startTs: number, endTs: number, force: boolean,
   ): Promise<void> => {
-    if (inFlightRef.current) return;
+    const range = { start: startTs, end: endTs };
+    const same = (r: { start: number; end: number } | null): boolean =>
+      !!r && r.start === startTs && r.end === endTs;
+    const wanted = (): boolean => same(wantedRangeRef.current);
+    const req = { timeMin: new Date(startTs).toISOString(), timeMax: new Date(endTs).toISOString() };
+    if (!wanted()) {
+      wantedRangeRef.current = range;
+      // Whatever was queued is for a window the user has left.
+      queuedRef.current = null;
+      // What is known of a window not shown yet, before the network has a
+      // say: it may take many seconds, or not be there.
+      const known = await window.ycal.listEvents({ ...req, cachedOnly: true });
+      if (!wanted()) return;
+      if (known.ok && !same(fetchedRangeRef.current)) {
+        setEvents(known.events);
+        setRead(known.read);
+        // The window fetched before is no longer on screen: going back to it
+        // has to paint it again.
+        fetchedRangeRef.current = null;
+      }
+    }
     // Skip when the renderer knows we're offline — the IPC would just
     // bounce through main's googleapis layer until the network timeout
     // (10s) fires, wasting a beach-balling spinner. The 'online' event
     // listener will trigger a catch-up refresh on reconnect.
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    inFlightRef.current = true;
+    if (inFlightRef.current) {
+      queuedRef.current = same(inFlightRef.current) ? null : { ...range, force };
+      return;
+    }
+    inFlightRef.current = range;
     setLoading(true);
     try {
-      const res = await window.ycal.listEvents({
-        timeMin: new Date(startTs).toISOString(),
-        timeMax: new Date(endTs).toISOString(),
-        force,
-      });
+      const res = await window.ycal.listEvents({ ...req, force });
+      // The user has moved on to another window; main keeps these.
+      if (!wanted()) return;
       if (!res.ok) {
         setError(res.error);
         return;
       }
-      fetchedRangeRef.current = { start: startTs, end: endTs };
-      // A failed refresh can return no rows when every calendar timed out and
-      // no disk cache is available. Keep the last-known-good events in that
-      // case; replacing them with [] makes a transient Google outage look
-      // like the user's calendar was deleted. The failure banner still tells
-      // the user that the data is stale and offers Retry.
-      if (res.events.length > 0 || res.failures.length === 0) {
-        setEvents(res.events);
-      }
+      fetchedRangeRef.current = range;
+      // Main fills in the last known events of whatever it could not read;
+      // the banner and `read` say how old they are.
+      setEvents(res.events);
+      setRead(res.read);
       setEventFailures(res.failures);
       setError(null);
+      // The list is otherwise only read at launch and sign-in.
+      if (res.failures.length === 0 && calendarsRef.current.length === 0) void refreshCalendars();
     } finally {
       setLoading(false);
-      inFlightRef.current = false;
+      inFlightRef.current = null;
+      const next = queuedRef.current;
+      queuedRef.current = null;
+      if (next) void fetchRangeRef.current(next.start, next.end, next.force);
     }
-  }, []);
+  }, [refreshCalendars]);
+  const fetchRangeRef = useRef(fetchRange);
+  useEffect(() => { fetchRangeRef.current = fetchRange; }, [fetchRange]);
 
   const loadEventsForRange = useCallback(async (start: Date, end: Date) => {
     const startTs = new Date(start.getFullYear(), start.getMonth(), start.getDate()).getTime();
@@ -213,9 +257,9 @@ export function useStore(
   }, [fetchRange]);
 
   const refreshEvents = useCallback(async () => {
-    const cached = fetchedRangeRef.current;
-    if (!cached) return;
-    await fetchRange(cached.start, cached.end, true);
+    const range = wantedRangeRef.current;
+    if (!range) return;
+    await fetchRange(range.start, range.end, true);
   }, [fetchRange]);
 
   const signIn = useCallback(async () => {
@@ -320,7 +364,10 @@ export function useStore(
     if (configured === false) return;
     if (accounts.length === 0) {
       setEvents([]);
+      setRead([]);
       fetchedRangeRef.current = null;
+      wantedRangeRef.current = null;
+      queuedRef.current = null;
       return;
     }
     const visible = visibleRangeForAnchor(anchor);
@@ -328,6 +375,9 @@ export function useStore(
     const visEnd = new Date(visible.end.getFullYear(), visible.end.getMonth(), visible.end.getDate()).getTime();
     const cached = fetchedRangeRef.current;
     if (cached && visStart >= cached.start && visEnd <= cached.end) {
+      // Back from a window that never arrived: refresh this one again.
+      wantedRangeRef.current = cached;
+      queuedRef.current = null;
       return;
     }
     const fetchRange = fetchRangeForAnchor(anchor);
@@ -341,8 +391,8 @@ export function useStore(
 
   // Track navigator.onLine. When the connection comes back, fire one
   // refresh so the user catches up immediately instead of waiting for the
-  // next focus / 5-min interval. Going offline does NOT clear events —
-  // the disk-cache hydration in main keeps the last-good snapshot showing.
+  // next focus / 5-min interval. Going offline does NOT clear events, and a
+  // launch without network shows the last known ones (`cachedOnly`).
   const refreshOnReconnectRef = useRef(refreshEvents);
   useEffect(() => { refreshOnReconnectRef.current = refreshEvents; }, [refreshEvents]);
   useEffect(() => {
@@ -370,6 +420,14 @@ export function useStore(
     return dedupEvents(filtered, calendars, mergeCriteria);
   }, [events, accountsActive, calVisible, calendars, mergeCriteria]);
 
+  const coverage = useCallback((min: number, max: number): Coverage => {
+    const on = read.filter((r) => accountsActive[r.accountId]
+      && (r.calendarId === '' || calVisible[calKey(r.accountId, r.calendarId)]));
+    // Every calendar switched off: empty is what was asked for.
+    if (on.length === 0 && read.length > 0) return { syncedAt: null, missing: [], never: [] };
+    return coverageOf(on, min, max);
+  }, [read, accountsActive, calVisible]);
+
   return {
     configured,
     accounts,
@@ -378,6 +436,7 @@ export function useStore(
     loading,
     error,
     eventFailures,
+    coverage,
     accountsActive,
     calVisible,
     setAccountActive,

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AccountSummary } from '@shared/types';
-import { MONTH_NAMES, MONTH_SHORT, addDays, addMonths, formatTime } from '../dates';
+import type { Coverage } from '@shared/eventsSnapshot';
+import { syncedText } from '../unread';
+import { MONTH_NAMES, MONTH_SHORT, addDays, addMonths, formatSyncedAt } from '../dates';
 import { Icon } from './Icon';
 import { avatarBg, initials } from './MacTitleBar';
 import type { ViewMode } from './MainToolbar';
@@ -19,7 +21,8 @@ interface Props {
   goToToday: () => void;
   loading: boolean;
   online: boolean;
-  lastSyncAt: Date | null;
+  covered: Coverage;       // of the days on screen
+  neverSynced: string;     // calendars missing altogether, '' = none
   // Why the last sync failed (fetch error or per-calendar failures); null
   // when it succeeded. Drives the red dot + tooltip reason.
   syncError: string | null;
@@ -40,7 +43,7 @@ const VIEW_KEY: Record<ViewMode, string> = {
 };
 
 export function TopBar({
-  view, setView, anchor, setAnchor, goToToday, loading, online, lastSyncAt, syncError,
+  view, setView, anchor, setAnchor, goToToday, loading, online, covered, neverSynced, syncError,
   accounts, accountsActive, onPickerOpen, onOpenSettings, onOpenSearch, showIntents = false,
 }: Props) {
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
@@ -56,9 +59,10 @@ export function TopBar({
     else setAnchor(addDays(anchor, dir));
   };
 
+  const lastSyncAt = covered.syncedAt;
   // Three states: ok (green), syncing (pulse), offline/error (red).
   const lastTxt = lastSyncAt
-    ? `Last synced ${formatTime(lastSyncAt)}`
+    ? `Last synced ${formatSyncedAt(lastSyncAt)}`
     : 'Not synced yet';
   const syncState: 'ok' | 'syncing' | 'error' = !online || syncError
     ? 'error'
@@ -69,7 +73,7 @@ export function TopBar({
       ? `Sync failed: ${syncError}\n${lastTxt}`
       : loading
         ? `Syncing…\n${lastTxt}`
-        : lastSyncAt ? `Synced ${formatTime(lastSyncAt)}` : 'Synced';
+        : lastSyncAt ? `Synced ${formatSyncedAt(lastSyncAt)}` : 'Synced';
   const active = accounts.filter((a) => accountsActive[a.id]);
 
   return (
@@ -125,6 +129,11 @@ export function TopBar({
           ))}
         </div>
         <div className="b-sp" />
+        {!online && (
+          <span className="b-offline">
+            {['Offline', syncedText(covered), neverSynced].filter(Boolean).join(' · ')}
+          </span>
+        )}
         <span
           className={'b-sync tip no-drag ' + syncState}
           data-state={syncState}

@@ -13,9 +13,9 @@
 import { app } from 'electron';
 import * as path from 'node:path';
 import { promises as fsp, readFileSync } from 'node:fs';
-import { listAllCalendars, listEvents } from './calendar';
+import { calendarListsKnown, listAllCalendars, listEvents } from './calendar';
 import { getUiSettings } from './settings';
-import { resolveTargets, calKey, type TargetFilter } from './calendarTargets';
+import { accountInScope, resolveTargets, calKey, type TargetFilter } from './calendarTargets';
 import {
   DEFAULT_WATCH_CONFIG,
   WATCH_STATE_VERSION,
@@ -128,6 +128,13 @@ function toWatchInput(ev: CalendarEvent, calendarName: string): WatchInput {
 interface Fetched {
   events: WatchInput[];
   partial: boolean;
+  // Some of it can't be read right now, but may well be soon.
+  incomplete: boolean;
+  // Calendars Google won't give out any more ("<account> · <calendar>").
+  gone: string[];
+  // False: an account's calendars could not be listed and never were, so
+  // `watched` may lack calendars that are watched all the same.
+  listsComplete: boolean;
   windowFrom: string;
   windowTo: string;
   // The (account, calendar) pairs this poll actually watched. Carried out of
@@ -141,19 +148,29 @@ async function fetchSnapshot(opts: WatchRunnerOptions): Promise<Fetched> {
   const timeMin = startOfDay(addDays(now, opts.fromDays));
   const timeMax = endOfDay(addDays(now, opts.toDays));
 
-  const all = await listAllCalendars();
+  // An account that can't be reached keeps its calendars in the watched set:
+  // without them its events would be evicted, and come back as new.
+  const all = await listAllCalendars({ keep: 'calendars' });
   const ui = getUiSettings();
   const targets = resolveTargets(all, ui, opts.filter);
+  // An account that isn't watched has no say in whether the rest was read.
+  const matters = (accountId: string): boolean => accountInScope(ui, opts.filter, accountId);
   if (targets.pairs.length === 0) {
+    // Nothing to watch, or an account whose calendars nobody has seen yet.
+    const listsComplete = calendarListsKnown(matters);
     return {
       events: [],
-      partial: false,
+      partial: !listsComplete,
+      incomplete: !listsComplete,
+      gone: [],
+      listsComplete,
       windowFrom: timeMin.toISOString(),
       windowTo: timeMax.toISOString(),
       watched: targets.pairKeys,
     };
   }
   const byId = new Map(all.map((c) => [c.id, c]));
+  const listed = calendarListsKnown(matters);
 
   // No `force`: the 30s events cache is a feature here. The poll interval is
   // longer than the TTL, so we still see fresh data, and a renderer refresh
@@ -162,7 +179,7 @@ async function fetchSnapshot(opts: WatchRunnerOptions): Promise<Fetched> {
     timeMin: timeMin.toISOString(),
     timeMax: timeMax.toISOString(),
     calendarIds: targets.calendarIds,
-  });
+  }, { keep: 'calendars' });
 
   // NOTE: declined events are deliberately NOT filtered out here, unlike the
   // events commands. Declining an invite would otherwise look exactly like the
@@ -171,9 +188,14 @@ async function fetchSnapshot(opts: WatchRunnerOptions): Promise<Fetched> {
     .filter((ev) => targets.pairKeys.has(calKey(ev.accountId, ev.calendarId)))
     .map((ev) => toWatchInput(ev, byId.get(ev.calendarId)?.name ?? ev.calendarId));
 
+  const listsComplete = listed && calendarListsKnown(matters);
+  const failures = res.failures.filter((f) => matters(f.accountId));
   return {
     events,
-    partial: res.failures.length > 0,
+    partial: failures.length > 0 || !listsComplete,
+    incomplete: !listsComplete || failures.some((f) => !f.gone && !f.needsReauth),
+    gone: failures.filter((f) => f.gone).map((f) => [f.accountEmail, f.calendarName].filter(Boolean).join(' · ')),
+    listsComplete,
     windowFrom: timeMin.toISOString(),
     windowTo: timeMax.toISOString(),
     watched: targets.pairKeys,
@@ -220,9 +242,25 @@ async function loop(opts: WatchRunnerOptions): Promise<void> {
   loopRunning = true;
   try {
     let state = loadState();
-    if (!state) {
+    while (!state && !stopRequested) {
       // Seed: record the world as it is; do NOT replay history as events.
-      const first = await fetchSnapshot(opts);
+      // The WHOLE world: whatever is missing from the baseline is announced
+      // as new once it can be read, so an incomplete one is not kept. Only a
+      // calendar that is gone for good is not waited for.
+      let first: Fetched;
+      try {
+        first = await fetchSnapshot(opts);
+        if (first.incomplete) throw new Error('not every calendar could be read — nothing is watched until they all are');
+      } catch (e) {
+        broadcast({
+          kind: 'watch-error',
+          at: new Date().toISOString(),
+          what: 'fetch',
+          detail: `no baseline yet: ${e instanceof Error ? e.message : String(e)}`,
+        });
+        if (!stopRequested) await sleep(opts.pollSeconds * 1000);
+        continue;
+      }
       state = emptyState();
       const now = Date.now();
       state.events = snapshotOf(first.events, opts.config, now);
@@ -238,9 +276,17 @@ async function loop(opts: WatchRunnerOptions): Promise<void> {
         windowTo: first.windowTo,
         pollSeconds: opts.pollSeconds,
       });
+      if (first.gone.length > 0) {
+        broadcast({
+          kind: 'watch-error',
+          at: new Date(now).toISOString(),
+          what: 'fetch',
+          detail: `not watched, Google does not give them out (deleted, or no longer shared): ${first.gone.join(', ')}`,
+        });
+      }
     }
 
-    while (!stopRequested) {
+    while (state && !stopRequested) {
       let nextDue: number | null = null;
       try {
         const got = await fetchSnapshot(opts);
@@ -249,7 +295,9 @@ async function loop(opts: WatchRunnerOptions): Promise<void> {
         // BEFORE the diff, not after: an event on a calendar we stopped
         // watching must never reach ingest, where its absence would read as a
         // cancellation. Silent on purpose — see evictUnwatched.
-        evictUnwatched(state, got.watched);
+        // Not while an account's calendars are unknown: they would all look
+        // unwatched, and their events come back as new invitations.
+        if (got.listsComplete) evictUnwatched(state, got.watched);
         for (const ev of ingest(state, cur, {
           partial: got.partial,
           windowFrom: got.windowFrom,

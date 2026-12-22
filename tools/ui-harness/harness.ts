@@ -192,10 +192,11 @@ async function boot(): Promise<void> {
         ? [{
           accountId: data.accounts[0]?.id ?? 'a', calendarId: data.calendars[0]?.id ?? null,
           accountEmail: data.accounts[0]?.email ?? 'account', calendarName: data.calendars[0]?.name ?? null,
-          message: 'HTTP 503 Service Unavailable', transient: false, needsReauth: false,
+          message: 'HTTP 503 Service Unavailable', transient: false, needsReauth: false, gone: false,
         }]
         : [];
-      return ok({ events: data.events, failures });
+      const spans = [{ min: 0, max: Infinity, at: Date.now() }];
+      return ok({ events: data.events, failures, read: data.calendars.map((c: Json) => ({ accountId: c.accountId, calendarId: c.id, spans })) });
     },
     getUiSettings: () => Promise.resolve(ui),
     setUiSettings: (next: Json) => { ui = { ...ui, ...next }; return Promise.resolve({ ok: true }); },
@@ -339,6 +340,13 @@ async function boot(): Promise<void> {
     meetingArchiveList: () => ok({ archives: [] }),
     updateGetStatus: () => Promise.resolve({ state: 'idle' }),
   };
+
+  // tests/offline/ui.mjs: the calendar calls go to the real main-side code.
+  const backend = (window as unknown as { __ycalBackend?: (m: string, ...a: Json[]) => Promise<unknown> }).__ycalBackend;
+  if (backend) {
+    ui = { ...ui, ...(await backend('ui')) as Json };
+    for (const m of ['listAccounts', 'listCalendars', 'listEvents']) impl[m] = (...a) => backend(m, ...a);
+  }
 
   const stub = new Proxy(impl, {
     get(target, prop: string) {

@@ -27,6 +27,7 @@ import { formatDur } from './TasksPanel';
 import { renderInlineCode } from '../inlineCode';
 import { DayLoadGauge } from './DayLoad';
 import { computeDayLoad } from '../dayLoad';
+import { UNREAD_TITLE, useUnread } from '../unread';
 
 interface Props {
   today: Date;
@@ -614,6 +615,8 @@ function DayColumn({
   if (hInfo) colCls.push('h-' + hInfo.kind);
   if (isOOO) colCls.push('is-ooo');
   if (dropPreview) colCls.push('drop-over');
+  const unread = useUnread(dateStr);
+  if (unread) colCls.push('unread');
 
   const rhythm = useMemo(() => resolveRhythm(rhythmData, dateStr), [rhythmData, dateStr]);
   const wakeY = ((rhythm.wakeMin / 60) - START_HOUR) * HOUR_HEIGHT;
@@ -623,6 +626,7 @@ function DayColumn({
     <div
       ref={colRef}
       className={colCls.join(' ')}
+      title={unread ? UNREAD_TITLE : undefined}
       style={hInfo?.color ? ({ ['--h-color' as never]: hInfo.color }) : undefined}
     >
       {Array.from({ length: END_HOUR - START_HOUR + 1 }, (_, i) => i + START_HOUR).map((h) => (

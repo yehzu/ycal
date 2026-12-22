@@ -176,7 +176,7 @@ async function canonicalMirrorEvents(
   start: Date,
   end: Date,
 ): Promise<CalendarEvent[]> {
-  const calendars = await listAllCalendars();
+  const calendars = await listAllCalendars({ keep: 'calendars' });
   const ui = getUiSettings();
   const targets = calendars.filter((calendar) => {
     if (ui.accountsActive[calendar.accountId] === false) return false;
@@ -202,9 +202,11 @@ async function canonicalMirrorEvents(
     timeMax: end.toISOString(),
     calendarIds,
     force: true,
-  });
-  if (fetched.failures.length > 0) {
-    const failed = fetched.failures
+  }, { keep: 'calendars' });
+  // Nothing of an account that is switched off is mirrored.
+  const failures = fetched.failures.filter((f) => ui.accountsActive[f.accountId] !== false);
+  if (failures.length > 0) {
+    const failed = failures
       .map((failure) => failure.calendarName
         ? `${failure.accountEmail}/${failure.calendarName}`
         : failure.accountEmail)
