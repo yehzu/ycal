@@ -28,6 +28,7 @@ import type {
   MergeCandidate,
   MergeRequest,
   MergeResult,
+  AskUnmergeResult,
   UnmergeResult,
   AddToMergeResult,
   NoteOverlay,
@@ -291,6 +292,12 @@ const api = {
   recordingsMergeCandidates: (eventId: string): Promise<Result<{ candidates: MergeCandidate[] }>> =>
     ipcRenderer.invoke(IPC.RecordingsMergeCandidates, eventId),
   recordingsMerge: (req: MergeRequest): Promise<MergeResult> => ipcRenderer.invoke(IPC.RecordingsMerge, req),
+  recordingsAskUnmerge: (eventId: string): Promise<AskUnmergeResult> => ipcRenderer.invoke(IPC.RecordingsAskUnmerge, eventId),
+  onRecordingsChanged: (cb: () => void): (() => void) => {
+    const h = (): void => cb();
+    ipcRenderer.on(IPC.RecordingsChanged, h);
+    return () => { ipcRenderer.removeListener(IPC.RecordingsChanged, h); };
+  },
   recordingsUnmerge: (eventId: string, force?: boolean): Promise<UnmergeResult> => ipcRenderer.invoke(IPC.RecordingsUnmerge, eventId, force),
   recordingsAddToMerge: (eventId: string, key: string, sure?: boolean): Promise<AddToMergeResult> => ipcRenderer.invoke(IPC.RecordingsAddToMerge, eventId, key, sure),
   recorderGetPeople: (): Promise<{ ok: true; body: string } | { ok: false; error: string }> =>

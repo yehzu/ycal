@@ -98,6 +98,7 @@ export async function archiveWrittenSince() { return false; }
 export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `);
 
+fs.writeFileSync(path.join(stubDir, 'mergeSyncDrive.mjs'), 'export const syncDrive = { accountIds: () => [] };\n');
 fs.writeFileSync(path.join(stubDir, 'calendar.mjs'), `
 export async function findEventAccount(id) { (globalThis.__ycalAsked ||= []).push(id); return globalThis.__ycalOwner ?? null; }
 export * from ${JSON.stringify(path.join(ROOT, 'src/main/calendar.ts'))};
@@ -107,6 +108,8 @@ const archiveStub = {
   name: 'stubs',
   setup(b) {
     b.onResolve({ filter: /^\.\/meetingArchive$/ }, () => ({ path: path.join(stubDir, 'meetingArchive.mjs') }));
+    // What the other Macs hear of a merge: tests/merge-sync. No account here, so nothing is asked.
+    b.onResolve({ filter: /^\.\/mergeSyncDrive$/ }, () => ({ path: path.join(stubDir, 'mergeSyncDrive.mjs') }));
     // Whose event it is: answered here, the rest of the calendar as it is (asked for nothing below).
     b.onResolve({ filter: /^\.\/calendar$/ }, (a) => (a.importer.endsWith('meetRecorder.ts') ? { path: path.join(stubDir, 'calendar.mjs') } : undefined));
   },

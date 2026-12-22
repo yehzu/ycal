@@ -65,6 +65,8 @@ import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './mee
 import { awaitsOwnSummary } from './summaryRetrySweep';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes, takesOutside } from './recordingMerge';
 import { mergedParts } from './mergeEditsStore';
+import { type MergeMark, type UnmergeAsk, mergesSeen } from '@shared/noteMerge';
+import { peekDeviceId } from './device';
 import { deriveTermsFromGlossary, escapeHtml, escapeRegex, parseTranscript, segIdOf, termsFromNoteJson, type RawLine } from '@shared/noteTranscript';
 
 
@@ -815,13 +817,24 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
   // "Drive has nothing" (signed out entirely is a real empty list).
   let remoteComplete = accountsFileReadable();
   let archives: Awaited<ReturnType<typeof listAllMeetingArchives>> = [];
+  const marks: MergeMark[] = [], asks: UnmergeAsk[] = [];
+  let unreadAsk = false;
   try {
-    archives = await listAllMeetingArchives({ onAccountError: () => { remoteComplete = false; } });
+    archives = await listAllMeetingArchives({
+      onAccountError: () => { remoteComplete = false; },
+      onMergeFiles: (f) => { marks.push(...f.marks.map((x) => x.mark)); asks.push(...f.asks.map((x) => x.ask)); unreadAsk ||= f.unreadAsk; },
+    });
   } catch { remoteComplete = false; }
   const glossaryEntries = getGlossary().entries;
   const hiddenMerged = hiddenEventIds(recordingsDir());
+  // What another Mac merged. A request to unmerge that could not be read may
+  // be for any of them: nothing is hidden then.
+  const seen = mergesSeen(
+    archives.map((a) => ({ eventId: a.eventId, startedAt: a.meta?.startedAt ?? null, hasTranscript: a.has.transcript, hasSummary: a.has.summary })),
+    unreadAsk ? [] : marks, asks, new Set([...byEvent.keys(), ...hiddenMerged]), peekDeviceId(),
+  );
   for (const a of archives) {
-    if (hiddenMerged.has(a.eventId)) continue;
+    if (hiddenMerged.has(a.eventId) || seen.hidden.has(a.eventId)) continue;
     const existing = byEvent.get(a.eventId);
     const at = a.meta?.startedAt ?? existing?.startedAt ?? (a.modifiedAt ? Date.parse(a.modifiedAt) : null);
     if (existing) {
@@ -867,6 +880,7 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
       ...(sig.intentGuesses ? { intentGuesses: sig.intentGuesses } : {}),
       ...(sig.summaryHead ? { summaryHead: sig.summaryHead } : {}),
       ...(a.meta?.origin === MEET_IMPORT_ORIGIN ? { origin: MEET_IMPORT_ORIGIN } : {}),
+      ...(seen.merged.has(a.eventId) ? { mergedOn: { hostname: seen.merged.get(a.eventId)!.hostname, unmerging: seen.merged.get(a.eventId)!.unmerging } } : {}),
     });
   }
 

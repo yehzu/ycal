@@ -50,6 +50,7 @@ import path from 'node:path';
 import { authClientForAccount } from './auth';
 import { getAccount, listAccounts } from './tokenStore';
 import { DriveAppDataAPI, type AppDataFile } from './driveAppData';
+import { type MergeFiles, readMergeFiles } from './mergeSync';
 import { rlog } from './recorderLog';
 import { isDiarizationSkipped, parseSpeakerSidecar } from '@shared/diarizationStatus';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
@@ -748,14 +749,27 @@ async function mapWithConcurrency<T, R>(
   return out;
 }
 
+// The merge files' bodies, by file id: small, and the Notes list reads them
+// every time. A changed file has another modifiedTime.
+const mergeFileCache = new Map<string, { modifiedTime: string; text: string }>();
+async function readMergeFile(api: DriveAppDataAPI, f: AppDataFile): Promise<string> {
+  const known = mergeFileCache.get(f.id);
+  if (known && f.modifiedTime && known.modifiedTime === f.modifiedTime) return known.text;
+  const text = (await api.read(f.id)).toString('utf-8');
+  if (f.modifiedTime) mergeFileCache.set(f.id, { modifiedTime: f.modifiedTime, text });
+  return text;
+}
+
 // Enumerate every meet__ entry across every signed-in account. Used by
 // `ycal recordings` and the Settings → Recordings list to show meeting
 // notes that have aged out of any in-memory cache. Returns one row per
 // (eventId, accountId) pair.
 // `onAccountError` hears every account whose list failed (the row set is
 // then incomplete) — the Notes list must not read that as "gone from Drive".
+// `onMergeFiles` hears what other Macs merged (@shared/noteMerge), read off
+// the very listing the rows come from.
 export async function listAllMeetingArchives(
-  opts?: { onAccountError?: (accountId: string) => void },
+  opts?: { onAccountError?: (accountId: string) => void; onMergeFiles?: (files: MergeFiles) => void },
 ): Promise<ArchivedRecording[]> {
   const out: ArchivedRecording[] = [];
   const accounts = listAccounts();
@@ -765,6 +779,10 @@ export async function listAllMeetingArchives(
     try {
       const api = new DriveAppDataAPI(authClientForAccount(acct));
       const files = await api.list();
+      if (opts?.onMergeFiles) {
+        const byId = new Map(files.map((f) => [f.id, f]));
+        opts.onMergeFiles(await readMergeFiles(files, (id) => readMergeFile(api, byId.get(id)!)));
+      }
       const byEvent = new Map<string, AppDataFile[]>();
       for (const f of files) {
         const parsed = parseName(f.name);

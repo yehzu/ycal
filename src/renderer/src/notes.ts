@@ -123,10 +123,13 @@ export function useMeetingNotes(): NotesStore {
     void refreshList();
     void window.ycal.notesGetOverlay().then(apply);
     const off = window.ycal.onNotesOverlayChanged((next) => { apply(next); maybeRefresh(); });
+    // Unmerged here because another Mac asked.
+    const offRec = window.ycal.onRecordingsChanged(() => { void refreshList(); });
     window.addEventListener('focus', maybeRefresh);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       off();
+      offRec();
       window.removeEventListener('focus', maybeRefresh);
       document.removeEventListener('visibilitychange', onVisible);
     };

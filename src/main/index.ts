@@ -70,7 +70,7 @@ import {
 } from './voiceprintStore';
 import {
   diagnoseDetection, getMeetSignal, listRecentRecordings, listRecordings,
-  addToMergedNote, mergeCandidatesFor, mergeRecordingsCli, unmergeRecordingCli,
+  addToMergedNote, askOtherMacToUnmerge, mergeCandidatesFor, mergeRecordingsCli, unmergeRecordingCli,
   recordingsDir, reprocessRecording, resummarizeRecording, safeRecordingPath, startMeetRecorder,
   enqueueResummarizeBatch, cancelResummarizeBatch, resummarizeBatchStatus,
   startRecordingManual, stopMeetRecorder, stopRecordingManual,
@@ -93,7 +93,7 @@ import {
 } from './notesStore';
 import type {
   EventGlossary, GlossaryEntry, GlossaryFile, MeetingArchiveSummary,
-  MeetingArtifactKind, MergeRequest, MergeResult, NoteOverlay, NoteOverlayOp, UnmergeResult, AddToMergeResult,
+  MeetingArtifactKind, MergeRequest, MergeResult, NoteOverlay, NoteOverlayOp, AskUnmergeResult, UnmergeResult, AddToMergeResult,
 } from '@shared/types';
 
 
@@ -781,6 +781,12 @@ function registerIpc() {
       const r = await unmergeRecordingCli(eventId, { dryRun: false, force: force === true });
       return r.ok || r.unmerged ? { ok: true as const, notes: r.notes ?? [] } : { ok: false as const, error: (/REFUSED: ([^]*)/.exec(r.text)?.[1] ?? r.text).trim(), ...(r.edited ? { edited: r.edited } : {}) };
     } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
+  });
+  ipcMain.handle(IPC.RecordingsAskUnmerge, async (_e, eventId: string): Promise<AskUnmergeResult> => {
+    try {
+      const r = await askOtherMacToUnmerge(eventId);
+      return r.ok ? { ok: true, on: r.on } : { ok: false, error: r.error ?? 'the other Mac could not be asked' };
+    } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   });
   ipcMain.handle(IPC.RecordingsAddToMerge, async (_e, eventId: string, key: string, sure?: boolean): Promise<AddToMergeResult> => {
     try {

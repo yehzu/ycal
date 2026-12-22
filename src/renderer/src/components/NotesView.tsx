@@ -428,6 +428,7 @@ export function NotesView({
           eventsBetween={eventsBetween}
           onMerged={(id, gone) => { void store.recordingsChanged(id, gone).then(() => onSelectId(id)); }}
           onUnmerged={() => { void store.recordingsChanged(base.id, [base.id]); }}
+          mergedOn={selSummary?.mergedOn}
         />
       ) : selSummary ? (
         <div className="nt-doc"><div className="nt-doc-empty">
@@ -608,8 +609,9 @@ function MergedParts({ parts }: { parts: MergedPart[] }) {
 // ── right document ──────────────────────────────────────────────────────
 function NoteDoc({
   base, overlay, recStatus, patchOverlay, glossary, savedTick, flash, onDelete, onReload,
-  eventsBetween, onMerged, onUnmerged,
+  eventsBetween, onMerged, onUnmerged, mergedOn,
 }: {
+  mergedOn: MeetingNoteSummary['mergedOn'];
   eventsBetween: (from: number, to: number) => Promise<CalendarEvent[]>;
   onMerged: (eventId: string, gone: string[]) => void;
   onUnmerged: () => void;
@@ -887,6 +889,17 @@ function NoteDoc({
     else if (r.notes?.length) window.alert('Unmerged.\n\n' + r.notes.join('\n\n'));
     onUnmerged();
   };
+  // Its recordings are on another Mac: only that one can take the note apart.
+  const askUnmerge = async (on: string): Promise<void> => {
+    if (!window.confirm(`Split this note back into its recordings?\n\nThey are on ${on}. They show in Notes again right away; `
+      + `the merged note goes when ${on} is online with yCal open.\n\n`
+      + `Edits made on the merged note itself will not move to the single recordings. A copy is kept on ${on}.`)) return;
+    setUnmerging(true);
+    const r = await window.ycal.recordingsAskUnmerge(base.id);
+    setUnmerging(false);
+    if (!r.ok) window.alert('Could not unmerge: ' + r.error);
+    onUnmerged();
+  };
   const [adding, setAdding] = useState<string | null>(null);
   const addOutside = async (key: string): Promise<void> => {
     setAdding(key);
@@ -1122,11 +1135,15 @@ function NoteDoc({
             : <span className="nt-status-sub">{pendTerms.length > 0
               ? pendTerms.length + ' term' + (pendTerms.length === 1 ? '' : 's') + ' to confirm'
               : 'Auto-transcribed'}</span>}
+          {mergedOn?.unmerging && <span className="nt-status-sub">Unmerging — finishes when {mergedOn.hostname || 'the other Mac'} is online</span>}
           <span className={'nt-saved' + (showSaved ? ' show' : '')}><span className="pulse" />Saved</span>
           <div className="nt-status-actions">
             {base.merged
               ? <button className="nt-btn" disabled={busy || unmerging} title="Split this note back into its recordings"
                   onClick={() => void unmerge()}>{unmerging ? 'Unmerging…' : 'Unmerge'}</button>
+              : mergedOn ? <button className="nt-btn" disabled={unmerging || mergedOn.unmerging}
+                  title={mergedOn.unmerging ? `Finishes when ${mergedOn.hostname || 'the other Mac'} is online` : 'Split this note back into its recordings'}
+                  onClick={() => void askUnmerge(mergedOn.hostname || 'the other Mac')}>{unmerging || mergedOn.unmerging ? 'Unmerging…' : 'Unmerge'}</button>
               : base.audioFile && !fromMeet && <button className="nt-btn" disabled={busy} title="Join recordings of the same meeting into one note"
                   onClick={() => setMergeOpen(true)}>Merge with…</button>}
             <button className="nt-btn nt-btn-danger" title="Delete this recording permanently"

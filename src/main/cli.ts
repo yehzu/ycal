@@ -68,7 +68,7 @@ import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
 import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
   type BackfillReport,
-  addToMergedNote, mergeRecordingsCli, unmergeRecordingCli,
+  addToMergedNote, askOtherMacToUnmerge, mergeRecordingsCli, unmergeRecordingCli,
 } from './meetRecorder';
 import { dedupEvents } from '@shared/dedup';
 import { htmlToPlainText } from '@shared/htmlText';
@@ -1211,6 +1211,13 @@ async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
     const id = args.positional[1];
     if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run] [--force]');
     const res = await unmergeRecordingCli(id, { dryRun: args.flags['dry-run'] === true, force: args.flags.force === true });
+    if (!res.ok && /no merge recorded/.test(res.text) && args.flags['dry-run'] !== true) {
+      const asked = await askOtherMacToUnmerge(id);
+      if (asked.ok) {
+        io.out.write(`merged on ${asked.on || 'another Mac'}, which was asked to unmerge it: done when that Mac is online with yCal open. Its recordings are listed again now.\n`);
+        return 0;
+      }
+    }
     (res.ok ? io.out : io.err).write(res.text);
     return res.ok ? 0 : 1;
   }
@@ -2121,7 +2128,9 @@ COMMANDS
                             uploaded) removed. Refuses when the merged note
                             was edited since the merge, or Drive can't be
                             asked. Flags: --dry-run, --force (unmerge an
-                            edited one; its edits are kept in a file)
+                            edited one; its edits are kept in a file).
+                            Merged on another Mac: that Mac is asked to, and
+                            keeps edits of the merged note in a file
   recordings from-meet <event-id>
                             Make the note from the Google Meet recording
                             attached to that event (nobody recorded it with

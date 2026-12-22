@@ -36,7 +36,9 @@ import { IPC, DEFAULT_MERGE_CRITERIA } from '@shared/types';
 import type { CalendarEvent, RecentRecording, RecorderRoomTab, RecordingStatus, UiSettings } from '@shared/types';
 import { dedupEvents } from '@shared/dedup';
 import { getUiSettings } from './settings';
-import { getCaptureMic, getCaptureVoiceProcessing } from './device';
+import { getCaptureMic, getCaptureVoiceProcessing, getDeviceId, peekDeviceId } from './device';
+import { askToUnmerge, syncMerges } from './mergeSync';
+import { syncDrive } from './mergeSyncDrive';
 import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
@@ -98,7 +100,7 @@ import { isAdHocId,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
+import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, localMerges, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareEditedSummary, prepareMergedSummary } from './mergeEditsStore';
 
@@ -724,6 +726,9 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
   // Same for summaries that failed (claude timeout, login, rate limit).
   setTimeout(() => { void retryPendingSummaries(); }, 3 * 60_000);
   summaryRetryTimer = setInterval(() => { void retryPendingSummaries(); }, SUMMARY_RETRY_SWEEP_MS);
+  // What other Macs show of the merges made here, and what they asked for.
+  setTimeout(() => { if (peekDeviceId() || localMerges(recordingsDir()).length > 0) void syncMergeMarks(); }, 4 * 60_000);
+  mergeSyncTimer = setInterval(() => { if (mergeSyncOwed || localMerges(recordingsDir()).length > 0) void syncMergeMarks(); }, MERGE_SYNC_MS);
   // First tick after 2s — gives the window time to paint and the user
   // time to grant mic permission if this is the very first launch.
   setTimeout(() => { void tick(); }, 2_000);
@@ -751,6 +756,7 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
 export function stopMeetRecorder(): void {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   if (uploadRetryTimer) { clearInterval(uploadRetryTimer); uploadRetryTimer = null; }
+  if (mergeSyncTimer) { clearInterval(mergeSyncTimer); mergeSyncTimer = null; }
   if (summaryRetryTimer) { clearInterval(summaryRetryTimer); summaryRetryTimer = null; }
   if (quitResumeTimer) { clearTimeout(quitResumeTimer); quitResumeTimer = null; }
   // Synchronously stop any in-flight recordings before we exit. We used
@@ -3421,6 +3427,7 @@ export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boo
     if (!plan.ok) return { ok: false, text: `${text}REFUSED: ${plan.refused}\n`, ...(plan.edited ? { edited: plan.edited } : {}) };
     text += plan.lines.join('\n') + '\n';
     rlog(`unmerge(cli) ${primaryId}: ${plan.lines.length} step(s)`);
+    void syncMergeMarks();   // the other Macs show the recordings again
     // An --into merge, and the event was recorded here too: that recording's
     // note takes the merged one's place on Drive (kept pending when it can't
     // go up now; not forced, so a longer one there stays).
@@ -3449,6 +3456,41 @@ export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boo
     if (kinds.length === 0) notes.push('The recording\'s own note could not be uploaded yet. Until it is, other Macs still see the merged one.');
   }
   return { ok: true, text, unmerged: true, notes };
+}
+
+// One run at a time; asked for during a run, it runs once more. A Mac with
+// no merge asks Drive nothing, unless a mark of its own is still to be taken
+// away (`mergeSyncOwed`: the last run could not reach every account).
+const MERGE_SYNC_MS = 10 * 60_000;
+let mergeSyncTimer: ReturnType<typeof setInterval> | null = null;
+let mergeSyncOwed = false;
+let mergeSyncRun: Promise<void> | null = null;
+let mergeSyncAgain = false;
+export function syncMergeMarks(): Promise<void> {
+  if (mergeSyncRun) { mergeSyncAgain = true; return mergeSyncRun; }
+  mergeSyncRun = (async () => {
+    do {
+      mergeSyncAgain = false;
+      mergeSyncOwed = true;
+      const r = await syncMerges({
+        drive: syncDrive, deviceId: getDeviceId(), hostname: os.hostname().replace(/\.local$/, ''), log: rlog,
+        merges: () => localMerges(recordingsDir()),
+        // The user was told on the other Mac that edits of the merged note go to a file.
+        unmerge: async (eventId) => {
+          const u = await unmergeRecordingCli(eventId, { dryRun: false, force: true });
+          if (u.ok || u.unmerged) for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(IPC.RecordingsChanged);
+          return u.ok || u.unmerged === true;
+        },
+      });
+      mergeSyncOwed = r.unreachable > 0;
+    } while (mergeSyncAgain);
+  })().catch((e) => { rlog('merge sync failed — tried again later:', e); }).finally(() => { mergeSyncRun = null; });
+  return mergeSyncRun;
+}
+
+/** Unmerge a note whose recordings are on another Mac: ask that Mac. */
+export function askOtherMacToUnmerge(eventId: string): Promise<{ ok: boolean; on: string; error?: string }> {
+  return askToUnmerge(eventId, { drive: syncDrive, deviceId: getDeviceId(), hostname: os.hostname().replace(/\.local$/, ''), now: Date.now });
 }
 
 async function postProcess(
@@ -4379,6 +4421,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     } else {
       rlog(`upload(${input.eventId}) ok (${uploaded.join(', ') || 'nothing'}) → ${accountId}`);
       clearUploadPending(input.audioFile);
+      if (isMergedRecord(input.audioFile)) void syncMergeMarks();   // the note is there: the others can hide its parts
     }
     return uploaded;
   } catch (e) {
