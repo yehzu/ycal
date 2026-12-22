@@ -572,7 +572,9 @@ export async function getNote(
     try { transcript = readFileSafe(await fetchMeetingArtifact(eventId, accountId, 'transcript')); }
     catch { /* none on Drive */ }
   }
-  if (!noteBody && accountId && !unsummarized) {
+  // An upload still to come: Drive's note.json is older than what is here.
+  const driveBehind = !!src?.audioFile && !!summaryMd && fs.existsSync(src.audioFile.replace(/\.m4a$/, '.upload-pending.json'));
+  if (!noteBody && accountId && !unsummarized && !driveBehind) {
     noteBody = await fetchMeetingNoteSidecar(eventId, accountId);
   }
   if (!noteBody && !summaryMd && accountId && !unsummarized) {

@@ -252,6 +252,28 @@ export function editedSinceMerge(base: string, notes: NotesPort): { problem: str
   return { ...none, fields, overlay: fields.length ? cur ?? null : null };
 }
 
+// Fields of a merged note's entry that mean nothing on its first recording.
+const MERGED_ONLY = ['summary', 'decisions', 'actions', 'actionDone', 'speakerNames', 'segSpeakers', 'segHtml', 'resolvedTermIds'];
+
+/**
+ * The same question for a merge WITHOUT a record (automatic, or an older
+ * build's): nothing says what was there before, so every hand edit in its
+ * entry counts. A `--into` entry is the merge's alone; a plain one is also
+ * the first recording's, whose title, status and context stay.
+ */
+export function editedLegacyMerge(eventId: string, into: boolean, notes: NotesPort): { problem: string | null; fields: string[]; overlay: NoteOverlay | null } {
+  if (!notes.readable()) return { problem: UNREADABLE, fields: [], overlay: null };
+  const cur = notes.overlay(eventId);
+  const fields = [...new Set(diffNoteOverlay({}, content(cur)).map((op) => op.field as string))].filter((x) => (into ? !NOT_EDITS.has(x) : MERGED_ONLY.includes(x)));
+  return { problem: null, fields, overlay: fields.length ? cur ?? null : null };
+}
+
+/** …and those edits taken out of the entry, once a copy is kept. */
+export function clearLegacyEdits(eventId: string, into: boolean, notes: NotesPort): void {
+  const keep = into ? {} : Object.fromEntries(Object.entries(content(notes.overlay(eventId))).filter(([k]) => !MERGED_ONLY.includes(k) && !NOT_EDITS.has(k)));
+  putOverlay(notes, eventId, keep);
+}
+
 /** Unmerge: the merged note's overlay entry goes back to what it was. Call before the merge's files are removed. */
 export function undoCarry(base: string, notes: NotesPort): void {
   const f = readMergeEdits(base, notes);
@@ -288,9 +310,10 @@ function confirmedWords(f: MergeEditsFile, terms: ReadonlyArray<{ id: string; he
 export function prepareMergedSummary(base: string, notes: NotesPort, tzOffsetMin = -new Date().getTimezoneOffset()): { transcript: string; context: string } | null {
   if (!hasMergeEdits(base)) return null;
   if (!notes.readable()) throw new Error(UNREADABLE);
-  const f = readMergeEdits(base, notes);
   const merged = readText(`${base}.transcript.txt`);
-  if (!f?.applied || !merged?.startsWith('[merged transcript of ')) return null;
+  if (!merged?.startsWith('[merged transcript of ')) return null;
+  const f = readMergeEdits(base, notes);
+  if (!f?.applied) throw new Error('this merge was interrupted before your edits were moved over — unmerge it, then merge again');
   const overlay = notes.overlay(f.eventId);
   // The ids confirmed on the note die with the note.json this run replaces.
   const shown = shownTerms(base, f.eventId, notes);

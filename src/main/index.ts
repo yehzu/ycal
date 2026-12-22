@@ -778,7 +778,7 @@ function registerIpc() {
   ipcMain.handle(IPC.RecordingsUnmerge, async (_e, eventId: string, force?: boolean): Promise<UnmergeResult> => {
     try {
       const r = await unmergeRecordingCli(eventId, { dryRun: false, force: force === true });
-      return r.ok ? { ok: true as const } : { ok: false as const, error: (/REFUSED: ([^]*)/.exec(r.text)?.[1] ?? r.text).trim(), ...(r.edited ? { edited: r.edited } : {}) };
+      return r.ok || r.unmerged ? { ok: true as const, notes: r.notes ?? [] } : { ok: false as const, error: (/REFUSED: ([^]*)/.exec(r.text)?.[1] ?? r.text).trim(), ...(r.edited ? { edited: r.edited } : {}) };
     } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
   });
   ipcMain.handle(IPC.RecorderGetPeople, () => {

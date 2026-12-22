@@ -869,6 +869,7 @@ function NoteDoc({
     }
     setUnmerging(false);
     if (!r.ok) window.alert('Could not unmerge: ' + r.error);
+    else if (r.notes?.length) window.alert('Unmerged.\n\n' + r.notes.join('\n\n'));
     onUnmerged();
   };
   const doApplyDictionary = (): void => applyFixes(dictResolvableFixes());

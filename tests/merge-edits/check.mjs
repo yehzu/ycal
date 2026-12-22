@@ -32,6 +32,7 @@ function check(name, ok, detail = '') {
   else { fail++; console.error(`FAIL     ${name}${detail ? `\n  ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`); }
 }
 const eq = (a, b) => O.stableStringify(a) === O.stableStringify(b);
+const throws = (f) => { try { f(); return false; } catch { return true; } };
 const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 const TZ = 480;
 const at = (hm) => Date.parse(`2026-12-20T${hm}:00+08:00`);
@@ -370,7 +371,7 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
   // the files landed, the overlay write did not
   let threw = false;
   try { merge(w.dir, w.st, w.ids, { notes: { ...w.st.port, apply: () => { throw new Error('disk full'); } } }); } catch { threw = true; }
-  check('8: the overlay write fails: the entry is untouched, no summary runs on half a merge', threw && eq(w.st.content('meet-a'), before) && S.prepareMergedSummary(w.A, w.st.port, TZ) === null);
+  check('8: the overlay write fails: the entry is untouched, no summary runs on half a merge', threw && eq(w.st.content('meet-a'), before) && throws(() => S.prepareMergedSummary(w.A, w.st.port, TZ)));
   check('8: …unmerge puts everything back, and it merges as if for the first time',
     M.unmergeSegments(w.dir, 'meet-a', { notes: w.st.port }).ok && eq(files(w.dir), f0) && eq(w.st.content('meet-a'), before)
     && merge(w.dir, w.st, w.ids).written && w.st.content('meet-a').speakerNames['sp-s2-spk1'] === 'Bella');
@@ -398,6 +399,111 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
   const c2 = M.mergeCandidates(w.dir, 'meet-c', w.st.notes(), TZ);
   check('9: hidden recordings are not offered, the merged note is blocked', eq(c2.map((x) => [x.eventId, x.blocked && /unmerge it first/.test(x.blocked)]), [['cal-book', true], ['meet-c', null], ['meet-x', false]]), c2);
   check('9: the merged note lists its recordings with their own notes', eq(S.mergedParts(path.join(w.dir, fs.readdirSync(w.dir).find((n) => n.endsWith('cal-book.m4a')).slice(0, -4))).map((p) => p.summary), [['A corrected'], ['B own']]));
+  w.end();
+}
+
+// ── 9a. what surrounds a merge ───────────────────────────────────────────
+{
+  // one event, one merge
+  const w = world();
+  const x1 = w.take('2026-12-20_1000__Weekly__cal-x', 'cal-x', '10:00', '10:20', ['[00:01] SPK1: x1']);
+  w.take('2026-12-20_1025__Weekly__cal-x', 'cal-x', '10:25', '10:50', ['[00:01] SPK1: x2']);
+  w.take('2026-12-20_1100__room__meet-p', 'meet-p', '11:00', '11:10', ['[00:01] SPK1: p']);
+  w.take('2026-12-20_1115__room__meet-q', 'meet-q', '11:15', '11:30', ['[00:01] SPK1: q']);
+  const st = overlayStore({ 'meet-q': { segHtml: { g1: 'QQQ' }, speakerNames: { 'sp-spk1': 'Bella' } } });
+  merge(w.dir, st, [path.basename(x1), 'meet-p'], { hideSegments: true });
+  const f = files(w.dir), n = structuredClone(st.notes());
+  const r = merge(w.dir, st, ['2026-12-20_1025__Weekly__cal-x', 'meet-q'], { hideSegments: true });
+  const c = M.mergeCandidates(w.dir, 'meet-q', st.notes(), TZ);
+  check('9a: a second merge on an event that has one is refused, and its other take is not offered', !r.ok && /already has a merged note/.test(r.refused) && eq(files(w.dir), f) && eq(st.notes(), n)
+    && /unmerge/.test(c.find((k) => k.key === '2026-12-20_1025__Weekly__cal-x')?.blocked ?? ''), { r: r.refused, c });
+  w.end();
+}
+{
+  // --into an event recorded here afterwards
+  const w = bookClub();
+  merge(w.dir, w.st, ['meet-a', 'meet-b'], { into: INTO });
+  w.take('2026-12-20_1300__Club__cal-book', 'cal-book', '13:00', '13:20', ['[00:01] Me: late']);
+  check('9a: …the same for a recording of an event that --into already filed a merge under', /already has a merged note/.test(merge(w.dir, w.st, ['2026-12-20_1300__Club__cal-book', 'meet-c']).refused));
+  w.end();
+}
+for (const into of [null, INTO]) {
+  // a merge with no record of edits (automatic, or an older build's)
+  const w = bookClub();
+  const st = overlayStore();
+  M.mergeSegmentsFor({ dir: w.dir, eventIds: w.ids, gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, ...(into ? { into } : {}) });
+  const id = into ? 'cal-book' : 'meet-a', what = into ? '--into' : 'plain';
+  check(`9a: a merge without a record (${what}), untouched: unmerges without asking`, M.unmergeSegments(w.dir, id, { notes: st.port, dryRun: true }).ok);
+  st.edit(id, { title: 'Club', summary: ['WHOLE'], segHtml: { g4: 'b1 X' }, speakerNames: { 'sp-s2-spk1': 'Bella' } });
+  const f = files(w.dir), n = structuredClone(st.notes());
+  const no = M.unmergeSegments(w.dir, id, { notes: st.port });
+  check(`9a: …edited: refused, nothing changed (${what})`, !no.ok && no.edited.includes('segHtml') && eq(files(w.dir), f) && eq(st.notes(), n), no);
+  const u = M.unmergeSegments(w.dir, id, { notes: st.port, force: true });
+  const copy = Object.entries(files(w.dir)).find(([k]) => /unmerged-edits/.test(k))?.[1] ?? '';
+  check(`9a: …forced: a copy is kept, and none of it is left on one recording's note (${what})`, u.ok && copy.includes('WHOLE') && copy.includes('Bella') && eq(st.content(id), into ? {} : { title: 'Club' }), st.content(id));
+  w.end();
+}
+{
+  // a take the Meet importer will delete
+  const w = bookClub();
+  fs.writeFileSync(`${w.A}.meet-import.json`, '{}');
+  check('9a: a take made from a Meet recording is neither merged nor offered', /Meet recording/.test(merge(w.dir, w.st, w.ids).refused) && /Meet recording/.test(M.mergeCandidates(w.dir, 'meet-b', w.st.notes(), TZ)[0].blocked));
+  fs.rmSync(`${w.A}.meet-import.json`);
+  // the merge's own files deleted by hand
+  const p = merge(w.dir, w.st, w.ids, { hideSegments: true });
+  const hid = M.supersededTakes(w.dir).size;
+  for (const n of fs.readdirSync(w.dir)) if (n.startsWith(path.basename(p.primary.base) + '.')) fs.rmSync(path.join(w.dir, n));
+  check('9a: a merge whose files are gone hides nothing', hid === 2 && M.supersededTakes(w.dir).size === 0 && M.hiddenEventIds(w.dir).size === 0);
+  w.end();
+}
+{
+  // the first recording's audio is gone when an edited --into merge is unmerged
+  for (const gone of [['A'], ['A', 'B', 'C']]) {
+    const w = bookClub();
+    merge(w.dir, w.st, w.ids, { into: INTO });
+    w.st.edit('cal-book', { summary: ['KEEP-ME'] });
+    for (const k of gone) fs.rmSync(`${w[k]}.m4a`);
+    const u = M.unmergeSegments(w.dir, 'cal-book', { notes: w.st.port, force: true });
+    const left = files(w.dir);
+    check(`9a: the copy of the edits survives the record's removal (${gone.length} recording(s) without audio)`, u.ok && Object.entries(left).some(([k, v]) => /unmerged-edits/.test(k) && v.includes('KEEP-ME')) && !Object.keys(left).some((k) => k.endsWith('cal-book.merge.json')), Object.keys(left));
+    w.end();
+  }
+}
+{
+  // a first recording that never had a summary, or only a markdown one
+  for (const had of [[], ['summary.md']]) {
+    const w = bookClub();
+    for (const live of ['summary.md', 'note.json']) if (!had.includes(live)) fs.rmSync(`${w.A}.${live}`);
+    const f0 = files(w.dir);
+    merge(w.dir, w.st, w.ids);
+    fs.writeFileSync(`${w.A}.summary.md`, 'WHOLE MEETING'); fs.writeFileSync(`${w.A}.note.json`, '{"summary":["WHOLE"]}');
+    M.markMergeSummarized(w.A);
+    const u = M.unmergeSegments(w.dir, 'meet-a', { notes: w.st.port });
+    check(`9a: the merged summary does not stay on a first recording that had ${had.length ? 'only a markdown one' : 'none'}`, u.ok && eq(files(w.dir), f0) && !!u.resummarize === !had.length, Object.keys(files(w.dir)));
+    w.end();
+  }
+}
+{
+  // two takes of one event merged: the second alone never goes to Drive
+  const w = world();
+  const a = w.take('2026-12-20_1000__Weekly__cal-1', 'cal-1', '10:00', '10:20', ['[00:01] Me: a']);
+  const b = w.take('2026-12-20_1025__Weekly__cal-1', 'cal-1', '10:25', '10:50', ['[00:01] Me: b']);
+  const c = w.take('2026-12-20_1100__room__meet-c', 'meet-c', '11:00', '11:10', ['[00:01] Me: c']);
+  const st = overlayStore();
+  merge(w.dir, st, [a, b, c].map((x) => path.basename(x)));
+  check('9a: a part of the same event is held from Drive; the merged note and a part with its own event are not', eq([a, b, c].map((x) => M.heldByMerge(`${x}.m4a`)), [false, true, false]));
+  M.unmergeSegments(w.dir, 'cal-1', { notes: st.port });
+  check('9a: …unmerged, it is not held', !M.heldByMerge(`${b}.m4a`));
+  w.end();
+}
+{
+  // an unmerge of --into cut short after the audio went
+  const w = bookClub();
+  const p = merge(w.dir, w.st, w.ids, { into: INTO });
+  const rec = p.primary.base, mj = read(`${rec}.merge.json`);
+  M.unmergeSegments(w.dir, 'cal-book', { notes: w.st.port });
+  fs.writeFileSync(`${rec}.merge.json`, mj);
+  check('9a: a leftover merge.json with no audio does not block merging again', merge(w.dir, w.st, w.ids, { into: INTO }).written && w.st.content('cal-book').speakerNames['sp-s1-spk1'] === 'Kim');
   w.end();
 }
 

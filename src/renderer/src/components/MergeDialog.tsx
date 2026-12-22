@@ -85,14 +85,15 @@ export function MergeDialog({ eventId, eventsBetween, onClose, onMerged }: {
     setMerging(false); setError(r.error);
   };
 
-  const others = (candidates ?? []).filter((c) => c.eventId !== eventId);
+  // Counted by recording: two takes of one event can be merged with each other.
+  const enough = (candidates ?? []).length >= 2;
   const problem = error ?? (preview && !preview.ok ? preview.error : null);
   return (
     <div className="nt-merge-bd" onMouseDown={(e) => { if (e.target === e.currentTarget && !merging) onClose(); }}>
       <div className="nt-merge" ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Merge recordings"
         onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape' && !merging) onClose(); }}>
         <h2>Merge recordings</h2>
-        {candidates === null ? <p>Looking for recordings…</p> : others.length === 0 ? (
+        {candidates === null ? <p>Looking for recordings…</p> : !enough ? (
           <p>No other recording from this day is on this Mac. Recordings can only be merged on the Mac that recorded them.</p>
         ) : <>
           <p>Pick the recordings of the same meeting.</p>
@@ -138,8 +139,8 @@ export function MergeDialog({ eventId, eventsBetween, onClose, onMerged }: {
           </div>
         </>}
         <footer>
-          <button className="nt-btn" onClick={onClose} disabled={merging}>{others.length ? 'Cancel' : 'Close'}</button>
-          {others.length > 0 && (
+          <button className="nt-btn" onClick={onClose} disabled={merging}>{enough ? 'Cancel' : 'Close'}</button>
+          {enough && (
             <button className="nt-btn primary" disabled={merging || !preview?.ok || takes.length < 2} onClick={() => void merge()}>
               {merging ? 'Merging…' : takes.length >= 2 ? `Merge ${takes.length} recordings` : 'Merge'}
             </button>

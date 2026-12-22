@@ -1318,7 +1318,8 @@ export type MergeResult =
   | { ok: false; error: string };
 // `edited` = refused only because the merged note was edited since the merge
 // (overlay fields); asked again with force, unmerge keeps a copy of those edits.
-export type UnmergeResult = { ok: true } | { ok: false; error: string; edited?: string[] };
+// `notes` = unmerged, but the user should know this (Drive, a summary still missing).
+export type UnmergeResult = { ok: true; notes?: string[] } | { ok: false; error: string; edited?: string[] };
 
 // Per-note correction overlay. Mirrors the design's localStorage
 // `noteEdits` — every field is optional and merged over the base note.

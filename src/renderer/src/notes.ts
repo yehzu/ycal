@@ -57,6 +57,8 @@ export function useMeetingNotes(): NotesStore {
   const refreshSeq = useRef(0);
   const basesRef = useRef<Record<string, MeetingNote>>({});
   basesRef.current = bases;
+  const summariesRef = useRef<MeetingNoteSummary[]>([]);
+  summariesRef.current = summaries;
 
   const fetchNote = useCallback(async (eventId: string, accountId?: string | null) => {
     if (inflight.current.has(eventId)) return;
@@ -183,7 +185,9 @@ export function useMeetingNotes(): NotesStore {
     setSummaries((prev) => prev.filter((s) => s.id === eventId || !drop.has(s.id)));
     setBases((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !drop.has(id))));
     await refreshList();
-  }, [refreshList]);
+    // The open note keeps its id, so nothing else fetches it again.
+    if (summariesRef.current.some((s) => s.id === eventId)) await fetchNote(eventId);
+  }, [refreshList, fetchNote]);
 
   return {
     loading, error, summaries, overlay, bases, recordingsChanged,
