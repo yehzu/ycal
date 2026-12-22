@@ -199,6 +199,12 @@ check('one bad entry in the list of recordings: only that one is dropped', S.par
   await claim(air); air.list = [merge(6, { owes: true })]; await Y.syncMerges(air);
   await Y.syncMerges(mini);
   check('…also when it had merged by then, and only fills its claim in now', await waitsFor(mini, true) === 'AIR' && await waitsFor(air, true) === null);
+  clear(); air.list = []; mini.list = [merge(5, { owes: true })];
+  await Y.syncMerges(mini);                // merged, its note never sent: off for more than a day
+  clock += S.MERGE_PENDING_MS + 1;
+  const next = await claim(air);
+  check('a merge whose note did not come for a day is back while another Mac merges: that one is first now', next.ok && await waitsFor(mini, true) === 'AIR' && await waitsFor(air, true) === null, next);
+  mini.list = [];
   clear(); mini.down = ['home'];
   const cut = await claim(mini); mini.down = [];
   check('the account can\'t be reached: refused, nothing left behind', !cut.ok && /could not be checked/.test(cut.refused) && names() === 0, { cut, n: names() });

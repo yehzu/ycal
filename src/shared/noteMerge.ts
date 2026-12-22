@@ -82,11 +82,11 @@ export function markHolds(m: ListedMark, now: number): boolean {
  * before this Mac's? `marks` = those for that event in the account the note
  * goes to. The one whose note is there already has the place, this Mac's
  * included; else the mark Drive created first, by device on a tie; this Mac without a mark (merged offline, or by
- * itself) or with a claim that ran out comes last. Null = this Mac's turn.
+ * itself) or with a mark that no longer holds comes last. Null = this Mac's turn.
  */
 export function mergeRival(marks: readonly ListedMark[], selfDeviceId: string, now: number): MergeMark | null {
   const others = marks.filter((m) => m.mark.deviceId !== selfDeviceId && markHolds(m, now));
-  const own = marks.find((m) => m.mark.deviceId === selfDeviceId && !claimExpired(m.mark, now));
+  const own = marks.find((m) => m.mark.deviceId === selfDeviceId && markHolds(m, now));
   if (own?.there) return null;
   const first = others.find((m) => m.mark.claimedAt === undefined && m.there)
     ?? others.find((m) => !own || m.createdAt < own.createdAt || (m.createdAt === own.createdAt && m.mark.deviceId < selfDeviceId));
