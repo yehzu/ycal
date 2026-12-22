@@ -122,6 +122,15 @@ function parseBaseName(
   return { startedAt, title };
 }
 
+/** A take's title: the real one its context.json holds, else what the filename kept of it (letters and digits only: 金叔讀書會 is just "meeting" there). */
+function takeTitle(audioFile: string, fromName: string | null): string | null {
+  try {
+    const ctx = JSON.parse(fs.readFileSync(audioFile.replace(/\.m4a$/, '.context.json'), 'utf8')) as { title?: unknown };
+    if (typeof ctx.title === 'string' && ctx.title.trim()) return ctx.title.trim();
+  } catch { /* none */ }
+  return fromName;
+}
+
 function localDateStr(ms: number | null): string {
   const d = ms ? new Date(ms) : new Date();
   const p = (n: number): string => String(n).padStart(2, '0');
@@ -474,7 +483,7 @@ function localSourcesFor(eventId: string): NoteSources | null {
     noteFile: fs.existsSync(noteFile) ? noteFile : null,
     summaryFile: rec.summaryFile,
     startedAt,
-    titleFromName: title,
+    titleFromName: takeTitle(rec.audioFile, title),
     hasAudio: true,
     hasTranscript: rec.hasTranscript,
     hasSummary: rec.hasSummary,
@@ -747,7 +756,7 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
       startedAt: at, transcriptEndSec: tEnd, audioMtimeMs: r.modifiedAt,
       metaStartedAt: meta?.startedAt, metaEndsAt: meta?.endsAt, adhoc: isAdhocRecordingId(r.eventId),
     });
-    const row = buildLocalSummary(r, meta?.title || title, at, entries, durationSec);
+    const row = buildLocalSummary(r, meta?.title || takeTitle(r.audioFile, title), at, entries, durationSec);
     if (merges && isMergedRecord(r.audioFile)) {
       const outside = takesOutside(r.audioFile);
       if (outside.length) {

@@ -90,7 +90,7 @@ import {
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import { createStartFailureBook, pruneFailedRow } from './startFailureBook';
-import {
+import { isAdHocId,
   bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, untrackedStartFailure, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
   resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys, gateGraceSplit,
   failureKey, failureKeyCapped, graceFactsFor, recordingKeysForMeta, recordingKeysFromMeta, startHeldByFailures, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
@@ -3187,23 +3187,35 @@ export async function mergeRecordingsCli(
   if (busy.length > 0 && !opts.dryRun) {
     return { ok: false, refused: 'still recording or processing — try again when it is done', text: `${EXPERIMENTAL_LINE}\nstill recording / processing: ${busy.join(', ')} — try again when it is done\n` };
   }
+  // Whose event it is, before anything is written: the merged note goes to
+  // that account's Drive, and without one it would stay on this Mac.
+  let accountId = opts.accountId;
+  let accountLine = '';
+  if (opts.into && !isAdHocId(opts.into)) {
+    accountId ??= await findEventAccount(opts.into) ?? undefined;
+    if (!accountId && !opts.force) {
+      const refused = `could not tell which signed-in account ${opts.into} belongs to, so the merged note could not go to Drive — check the id, or name the account with --account <email>`;
+      return { ok: false, refused, text: `${EXPERIMENTAL_LINE}\nREFUSED: ${refused}\n` };
+    }
+    accountLine = `account  ${accountId ? listAccounts().find((a) => a.id === accountId)?.email ?? accountId : 'unknown — the merged note stays on this Mac until it is found'}\n`;
+  }
   const res = await mergeForCli({
     dir: recordingsDir(), eventIds, dryRun: opts.dryRun, force: opts.force,
     into: opts.into ? { eventId: opts.into, title: opts.title } : undefined,
     overlayNotes: getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>,
     notes: notesPort, hideSegments: opts.hideSegments,
   }, { drive: intoDrive, localHostname: os.hostname(), log: (line) => rlog(line), intents: intentsPort });
-  let text = res.text;
+  let text = accountLine + res.text;
   const plan = res.plan;
   if (opts.background && plan?.written && plan.primary) {
     const p = plan.primary;
-    void summarizeMerge(p, opts.accountId).catch((e) => rlog(`merge(app) summary of ${p.eventId} failed — retried later: ${e instanceof Error ? e.message : String(e)}`));
-    return { ok: true, text, eventId: p.eventId };
+    void summarizeMerge(p, accountId).catch((e) => rlog(`merge(app) summary of ${p.eventId} failed — retried later: ${e instanceof Error ? e.message : String(e)}`));
+    return { ok: true, text, plan, eventId: p.eventId };
   }
   if (plan?.written && plan.primary) {
     text += `\nmerged transcript written to ${plan.primary.base}.transcript.txt; summarizing (one summary-only run)…\n`;
     try {
-      await summarizeMerge(plan.primary);
+      await summarizeMerge(plan.primary, accountId);
       text += 'summary done\n';
     } catch (e) {
       text += `summary failed: ${e instanceof Error ? e.message : String(e)}\n`;

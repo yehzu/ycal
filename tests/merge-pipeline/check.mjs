@@ -96,10 +96,17 @@ export async function deleteMeetingArchive() { if (globalThis.__ycalDrive) globa
 export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `);
 
+fs.writeFileSync(path.join(stubDir, 'calendar.mjs'), `
+export async function findEventAccount(id) { (globalThis.__ycalAsked ||= []).push(id); return globalThis.__ycalOwner ?? null; }
+export * from ${JSON.stringify(path.join(ROOT, 'src/main/calendar.ts'))};
+`);
+
 const archiveStub = {
   name: 'stubs',
   setup(b) {
     b.onResolve({ filter: /^\.\/meetingArchive$/ }, () => ({ path: path.join(stubDir, 'meetingArchive.mjs') }));
+    // Whose event it is: answered here, the rest of the calendar as it is (asked for nothing below).
+    b.onResolve({ filter: /^\.\/calendar$/ }, (a) => (a.importer.endsWith('meetRecorder.ts') ? { path: path.join(stubDir, 'calendar.mjs') } : undefined));
   },
 };
 const built = await esbuild.build({
@@ -368,6 +375,36 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   check('9: …the recording Notes shows is what went to Drive, and the merged summary was taken off it', last?.eventId === 'meet-9' && last.transcript === read(`${NOTE9}.transcript.txt`) && last.summary === null && eq(globalThis.__ycalNoSummary, ['meet-9']), JSON.stringify({ last, gone: globalThis.__ycalNoSummary }));
   check('9: …the retry knows it is the first of its own', JSON.parse(read(`${NOTE9}.summary-pending.json`)).unmerged === true && JSON.parse(read(`${NOTE9}.summary-pending.json`)).attempts === 1);
   fs.rmSync(CTL, { force: true });
+}
+
+// ── 20. from the CLI into an event no caller named the account of ─────────
+{
+  reset(); clean();
+  globalThis.__ycalDrive = { archive: null, offline: false };
+  const ev = '364a0000000000000000000000000001';
+  take('2026-12-18_0900__room__meet-20a', 'meet-20a', '09:00', '09:20'); take('2026-12-18_0925__room__meet-20b', 'meet-20b', '09:25', '09:50');
+  const all = () => JSON.stringify(fs.readdirSync(REC).sort().map((n) => [n, read(path.join(REC, n))]));
+  const before = all(), go = (o) => MR.mergeRecordingsCli(['meet-20a', 'meet-20b'], { dryRun: false, force: false, into: ev, title: '金叔讀書會', background: true, ...o });
+  globalThis.__ycalOwner = null;
+  const no = await go({}), dryNo = await go({ dryRun: true });
+  check('20: nobody can tell whose event it is → refused before anything is written, the dry run too', !no.ok && !dryNo.ok && /which signed-in account/.test(no.refused) && /--account/.test(no.text) && all() === before, no.text);
+  globalThis.__ycalOwner = 'acct';
+  const dry = await go({ dryRun: true });
+  check('20: the dry run names the account', dry.ok && /^account  a@example\.com$/m.test(dry.text) && all() === before, dry.text);
+  const r = await go({});
+  check('20: the answer says what was merged, so the CLI can say it is done and not to run it again', r.plan?.written === true && r.eventId === ev && /if \(res\.ok && res\.plan\?\.written\) \{\s*io\.out\.write\(`\\nMerged\./.test(read(path.join(ROOT, 'src/main/cli.ts'))));
+  const again = await go({});   // "did not answer in time" used to suggest exactly this
+  check('20: run again while its summary is being written: nothing to do, nothing changed', r.ok && again.ok && again.plan.upToDate === true && !again.plan.written, again.text);
+  const rec = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${ev}.merge.json`)).replace('.merge.json', ''));
+  await until(() => uploads().some((u) => u.eventId === ev));
+  check('20: the merged note goes to that account, once', uploads().length === 1 && uploads()[0].accountId === 'acct' && uploads()[0].transcript.startsWith('[merged transcript of 2 ') && !fs.existsSync(`${rec}.upload-pending.json`) && JSON.parse(read(`${rec}.context.json`)).title === '金叔讀書會', JSON.stringify(uploads()));
+  globalThis.__ycalAsked.length = 0; await until(() => MR.listRecordings().every((x) => x.state === 'done' || x.state === 'failed'));
+
+  // The state 0.8.69 left on the Mac that merged: pending, no account known. The next retry finds it.
+  fs.writeFileSync(`${rec}.upload-pending.json`, JSON.stringify({ eventId: ev, title: '金叔讀書會', accountId: null, startedAt: at('09:00'), endsAt: null, error: 'owning account not found' }));
+  uploads().length = 0;
+  await MR.retryPendingUploads();
+  check('20: a merged note 0.8.69 left pending without an account goes up by itself', uploads().length === 1 && uploads()[0].accountId === 'acct' && !fs.existsSync(`${rec}.upload-pending.json`), JSON.stringify(uploads()));
 }
 
 // ── 10. two takes of one event, unmerged: Drive gets the one Notes shows ──
