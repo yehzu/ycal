@@ -4,6 +4,7 @@
 
 import type { CalendarEvent, MeetingNoteSummary } from '@shared/types';
 import type { ResummarizeItem } from '@shared/resummarizeBatch';
+import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 
 export interface ResumPlan {
   run: ResummarizeItem[];
@@ -33,7 +34,7 @@ export interface PlanNote {
  */
 export function planIntentResummarize(
   past: readonly Pick<CalendarEvent, 'id' | 'title'>[],
-  notesById: ReadonlyMap<string, Pick<MeetingNoteSummary, 'id' | 'hasSummary' | 'hasTranscript' | 'accountId'>>,
+  notesById: ReadonlyMap<string, Pick<MeetingNoteSummary, 'id' | 'hasSummary' | 'hasTranscript' | 'accountId' | 'origin'>>,
   noteFor: (noteId: string) => PlanNote | undefined,
   where: { isChild: (eventId: string) => boolean; isOlder: (eventId: string) => boolean } = { isChild: () => false, isOlder: () => false },
 ): ResumPlan {
@@ -44,7 +45,15 @@ export function planIntentResummarize(
     const note = noteFor(n.id);
     const title = note?.title || e.title;
     if (!note) { plan.skipped.push({ eventId: e.id, title, reason: 'note not loaded on this Mac' }); continue; }
-    if (!note.audioFile) { plan.skipped.push({ eventId: e.id, title, reason: 'no local audio on this Mac' }); continue; }
+    if (!note.audioFile) {
+      // A note made from the Meet recording keeps no audio anywhere: its own
+      // Reprocess downloads the recording again (and reads the intents).
+      const reason = n.origin === MEET_IMPORT_ORIGIN
+        ? 'made from the Meet recording — use Reprocess on the note'
+        : 'no local audio on this Mac';
+      plan.skipped.push({ eventId: e.id, title, reason });
+      continue;
+    }
     if (!n.hasTranscript) { plan.skipped.push({ eventId: e.id, title, reason: 'no transcript' }); continue; }
     const extraContext = note.extraContext?.trim() || undefined;
     plan.run.push({
