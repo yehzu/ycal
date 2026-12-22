@@ -1,0 +1,154 @@
+// Two recordings of one event, nearly the same size: which one Drive keeps.
+//
+//   npm run test:late-upload
+//
+// The way this is wrong: Notes on this Mac shows the bigger recording, and
+// Drive, so every other Mac, shows the other one, because that one's summary
+// or upload was retried later. The size guard lets a take up to 5% smaller
+// through. Runs the REAL meetRecorder.ts and meetingArchive.ts in a
+// throwaway HOME; Drive is a Map, post-meet.sh a stub.
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-lu-home-'));
+const USERDATA = path.join(HOME, 'userData'), REC = path.join(HOME, 'Recordings'), YCAL = path.join(HOME, '.ycal');
+for (const d of [USERDATA, REC, path.join(YCAL, 'recordings'), path.join(YCAL, 'bin')]) fs.mkdirSync(d, { recursive: true });
+process.env.HOME = HOME;
+process.env.CFFIXED_USER_HOME = HOME;
+process.env.YCAL_RECORDING_DIR = REC;
+fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
+fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: false } }));
+fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
+base="\${1%.m4a}"
+printf 'summary of %s\\n' "$(basename "$base")" > "$base.summary.md"
+echo "$base.summary.md"
+`, { mode: 0o755 });
+fs.writeFileSync(path.join(YCAL, 'record-meet.sh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+const drive = globalThis.__ycalLate = new Map();   // name → body; `at` = Drive's times, `stuck` = what it won't delete
+Object.assign(drive, { at: new Map(), stuck: null });
+const put = (name, body) => { drive.set(name, Buffer.from(body)); drive.at.set(name, new Date(Math.max(Date.now(), ...[...drive.at.values()].map((t) => Date.parse(t) + 1))).toISOString()); };
+drive.put = put;
+const stubs = {
+  electron: `const noop = () => {};
+    export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
+    export class Notification { show() {} on() {} close() {} static isSupported() { return true; } }
+    export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false };
+    export const powerMonitor = { on: noop, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
+    export const shell = { openPath: async () => '', openExternal: async () => {} };
+    export class BrowserWindow { static getAllWindows() { return []; } }
+    export const safeStorage = { isEncryptionAvailable: () => false };
+    export const ipcMain = { handle: noop, on: noop };
+    export const dialog = {}; export const globalShortcut = { register: noop }; export const protocol = {};
+    export default { app, Notification, powerSaveBlocker, powerMonitor, shell, BrowserWindow, safeStorage, ipcMain };`,
+  './auth': 'export const authClientForAccount = () => ({});',
+  './tokenStore': `const a = { id: 'acct', email: 'a@example.com' }; export const listAccounts = () => [a]; export const getAccount = () => a;`,
+  './driveAppData': `const d = globalThis.__ycalLate; export class DriveAppDataAPI {
+    async list() { return [...d].map(([name, b]) => ({ id: name, name, size: String(b.length), modifiedTime: d.at.get(name) })); }
+    async file(name) { return d.has(name) ? { id: name, name, size: String(d.get(name).length), modifiedTime: d.at.get(name) } : null; }
+    async modifiedTime(id) { return d.at.get(id); }
+    async read(id) { return d.get(id); }
+    async upsert(name, body) { d.put(name, body); return name; }
+    async delete(id) { if (d.stuck?.test(id)) throw new Error('503'); d.delete(id); }
+  }`,
+};
+const built = await esbuild.build({
+  stdin: { contents: `export * as MR from './src/main/meetRecorder.ts'; export * as M from './src/main/recordingMerge.ts';`, resolveDir: ROOT, loader: 'ts' },
+  bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent', alias: { '@shared': path.join(ROOT, 'src/shared') },
+  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+  plugins: [{ name: 'stubs', setup(b) {
+    // Only the archive's own Drive access; the rest of the recorder asks for none here.
+    b.onResolve({ filter: /^(electron|\.\/(auth|tokenStore|driveAppData))$/ }, (x) => (x.path === 'electron' || /(meetingArchive|meetRecorder)\.ts$/.test(x.importer) ? { path: x.path, namespace: 'stub' } : undefined));
+    b.onLoad({ filter: /.*/, namespace: 'stub' }, (x) => ({ contents: stubs[x.path], loader: 'js' }));
+  } }],
+});
+const bundle = path.join(HOME, 'bundle.mjs');
+fs.writeFileSync(bundle, built.outputFiles[0].text);
+const { MR, M } = await import(bundle);
+if (os.homedir() !== HOME || MR.recordingsDir() !== REC) { console.error('STOP: HOME not switched'); process.exit(2); }
+
+let pass = 0, fail = 0;
+const check = (name, ok, got) => { if (ok) { pass++; console.log(`ok       ${name}`); } else { fail++; console.error(`FAIL     ${name}\n  got ${JSON.stringify(got)}`); } };
+const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
+const EV = 'cal-1';
+const take = (hhmm, size, { transcript = true, summary = true } = {}) => {
+  const stem = `2026-12-18_${hhmm}__Weekly__${EV}`, b = path.join(REC, stem), hm = `${hhmm.slice(0, 2)}:${hhmm.slice(2)}`;
+  fs.writeFileSync(`${b}.m4a`, 'x'.repeat(size));
+  if (transcript) fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: in ${stem}\n`);
+  if (summary) fs.writeFileSync(`${b}.summary.md`, `summary of ${stem}\n`);
+  M.writeSegmentInfo(`${b}.m4a`, { eventId: EV, title: 'Weekly', meetCode: null, startedAt: at(hm), endedAt: at(hm) + 60_000, reason: 'x' });
+  return b;
+};
+const owed = (b, more = {}) => fs.writeFileSync(`${b}.upload-pending.json`, JSON.stringify({ eventId: EV, title: 'Weekly', accountId: 'acct', ...more }));
+const due = (b) => fs.writeFileSync(`${b}.summary-pending.json`, JSON.stringify({ eventId: EV, title: 'Weekly', accountId: 'acct', attempts: 1, lastAttemptAt: '2026-01-01T00:00:00Z' }));
+const onDrive = () => ['transcript.txt', 'summary.md'].map((k) => /2026-12-18_(\d{4})/.exec(String(drive.get(`meet__${EV}.${k}`) ?? ''))?.[1] ?? null).join();
+const fresh = () => { drive.clear(); for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(REC, f), { recursive: true, force: true }); };
+const sent = async (b) => { owed(b); await MR.retryPendingUploads(); return onDrive(); };
+
+{
+  fresh();
+  const a = take('1000', 1000), l = take('1100', 970, { summary: false });
+  const first = await sent(a);
+  due(l);
+  const r = await MR.retryPendingSummaries();
+  check('the smaller recording\'s summary is made later: Drive keeps the one Notes shows, the summary stays here',
+    first === '1000,1000' && r.retried === 1 && onDrive() === '1000,1000' && fs.existsSync(`${l}.summary.md`) && !fs.existsSync(`${l}.upload-pending.json`), { first, r, now: onDrive() });
+  const again = await sent(l);
+  check('…nor does its late upload replace it, and it is not tried forever', again === '1000,1000' && !fs.existsSync(`${l}.upload-pending.json`), again);
+  owed(l, { force: true }); await MR.retryPendingUploads();
+  check('…nor one an unmerge left owing, now that another recording is shown', onDrive() === '1000,1000', onDrive());
+  await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct');
+  check('the user re-summarizes the smaller one: it goes up, as asked', onDrive() === '1100,1100', onDrive());
+}
+{
+  fresh();
+  const l = take('1100', 970); await sent(l);
+  const a = take('1000', 1000);
+  check('the bigger one goes up last: it replaces the smaller', (await sent(a)) === '1000,1000', onDrive());
+}
+{
+  fresh();
+  take('1000', 1000); const l = take('1100', 970);
+  check('the bigger one never reached Drive: the smaller still goes up, better than nothing', (await sent(l)) === '1100,1100', onDrive());
+}
+{
+  fresh();
+  const a = take('1000', 1000); await sent(a);
+  fs.writeFileSync(`${a}.m4a`, 'x'.repeat(970));
+  fs.writeFileSync(`${a}.summary.md`, 'summary of 2026-12-18_1000 again\n');
+  await sent(a);
+  check('the only recording, encoded again a little smaller: goes up as before', /again/.test(String(drive.get(`meet__${EV}.summary.md`))), onDrive());
+}
+{
+  fresh();
+  const a = take('1000', 1000); await sent(a);
+  fs.rmSync(`${a}.transcript.txt`);
+  const l = take('1100', 970);
+  check('the bigger one has no transcript: it does not hold the other back', (await sent(l)) === '1100,1100', onDrive());
+}
+{
+  // Unmerge: Drive deleted half of the merged note, then another Mac put a summary there and never its metadata
+  fresh();
+  const ids = [take('1000', 1000), take('1100', 970)].map((b) => path.basename(b)), into = 'cal-club';
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, into, title: 'Club', accountId: 'acct', hideSegments: true });
+  const rec = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${into}.m4a`)));
+  const there = () => [...drive.keys()].filter((k) => k.includes(into) && /transcript|summary/.test(k)).length;
+  const up = there();
+  drive.stuck = /summary|meta/;
+  const first = await MR.unmergeRecordingCli(into, { dryRun: false }); drive.stuck = null;
+  put(`meet__${into}.summary.md`, 'air');
+  const second = await MR.unmergeRecordingCli(into, { dryRun: false });
+  const said = !first.ok && !second.ok && /which Mac/.test(second.text) && /half an hour/.test(second.text) && String(drive.get(`meet__${into}.summary.md`)) === 'air';
+  await MR.retryPendingUploads();
+  const third = await MR.unmergeRecordingCli(into, { dryRun: false });
+  check('unmerge refused because nobody says whose the files are: not for good. The merged note goes back up, and then it works',
+    up === 2 && said && third.ok && there() === 0 && !fs.existsSync(rec), { up, first, second, third, left: there() });
+}
+
+fs.rmSync(HOME, { recursive: true, force: true });
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail === 0 ? 0 : 1);

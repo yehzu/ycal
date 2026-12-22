@@ -1054,12 +1054,19 @@ function settleUnmerge(primary: SegmentFile, into: boolean, next: SegmentFile | 
  * may have been recorded again since, longer, and that one is on Drive by then.
  */
 export function carriesEventNote(audioFile: string): boolean {
+  return noteCarrier(audioFile) === 'self';
+}
+/** Does another recording on this Mac carry it, for certain (one it can't place: no)? */
+export function outrankedTake(audioFile: string): boolean {
+  return noteCarrier(audioFile) === 'other';
+}
+function noteCarrier(audioFile: string): 'self' | 'other' | null {
   const dir = path.dirname(audioFile);
   const all = loadSegments(dir);
   const self = all.find((x) => path.resolve(x.audioFile) === path.resolve(audioFile));
-  if (!self) return false;
-  if (readJson(`${self.base}.merge.json`)) return true;
-  return noteTakeAfterUnmerge(self, [], all, supersededTakes(dir)) === self;
+  if (!self) return null;
+  if (readJson(`${self.base}.merge.json`)) return 'self';
+  return noteTakeAfterUnmerge(self, [], all, supersededTakes(dir)) === self ? 'self' : 'other';
 }
 
 /** The recording whose note an event shows once its plain merge is undone (the size rule of betterNoteTake). */
@@ -1353,6 +1360,8 @@ export async function mergeForCli(
 export interface ArchiveDrive extends IntoDrive {
   /** The archived transcript, null = none. Throws when Drive can't be asked. */
   transcript(eventId: string, accountId: string): Promise<string | null>;
+  /** Was any of its files written after `at`? Asked right before the delete: `archive` may lag. */
+  writtenSince(eventId: string, accountId: string, at: string): Promise<boolean>;
   remove(eventId: string, accountId: string): Promise<{ error?: string }>;
 }
 
@@ -1373,6 +1382,11 @@ export async function removeMergedArchive(
   eventId: string, drive: ArchiveDrive, localHostname: string, own: string | null, beforeRemoving?: (accountId: string, modifiedAt: string) => void, begun: Readonly<Record<string, string>> = {},
 ): Promise<{ ok: boolean; removed: number; kept: number; line: string }> {
   let started = false;
+  let advice = 'try again when online';
+  const unsure = (what: string): Error => {
+    advice = 'if another Mac recorded this event too, open yCal there and let it finish uploading, then unmerge again; if not, unmerge again in half an hour, when yCal has put the merged note back on Drive';
+    return new Error(what);
+  };
   try {
     const ours: Array<{ id: string; modifiedAt: string }> = [];
     let kept = 0;
@@ -1389,11 +1403,12 @@ export async function removeMergedArchive(
       const host = arch.meta?.hostname;
       const rest = tried && at !== '' && at <= begun[id];
       if (tried && !rest && !(merged && text === own) && (merged || !text) && (!host || host === localHostname)) {
-        throw new Error('its files changed since the last try, and it can\'t tell which Mac they are from');
+        throw unsure('its files changed since the last try, and nothing on Drive says which Mac they are from');
       }
       if (rest || (merged && (text === own || host === localHostname))) ours.push({ id, modifiedAt: at }); else if (holds) kept++;
     }
     for (const { id, modifiedAt } of ours) {
+      if (modifiedAt && await drive.writtenSince(eventId, id, modifiedAt)) throw unsure('its files changed just now');
       beforeRemoving?.(id, modifiedAt);
       started = true;
       const r = await drive.remove(eventId, id);
@@ -1406,7 +1421,7 @@ export async function removeMergedArchive(
       ...(kept ? ['the note Drive holds for this event is not the merged one — left as it is'] : []),
     ].join('; ') };
   } catch (e) {
-    return { ok: false, removed: 0, kept: 0, line: `the merged note on Drive could not be checked or removed (${e instanceof Error ? e.message : String(e)}) — nothing was unmerged on this Mac${started ? ', and the merged note goes back up to Drive if part of it is gone' : ''}; try again when online` };
+    return { ok: false, removed: 0, kept: 0, line: `the merged note on Drive could not be checked or removed (${e instanceof Error ? e.message : String(e)}) — nothing was unmerged on this Mac${started ? ', and the merged note goes back up to Drive if part of it is gone' : ''}; ${advice}` };
   }
 }
 

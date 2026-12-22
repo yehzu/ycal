@@ -68,6 +68,7 @@ export async function uploadMeetingArtifacts(i) {
     transcript: !!i.transcriptFile, summary: !!i.summaryFile });
   return { uploaded: { transcript: 'id-t', summary: 'id-s' }, errors: {} };
 }
+export async function archiveWrittenSince() { return false; }
 export async function archiveStateAnywhere() { return globalThis.__miArchive ?? { exists: false, origin: null, accountId: null }; }
 export async function uploadMeetingNoteSidecar() { return null; }
 export async function listMeetingArchive() { return null; }

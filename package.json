@@ -33,6 +33,7 @@
     "test:recorder": "node tests/recorder/check.mjs",
     "test:summary-retry": "node tests/summary-retry/check.mjs",
     "test:merge-pipeline": "node tests/merge-pipeline/check.mjs",
+    "test:late-upload": "node tests/late-upload/check.mjs",
     "test:merge-edits": "node tests/merge-edits/check.mjs",
     "test:grace-relaunch": "node tests/grace-relaunch/check.mjs",
     "test:quit-resume": "node tests/quit-resume/check.mjs",

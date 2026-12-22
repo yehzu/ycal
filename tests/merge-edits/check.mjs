@@ -869,6 +869,7 @@ for (const into of [null, INTO]) {
     return { gone, accountIds: () => Object.keys(accounts),
       archive: async (_e, id) => { if (fail.archive === id) throw new Error('offline'); const a = accounts[id]; return a ? { has: { transcript: !!a.transcript, summary: true }, meta: a.hostname ? { hostname: a.hostname } : null } : null; },
       transcript: async (_e, id) => { if (fail.transcript) throw new Error('timeout'); return accounts[id].transcript; },
+      writtenSince: async () => false,
       remove: async (_e, id) => { if (fail.remove === 'error') return { error: 'expired token' }; if (fail.remove !== 'partial') accounts[id] = null; gone.push(id); return {}; } };
   };
   const run = async (accounts, fail, before = []) => { const d = drive(accounts, fail); return { ...(await M.removeMergedArchive('cal-book', d, 'mini', MERGED, (id) => { if (!d.gone.includes(id)) before.push(id); })), gone: d.gone }; };
@@ -898,9 +899,10 @@ for (const into of [null, INTO]) {
     './tokenStore': `export const getAccount = (id) => ({ id }); export const listAccounts = () => [{ id: 'a' }];`,
     './recorderLog': 'export const rlog = () => {};',
     './driveAppData': `const g = globalThis.__ycalMea; export class DriveAppDataAPI {
-      async list() { return g.files.map((f) => ({ id: f.name, name: f.name, modifiedTime: f.modifiedTime })); }
+      async list() { return g.files.map((f) => ({ id: f.name, name: f.name, modifiedTime: g.untimed ? undefined : g.lag ?? f.modifiedTime })); }
       async file(name) { const f = g.files.find((x) => x.name === name); return f ? { id: f.name, name } : null; }
       async read(id) { if (g.unreadable && /meta/.test(id)) throw new Error('timeout'); return Buffer.from(g.files.find((f) => f.name === id).body); }
+      async modifiedTime(id) { return g.files.find((f) => f.name === id).modifiedTime; }
       async delete(id) { if (g.stuck.some((x) => id.includes(x))) throw new Error('503'); g.files = g.files.filter((f) => f.name !== id); }
     }`,
   };
@@ -922,6 +924,7 @@ for (const into of [null, INTO]) {
     accountIds: () => ['a'],
     archive: (e, id) => A.listMeetingArchive(e, id),
     transcript: async () => g.files.find((f) => /transcript/.test(f.name)).body,
+    writtenSince: A.archiveWrittenSince,
     remove: async (e, id) => { const r = await A.deleteMeetingArchive(e, id); return r.error ? { error: r.error } : r.failed ? { error: `${r.failed} left` } : {}; },
   };
   let begun;
@@ -942,12 +945,18 @@ for (const into of [null, INTO]) {
   ]) {
     const was = await cut(...stuck); up('air', kinds, text);
     const before = left(), r = await run();
-    check(`9c: another Mac put its own ${what}: not ok, nothing deleted`, was && !r.ok && /which Mac/.test(r.line) && eq(left(), before), { was, r, left: left() });
+    check(`9c: another Mac put its own ${what}: not ok, nothing deleted`, was && !r.ok && /which Mac/.test(r.line) && /open yCal there/.test(r.line) && !/when online/.test(r.line) && eq(left(), before), { was, r, left: left() });
   }
   await cut('meta', 'summary'); up('air', ['summary', 'meta']); g.unreadable = true;
   const other = await run(); g.unreadable = false;
   const kept = await run();
   check('9c: another Mac\'s whole note stays, whether or not its metadata can be read', !other.ok && kept.ok && kept.kept === 1 && eq(left(), ['meta', 'summary']), { other, kept, left: left() });
+  await cut('meta', 'summary'); g.untimed = true;
+  const untimed = await run(); g.untimed = false;
+  check('9c: Drive gives no time for what is left: not ok, nothing deleted', !untimed.ok && eq(left(), ['meta', 'summary']), { untimed, left: left() });
+  await cut('meta', 'summary'); g.lag = g.files[0].modifiedTime; up('air', ['summary']);
+  const lagged = await run(); g.lag = undefined;
+  check('9c: another Mac wrote its summary a moment ago, the listing still has the old time: not ok, nothing deleted', !lagged.ok && /changed just now/.test(lagged.line) && eq(left(), ['meta', 'summary']), { lagged, left: left() });
   await cut('meta', 'summary'); up('mini', ['transcript', 'summary', 'meta']);
   check('9c: our note went back up in between: it is removed whole', (await run()).ok && eq(left(), []), left());
   fs.rmSync(home, { recursive: true, force: true }); delete globalThis.__ycalMea;
