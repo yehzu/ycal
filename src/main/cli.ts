@@ -17,7 +17,7 @@
 //   • Descriptions HTML-stripped; null when empty.
 //   • Calendar/account references include both id + human label.
 import {
-  clearAllVoiceprints, deleteVoicePerson, isVoiceprintEnabled, listVoicePeople,
+  clearAllVoiceprints, deleteVoicePerson, deleteVoiceSample, isVoiceprintEnabled, listVoicePeople, listVoiceSamples,
 } from './voiceprintStore';
 import { app, BrowserWindow } from 'electron';
 import { readFileSync, existsSync } from 'node:fs';
@@ -1931,7 +1931,7 @@ async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
 
 // ---------- 記住講者的聲音: `ycal voiceprint` ----------
 
-const VOICEPRINT_USAGE = 'usage: ycal voiceprint list | clear --yes | forget <name> | backfill [--dry-run] | status';
+const VOICEPRINT_USAGE = 'usage: ycal voiceprint list | samples <name> | clear --yes | forget <name> | forget-sample <name> <sample-id> | backfill [--dry-run] | status';
 
 async function cmdVoiceprint(args: ParsedArgs, io: CliIo): Promise<number> {
   const [action = 'list', ...rest] = args.positional;
@@ -1962,6 +1962,28 @@ async function cmdVoiceprint(args: ParsedArgs, io: CliIo): Promise<number> {
     const r = deleteVoicePerson(who);
     if (!r.ok) throw new CliError(r.error ?? 'not found');
     emit({ command: 'voiceprint', action: 'forget', ok: true, id: r.id }, format, () => `Forgot “${who}”.`, io);
+    return 0;
+  }
+  if (action === 'samples') {
+    const who = rest.join(' ').trim();
+    if (!who) throw new CliError(VOICEPRINT_USAGE);
+    const samples = listVoiceSamples(who);
+    if (!samples) throw new CliError(`no voiceprint for “${who}”`);
+    emit({ command: 'voiceprint', action: 'samples', who, samples }, format, () => [
+      `${samples.length} sample(s) of “${who}” — "like" = how much one sounds like the others (1 = the same voice)`,
+      ...samples.map((s) => `  ${s.id}  ${new Date(s.at).toLocaleDateString('en-CA')}  ${s.secs === null ? '?' : s.secs.toFixed(0)} s  like ${s.likeOthers ?? '—'}`),
+    ].join('\n'), io);
+    return 0;
+  }
+  // Its own word, not a flag of `forget`: an app that doesn't know it must
+  // refuse, not delete the whole person.
+  if (action === 'forget-sample') {
+    const id = rest[rest.length - 1];
+    const who = rest.slice(0, -1).join(' ').trim();
+    if (!who || !id) throw new CliError(VOICEPRINT_USAGE);
+    const r = deleteVoiceSample(who, id);
+    if (!r.ok) throw new CliError(r.error ?? 'not found');
+    emit({ command: 'voiceprint', action: 'forget-sample', ok: true, id, left: r.left }, format, () => `Forgot sample ${id} of “${who}”; ${r.left} left.`, io);
     return 0;
   }
   if (action === 'backfill') {
@@ -2166,6 +2188,10 @@ COMMANDS
   voiceprint clear --yes    Delete every voiceprint (library + per-meeting
                             vectors) on all your Macs (synced tombstone).
   voiceprint forget <name>  Delete one person's voiceprint ("me" = your own).
+  voiceprint samples <name> One person's stored samples ("me" = your own):
+                            meeting, date, seconds, likeness to the others.
+  voiceprint forget-sample <name> <sample-id>
+                            Delete one of them (id from "samples").
   voiceprint backfill       Compute voiceprints for recent diarized meetings
                             that lack them (background; never re-summarises).
                             Flag: --dry-run. Progress: voiceprint status.

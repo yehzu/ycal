@@ -22,8 +22,8 @@ import {
   applyKeyedOps, clearKeyed, compactKeyed, emptyKeyed, keyedSignature, learnOps,
   learnOwnerOps, librarySnapshot, libraryPeople, matchKey, meetingVoicesOf,
   meetingVoicesOps, mergeKeyed, normalizeKeyed, normalizeName, personIdFor,
-  pruneMeetingVoicesOps, rejectOps, speakerIdOf, tombstoneGroup, vecKey, isDefaultSpeakerName,
-  type KeyedFile, type KeyedOp, type MeetingVoices, type VoicesSidecar,
+  pruneMeetingVoicesOps, rejectOps, samplesOf, speakerIdOf, tombstoneGroup, vecKey, isDefaultSpeakerName,
+  type KeyedFile, type KeyedOp, type MeetingVoices, type VoicePerson, type VoiceSample, type VoicesSidecar,
 } from '@shared/voiceprint';
 import { readJsonStrict, writeJson } from './cloudStore';
 import { getUiSettings } from './settings';
@@ -211,13 +211,33 @@ export function listVoicePeople(): Array<{ id: string; name: string; owner: bool
   }));
 }
 
-/** Delete one person (by id or name) everywhere, leaving a tombstone. */
-export function deleteVoicePerson(idOrName: string): { ok: boolean; id?: string; error?: string } {
+function findPerson(idOrName: string): VoicePerson | undefined {
   const people = libraryPeople(library.get());
   const wanted = normalizeName(idOrName);
-  const p = people.find((x) => x.id === idOrName)
+  return people.find((x) => x.id === idOrName)
     ?? people.find((x) => normalizeName(x.name) === wanted)
-    ?? (normalizeName(idOrName) === 'me' ? people.find((x) => x.id === OWNER_PERSON_ID) : undefined);
+    ?? (wanted === 'me' ? people.find((x) => x.id === OWNER_PERSON_ID) : undefined);
+}
+
+/** One person's stored samples; null = nobody by that name. */
+export function listVoiceSamples(idOrName: string): VoiceSample[] | null {
+  const p = findPerson(idOrName);
+  return p ? samplesOf(p) : null;
+}
+
+/** Delete ONE sample of a person (an id from listVoiceSamples); the rest of the print stays. Synced like any per-key delete. */
+export function deleteVoiceSample(idOrName: string, sampleId: string): { ok: boolean; left?: number; error?: string } {
+  const p = findPerson(idOrName);
+  if (!p) return { ok: false, error: `no voiceprint for “${idOrName}”` };
+  const s = samplesOf(p).find((x) => x.id === sampleId);
+  if (!s) return { ok: false, error: `“${idOrName}” has no sample ${sampleId}` };
+  library.apply([{ key: vecKey(p.id, s.meetingId, s.speaker), remove: true }]);
+  return { ok: true, left: p.vectors.length - 1 };
+}
+
+/** Delete one person (by id or name) everywhere, leaving a tombstone. */
+export function deleteVoicePerson(idOrName: string): { ok: boolean; id?: string; error?: string } {
+  const p = findPerson(idOrName);
   const id = p?.id ?? (idOrName.startsWith('n') && idOrName.length === 17 ? idOrName : personIdFor(idOrName));
   if (!library.exists() || (!p && !library.get().entries[`p:${id}|name`])) {
     return { ok: false, error: `no voiceprint for “${idOrName}”` };

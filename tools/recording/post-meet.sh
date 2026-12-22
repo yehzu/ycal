@@ -63,10 +63,11 @@
 #                          Unset: nothing of this runs and no file appears.
 #   YCAL_ROOM_SPEAKERS     set to "1" by yCal with YCAL_VOICEPRINT unless
 #                          recorderRoomSpeakers.enabled is off. In an online
-#                          meeting the mic is then diarized too: when somebody
-#                          shares the user's room, their lines become [Room·n]
-#                          and lines nobody can be named for [Unsure]. With
-#                          only the user at the mic nothing changes.
+#                          meeting the mic is then diarized too: lines that
+#                          are the loudspeakers go to the remote speaker, and
+#                          when somebody shares the user's room, their lines
+#                          become [Room·n] and lines nobody can be named for
+#                          [Unsure].
 #   YCAL_INTENTS_BLOCK     file with the user's intent list (id — path) and
 #                          the ask for an "intents" field in the JSON; yCal
 #                          writes it only when intents exist. Substituted at
@@ -1158,6 +1159,13 @@ except Exception: pass' "$speakers_json" 2>/dev/null || true)"
            --segments "$segs_file" \
            ${voice_args[@]+"${voice_args[@]}"} \
            --out "$diarized" >&2 || diar_rc=$?
+      # Killed by a signal (≥ 128) after it had written the remote speakers'
+      # labels: those are complete (the file appears whole or not at all).
+      if [[ "$diar_rc" -ge 128 && -s "$diarized" ]]; then
+        echo "[post-meet] diarization was killed (exit $diar_rc) after labelling the system channel — keeping those labels" >&2
+        echo "room speakers: cut short (exit $diar_rc) — the mic's lines stay as they were" >> "$speakers_log" || true
+        diar_rc=0
+      fi
       if [[ "$diar_rc" == "0" && -s "$diarized" ]]; then
         mv "$diarized" "$transcript"
         diar_status="ok"

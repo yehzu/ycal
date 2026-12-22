@@ -231,6 +231,7 @@ For dev work, `npm run ycal -- <args>` runs the CLI from the freshly built sourc
 | `ycal recorder backfill [--dry-run] [--reprocess]` | Upload local recordings that never reached Drive (so your other Macs see them), after retrying failed uploads. `--reprocess` also re-runs the pipeline on ones with no transcript. |
 | `ycal voiceprint list` / `status` | 記住講者的聲音: who the voiceprint library knows (and backfill progress). |
 | `ycal voiceprint clear --yes` / `forget <name>` | Delete every voiceprint, or one person's (`me` = your own), on all your Macs. |
+| `ycal voiceprint samples <name>` / `forget-sample <name> <id>` | One person's stored voice samples and how alike they are; delete a single bad one. |
 | `ycal voiceprint backfill [--dry-run]` | Compute voiceprints for recent diarized meetings that lack them. Never re-summarises. |
 | `ycal intents [--from --to] [--include-archived]` | Read-only: the intent tree, each intent with the events filed under it (id, title, start/end, hasNote). Default range -30d → +30d. |
 | `ycal recorder rehome <eventId>... [--dry-run]` | Move a meeting's Drive archive to the account that owns the calendar event, then remove the copies other accounts hold. |

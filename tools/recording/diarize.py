@@ -273,6 +273,8 @@ def split_room(args, segments: list[dict], sys_raw: list[dict]) -> dict:
         if got is None:
             return {}
         for d, lab in zip(mine, got["labels"]):
+            if lab is None:
+                continue
             d["label"] = lab
             if lab == "Other":
                 # Playback: the system channel says it `lag` later, which need
@@ -358,6 +360,8 @@ def main() -> int:
                          " model — lets the labelling be tested without torch or the weights")
     args = ap.parse_args()
 
+    # An earlier run's output must not pass for this one's.
+    Path(args.out).unlink(missing_ok=True)
     max_speakers = max(1, min(args.max_speakers, MODEL_MAX_SPEAKERS))
     if max_speakers != args.max_speakers:
         print(f"[diarize] --max-speakers clamped to {max_speakers} (model limit {MODEL_MAX_SPEAKERS})",
@@ -414,40 +418,46 @@ def main() -> int:
     room_vectors: dict = {}
     if seg_path is not None and seg_path.is_file() and seg_path.stat().st_size > 0:
         segments = read_segments(seg_path)
-        if args.room_speakers and args.mic_audio and args.voice_library and args.voice_mode != "room":
-            room_vectors = split_room(args, segments, raw)
-        # (stamp, label, text, when to look the speaker up)
-        lines = [(d["off"] / 1000.0, d["label"], d["text"], d.get("at", d["off"] / 1000.0)) for d in segments]
     else:
-        lines = [(t, spk, txt, t) for t, spk, txt in parse_transcript(Path(args.transcript))]
-    rows: list[list] = []  # [t, label, text], same-label neighbours joined
-    upgraded = 0
-    unmatched = 0
-    for t, spk, txt, at in lines:
-        if spk != "Other":
+        segments = [{"off": t * 1000.0, "label": spk, "text": txt}
+                    for t, spk, txt in parse_transcript(Path(args.transcript))]
+
+    def write_out() -> tuple[int, int, int]:
+        rows: list[list] = []  # [t, label, text], same-label neighbours joined
+        upgraded = unmatched = 0
+        for d in segments:
+            t, lab, txt = d["off"] / 1000.0, d["label"], d["text"]
             # The mic's lines are not this channel's to name. [Me?] is the
             # merge's mark for a mic line that is probably playback;
             # [Room·n] / [Unsure] come from split_room.
-            lab = spk
-        else:
-            lab = label_at(at) if at is not None else None
-            if lab:
-                upgraded += 1
+            if lab == "Other":
+                at = d.get("at", t)  # when to look the speaker up
+                lab = label_at(at) if at is not None else None
+                if lab:
+                    upgraded += 1
+                else:
+                    unmatched += 1
+                    lab = "Other"
+            if rows and rows[-1][1] == lab:
+                rows[-1][2] += " " + txt
             else:
-                unmatched += 1
-                lab = "Other"
-        if rows and rows[-1][1] == lab:
-            rows[-1][2] += " " + txt
-        else:
-            rows.append([t, lab, txt])
-    out_lines = [f"[{int(t // 60):02d}:{int(t % 60):02d}] {lab}: {txt}" for t, lab, txt in rows]
+                rows.append([t, lab, txt])
+        tmp = Path(args.out + ".tmp")
+        tmp.write_text("".join(f"[{int(t // 60):02d}:{int(t % 60):02d}] {lab}: {txt}\n" for t, lab, txt in rows) or "\n")
+        os.replace(tmp, args.out)
+        return upgraded, unmatched, len(rows)
 
-    Path(args.out).write_text("\n".join(out_lines) + "\n")
+    # Written before the mic is looked at: should the system kill this process
+    # there (memory), post-meet.sh still has the remote speakers' labels.
+    upgraded, unmatched, written = write_out()
+    if args.room_speakers and args.mic_audio and args.voice_library and args.voice_mode != "room":
+        room_vectors = split_room(args, segments, raw)
+        upgraded, unmatched, written = write_out()
     if args.voices_out and args.voice_library:
         write_voices(args, raw, keep, intervals, segments, room_vectors)
     print(
         f"[diarize] upgraded {upgraded} [Other] segments, "
-        f"{unmatched} unmatched (kept as [Other]); {len(out_lines)} lines written",
+        f"{unmatched} unmatched (kept as [Other]); {written} lines written",
         file=sys.stderr,
     )
     return 0
