@@ -64,9 +64,18 @@
 #   YCAL_ROOM_SPEAKERS     set to "1" by yCal with YCAL_VOICEPRINT unless
 #                          recorderRoomSpeakers.enabled is off. In an online
 #                          meeting the mic is then diarized too: when somebody
-#                          shares the user's room, their lines become [Room·n]
-#                          and lines nobody can be named for [Unsure]. With
-#                          only the user at the mic nothing changes.
+#                          shares the user's room, their lines become
+#                          [Room·n], the loudspeakers' go to the remote
+#                          speaker and lines nobody can be named for are
+#                          [Unsure].
+#   YCAL_RELABEL_PLAYBACK  set to "1" by yCal with YCAL_VOICEPRINT when
+#                          recorderRelabelPlayback.enabled is on (default
+#                          off): with the user alone at the mic, [Me] lines
+#                          that are the loudspeakers go to the remote speaker.
+#   YCAL_PLAYBACK_REPORT   path: list those lines there as JSON, whether they
+#                          are relabelled or not (`ycal recordings
+#                          check-playback`).
+#   YCAL_TRANSCRIPT_ONLY   when "1", stop after the transcript: no summary.
 #   YCAL_INTENTS_BLOCK     file with the user's intent list (id — path) and
 #                          the ask for an "intents" field in the JSON; yCal
 #                          writes it only when intents exist. Substituted at
@@ -1144,6 +1153,14 @@ SPEAKERS_PY
           if [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" && "$skip_mic" != "1" ]]; then
             voice_args+=(--room-speakers --speakers-log "$speakers_log")
           fi
+          # The user alone, no headphones: loudspeaker lines are not [Me].
+          if [[ "${YCAL_RELABEL_PLAYBACK:-}" == "1" && "$skip_mic" != "1" ]]; then
+            voice_args+=(--relabel-playback)
+            [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" ]] || voice_args+=(--speakers-log "$speakers_log")
+          fi
+          if [[ -n "${YCAL_PLAYBACK_REPORT:-}" && "$skip_mic" != "1" ]]; then
+            voice_args+=(--playback-report "$YCAL_PLAYBACK_REPORT")
+          fi
         fi
         bleed_lag_ms="$(python3 -c 'import json,sys
 try: print(int(((json.load(open(sys.argv[1])).get("merge") or {}).get("bleed") or {}).get("lagMs")))
@@ -1158,6 +1175,13 @@ except Exception: pass' "$speakers_json" 2>/dev/null || true)"
            --segments "$segs_file" \
            ${voice_args[@]+"${voice_args[@]}"} \
            --out "$diarized" >&2 || diar_rc=$?
+      # Killed by a signal (≥ 128) after it had written the remote speakers'
+      # labels: those are complete (the file appears whole or not at all).
+      if [[ "$diar_rc" -ge 128 && -s "$diarized" ]]; then
+        echo "[post-meet] diarization was killed (exit $diar_rc) after labelling the system channel — keeping those labels" >&2
+        echo "room speakers: cut short (exit $diar_rc) — the mic's lines stay as they were" >> "$speakers_log" || true
+        diar_rc=0
+      fi
       if [[ "$diar_rc" == "0" && -s "$diarized" ]]; then
         mv "$diarized" "$transcript"
         diar_status="ok"
@@ -1260,7 +1284,8 @@ with open(filter_path, "r", encoding="utf-8") as f:
             sys.stderr.write(f"[post-meet] skip malformed filter rule: {e}\n")
             continue
         pat = rule.get("from") or ""
-        repl = rule.get("to") or ""
+        # On one line: a line break here would split a transcript line.
+        repl = re.sub(r"[ \t]*[\r\n]+[ \t]*", " ", rule.get("to") or "")
         if not pat:
             continue
         flags = 0 if rule.get("caseSensitive") else re.IGNORECASE
@@ -1296,6 +1321,8 @@ if [[ -n "${YCAL_TRANSCRIPT_FILTER:-}" && -s "${YCAL_TRANSCRIPT_FILTER:-/dev/nul
     apply_glossary "$YCAL_SUMMARY_TRANSCRIPT" "${YCAL_SUMMARY_HAND_LINES:-}"
   fi
 fi
+
+if [[ "${YCAL_TRANSCRIPT_ONLY:-}" == "1" ]]; then echo "$transcript"; exit 0; fi
 
 # === Summarization ==========================================================
 # Note on the read -d '' pattern: macOS ships bash 3.2, whose parser

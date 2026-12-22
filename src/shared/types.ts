@@ -296,6 +296,13 @@ export interface UiSettings {
   recorderRoomSpeakers?: {
     enabled: boolean;
   };
+  // The user alone at the mic without headphones: [Me] lines that are the
+  // loudspeakers go to the remote speaker. Off unless switched on — it
+  // rewrites the labels of nearly every meeting (`ycal config set
+  // recorderRelabelPlayback.enabled true`). Needs recorderVoiceprint too.
+  recorderRelabelPlayback?: {
+    enabled: boolean;
+  };
   // Continuous recording of auto-detected Meets (@shared/continuousRecording).
   // Every field optional; missing = CONTINUOUS_DEFAULTS. No Settings UI yet —
   // reached through `ycal config set recorderContinuous.<field> <n>`.

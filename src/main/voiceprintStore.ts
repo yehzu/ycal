@@ -14,6 +14,7 @@
 // Switched off (Settings → Recording → 記住講者的聲音, default off) nothing
 // here is computed or written; only an explicit clear / delete writes.
 
+import { app } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,8 +23,8 @@ import {
   applyKeyedOps, clearKeyed, compactKeyed, emptyKeyed, keyedSignature, learnOps,
   learnOwnerOps, librarySnapshot, libraryPeople, matchKey, meetingVoicesOf,
   meetingVoicesOps, mergeKeyed, normalizeKeyed, normalizeName, personIdFor,
-  pruneMeetingVoicesOps, rejectOps, speakerIdOf, tombstoneGroup, vecKey, isDefaultSpeakerName,
-  type KeyedFile, type KeyedOp, type MeetingVoices, type VoicesSidecar,
+  pruneMeetingVoicesOps, rejectOps, samplesOf, speakerIdOf, tombstoneGroup, vecKey, isDefaultSpeakerName,
+  type KeyedFile, type KeyedOp, type LwwEntry, type MeetingVoices, type VoicePerson, type VoiceSample, type VoicesSidecar,
 } from '@shared/voiceprint';
 import { readJsonStrict, writeJson } from './cloudStore';
 import { getUiSettings } from './settings';
@@ -99,7 +100,46 @@ export function isVoiceprintEnabled(): boolean {
 }
 
 export function ingestRemoteVoiceprints(body: string): { file: KeyedFile; changed: boolean } {
-  return library.ingestRemote(body);
+  const r = library.ingestRemote(body);
+  if (r.changed) removedSamples();   // cleared or forgotten on another Mac: the kept ones go too
+  return r;
+}
+
+// Two lists of this Mac only (userData, never synced), about the samples
+// `ycal voiceprint samples` shows:
+//   - one deleted by hand, kept so it can be put back. It holds a voice
+//     vector, so it lives no longer than the print it came from: a clear or a
+//     forget, here or on another Mac, takes it along (`dead`).
+//   - a sample of the user that was refused: when and how unlike, no vector.
+//     Without it a print that stopped fitting (a new microphone) would refuse
+//     every meeting with nothing but a log line to show for it.
+const REMOVED_KEEP = 20;
+const REFUSED_KEEP = 10;
+interface RemovedSample { key: string; id: string; personId: string; value: unknown; marks: Array<Pick<LwwEntry, 'e' | 'g'>>; removedAt: number }
+export interface RefusedSample { eventId: string; at: number; like: number; secs: number }
+const localFile = (name: string): string => path.join(app.getPath('userData'), name);
+const REMOVED_FILE = 'voiceprint-removed.json';
+const REFUSED_FILE = 'voiceprint-refused.json';
+function readLocal<T>(name: string): T[] {
+  try { const x = JSON.parse(fs.readFileSync(localFile(name), 'utf-8')) as unknown; return Array.isArray(x) ? x as T[] : []; } catch { return []; }
+}
+function writeLocal(name: string, rows: unknown[]): void {
+  if (rows.length === 0) { fs.rmSync(localFile(name), { force: true }); return; }
+  const tmp = `${localFile(name)}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(rows), { mode: 0o600 });
+  fs.renameSync(tmp, localFile(name));
+}
+
+/** The deleted samples that can still be put back, newest first. */
+function removedSamples(): RemovedSample[] {
+  const all = readLocal<RemovedSample>(REMOVED_FILE);
+  if (all.length === 0) return all;
+  const lib = library.get();
+  const epochs = new Set(lib.deadEpochs ?? []);
+  const gens = new Set(lib.deadGens ?? []);
+  const live = all.filter((r) => !r.marks.some((m) => (m.e && epochs.has(m.e)) || (m.g && gens.has(m.g))));
+  if (live.length !== all.length) writeLocal(REMOVED_FILE, live);
+  return live;
 }
 export function ingestRemoteMeetingVoices(body: string): { file: KeyedFile; changed: boolean } {
   return meetings.ingestRemote(body);
@@ -133,6 +173,11 @@ export function ingestVoicesSidecar(
     const now = Date.now();
     const mv = meetings.get();
     meetings.apply([...meetingVoicesOps(mv, eventId, sidecar, recordedAt || now), ...pruneMeetingVoicesOps(mv, now)]);
+    const no = sidecar.refused?.Me;
+    if (no) {
+      const rest = readLocal<RefusedSample>(REFUSED_FILE).filter((r) => r.eventId !== eventId);
+      writeLocal(REFUSED_FILE, [{ eventId, at: recordedAt || now, like: no.like, secs: no.secs }, ...rest].slice(0, REFUSED_KEEP));
+    }
     const me = sidecar.speakers?.Me;
     if (me && sidecar.mode !== 'room') {
       library.apply(learnOwnerOps(library.get(), eventId, me, recordedAt || now));
@@ -211,18 +256,71 @@ export function listVoicePeople(): Array<{ id: string; name: string; owner: bool
   }));
 }
 
-/** Delete one person (by id or name) everywhere, leaving a tombstone. */
-export function deleteVoicePerson(idOrName: string): { ok: boolean; id?: string; error?: string } {
+function findPerson(idOrName: string): VoicePerson | undefined {
   const people = libraryPeople(library.get());
   const wanted = normalizeName(idOrName);
-  const p = people.find((x) => x.id === idOrName)
+  return people.find((x) => x.id === idOrName)
     ?? people.find((x) => normalizeName(x.name) === wanted)
-    ?? (normalizeName(idOrName) === 'me' ? people.find((x) => x.id === OWNER_PERSON_ID) : undefined);
+    ?? (wanted === 'me' ? people.find((x) => x.id === OWNER_PERSON_ID) : undefined);
+}
+
+/** One person's stored samples; null = nobody by that name. */
+export function listVoiceSamples(idOrName: string): VoiceSample[] | null {
+  const p = findPerson(idOrName);
+  return p ? samplesOf(p) : null;
+}
+
+/** What is not in the print: samples deleted here that can be put back, and (the user's own) the last ones refused. */
+export function voiceSamplesAside(idOrName: string): { removed: Array<{ id: string; removedAt: number }>; refused: RefusedSample[] } {
+  const pid = findPerson(idOrName)?.id ?? (normalizeName(idOrName) === 'me' ? OWNER_PERSON_ID : personIdFor(idOrName));
+  return {
+    removed: removedSamples().filter((r) => r.personId === pid).map(({ id, removedAt }) => ({ id, removedAt })),
+    refused: pid === OWNER_PERSON_ID ? readLocal<RefusedSample>(REFUSED_FILE) : [],
+  };
+}
+
+/** Put a sample deleted on this Mac back, for all Macs. */
+export function restoreVoiceSample(idOrName: string, sampleId: string): { ok: boolean; samples?: number; error?: string } {
+  const pid = findPerson(idOrName)?.id ?? (normalizeName(idOrName) === 'me' ? OWNER_PERSON_ID : personIdFor(idOrName));
+  const all = removedSamples();
+  const r = all.find((x) => x.personId === pid && x.id === sampleId);
+  if (!r) return { ok: false, error: `no deleted sample ${sampleId} of “${idOrName}” on this Mac` };
+  // A Reprocess may have stored a fresh one of that meeting since: it stays.
+  if (library.get().entries[r.key]?.v !== undefined) return { ok: false, error: `“${idOrName}” has a sample ${sampleId} already` };
+  library.apply([{ key: r.key, value: r.value }]);
+  writeLocal(REMOVED_FILE, all.filter((x) => x !== r));
+  return { ok: true, samples: findPerson(pid)?.vectors.length ?? 0 };
+}
+
+/** Delete ONE sample of a person (an id from listVoiceSamples); the rest of the print stays. Synced like any per-key delete. Kept on this Mac for restoreVoiceSample. */
+export function deleteVoiceSample(idOrName: string, sampleId: string): { ok: boolean; left?: number; error?: string } {
+  const p = findPerson(idOrName);
+  if (!p) return { ok: false, error: `no voiceprint for “${idOrName}”` };
+  const s = samplesOf(p).find((x) => x.id === sampleId);
+  if (!s) return { ok: false, error: `“${idOrName}” has no sample ${sampleId}` };
+  const key = vecKey(p.id, s.meetingId, s.speaker);
+  const had = library.get().entries[key];
+  const kept: RemovedSample = { key, id: sampleId, personId: p.id, value: had.v, marks: [{ e: had.e, g: had.g }], removedAt: Date.now() };
+  const others = removedSamples().filter((r) => r.key !== key);
+  // Kept first: a sample that can't be put aside is not deleted.
+  try { writeLocal(REMOVED_FILE, [kept, ...others].slice(0, REMOVED_KEEP)); }
+  catch (e) { return { ok: false, error: `could not keep a copy, nothing deleted: ${e instanceof Error ? e.message : String(e)}` }; }
+  const now = library.apply([{ key, remove: true }]).entries[key];
+  // The delete's own marks too: they are what a later clear on any Mac covers.
+  writeLocal(REMOVED_FILE, [{ ...kept, marks: [...kept.marks, { e: now.e, g: now.g }] }, ...others].slice(0, REMOVED_KEEP));
+  return { ok: true, left: p.vectors.length - 1 };
+}
+
+/** Delete one person (by id or name) everywhere, leaving a tombstone. */
+export function deleteVoicePerson(idOrName: string): { ok: boolean; id?: string; error?: string } {
+  const p = findPerson(idOrName);
   const id = p?.id ?? (idOrName.startsWith('n') && idOrName.length === 17 ? idOrName : personIdFor(idOrName));
   if (!library.exists() || (!p && !library.get().entries[`p:${id}|name`])) {
     return { ok: false, error: `no voiceprint for “${idOrName}”` };
   }
   library.commit(tombstoneGroup(library.get(), `p:${id}`, Date.now()));
+  removedSamples();
+  if (id === OWNER_PERSON_ID) writeLocal(REFUSED_FILE, []);
   // Matches already shown for that person go too.
   const mv = meetings.get();
   const ops: KeyedOp[] = [];
@@ -241,6 +339,8 @@ export function clearAllVoiceprints(): void {
   const now = Date.now();
   if (library.exists()) library.commit(clearKeyed(library.get(), now));
   if (meetings.exists()) meetings.commit(clearKeyed(meetings.get(), now));
+  writeLocal(REMOVED_FILE, []);
+  writeLocal(REFUSED_FILE, []);
 }
 
 /**

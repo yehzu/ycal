@@ -367,8 +367,13 @@ export function prepareMergedSummary(base: string, notes: NotesPort, tzOffsetMin
 }
 
 /** Re-summarize of an ordinary note with speakers the user added (@shared/mergeEdits editedSummaryInput); null = transcript.txt as it is. */
-export function prepareEditedSummary(base: string, eventId: string, notes: NotesPort): { transcript: string; handLines: string; context: string } | null {
-  if (!notes.readable()) return null;
+export function prepareEditedSummary(base: string, eventId: string, notes: NotesPort, log: (line: string) => void = () => {}): { transcript: string; handLines: string; context: string } | null {
+  // Not refused, as a merged note's is: that would stop every ordinary
+  // Re-summarize for edits most notes don't have. But it is said.
+  if (!notes.readable()) {
+    log(`summary(${eventId}) note edits can't be read right now — summarized from transcript.txt as it is`);
+    return null;
+  }
   const got = editedSummaryInput(readText(`${base}.transcript.txt`) ?? '', notes.overlay(eventId));
   if (!got) return null;
   fs.writeFileSync(correctedPath(base), got.text);

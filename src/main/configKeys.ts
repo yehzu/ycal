@@ -241,6 +241,14 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     patch: (_s, v) => ({ ui: { recorderRoomSpeakers: { enabled: v as boolean } } }),
   },
   {
+    key: 'recorderRelabelPlayback.enabled',
+    type: 'boolean',
+    default: false,
+    description: 'Online meeting, you alone at the mic without headphones: lines of Me that are the loudspeakers go to the remote speaker (needs recorderVoiceprint.enabled). Applies to recordings transcribed from now on, a Reprocess included. See what it would change first: `ycal recordings check-playback <event-id>`.',
+    read: (s) => s.ui.recorderRelabelPlayback?.enabled,
+    patch: (_s, v) => ({ ui: { recorderRelabelPlayback: { enabled: v as boolean } } }),
+  },
+  {
     key: 'recorderMeetImport.enabled',
     type: 'boolean',
     default: true,

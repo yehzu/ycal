@@ -17,7 +17,7 @@
 //   • Descriptions HTML-stripped; null when empty.
 //   • Calendar/account references include both id + human label.
 import {
-  clearAllVoiceprints, deleteVoicePerson, isVoiceprintEnabled, listVoicePeople,
+  clearAllVoiceprints, deleteVoicePerson, deleteVoiceSample, isVoiceprintEnabled, listVoicePeople, listVoiceSamples, restoreVoiceSample, voiceSamplesAside,
 } from './voiceprintStore';
 import { app, BrowserWindow } from 'electron';
 import { readFileSync, existsSync } from 'node:fs';
@@ -60,6 +60,7 @@ import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
 } from './meetingArchive';
 import { getNote, listNotes } from './notesStore';
+import { getNotesOverlayFile } from './notesOverlayStore';
 import { meetImportRequest, meetImportScanStart, meetImportStatus } from './meetImportRunner';
 import type { MeetImportStatus } from '@shared/meetImport';
 import { peekIntentState } from './intentsStore';
@@ -69,7 +70,9 @@ import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
   type BackfillReport,
   addToMergedNote, askOtherMacToUnmerge, mergeRecordingsCli, unmergeRecordingCli,
+  checkPlayback,
 } from './meetRecorder';
+import { namesByLabel, renderPlaybackCheck, sortPlaybackLines } from '@shared/playbackCheck';
 import { dedupEvents } from '@shared/dedup';
 import { htmlToPlainText } from '@shared/htmlText';
 import { DEFAULT_MERGE_CRITERIA, IPC } from '@shared/types';
@@ -1194,9 +1197,24 @@ async function cmdRecordingsFromMeet(args: ParsedArgs, io: CliIo): Promise<numbe
   return res.ok ? 0 : 1;
 }
 
+// `ycal recordings check-playback <event-id | file-stem>` — what
+// recorderRelabelPlayback would change in one recording. Writes nothing.
+async function cmdCheckPlayback(args: ParsedArgs, io: CliIo): Promise<number> {
+  const target = args.positional[1];
+  if (!target || args.positional.length > 2) throw new CliError('usage: ycal recordings check-playback <event-id | recording-file-stem>');
+  const got = await checkPlayback(target).catch((e: unknown) => { throw new CliError(e instanceof Error ? e.message : String(e)); });
+  const check = sortPlaybackLines(got.report);
+  const note = got.eventId ? await getNote(got.eventId, null).catch(() => null) : null;
+  const names = namesByLabel(note?.speakers ?? [], got.eventId ? getNotesOverlayFile().notes[got.eventId]?.speakerNames : undefined);
+  emit({ command: 'recordings check-playback', eventId: got.eventId, title: got.title, ...check }, getFormat(args),
+    () => renderPlaybackCheck(got.title, check, names), io);
+  return 0;
+}
+
 async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   if (args.positional[0] === 'merge') return cmdRecordingsMerge(args, io);
   if (args.positional[0] === 'from-meet') return cmdRecordingsFromMeet(args, io);
+  if (args.positional[0] === 'check-playback') return cmdCheckPlayback(args, io);
   if (args.positional[0] === 'add') {
     const [, id, take] = args.positional;
     if (!id || !take || args.positional.length > 3) throw new CliError('usage: ycal recordings add <merged-note-event-id> <recording-file-stem> [--dry-run]');
@@ -1938,7 +1956,7 @@ async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
 
 // ---------- 記住講者的聲音: `ycal voiceprint` ----------
 
-const VOICEPRINT_USAGE = 'usage: ycal voiceprint list | clear --yes | forget <name> | backfill [--dry-run] | status';
+const VOICEPRINT_USAGE = 'usage: ycal voiceprint list | samples <name> | clear --yes | forget <name> | forget-sample <name> <sample-id> | restore-sample <name> <sample-id> | backfill [--dry-run] | status';
 
 async function cmdVoiceprint(args: ParsedArgs, io: CliIo): Promise<number> {
   const [action = 'list', ...rest] = args.positional;
@@ -1969,6 +1987,43 @@ async function cmdVoiceprint(args: ParsedArgs, io: CliIo): Promise<number> {
     const r = deleteVoicePerson(who);
     if (!r.ok) throw new CliError(r.error ?? 'not found');
     emit({ command: 'voiceprint', action: 'forget', ok: true, id: r.id }, format, () => `Forgot “${who}”.`, io);
+    return 0;
+  }
+  if (action === 'samples') {
+    const who = rest.join(' ').trim();
+    if (!who) throw new CliError(VOICEPRINT_USAGE);
+    const samples = listVoiceSamples(who);
+    if (!samples) throw new CliError(`no voiceprint for “${who}”`);
+    const aside = voiceSamplesAside(who);
+    const day = (ms: number): string => new Date(ms).toLocaleDateString('en-CA');
+    emit({ command: 'voiceprint', action: 'samples', who, samples, ...aside }, format, () => [
+      `${samples.length} sample(s) of “${who}” — "like" = how much one sounds like the others (1 = the same voice)`,
+      ...samples.map((s) => `  ${s.id}  ${new Date(s.at).toLocaleDateString('en-CA')}  ${s.secs === null ? '?' : s.secs.toFixed(0)} s  like ${s.likeOthers ?? '—'}`),
+      ...(aside.refused.length ? ['Not stored on this Mac lately — did not sound like the samples above (needs 0.50). Your own voice again and again? A sample above may be bad, or the microphone changed:',
+        ...aside.refused.map((r) => `  ${r.eventId}  ${day(r.at)}  ${r.secs.toFixed(0)} s  like ${r.like}`)] : []),
+      ...(aside.removed.length ? [`Deleted on this Mac — \`ycal voiceprint restore-sample "${who}" <id>\` puts one back:`,
+        ...aside.removed.map((r) => `  ${r.id}  deleted ${day(r.removedAt)}`)] : []),
+    ].join('\n'), io);
+    return 0;
+  }
+  // Its own word, not a flag of `forget`: an app that doesn't know it must
+  // refuse, not delete the whole person.
+  if (action === 'forget-sample') {
+    const id = rest[rest.length - 1];
+    const who = rest.slice(0, -1).join(' ').trim();
+    if (!who || !id) throw new CliError(VOICEPRINT_USAGE);
+    const r = deleteVoiceSample(who, id);
+    if (!r.ok) throw new CliError(r.error ?? 'not found');
+    emit({ command: 'voiceprint', action: 'forget-sample', ok: true, id, left: r.left }, format, () => `Forgot sample ${id} of “${who}”; ${r.left} left. Put it back: ycal voiceprint restore-sample "${who}" ${id}`, io);
+    return 0;
+  }
+  if (action === 'restore-sample') {
+    const id = rest[rest.length - 1];
+    const who = rest.slice(0, -1).join(' ').trim();
+    if (!who || !id) throw new CliError(VOICEPRINT_USAGE);
+    const r = restoreVoiceSample(who, id);
+    if (!r.ok) throw new CliError(r.error ?? 'not found');
+    emit({ command: 'voiceprint', action: 'restore-sample', ok: true, id, samples: r.samples }, format, () => `Put sample ${id} of “${who}” back; ${r.samples} now.`, io);
     return 0;
   }
   if (action === 'backfill') {
@@ -2140,6 +2195,13 @@ COMMANDS
                             import; never replaces a recorded note).
                             Also: --status (what the automatic importer is
                             doing), --scan (check for new recordings now)
+  recordings check-playback <event-id | file-stem>
+                            Which "Me" lines are really the loudspeakers, as
+                            a before/after list (--format markdown). Changes
+                            nothing; transcribes a copy again, so it takes
+                            minutes, and a meeting that ends meanwhile is
+                            transcribed after it. The setting that applies it:
+                            recorderRelabelPlayback.enabled
   transcript <event-id>     Print the transcript for one recording.
                             Or: --query "<title-substring>"  (must be unique)
   summary    <event-id>     Print the raw summary artifact (Markdown note).
@@ -2175,6 +2237,15 @@ COMMANDS
   voiceprint clear --yes    Delete every voiceprint (library + per-meeting
                             vectors) on all your Macs (synced tombstone).
   voiceprint forget <name>  Delete one person's voiceprint ("me" = your own).
+  voiceprint samples <name> One person's stored samples ("me" = your own):
+                            meeting, date, seconds, likeness to the others.
+  voiceprint forget-sample <name> <sample-id>
+                            Delete one of them (id from "samples"), on all
+                            your Macs. Reprocessing that meeting on any Mac
+                            stores its sample again, unless it is refused.
+  voiceprint restore-sample <name> <sample-id>
+                            Put a deleted one back, on all your Macs. Only
+                            the Mac it was deleted on can: the copy is there.
   voiceprint backfill       Compute voiceprints for recent diarized meetings
                             that lack them (background; never re-summarises).
                             Flag: --dry-run. Progress: voiceprint status.

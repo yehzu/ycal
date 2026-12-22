@@ -1,0 +1,63 @@
+// `ycal recordings check-playback`: which `Me` lines of one recording are the
+// loudspeakers, as a before / after list to read. diarize.py writes the
+// report (--playback-report); this words it. Pure.
+
+export interface PlaybackLine {
+  off: number;               // ms, transcript time
+  dur: number;
+  text: string;
+  like: number | null;       // how much the line sounds like the user; null = too short to tell
+  /** Why it stays `Me` although it lies under a loudspeaker voice; null = it is playback. */
+  keep: 'own' | 'short' | 'nobody' | null;
+  to: string | null;         // the remote speaker at that moment
+  remote: string;            // what the remote side was saying at that moment
+}
+export interface PlaybackReport { version: number; me: number; lines: PlaybackLine[] }
+
+export interface PlaybackCheck { me: number; changes: PlaybackLine[]; tooShort: PlaybackLine[]; nobody: PlaybackLine[]; own: PlaybackLine[] }
+
+export function sortPlaybackLines(r: PlaybackReport): PlaybackCheck {
+  const by = (keep: PlaybackLine['keep']): PlaybackLine[] => r.lines.filter((l) => l.keep === keep);
+  return { me: r.me, changes: by(null), tooShort: by('short'), nobody: by('nobody'), own: by('own') };
+}
+
+const clock = (ms: number): string => {
+  const s = Math.floor(ms / 1000);
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+};
+const cell = (s: string, max = 120): string => {
+  const one = s.replace(/\s+/g, ' ').trim();
+  const chars = [...one];
+  return (chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : one).replace(/\|/g, '\\|');
+};
+
+/** Transcript label → the name Notes shows: one the user gave (the overlay's `speakerNames`) beats the voice's and the summary's. */
+export const namesByLabel = (speakers: ReadonlyArray<{ id: string; label: string; name: string }>, given: Record<string, string> = {}): Map<string, string> =>
+  new Map(speakers.map((s) => [s.label, given[s.id] || s.name]));
+
+/** Markdown. `names`: the note's name for a transcript label, where it has one. */
+export function renderPlaybackCheck(title: string, c: PlaybackCheck, names: ReadonlyMap<string, string> = new Map()): string {
+  const who = (label: string): string => {
+    const name = names.get(label);
+    return name && name !== label ? `${name} (${label})` : label;
+  };
+  const table = (rows: PlaybackLine[], to: string): string[] => [
+    `| Time | Line now under Me | ${to} | Said online at that moment |`, '| --- | --- | --- | --- |',
+    ...rows.map((l) => `| ${clock(l.off)} | ${cell(l.text)} | ${l.to ? cell(who(l.to)) : '—'} | ${cell(l.remote) || '—'} |`),
+  ];
+  const n = c.changes.length;
+  const out = [`# ${title}`, '', n
+    ? `${n} of ${c.me} "Me" lines are the loudspeakers and would go to the remote speaker. Nothing was changed.`
+    : `None of the ${c.me} "Me" lines would change.`];
+  if (n) out.push('', `## Would change (${n})`, '', ...table(c.changes, 'Would go to'));
+  if (c.tooShort.length) {
+    out.push('', `## Stays Me, not checked (${c.tooShort.length})`, '',
+      'Probably the loudspeakers too, but too short (under 1.5 s) to tell from your voice.', '', ...table(c.tooShort, 'Probably'));
+  }
+  const list = (rows: PlaybackLine[], why: string): void => {
+    if (rows.length) out.push('', `## Stays Me: ${why} (${rows.length})`, '', ...rows.map((l) => `- ${clock(l.off)} ${cell(l.text)}`));
+  };
+  list(c.own, 'grouped with the loudspeakers, but sounds like you');
+  list(c.nobody, 'nobody online was speaking at that moment');
+  return out.join('\n');
+}
