@@ -435,6 +435,8 @@ def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
 
 # Channel lags to try when the merge could not measure one.
 ANY_LAG_S = (-2.0, 10.0)
+# A single line says something about whose voice it is from about this long.
+LINE_VOICE_MIN_S = 1.5
 ROOM_LABEL = "Room·{n}"
 UNSURE_LABEL = "Unsure"
 
@@ -570,6 +572,20 @@ def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, sa
         echo = {c: k if k == "echo" else "owner" for c, k in kinds.items()}
         labels, _ = label_mic_lines(lines, mic_turns, echo, {}, library["thresholds"]) if lag_s is not None else ([], 0)
         labels = [lab if lab == "Other" else None for lab in labels]
+        # Each line is asked once more on its own: the user's words must not
+        # be handed to somebody else, so one that sounds like them stays.
+        prints = [p["centroid"] for p in library["people"] if p.get("owner") and p.get("centroid")]
+        prints += [vectors[c]["v"] for c, k in kinds.items() if k == "owner"]
+        kept = 0
+        for i, (s, e) in enumerate(lines[:len(labels)]):
+            if labels[i] is None or e - s < LINE_VOICE_MIN_S:
+                continue
+            v = embed(audio[int(s * SR):int(min(e, s + UNIT_S) * SR)])
+            if v and max(cosine(v, p) for p in prints) >= library["thresholds"]["candidate"]:
+                labels[i] = None
+                kept += 1
+        if kept:
+            say(f"{kept} lines under a playback voice sound like the owner → kept as [Me]")
         moved = sum(1 for lab in labels if lab)
         say(f"{moved} of {len(lines)} [Me] lines are loudspeaker playback → the remote speaker; the rest stay [Me]"
             if moved else "nothing changed")

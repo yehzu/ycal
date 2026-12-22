@@ -118,7 +118,8 @@ like the owner print), or *unknown*. A voice like the owner print is never
 playback, however much it overlaps the others. `Room·n` and `Unsure` appear
 **only when both you and somebody else were recognised**. Otherwise the one
 change is a `Me` line held by a playback voice: it goes to the remote speaker
-who said it (needs a measured channel lag); every other line stays `Me`. When
+who said it (needs a measured channel lag), unless the line itself (≥ 1.5 s)
+sounds like you; every other line stays `Me`. When
 somebody shares the room, each whisper segment goes to the voice holding ≥ 60 % of the speech under it; with less, or under 0.5 s of
 speech, it is `Unsure`, never `Me`. `<audio>.speakers.log` has a `room
 speakers:` line per voice and the counts. The thresholds live in

@@ -792,6 +792,15 @@ function remoteMeeting(seedShift = 0) {
       /\] SPK2: played back/.test(solo) && /\] Me: owner faint/.test(solo) && !/Room·|\] Unsure/.test(solo) && /1 of 3 \[Me\] lines are loudspeaker playback/.test(solo), solo);
     const over = alone([...sys2, { Start: 49, End: 71, Speaker: 0 }], ['--room-speakers']);
     check('alone: the user talking over the others all along is never called playback', /\] Me: owner faint/.test(over), over);
+    // The model put one sentence of the user's under the playback voice.
+    const mixed = track(110);
+    voice(mixed, 5, 25, { f0: 220, seed: 21, amp: 0.05 }); mixed.fill(0, 12 * SR, 15 * SR); voice(mixed, 12, 15, { f0: 140, seed: 22 }); voice(mixed, 45, 65, { f0: 140, seed: 22 });
+    writeRecording(path.join(dir, 'mixed.m4a'), [mixed, track(110)]);
+    const mixedWav = path.join(dir, 'mixed.wav');
+    spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, 'mixed.m4a'), '-af', 'pan=mono|c0=c0', '-ar', '16000', mixedWav]);
+    const own = alone(sys2, ['--room-speakers', '--mic-audio', mixedWav]);
+    check('alone: a line under a playback voice that itself sounds like the user stays Me',
+      /\] Me: played back/.test(own) && /1 lines under a playback voice sound like the owner/.test(own), own);
     const off = alone(sys2);
     check('alone: switched off, the playback line stays Me', /\] Me: played back owner faint/.test(off), off);
     const unknown = run([]);
