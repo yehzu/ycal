@@ -1115,15 +1115,26 @@ async function cmdWeather(args: ParsedArgs, io: CliIo): Promise<number> {
 async function cmdRecordingsMerge(args: ParsedArgs, io: CliIo): Promise<number> {
   const ids = args.positional.slice(1);
   if (ids.length < 2) {
-    throw new CliError('usage: ycal recordings merge <event-id> <event-id> [...] [--into <calendar-event-id> [--title "<t>"]] [--dry-run] [--force]');
+    throw new CliError('usage: ycal recordings merge <event-id> <event-id> [...] [--into <calendar-event-id> [--title "<t>"] [--account <email>]] [--dry-run] [--force]');
   }
   const into = typeof args.flags.into === 'string' ? args.flags.into : undefined;
   if (args.flags.into !== undefined && !into) throw new CliError('--into needs a calendar event id');
+  let accountId: string | undefined;
+  if (args.flags.account !== undefined) {
+    const email = String(args.flags.account).toLowerCase();
+    accountId = listAccountSummaries().find((a) => a.email.toLowerCase() === email)?.id;
+    if (!accountId) throw new CliError(`--account: ${args.flags.account} is not signed in here (see ycal accounts)`);
+  }
+  // Answers once the files are merged: the summary takes longer than a client
+  // waits, and "did not answer" reads like "run it again".
   const res = await mergeRecordingsCli(ids, {
     dryRun: args.flags['dry-run'] === true, force: args.flags.force === true,
-    into, title: typeof args.flags.title === 'string' ? args.flags.title : undefined,
+    into, title: typeof args.flags.title === 'string' ? args.flags.title : undefined, accountId, background: true,
   });
   (res.ok ? io.out : io.err).write(res.text);
+  if (res.ok && res.plan?.written) {
+    io.out.write(`\nMerged. Its summary is being written now (about a minute; a failed one is retried). Don't run this again — see the note: ycal note ${res.eventId}\n`);
+  }
   return res.ok ? 0 : 1;
 }
 
@@ -2090,8 +2101,11 @@ COMMANDS
                             merge that has no hand edits — one that has
                             them is unmerged first),
                             --into <calendar-event-id> [--title "<t>"]
-                            (the merged note belongs to that calendar event;
-                            the segments are hidden from Notes, files kept)
+                            [--account <email>] (the merged note belongs to
+                            that calendar event; the segments are hidden
+                            from Notes, files kept. Refuses when it can't
+                            tell whose event it is: --account names it).
+                            Answers once merged; the summary follows.
   recordings unmerge <primary-id>
                             Undo a merge (primary = earliest segment, or the
                             --into event): segments shown again with their

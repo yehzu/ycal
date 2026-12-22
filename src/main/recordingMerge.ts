@@ -418,8 +418,8 @@ export function mergeSegmentsFor(opts: MergeOptions): MergePlan {
   const locked = involved.map((s) => lockedMergeOf(s, everything)).find((x) => x);
   const same = previousMemberKeys(previous).join(',') === group.map((s) => s.key).join(',');
   if (locked) {
-    // Merged already, exactly these: nothing to do.
-    if (same && locked.key === primary.key && previous?.summarized === true && !opts.force) return { ...empty, ok: true, upToDate: true, segments: group, gaps, primary, skipped };
+    // Merged already, exactly these: nothing to do (its summary may be on its way).
+    if (same && locked.key === primary.key && !opts.force) return { ...empty, ok: true, upToDate: true, segments: group, gaps, primary, skipped };
     return { ...empty, segments: group, skipped, refused: `${locked.eventId} is already a merged note that keeps hand edits — unmerge it first, then merge again` };
   }
   let carry: CarryPlan | undefined;

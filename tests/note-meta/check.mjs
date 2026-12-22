@@ -100,6 +100,10 @@ function stub(o = {}) {
     transcriptFile: null, summaryFile: null, hasTranscript: false, hasSummary: false }] });
   await N.getNote(EVENT, 'acct');
   check('a local take keeps its filename fallback — no extra Drive read', calls.metaFetch, 0);
+  check('…read from the filename', (await N.getNote(EVENT, 'acct')).title, 'Local Take');
+  fs.writeFileSync(audio.replace('.m4a', '.context.json'), JSON.stringify({ title: '金叔讀書會' }));
+  check('…unless its context.json has the real title (a filename keeps no Chinese)', [(await N.getNote(EVENT, 'acct')).title, N.listNotesLocal()[0].title], ['金叔讀書會', '金叔讀書會']);
+  fs.rmSync(audio.replace('.m4a', '.context.json'));
 }
 
 {

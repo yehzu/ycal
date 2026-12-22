@@ -96,5 +96,39 @@ for (const [name, run, want] of CASES) {
     console.error(`FAIL     ${name}\n  want ${JSON.stringify(want)}\n  got  ${JSON.stringify(got)}`);
   }
 }
+// ── which account an event belongs to (@shared/eventAccount) ─────────────
+// Wrong here = a personal meeting's note in the work account's Drive.
+{
+  const mod = await esbuild.build({ entryPoints: [path.join(ROOT, 'src/shared/eventAccount.ts')], bundle: true, format: 'esm', platform: 'node', write: false });
+  const { resolveEventAccount } = await import('data:text/javascript;base64,' + Buffer.from(mod.outputFiles[0].text).toString('base64'));
+  const ACC = [{ id: 'work', email: 'me@corp.com' }, { id: 'home', email: 'me@gmail.com' }];
+  const cals = (...rows) => [['work', 'primary'], ['home', 'primary'], ...rows].map(([accountId, id, accessRole = 'owner']) => ({ accountId, id, accessRole, primary: id === 'primary' }));
+  // has: "account/calendar" → organizer; down: the ones that can't be asked
+  const run = async (has, calendars, down = []) => {
+    const asked = [];
+    const r = await resolveEventAccount({ accounts: ACC, calendars: async () => { if (!calendars) throw new Error('offline'); return calendars; },
+      get: async (a, c) => { const k = `${a}/${c}`; asked.push(k); if (down.includes(k)) throw new Error('timeout'); return k in has ? { organizer: has[k] } : null; } });
+    return { r, asked };
+  };
+  const is = (name, got, want) => {
+    if (JSON.stringify(got) === JSON.stringify(want)) { pass++; console.log(`ok       ${name}`); }
+    else { fail++; console.error(`FAIL     ${name}\n  want ${JSON.stringify(want)}\n  got  ${JSON.stringify(got)}`); }
+  };
+  const shared = cals(['work', 'family', 'reader'], ['home', 'family', 'owner']);
+  const p = await run({ 'home/primary': 'x@y.z', 'home/family': 'x@y.z' }, shared);
+  is('event account: on a primary calendar → that account, no other calendar asked', [p.r, p.asked], ['home', ['work/primary', 'home/primary']]);
+  is('event account: both invited → the organizer\'s domain', (await run({ 'work/primary': 'boss@corp.com', 'home/primary': 'boss@corp.com' }, shared)).r, 'work');
+  const fam = { 'work/family': 'sync@timetree', 'home/family': 'sync@timetree' };
+  is('event account: only on a synced calendar shared with the work account → its owner, not the first that sees it', (await run(fam, shared)).r, 'home');
+  is('…also while the other account can\'t be asked', (await run(fam, shared, ['work/primary', 'work/family'])).r, 'home');
+  is('event account: seen as a reader while the owner\'s account can\'t be asked → not known, never the reader', (await run(fam, shared, ['home/family'])).r, null);
+  is('…nor when that account\'s calendars could not be listed', (await run(fam, shared.filter((c) => c.accountId === 'work'))).r, null);
+  is('…nor when its primary calendar failed', (await run({ 'work/family': 'a@b.c' }, shared, ['home/primary'])).r, null);
+  is('event account: only one account subscribes to it → that one', (await run({ 'home/club': 'x@club.org' }, cals(['home', 'club', 'reader']))).r, 'home');
+  is('event account: two readers, nothing to tell them apart → not known', (await run({ 'work/club': 'x@club.org', 'home/club': 'x@club.org' }, cals(['work', 'club', 'reader'], ['home', 'club', 'reader']))).r, null);
+  is('event account: nowhere / offline → not known', [(await run({}, shared)).r, (await run({}, null)).r], [null, null]);
+  const many = cals(...Array.from({ length: 40 }, (_, i) => ['home', `c${i}`, 'owner']));
+  is('event account: every calendar is looked at', (await run({ 'home/c39': 'x@y.z' }, many)).r, 'home');
+}
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
