@@ -3243,7 +3243,7 @@ const intoDrive: ArchiveDrive = {
   accountIds: () => listAccounts().map((a) => a.id),
   archive: async (eventId, accountId) => {
     const arch = await listMeetingArchive(eventId, accountId);
-    return arch ? { has: arch.has, meta: arch.meta ? { hostname: arch.meta.hostname, uploadedAt: arch.meta.uploadedAt } : null } : null;
+    return arch ? { has: arch.has, meta: arch.meta ? { hostname: arch.meta.hostname, uploadedAt: arch.meta.uploadedAt } : null, modifiedAt: arch.modifiedAt } : null;
   },
   transcript: async (eventId, accountId) => fs.readFileSync(await fetchMeetingArtifact(eventId, accountId, 'transcript'), 'utf8'),
   remove: async (eventId, accountId) => {
@@ -3405,8 +3405,8 @@ export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boo
       // Still merged here until the files below change: a note taken off Drive
       // (all of it, or part) is owed again until then, and goes back up by
       // itself if this stops. Not when Drive holds another recording's.
-      const drive = await removeMergedArchive(dropArchive, intoDrive, os.hostname(), plan.mergedTranscript ?? null, (accountId) => {
-        noteRemoving(primary.base, accountId);
+      const drive = await removeMergedArchive(dropArchive, intoDrive, os.hostname(), plan.mergedTranscript ?? null, (accountId, modifiedAt) => {
+        noteRemoving(primary.base, accountId, modifiedAt);
         markUploadPending(artifactsInputFor(primary.audioFile, { eventId: primary.eventId, title: primary.title, accountId }), 'an unmerge began removing its Drive note');
       }, removingFrom(primary.base));
       rlog(`unmerge(cli) ${primaryId}: ${drive.line}`);

@@ -489,14 +489,13 @@ export function unmergeCutShort(audioFile: string): string | null {
   return readJson(`${audioFile.replace(/\.m4a$/, '')}.merge.json`)?.unmerging === true ? UNMERGE_CUT_SHORT : null;
 }
 
-/** The accounts whose archive an unmerge began to empty (noteRemoving, before each delete). */
-export function removingFrom(base: string): string[] {
+/** The accounts whose archive an unmerge began to empty, each with the time Drive had for its newest file then (noteRemoving, before each delete). */
+export function removingFrom(base: string): Record<string, string> {
   const x = readJson(`${base}.merge.json`)?.removing;
-  return Array.isArray(x) ? x.filter((a): a is string => typeof a === 'string') : [];
+  return x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, string> : {};
 }
-export function noteRemoving(base: string, accountId: string): void {
-  const before = removingFrom(base);
-  if (!before.includes(accountId)) stampMerge(base, { removing: [...before, accountId] });
+export function noteRemoving(base: string, accountId: string, modifiedAt: string): void {
+  stampMerge(base, { removing: { ...removingFrom(base), [accountId]: modifiedAt } });
 }
 
 /** Why a take can't be transcribed again, null = it can (reprocessRecording asks first). */
@@ -1282,6 +1281,8 @@ export interface IntoDrive {
   archive(eventId: string, accountId: string): Promise<{
     has: { transcript: boolean; summary: boolean };
     meta: { hostname?: string; uploadedAt?: string } | null;
+    /** Drive's own time (ISO) for the newest of its files. */
+    modifiedAt?: string | null;
   } | null>;
 }
 
@@ -1363,33 +1364,37 @@ export interface ArchiveDrive extends IntoDrive {
  * there: the caller undoes nothing, so it can be tried again. Every account
  * is judged before the first delete; `beforeRemoving` runs before each, so
  * that a delete cut short is made good (the note is still merged here).
- * `begun` = the accounts an earlier try began to delete in: what is left there
- * without a transcript is the rest of that same note when its metadata (which
- * a delete takes last) names this Mac. Metadata that is missing or can't be
- * read proves nothing — another Mac's note may have come since: not ok.
+ * `begun` = the accounts an earlier try began to delete in, with Drive's time
+ * for the newest file then: what is left there and not written since is the
+ * rest of that same note. Written since, the metadata may still be the old
+ * note's (it goes up last), so this Mac's name in it proves nothing: not ok.
  */
 export async function removeMergedArchive(
-  eventId: string, drive: ArchiveDrive, localHostname: string, own: string | null, beforeRemoving?: (accountId: string) => void, begun: readonly string[] = [],
+  eventId: string, drive: ArchiveDrive, localHostname: string, own: string | null, beforeRemoving?: (accountId: string, modifiedAt: string) => void, begun: Readonly<Record<string, string>> = {},
 ): Promise<{ ok: boolean; removed: number; kept: number; line: string }> {
   let started = false;
   try {
-    const ours: string[] = [];
+    const ours: Array<{ id: string; modifiedAt: string }> = [];
     let kept = 0;
     const ids = drive.accountIds();
     if (ids.length === 0) throw new Error('no Google account signed in');
     for (const id of ids) {
       const arch = await drive.archive(eventId, id);
       const holds = !!arch && (arch.has.transcript || arch.has.summary);
-      if (!arch || (!holds && !begun.includes(id))) continue;
+      const tried = begun[id] !== undefined;
+      if (!arch || (!holds && !tried)) continue;
+      const at = arch.modifiedAt ?? '';
       const text = arch.has.transcript ? await drive.transcript(eventId, id) : null;
-      const left = begun.includes(id) && !arch.has.transcript;
-      if (left && !arch.meta?.hostname) throw new Error('can\'t tell which Mac the files left there are from');
-      const mine = arch.meta?.hostname === localHostname;
-      const ourMerge = (left && mine) || (!!text?.startsWith('[merged transcript of ') && (text === own || mine));
-      if (ourMerge) ours.push(id); else if (holds) kept++;
+      const merged = !!text?.startsWith('[merged transcript of ');
+      const host = arch.meta?.hostname;
+      const rest = tried && at !== '' && at <= begun[id];
+      if (tried && !rest && !(merged && text === own) && (merged || !text) && (!host || host === localHostname)) {
+        throw new Error('its files changed since the last try, and it can\'t tell which Mac they are from');
+      }
+      if (rest || (merged && (text === own || host === localHostname))) ours.push({ id, modifiedAt: at }); else if (holds) kept++;
     }
-    for (const id of ours) {
-      beforeRemoving?.(id);
+    for (const { id, modifiedAt } of ours) {
+      beforeRemoving?.(id, modifiedAt);
       started = true;
       const r = await drive.remove(eventId, id);
       if (r.error) throw new Error(r.error);

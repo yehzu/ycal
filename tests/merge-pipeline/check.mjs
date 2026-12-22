@@ -90,7 +90,7 @@ export async function uploadMeetingArtifacts(i) {
 export async function uploadMeetingNoteSidecar() { return null; }
 export async function removeMeetingNoteSidecar(id) { (globalThis.__ycalSidecars ||= []).push(id); }
 export async function removeMeetingSummary(id) { (globalThis.__ycalNoSummary ||= []).push(id); if (globalThis.__ycalDrive?.failRemove) throw new Error('offline'); }
-export async function listMeetingArchive(id, acct) { const d = globalThis.__ycalDrive; if (!d) return null; if (d.offline) throw new Error('offline'); return d.archive ? { has: { transcript: d.archive.transcript !== undefined, summary: true }, meta: { hostname: d.archive.hostname } } : null; }
+export async function listMeetingArchive(id, acct) { const d = globalThis.__ycalDrive; if (!d) return null; if (d.offline) throw new Error('offline'); return d.archive ? { has: { transcript: d.archive.transcript !== undefined, summary: true }, meta: { hostname: d.archive.hostname }, modifiedAt: d.archive.at ?? '2026-12-20T00:00:00.000Z' } : null; }
 export async function fetchMeetingArtifact() { globalThis.__ycalDrive.whileAsked?.(); const f = '${HOME}/archived-transcript'; fsMod.writeFileSync(f, globalThis.__ycalDrive.archive.transcript); return f; }
 export async function listAllMeetingArchives() { return []; }
 export async function deleteMeetingArchive() { if (globalThis.__ycalDrive?.half) { delete globalThis.__ycalDrive.archive.transcript; return { driveDeleted: 1, failed: 1 }; } if (globalThis.__ycalDrive) { globalThis.__ycalDrive.archive = null; globalThis.__ycalDrive.onDeleted?.(); } return { driveDeleted: 1 }; }
@@ -643,7 +643,7 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
     d.archive = { transcript: read(`${recj}.transcript.txt`), hostname: os.hostname() }; d.half = true;
     const first = await MR.unmergeRecordingCli(evj, { dryRun: false });
     const still = !!info(recj); d.half = false;
-    if (other) d.archive = { hostname: 'air' };   // meanwhile another Mac's own note, not transcribed yet
+    if (other) d.archive = { hostname: 'air', at: '2026-12-21T00:00:00.000Z' };   // meanwhile another Mac's own note, not transcribed yet
     const second = await MR.unmergeRecordingCli(evj, { dryRun: false });
     check(`14: only half of the merged note could be deleted, unmerged again at once: ${other ? 'another Mac\'s note put there since stays' : 'the rest goes too'}`,
       !first.ok && /could not be deleted/.test(first.text) && still && second.ok && !info(recj) && (d.archive === null) === !other, JSON.stringify({ first, second, left: d.archive }));
