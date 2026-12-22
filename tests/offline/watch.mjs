@@ -28,10 +28,10 @@ const invite = (id, calendarId, days) => ({
 const EVENTS = [1, 2, 3, 4, 5].flatMap((d) => [invite(`work${d}`, 'work', d), invite(`family${d}`, 'family', d)]);
 const until = async (cond, ms = 12_000) => { for (const end = performance.now() + ms; !cond() && performance.now() < end;) await sleep(30); return !!cond(); };
 
-async function start(mac) {
+async function start(mac, filter = {}) {
   const main = await launch(mac, bundle);
   const seen = [];
-  const stop = main.watch.subscribeWatch({ ...main.watch.DEFAULT_WATCH_RUNNER, pollSeconds: 0.2, filter: {} }, (e) => seen.push(e));
+  const stop = main.watch.subscribeWatch({ ...main.watch.DEFAULT_WATCH_RUNNER, pollSeconds: 0.2, filter }, (e) => seen.push(e));
   const kinds = (k) => seen.filter((e) => e.kind === k);
   return { main, seen, kinds, stop: async () => { stop(); await sleep(1500); } };
 }
@@ -116,6 +116,32 @@ for (const [name, rule] of [['one account is unreachable', (q) => (q.accountId =
   await sleep(1200);
   truthy(`first poll after an update while ${name}: nothing comes back as new`, quiet(again) && again.kinds('watch-error').length > 1, summary(again));
   await again.stop();
+}
+for (const [name, filter, synced] of [
+  ['calendars', { calendarIds: ['work'] }, true],
+  ['accounts', { accountIds: ['work-acct'] }, true],
+  ['accounts, on a Mac that never saw the other one', { accountIds: ['work-acct'] }, false],
+]) {
+  // Only work is watched, and it is the other account that is unreachable.
+  G.data.events = [...EVENTS];
+  const mac = newMac(G.base);
+  if (synced) {
+    G.set('ok');
+    await (await launch(mac, bundle)).listEvents({ timeMin: at(-1, 0).dateTime, timeMax: at(14, 0).dateTime });
+    await sleep(300);
+  }
+  G.set((q) => (q.accountId === 'home-acct' ? 'reset' : 'ok'));
+  const w = await start(mac, filter);
+  await until(() => w.seen.length > 0);
+  await sleep(500);
+  truthy(`only some ${name}: another account's trouble does not hold up the start`,
+    w.kinds('watch-armed')[0]?.tracked === 5 && w.kinds('watch-error').length === 0 && quiet(w), summary(w));
+  G.data.events = [...EVENTS.filter((e) => e.id !== 'work3'), invite('really-new', 'work', 6)];
+  w.main.invalidateEventsCache();
+  await until(() => w.kinds('new-invite').length + w.kinds('cancelled').length > 1);
+  truthy('… nor what changes: new and cancelled are both announced',
+    w.kinds('new-invite').map((e) => e.id).join() === 'really-new' && w.kinds('cancelled').map((e) => e.id).join() === 'work3', summary(w));
+  await w.stop();
 }
 {
   // The window has an old copy of a meeting that was moved since.

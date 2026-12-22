@@ -44,7 +44,7 @@ import {
 } from './recorderSetup';
 import type { RecorderSetupKind, RecorderSetupResult } from './recorderSetup';
 import { getModelById } from '@shared/whisperModels';
-import { calKey, resolveTargets, roleOf } from './calendarTargets';
+import { accountInScope, calKey, resolveTargets, roleOf } from './calendarTargets';
 import { DEFAULT_WATCH_RUNNER, subscribeWatch } from './watchRunner';
 import {
   DEFAULT_WATCH_CONFIG, emptyState, evictUnwatched, ingest, renderWatchEvent, runTimers,
@@ -715,7 +715,7 @@ async function fetchShapedEvents(opts: EventQueryOptions): Promise<ShapedEvents>
     calendarIds,
   });
   // Carried out to the command, which reports them on io.err AND in the JSON.
-  const failures = fetch.failures.map(shapeFailure);
+  const failures = fetch.failures.filter((f) => accountInScope(ui, opts, f.accountId)).map(shapeFailure);
   let events = fetch.events.filter((ev) => pairKeys.has(calKey(ev.accountId, ev.calendarId)));
   // Google's timeMin is documented as exclusive on event end, but multi-day
   // all-day events whose exclusive end.date equals our local midnight still

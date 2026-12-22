@@ -302,7 +302,7 @@ async function askGoogle<T>(
 
 export interface ReadOptions {
   // What to make of a calendar or account that can't be read. It is in
-  // `failures` either way.
+  // `failures` either way, unless it is known to have none of `calendarIds`.
   //
   // (absent)     nothing of it. The recorder must not start on a meeting that
   //              may have been cancelled since; the CLI prints facts.
@@ -318,10 +318,12 @@ export interface ReadOptions {
   keep?: 'calendars' | 'events';
 }
 
-/** Whether every account's calendars could be listed the last time (aside from
- * accounts for which asking again changes nothing). */
-export function calendarListsComplete(): boolean {
-  return ![...(calendarCache?.data.unanswered.values() ?? [])].some((why) => !isNeedsReauth(why) && !isGone(why));
+/** Whether the calendars of every account that `matters` are known, from now or
+ * from an earlier time (aside from accounts for which asking again changes
+ * nothing). If so, listAllCalendars with `keep` has them all. */
+export function calendarListsKnown(matters: (accountId: string) => boolean): boolean {
+  return ![...(calendarCache?.data.unanswered ?? [])]
+    .some(([id, why]) => matters(id) && !lastKnown().lists[id] && !isNeedsReauth(why) && !isGone(why));
 }
 
 export async function listAllCalendars(opts: ReadOptions = {}): Promise<CalendarSummary[]> {
@@ -624,6 +626,10 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
     const needsReauth = isNeedsReauth(why);
     const acc = accounts.find((a) => a.id === accountId);
     if (!acc || (needsReauth && opts.keep !== 'events')) continue;
+    // Known to have nothing that was asked for. Without `keep` the caller was
+    // never shown its calendars, so what it asked for says nothing about them.
+    const itsCalendars = lastKnown().lists[accountId];
+    if (opts.keep && filterIds && itsCalendars && !itsCalendars.some((c) => filterIds.has(c.id))) continue;
     targets.filter((c) => c.accountId === accountId).forEach(keepOld);
     failures.push({
       accountId, calendarId: null, accountEmail: acc.email, calendarName: null,

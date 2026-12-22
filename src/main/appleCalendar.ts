@@ -203,8 +203,10 @@ async function canonicalMirrorEvents(
     calendarIds,
     force: true,
   }, { keep: 'calendars' });
-  if (fetched.failures.length > 0) {
-    const failed = fetched.failures
+  // Nothing of an account that is switched off is mirrored.
+  const failures = fetched.failures.filter((f) => ui.accountsActive[f.accountId] !== false);
+  if (failures.length > 0) {
+    const failed = failures
       .map((failure) => failure.calendarName
         ? `${failure.accountEmail}/${failure.calendarName}`
         : failure.accountEmail)

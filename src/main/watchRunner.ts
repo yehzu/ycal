@@ -13,9 +13,9 @@
 import { app } from 'electron';
 import * as path from 'node:path';
 import { promises as fsp, readFileSync } from 'node:fs';
-import { calendarListsComplete, listAllCalendars, listEvents } from './calendar';
+import { calendarListsKnown, listAllCalendars, listEvents } from './calendar';
 import { getUiSettings } from './settings';
-import { resolveTargets, calKey, type TargetFilter } from './calendarTargets';
+import { accountInScope, resolveTargets, calKey, type TargetFilter } from './calendarTargets';
 import {
   DEFAULT_WATCH_CONFIG,
   WATCH_STATE_VERSION,
@@ -132,8 +132,8 @@ interface Fetched {
   incomplete: boolean;
   // Calendars Google won't give out any more ("<account> · <calendar>").
   gone: string[];
-  // False: an account's calendars could not be listed, so `watched` may lack
-  // calendars that are watched all the same.
+  // False: an account's calendars could not be listed and never were, so
+  // `watched` may lack calendars that are watched all the same.
   listsComplete: boolean;
   windowFrom: string;
   windowTo: string;
@@ -153,9 +153,11 @@ async function fetchSnapshot(opts: WatchRunnerOptions): Promise<Fetched> {
   const all = await listAllCalendars({ keep: 'calendars' });
   const ui = getUiSettings();
   const targets = resolveTargets(all, ui, opts.filter);
+  // An account that isn't watched has no say in whether the rest was read.
+  const matters = (accountId: string): boolean => accountInScope(ui, opts.filter, accountId);
   if (targets.pairs.length === 0) {
     // Nothing to watch, or an account whose calendars nobody has seen yet.
-    const listsComplete = calendarListsComplete();
+    const listsComplete = calendarListsKnown(matters);
     return {
       events: [],
       partial: !listsComplete,
@@ -168,7 +170,7 @@ async function fetchSnapshot(opts: WatchRunnerOptions): Promise<Fetched> {
     };
   }
   const byId = new Map(all.map((c) => [c.id, c]));
-  const listed = calendarListsComplete();
+  const listed = calendarListsKnown(matters);
 
   // No `force`: the 30s events cache is a feature here. The poll interval is
   // longer than the TTL, so we still see fresh data, and a renderer refresh
@@ -186,12 +188,13 @@ async function fetchSnapshot(opts: WatchRunnerOptions): Promise<Fetched> {
     .filter((ev) => targets.pairKeys.has(calKey(ev.accountId, ev.calendarId)))
     .map((ev) => toWatchInput(ev, byId.get(ev.calendarId)?.name ?? ev.calendarId));
 
-  const listsComplete = listed && calendarListsComplete();
+  const listsComplete = listed && calendarListsKnown(matters);
+  const failures = res.failures.filter((f) => matters(f.accountId));
   return {
     events,
-    partial: res.failures.length > 0 || !listsComplete,
-    incomplete: !listsComplete || res.failures.some((f) => !f.gone && !f.needsReauth),
-    gone: res.failures.filter((f) => f.gone).map((f) => [f.accountEmail, f.calendarName].filter(Boolean).join(' · ')),
+    partial: failures.length > 0 || !listsComplete,
+    incomplete: !listsComplete || failures.some((f) => !f.gone && !f.needsReauth),
+    gone: failures.filter((f) => f.gone).map((f) => [f.accountEmail, f.calendarName].filter(Boolean).join(' · ')),
     listsComplete,
     windowFrom: timeMin.toISOString(),
     windowTo: timeMax.toISOString(),

@@ -61,6 +61,21 @@ for (const [name, how] of [['connection reset', 'reset'], ['timeout', 'hang'], [
   check(`back after ${name}: clean`, [ids(back), back.failures], [ALL, []]);
 }
 
+// ── an account nobody asked about ───────────────────────────────────────
+{
+  const { mac } = await syncedMac();
+  G.set((q) => (q.accountId === 'home-acct' ? 'reset' : 'ok'));
+  const main = await launch(mac, bundle);
+  const from = (r) => r.failures.map((f) => f.accountId);
+  for (const keep of ['calendars', 'events']) {
+    const work = await ask(main, { ...WINDOW, calendarIds: ['work'] }, { keep });
+    check(`only a work calendar asked for (${keep}): the other account's trouble is not in it`, [ids(work), from(work)], [of('work'), []]);
+    check(`… one of its calendars asked for too (${keep}): it is`, from(await ask(main, { ...WINDOW, calendarIds: ['work', 'family'] }, { keep })), ['home-acct']);
+  }
+  const fresh = await launch(newMac(G.base), bundle);
+  check('an account whose calendars nobody has seen is always reported', from(await ask(fresh, { ...WINDOW, calendarIds: ['work'] }, { keep: 'calendars' })), ['home-acct']);
+}
+
 // ── a smaller question must not shrink what is kept ─────────────────────
 {
   const { mac, main } = await syncedMac();
