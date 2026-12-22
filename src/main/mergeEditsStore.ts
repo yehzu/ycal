@@ -50,6 +50,8 @@ export interface MergeEditsFile {
   settled: string[];
   /** Words the user confirmed on the merged note itself since. */
   confirmed?: string[];
+  /** The ids `confirmed` was read from when a recording was added: until the new summary lands they stand for nothing on show. */
+  counted?: string[];
   /** The flagged terms on show when a summary run began: what the confirmed ids meant until it lands. */
   shown?: Array<{ id: string; heard: string }>;
 }
@@ -222,14 +224,19 @@ export function writeCarry(base: string, plan: CarryPlan): void {
 /**
  * The record with one more part: a recording of the merged note's own event,
  * put at the end. It brings its note and its open words; the overlay (before,
- * after and now) has nothing to change. `keys` = the parts merge.json lists —
+ * after and now) has nothing to change. The words confirmed on the note are
+ * read now, while the terms their ids stand for (`was` = its transcript so
+ * far) are still the ones shown. `keys` = the parts merge.json lists —
  * one an interrupted add left here only is replaced.
  */
-export function withPart(f: MergeEditsFile, keys: readonly string[], take: CarryTake, transcript: string, notes: NotesPort): MergeEditsFile {
+export function withPart(base: string, f: MergeEditsFile, keys: readonly string[], take: CarryTake, transcript: string, was: string, notes: NotesPort): MergeEditsFile {
   const shape: PartShape = { ...shapeOf(take.key, transcript), added: true };
   const { open } = termsByState(flaggedTerms(`${take.base}.note.json`, transcript, notes.glossary(take.eventId)), undefined);
+  const overlay = notes.overlay(f.eventId);
+  const confirmed = confirmedWords(f, shownTerms(base, f.eventId, notes, was), overlay).filter((w) => !open.includes(w));
   return {
     ...f,
+    ...(overlay?.resolvedTermIds?.length ? { confirmed, counted: overlay.resolvedTermIds } : {}),
     shape: { ...f.shape, parts: [...f.shape.parts.filter((p) => keys.includes(p.key)), shape] },
     parts: [...f.parts.filter((p) => keys.includes(p.key)), partNote(take, undefined, shape)],
     settled: f.settled.filter((w) => !open.includes(w)),
@@ -317,15 +324,14 @@ const correctedPath = (base: string): string => `${base}.corrected-transcript.tx
 const handLinesPath = (base: string): string => `${base}.corrected-lines.txt`;
 
 /** The flagged terms Notes shows on a merged note: none of its own until the merged summary lands (getNote). */
-function shownTerms(base: string, eventId: string, notes: NotesPort): Array<{ id: string; heard: string }> {
-  const merged = readText(`${base}.transcript.txt`) ?? '';
+function shownTerms(base: string, eventId: string, notes: NotesPort, merged = readText(`${base}.transcript.txt`) ?? ''): Array<{ id: string; heard: string }> {
   const done = readJson<{ summarized?: boolean }>(`${base}.merge.json`)?.summarized === true;
   return done ? flaggedTerms(`${base}.note.json`, merged, notes.glossary(eventId)) : deriveTermsFromGlossary(merged, notes.glossary(eventId));
 }
 
-/** Words confirmed on the merged note so far: ids the merge did not set itself, read against the terms they were given for. */
+/** Words confirmed on the merged note so far: ids neither set by the merge itself nor `counted` already, read against the terms they were given for. */
 function confirmedWords(f: MergeEditsFile, terms: ReadonlyArray<{ id: string; heard: string }>, overlay: NoteOverlay | undefined): string[] {
-  const mine = new Set(f.after.resolvedTermIds ?? []);
+  const mine = new Set([...(f.after.resolvedTermIds ?? []), ...(f.counted ?? [])]);
   const added = (overlay?.resolvedTermIds ?? []).filter((id) => !mine.has(id));
   return [...new Set([...(f.confirmed ?? []), ...termsByState(terms, added).resolved])];
 }
@@ -373,7 +379,7 @@ export function finishMergedSummary(base: string, notes: NotesPort, now = Date.n
   const list = (words: string[]): string[] | undefined => { const ids = resolvedIdsFor(terms, words); return ids.length ? ids : undefined; };
   // `after` keeps only the merge's own ids, so a term the user confirmed on
   // the merged note still counts as their edit when it is unmerged.
-  const { shown: _s, ...rest } = f;
+  const { shown: _s, counted: _c, ...rest } = f;
   write(base, { ...rest, confirmed, after: { ...f.after, resolvedTermIds: list(f.settled) } });
   const next: NoteOverlay = { ...cur, resolvedTermIds: list([...f.settled, ...confirmed]), ...(cur.transcriptTouchedAt ? { noteAt: now } : {}) };
   const ops = diffNoteOverlay(cur, next);

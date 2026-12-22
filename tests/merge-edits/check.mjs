@@ -578,6 +578,23 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
     w.end();
   }
 
+  // a term confirmed on the note, then a recording added: read by the terms it was given for, whatever the dictionary flags meanwhile
+  for (const dict of [[], ['hello', 'fine', 'nemo'].map((x) => ({ canonical: x.toUpperCase(), aliases: [x], category: 'person' }))]) {
+    const w = bookClub(), st = w.st, { id, key, base } = late(w, { into: INTO });
+    const port = { ...st.port, glossary: () => dict };
+    const land = (words) => { fs.writeFileSync(`${base}.note.json`, JSON.stringify({ terms: words.map((heard) => ({ heard })) })); M.markMergeSummarizedIfMerged(base); S.finishMergedSummary(base, port); };
+    land(['hello', 'zed', 'kwami']);
+    const own = st.content(id).resolvedTermIds ?? [];
+    st.edit(id, { resolvedTermIds: [...own, 't-1', ...(own.includes('t-2') ? [] : ['t-2'])] });   // zed, and kwami: flagged in the late one too
+    const r = M.addToMerge(w.dir, id, key, { notes: port, tzOffsetMin: TZ });
+    S.prepareMergedSummary(base, port, TZ);   // failed
+    S.prepareMergedSummary(base, port, TZ);   // its retry
+    land(['fine', 'kwami', 'hello', 'zed']);
+    check(`8c: confirmed on the note before one was added (${dict.length ? 'a' : 'no'} dictionary): still confirmed, nothing else is, and a word the new one flags is open`, r.ok && eq(st.content(id).resolvedTermIds, ['t-3']), st.content(id).resolvedTermIds);
+    check('8c: …and nothing of that is left in the record', !('counted' in JSON.parse(read(`${base}.merge-edits.json`))));
+    w.end();
+  }
+
   // a quit at every write, then added again
   const WR = ['writeFileSync', 'renameSync'];
   let points = 0; const bad = [];

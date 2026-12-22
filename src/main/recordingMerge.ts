@@ -445,6 +445,7 @@ export function addToMerge(dir: string, noteId: string, takeKey: string, opts: {
   };
   if (opts.dryRun) return plan;
 
+  const edits = withPart(primary.base, record, keys, take, own, before, opts.notes);
   const file = `${primary.base}.merge.json`;
   const { adding, ...rest } = info;
   if (adding !== take.key) {
@@ -453,7 +454,7 @@ export function addToMerge(dir: string, noteId: string, takeKey: string, opts: {
   }
   fs.writeFileSync(`${primary.base}.transcript.txt.tmp`, merged);
   fs.renameSync(`${primary.base}.transcript.txt.tmp`, `${primary.base}.transcript.txt`);
-  writeMergeEdits(primary.base, withPart(record, keys, take, own, opts.notes));
+  writeMergeEdits(primary.base, edits);
   markSummaryDue(primary, 'a recording was added: the merged summary is made again');
   fs.writeFileSync(`${file}.tmp`, JSON.stringify({
     ...rest, summarized: false, segments: [...segments, segmentRecord(take)],
