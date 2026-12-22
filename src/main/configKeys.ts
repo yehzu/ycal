@@ -236,7 +236,7 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     key: 'recorderRoomSpeakers.enabled',
     type: 'boolean',
     default: true,
-    description: 'Online meeting with others in your room: label them Room·n instead of Me (needs recorderVoiceprint.enabled). Applies to recordings processed from now on.',
+    description: 'Online meeting with others in your room: label them Room·n instead of Me (needs recorderVoiceprint.enabled). Applies to recordings transcribed from now on, a Reprocess of an old one included; Re-summarize changes nothing.',
     read: (s) => s.ui.recorderRoomSpeakers?.enabled,
     patch: (_s, v) => ({ ui: { recorderRoomSpeakers: { enabled: v as boolean } } }),
   },
