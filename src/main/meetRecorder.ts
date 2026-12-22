@@ -41,7 +41,7 @@ import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalen
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady } from './recorderSetup';
-import { archiveStateAnywhere, deleteMeetingArchive, listAllMeetingArchives, listMeetingArchive, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { archiveStateAnywhere, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { isMeetImportTake } from './meetImport';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 import { listAccounts } from './tokenStore';
@@ -55,7 +55,7 @@ import {
   writeSummaryVoicesFile,
 } from './voiceprintStore';
 import { VOICE_MEETING_RETAIN_DAYS } from '@shared/voiceprint';
-import { applyOverlayOps, getNotesOverlayFile } from './notesOverlayStore';
+import { applyOverlayOps, getNotesOverlayFile, notesOverlayReadable } from './notesOverlayStore';
 import { getIntentState, runIntentCommand } from './intentsStore';
 import { intentPromptBlockForEvent, seriesIdFromEventId, seriesRule } from '@shared/intents';
 import { createResummarizeBatch, type ResummarizeItem } from '@shared/resummarizeBatch';
@@ -98,7 +98,7 @@ import {
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { busySelectors, perLineEdits, rebuildMergeAfterReprocess, EXPERIMENTAL_LINE, type IntentsPort, type IntoDrive, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, writeSegmentInfo } from './recordingMerge';
+import { type ArchiveDrive, busySelectors, ownTakesOf, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareMergedSummary } from './mergeEditsStore';
 
@@ -1026,6 +1026,9 @@ export async function reprocessRecording(
     && (r.state === 'processing' || r.state === 'uploading'))) {
     throw new Error('this recording is still being processed — wait for it to finish, then try again');
   }
+  // A merge that carried hand edits is not rebuilt around a new transcript.
+  const blocked = reprocessBlocked(safe);
+  if (blocked) throw new Error(blocked);
   // Drop any stale status for this event so postProcess's final
   // status.set isn't fighting an older 'done'/'failed' entry. Also
   // clear `skipped` so a later auto-record on the same eventId can
@@ -3118,12 +3121,14 @@ async function summarizeMerge(primary: { eventId: string; audioFile: string; tit
 // The real Drive behind `--into`'s pre-check (recordingMerge.ts#checkIntoRemote):
 // every signed-in account is asked, and an account that could not be asked
 // is reported as such — never read as "no note there".
-const intoDrive: IntoDrive = {
+const intoDrive: ArchiveDrive = {
   accountIds: () => listAccounts().map((a) => a.id),
   archive: async (eventId, accountId) => {
     const arch = await listMeetingArchive(eventId, accountId);
     return arch ? { has: arch.has, meta: arch.meta ? { hostname: arch.meta.hostname, uploadedAt: arch.meta.uploadedAt } : null } : null;
   },
+  transcript: async (eventId, accountId) => fs.readFileSync(await fetchMeetingArtifact(eventId, accountId, 'transcript'), 'utf8'),
+  remove: (eventId, accountId) => deleteMeetingArchive(eventId, accountId),
 };
 
 // --into carries an ad-hoc Meet's intent (`e|meet-…`) to the calendar event
@@ -3154,6 +3159,7 @@ const intentsPort: IntentsPort = {
 // The Notes overlay a merge carries hand edits through (mergeEditsStore.ts).
 // Main writes it here, not the renderer, so every window is told.
 const notesPort: NotesPort = {
+  readable: notesOverlayReadable,
   overlay: (eventId) => getNotesOverlayFile().notes[eventId],
   apply: (eventId, ops) => {
     const file = applyOverlayOps(eventId, ops);
@@ -3208,27 +3214,42 @@ export async function mergeRecordingsCli(
   return { ok: res.ok, text, plan, ...(refused ? { refused } : {}), ...(plan?.primary ? { eventId: plan.primary.eventId } : {}) };
 }
 
-/** `ycal recordings unmerge <primary-id> [--dry-run]` (cli.ts). */
-export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boolean }): Promise<{ text: string; ok: boolean }> {
+/**
+ * `ycal recordings unmerge <primary-id> [--dry-run] [--force]` (cli.ts), and
+ * the app's Unmerge. `edited` = refused because the merged note was edited
+ * since the merge; `force` goes ahead and keeps a copy of those edits.
+ */
+export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boolean; force?: boolean }): Promise<{ text: string; ok: boolean; edited?: string[] }> {
   // Not while a take of it is in the pipeline or its merged summary runs.
-  const busy = unmergeBusy(recordingsDir(), primaryId, [...recordings.values()], mergeSummariesInFlight);
-  if (busy.length > 0 && !opts.dryRun) {
-    return { ok: false, text: `still recording / processing: ${busy.join(', ')} — try again when it is done\n` };
-  }
-  const plan = unmergeSegments(recordingsDir(), primaryId, { ...opts, intents: intentsPort, notes: notesPort });
-  let text = (opts.dryRun ? 'DRY RUN — nothing changed\n' : '') + (plan.refused ? `REFUSED: ${plan.refused}\n` : plan.lines.join('\n') + '\n');
-  if (!plan.ok || opts.dryRun) return { ok: plan.ok, text };
-  rlog(`unmerge(cli) ${primaryId}: ${plan.lines.length} step(s)`);
+  const isBusy = (): string[] => unmergeBusy(recordingsDir(), primaryId, [...recordings.values()], mergeSummariesInFlight);
+  const refuse = (busy: string[]): { ok: false; text: string } => ({ ok: false, text: `still recording / processing: ${busy.join(', ')} — try again when it is done\n` });
+  if (!opts.dryRun && isBusy().length > 0) return refuse(isBusy());
+  const undo = (dryRun: boolean): ReturnType<typeof unmergeSegments> => unmergeSegments(recordingsDir(), primaryId, { dryRun, force: opts.force, intents: intentsPort, notes: notesPort });
+  // What it would do, first: a refusal comes before anything is touched, and
+  // the note on Drive goes before the files here — a Drive that can't be
+  // asked leaves everything as it was.
+  let plan = undo(true);
+  let text = opts.dryRun ? 'DRY RUN — nothing changed\n' : '';
+  if (!plan.ok) return { ok: false, text: `${text}REFUSED: ${plan.refused}\n`, ...(plan.edited ? { edited: plan.edited } : {}) };
+  if (opts.dryRun) return { ok: true, text: text + plan.lines.join('\n') + '\n' };
   if (plan.dropArchive) {
-    // Only this Mac's own upload: another Mac may have recorded the event since.
-    try {
-      for (const accountId of intoDrive.accountIds()) {
-        const arch = await intoDrive.archive(plan.dropArchive, accountId);
-        if (arch && arch.meta?.hostname === os.hostname()) await deleteMeetingArchive(plan.dropArchive, accountId);
-      }
-    } catch (e) {
-      text += `the merged note on Drive could not be removed: ${e instanceof Error ? e.message : String(e)}\n`;
-    }
+    const drive = await removeMergedArchive(plan.dropArchive, intoDrive, os.hostname(), plan.mergedTranscript ?? null);
+    rlog(`unmerge(cli) ${primaryId}: ${drive.line}`);
+    if (!drive.ok) return { ok: false, text: `REFUSED: ${drive.line}\n` };
+    text += `${drive.line}\n`;
+    if (isBusy().length > 0) return refuse(isBusy());
+  }
+  const { dropArchive } = plan;
+  plan = undo(false);
+  if (!plan.ok) return { ok: false, text: `${text}REFUSED: ${plan.refused}\n`, ...(plan.edited ? { edited: plan.edited } : {}) };
+  text += plan.lines.join('\n') + '\n';
+  rlog(`unmerge(cli) ${primaryId}: ${plan.lines.length} step(s)`);
+  if (dropArchive) {
+    // The event was recorded here since: that recording's note takes the
+    // merged one's place on Drive (kept pending when it can't go up now).
+    const size = (f: string): number => { try { return fs.statSync(f).size; } catch { return 0; } };
+    const own = ownTakesOf(recordingsDir(), dropArchive).sort((a, b) => size(b.audioFile) - size(a.audioFile))[0];
+    if (own) await uploadArtifacts(artifactsInputFor(own.audioFile, { eventId: own.eventId, title: own.title }));
   }
   if (plan.resummarize) {
     try {
@@ -3472,7 +3493,7 @@ async function postProcess(
         if (!summaryOnly && scriptStartedAt > 0) {
           try {
             const overlayNotes = getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>;
-            reprocessedMerge = rebuildMergeAfterReprocess(audioFile, { since: scriptStartedAt, summaryOk: scriptOk, overlayNotes, notes: notesPort });
+            reprocessedMerge = rebuildMergeAfterReprocess(audioFile, { since: scriptStartedAt, summaryOk: scriptOk, overlayNotes });
             if (reprocessedMerge) {
               rlog(`postProcess(${eventId}) re-processed a merge record — ${reprocessedMerge.written ? `merged transcript of ${reprocessedMerge.segments.length} segments rebuilt` : `not rebuilt: ${reprocessedMerge.refused}`}`);
               // The primary itself re-processed: rebuilt anyway (as any

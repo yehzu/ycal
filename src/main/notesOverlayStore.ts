@@ -48,6 +48,11 @@ function reconcileDisk(): NotesOverlayFile {
   return merged;
 }
 
+/** false = the file is there but can't be read (evicted by iCloud, damaged) and nothing was read before: "no edits" would be a guess. */
+export function notesOverlayReadable(): boolean {
+  return authoritative !== null || readJsonStrict<NotesOverlayFile>(NOTES_OVERLAY_FILE).status !== 'corrupt';
+}
+
 export function getNotesOverlayFile(): NotesOverlayFile {
   return reconcileDisk();
 }

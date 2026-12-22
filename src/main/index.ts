@@ -93,7 +93,7 @@ import {
 } from './notesStore';
 import type {
   EventGlossary, GlossaryEntry, GlossaryFile, MeetingArchiveSummary,
-  MeetingArtifactKind, MergeRequest, MergeResult, NoteOverlay, NoteOverlayOp,
+  MeetingArtifactKind, MergeRequest, MergeResult, NoteOverlay, NoteOverlayOp, UnmergeResult,
 } from '@shared/types';
 
 const __dirname_ = path.dirname(fileURLToPath(import.meta.url));
@@ -775,10 +775,10 @@ function registerIpc() {
       return { ok: true, eventId: r.eventId, kept: carry?.kept ?? [], terms: carry?.file.settled.length ?? 0, notes: (carry?.lines ?? []).filter((l) => l.startsWith('not kept')) };
     } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   });
-  ipcMain.handle(IPC.RecordingsUnmerge, async (_e, eventId: string) => {
+  ipcMain.handle(IPC.RecordingsUnmerge, async (_e, eventId: string, force?: boolean): Promise<UnmergeResult> => {
     try {
-      const r = await unmergeRecordingCli(eventId, { dryRun: false });
-      return r.ok ? { ok: true as const } : { ok: false as const, error: r.text.replace(/^REFUSED: /, '').trim() };
+      const r = await unmergeRecordingCli(eventId, { dryRun: false, force: force === true });
+      return r.ok ? { ok: true as const } : { ok: false as const, error: (/REFUSED: ([^]*)/.exec(r.text)?.[1] ?? r.text).trim(), ...(r.edited ? { edited: r.edited } : {}) };
     } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
   });
   ipcMain.handle(IPC.RecorderGetPeople, () => {

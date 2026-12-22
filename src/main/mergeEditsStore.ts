@@ -10,19 +10,25 @@
 //
 // Only the merged note's own overlay entry is ever written. The parts'
 // entries stay as they are, so unmerge has nothing to rebuild for them.
+//
+// Such a merge is made once and undone whole: it is never rebuilt, absorbed
+// by another merge or re-processed (recordingMerge.ts refuses: unmerge
+// first), so the record always describes exactly what is on disk.
 
 import fs from 'node:fs';
 import type { GlossaryEntry, MergedPart, MergeKept, NoteOverlay, NoteOverlayOp } from '@shared/types';
 import { overlayHasEdits } from '@shared/continuousRecording';
-import { diffNoteOverlay, stableStringify } from '@shared/notesOverlayMerge';
+import { diffNoteOverlay } from '@shared/notesOverlayMerge';
 import { deriveTermsFromGlossary, termsFromNoteJson } from '@shared/noteTranscript';
 import {
-  type MergeShape, type PartEdits, type PartNote, type PartShape,
+  type MergeShape, type PartNote, type PartShape,
   alignmentProblem, composeOverlay, correctedTranscript, editsFromOverlay, effectiveLists, labelsToSplit,
-  mergeContextText, resolvedIdsFor, settledWords, shapeOf, splitMergedOverlay, termsByState,
+  mergeContextText, resolvedIdsFor, settledWords, shapeOf, termsByState,
 } from '@shared/mergeEdits';
 
 export interface NotesPort {
+  /** false = the edits file can't be read now (iCloud took it away, damaged): "no edits" would be a guess. */
+  readable(): boolean;
   overlay(eventId: string): NoteOverlay | undefined;
   apply(eventId: string, ops: NoteOverlayOp[]): void;
   glossary(eventId: string): GlossaryEntry[];
@@ -39,10 +45,15 @@ export interface MergeEditsFile {
   after: NoteOverlay;
   shape: MergeShape;
   parts: PartNote[];
+  /** Words confirmed in the parts and open in none. */
   settled: string[];
-  /** A rebuild in progress: the state to fall back to until it is applied. */
-  prior?: MergeEditsFile;
+  /** Words the user confirmed on the merged note itself since. */
+  confirmed?: string[];
+  /** The flagged terms on show when a summary run began: what the confirmed ids meant until it lands. */
+  shown?: Array<{ id: string; heard: string }>;
 }
+
+export const UNREADABLE = 'your note edits can’t be read right now (the file may still be downloading from iCloud) — try again in a moment';
 
 const editsPath = (base: string): string => `${base}.merge-edits.json`;
 
@@ -64,25 +75,27 @@ const same = (a: NoteOverlay | null | undefined, b: NoteOverlay | null | undefin
 /** The merge's edits record, as it really stands (a quit half-way included). */
 export function readMergeEdits(base: string, notes: NotesPort): MergeEditsFile | null {
   const f = readJson<MergeEditsFile>(editsPath(base));
-  if (!f || f.version !== 1 || !f.shape) return null;
-  if (f.applied || same(notes.overlay(f.eventId), f.after)) return { ...f, applied: true };
-  return f.prior ?? f;
+  if (!f || f.version !== 1 || !f.shape || !f.after) return null;
+  return { ...f, applied: f.applied || same(notes.overlay(f.eventId), f.after) };
 }
 
-const write = (base: string, f: MergeEditsFile): void => fs.writeFileSync(editsPath(base), JSON.stringify(f, null, 2));
+/** Is there a record at all (readable or not)? Such a merge is only ever unmerged. */
+export const hasMergeEdits = (base: string): boolean => fs.existsSync(editsPath(base));
+
+// Temp + rename: a half-written record would lose the only copy of `before`.
+function write(base: string, f: MergeEditsFile): void {
+  const tmp = `${editsPath(base)}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(f, null, 2));
+  fs.renameSync(tmp, editsPath(base));
+}
 
 /** A take as this module needs it. */
 export interface CarryTake { key: string; eventId: string; title: string; base: string; startedAt: number; endedAt: number }
-
-/** An earlier merge taking part in this one: the target being rebuilt, or a primary this merge absorbs. */
-export interface CarryHolder { take: CarryTake; members: string[]; summarized: boolean }
 
 export interface CarryPlan {
   ok: boolean;
   refused: string | null;
   file: MergeEditsFile;
-  /** Absorbed merges' events whose overlay goes back to what it was before that merge. */
-  restores: Array<{ eventId: string; before: NoteOverlay | null }>;
   split: ReadonlySet<string>;
   /** One line each for the CLI plan. */
   lines: string[];
@@ -96,11 +109,10 @@ function flaggedTerms(noteFile: string, transcript: string, glossary: GlossaryEn
   return note ? termsFromNoteJson(note.terms) : deriveTermsFromGlossary(transcript, glossary);
 }
 
-/** A take's own note as the user left it. `holds` = its live files are a merge's; its own are the kept copies. */
-function partNote(take: CarryTake, overlay: NoteOverlay | undefined, shape: PartShape, holds: boolean): PartNote {
-  const file = (live: string): string => `${take.base}.${holds ? 'segment-' : ''}${live}`;
-  const note = readJson<NoteFile>(file('note.json'));
-  const md = note ? null : readText(file('summary.md'));
+/** A take's own note as the user left it. */
+function partNote(take: CarryTake, overlay: NoteOverlay | undefined, shape: PartShape): PartNote {
+  const note = readJson<NoteFile>(`${take.base}.note.json`);
+  const md = note ? null : readText(`${take.base}.summary.md`);
   const guesses = Object.fromEntries(Object.entries(note?.speakerMap ?? {}).filter(([l, n]) => shape.labels.includes(l) && typeof n === 'string' && n.trim()));
   return {
     key: take.key, title: overlay?.title ?? take.title, startedAt: take.startedAt, endedAt: take.endedAt,
@@ -114,79 +126,41 @@ function partNote(take: CarryTake, overlay: NoteOverlay | undefined, shape: Part
 const NOTE_LISTS = ['summary', 'decisions', 'actions'] as const;
 
 /**
- * What a merge of `group` (in time order) into `target` does with the parts'
- * edits. Reads only.
+ * What a merge of `group` (in time order, none of them merged already) into
+ * `target` does with the parts' edits. Reads only.
  */
 export function planCarry(input: {
   group: ReadonlyArray<{ take: CarryTake; transcript: string }>;
-  target: { eventId: string; base: string };
-  holders: readonly CarryHolder[];
+  target: { eventId: string };
   /** The take whose note an event id shows: its overlay belongs to that take alone. */
   shownTake: (eventId: string) => string | null;
-  transcriptOf: (key: string) => string | null;
   /** The merged transcript for a set of labels to prefix. */
   build: (split: ReadonlySet<string>) => string;
-  /** Rebuilt after a re-process: edits of the merged summary stay where they are. */
-  keepMergedNote?: boolean;
   notes: NotesPort;
 }): CarryPlan {
   const { group, target, notes } = input;
   const lines: string[] = [];
-  const edits = new Map<string, PartEdits>();
-  const partNotes = new Map<string, PartNote>();
-  const earlier: PartNote[] = [];
   const words: Array<{ resolved: string[]; open: string[] }> = [];
   const sources: NoteOverlay[] = [];
-  const restores: CarryPlan['restores'] = [];
-  const heldEvents = new Set<string>();
   const current = notes.overlay(target.eventId);
-  let before: NoteOverlay | null = current ?? null;
-  let rebuilt: NoteOverlay | null = null;
-  let prior: MergeEditsFile | undefined;
+  let refused: string | null = null;
 
-  for (const h of input.holders) {
-    const rec = readMergeEdits(h.take.base, notes);
-    if (rec && !rec.applied) continue;        // its overlay was never touched: plain takes
-    const overlay = notes.overlay(h.take.eventId);
-    const shape: MergeShape = rec?.shape
-      ?? { split: [], parts: h.members.map((k) => shapeOf(k, input.transcriptOf(k) ?? '')) };
-    const taken = splitMergedOverlay(overlay, shape);
-    for (const [k, e] of taken.edits) edits.set(k, e);
-    if (taken.dropped.length) lines.push(`not kept  ${h.take.eventId}: ${taken.dropped.join(', ')} — match nothing in its transcript`);
-    for (const p of rec?.parts ?? []) { if (p.key) partNotes.set(p.key, p); else earlier.push(p); }
-    heldEvents.add(h.take.eventId);
-    if (overlay) sources.push(overlay);
-    // The live note.json is the merge's only once its summary has run.
-    const live = h.summarized
-      ? termsByState(flaggedTerms(`${h.take.base}.note.json`, readText(`${h.take.base}.transcript.txt`) ?? '', notes.glossary(h.take.eventId)), overlay?.resolvedTermIds)
-      : { resolved: [], open: [] };
-    words.push({ resolved: [...new Set([...(rec?.settled ?? []), ...live.resolved])], open: live.open });
-    if (!input.keepMergedNote && overlay && NOTE_LISTS.some((f) => overlay[f]?.length)) {
-      earlier.push({
-        key: '', title: overlay.title ?? h.take.title, startedAt: h.take.startedAt, endedAt: h.take.endedAt,
-        edited: overlayHasEdits(overlay as Record<string, unknown>), ...effectiveLists(readJson<NoteFile>(`${h.take.base}.note.json`), overlay),
-      });
-    }
-    if (h.take.base === target.base) { rebuilt = overlay ?? {}; prior = rec ?? undefined; if (rec) before = rec.before; }
-    else if (rec && h.take.eventId === target.eventId) before = rec.before;
-    else if (rec) restores.push({ eventId: h.take.eventId, before: rec.before });
-  }
-
-  const holderBases = new Set(input.holders.map((h) => h.take.base));
   const parts = group.map(({ take, transcript }) => {
     const shape = shapeOf(take.key, transcript);
-    const mine = !heldEvents.has(take.eventId) && input.shownTake(take.eventId) === take.key ? notes.overlay(take.eventId) : undefined;
-    if (mine) {
-      const own = editsFromOverlay(mine, shape);
-      if (!edits.has(take.key)) edits.set(take.key, own.edits);
-      if (own.dropped.length) lines.push(`not kept  ${take.eventId}: ${own.dropped.join(', ')} — match nothing in its transcript`);
-      sources.push(mine);
-      if (mine.resolvedTermIds?.length || overlayHasEdits(mine as Record<string, unknown>).length) {
-        words.push(termsByState(flaggedTerms(`${take.base}.note.json`, transcript, notes.glossary(take.eventId)), mine.resolvedTermIds));
-      }
+    const shown = input.shownTake(take.eventId);
+    const entry = notes.overlay(take.eventId);
+    // Two takes of one event share an entry: edits of one that is not being
+    // merged would vanish under the merged note without a word.
+    if (shown !== take.key && !group.some((g) => g.take.key === shown) && !same(entry, null)) {
+      refused = `the edits on ${take.eventId} belong to another recording of the same event (${shown}) — include that one too`;
     }
-    if (!partNotes.has(take.key)) partNotes.set(take.key, partNote(take, mine, shape, holderBases.has(take.base)));
-    return { take, transcript, shape, edits: edits.get(take.key) ?? { names: {}, html: {}, speakers: {} } };
+    const mine = shown === take.key ? entry : undefined;
+    const own = editsFromOverlay(mine, shape);
+    if (own.dropped.length) lines.push(`not kept  ${take.eventId}: ${own.dropped.join(', ')} — match nothing in its transcript`);
+    if (mine) sources.push(mine);
+    // Every part, edited or not: a word nobody confirmed there stays open.
+    words.push(termsByState(flaggedTerms(`${take.base}.note.json`, transcript, notes.glossary(take.eventId)), mine?.resolvedTermIds));
+    return { take, transcript, shape, edits: own.edits, note: partNote(take, mine, shape) };
   });
 
   const split = new Set(labelsToSplit(parts));
@@ -194,17 +168,10 @@ export function planCarry(input: {
   if (composed.dropped.length) lines.push(`not kept  ${composed.dropped.join('; ')}`);
   const settled = settledWords(words);
 
-  // The merged note's overlay. A rebuilt one keeps its own fields; a new one
-  // starts from its title. The parts' lists never go in (see the header).
-  const after: NoteOverlay = content(rebuilt ?? (current?.title ? { title: current.title } : {}));
-  if (!input.keepMergedNote) for (const f of NOTE_LISTS) delete after[f];
-  delete after.speakerNames; delete after.segSpeakers; delete after.segHtml;
+  // The merged note's overlay starts from its title. The parts' lists never
+  // go in (see the header), nor term ids before the merged summary has terms.
+  const after: NoteOverlay = current?.title ? { title: current.title } : {};
   Object.assign(after, Object.fromEntries(Object.entries(composed.fields).filter(([, v]) => v)));
-  // Until the merged summary lands, a plain merge still shows the first
-  // part's own terms: their ids hold until then (finishMergedSummary).
-  if (!rebuilt && current?.resolvedTermIds?.length && target.base === group[0].take.base && input.shownTake(target.eventId) === group[0].take.key) {
-    after.resolvedTermIds = current.resolvedTermIds;
-  }
   const touched = Math.max(0, ...sources.map((s) => s.transcriptTouchedAt ?? 0));
   if (touched) after.transcriptTouchedAt = touched;
   const context = [...new Set(sources.map((s) => s.reprocessContext?.trim()).filter((x): x is string => !!x))];
@@ -215,7 +182,7 @@ export function planCarry(input: {
   const kept: MergeKept[] = [];
   for (const p of parts) {
     const n = { names: Object.keys(p.edits.names).length, lines: Object.keys(p.edits.html).length, who: Object.keys(p.edits.speakers).length };
-    const noteEdited = (partNotes.get(p.take.key)?.edited ?? []).filter((f) => (NOTE_LISTS as readonly string[]).includes(f));
+    const noteEdited = p.note.edited.filter((f) => (NOTE_LISTS as readonly string[]).includes(f));
     const bits = [
       n.names ? `${n.names} speaker name${n.names === 1 ? '' : 's'}` : '',
       n.lines ? `${n.lines} edited line${n.lines === 1 ? '' : 's'}` : '',
@@ -232,17 +199,17 @@ export function planCarry(input: {
 
   const hasEdits = parts.some((p) => Object.keys(p.edits.html).length || Object.keys(p.edits.speakers).length || Object.keys(p.edits.names).length);
   const problem = hasEdits ? alignmentProblem(input.build(split), parts.map((p) => ({ key: p.take.key, text: p.transcript })), split) : null;
+  refused ??= problem && `the hand edits can't be placed safely: ${problem}`;
   return {
-    ok: problem === null,
-    refused: problem && `the hand edits can't be placed safely: ${problem}`,
+    ok: refused === null,
+    refused,
     file: {
-      version: 1, eventId: target.eventId, applied: false, before, after,
+      version: 1, eventId: target.eventId, applied: false, before: current ?? null, after,
       shape: { parts: parts.map((p) => p.shape), split: [...split] },
-      parts: [...parts.map((p) => partNotes.get(p.take.key)!), ...earlier],
+      parts: parts.map((p) => p.note),
       settled,
-      ...(prior ? { prior: { ...prior, prior: undefined } } : {}),
     },
-    restores, split, lines, kept,
+    split, lines, kept,
   };
 }
 
@@ -251,12 +218,10 @@ export function writeCarry(base: string, plan: CarryPlan): void {
   write(base, plan.file);
 }
 
-/** After them: the overlays, then the record says so. */
+/** After them: the overlay, then the record says so. */
 export function applyCarry(base: string, plan: CarryPlan, notes: NotesPort): void {
-  for (const r of plan.restores) putOverlay(notes, r.eventId, r.before);
   putOverlay(notes, plan.file.eventId, plan.file.after);
-  const { prior: _p, ...file } = plan.file;
-  write(base, { ...file, applied: true });
+  write(base, { ...plan.file, applied: true });
 }
 
 function putOverlay(notes: NotesPort, eventId: string, want: NoteOverlay | null): void {
@@ -264,45 +229,72 @@ function putOverlay(notes: NotesPort, eventId: string, want: NoteOverlay | null)
   if (ops.length) notes.apply(eventId, ops);
 }
 
+// Bookkeeping, not something the user wrote.
+const NOT_EDITS = new Set(['noteAt', 'transcriptTouchedAt']);
+
 /**
- * Unmerge: the merged note's overlay entry goes back to what it was. Edits
- * made on the merged note since are not the parts': returned, so the caller
- * can keep a copy. Call before the merge's files are removed.
+ * Before an unmerge: is the record readable, and what did the user change on
+ * the merged note since the merge (overlay fields)? Those edits belong to no
+ * single recording, so unmerge asks first and keeps a copy. Writes nothing.
  */
-export function undoCarry(base: string, notes: NotesPort, dryRun: boolean): { lines: string[]; later: NoteOverlay | null } {
+export function editedSinceMerge(base: string, notes: NotesPort): { problem: string | null; fields: string[]; overlay: NoteOverlay | null } {
+  const none = { problem: null, fields: [], overlay: null };
+  if (!hasMergeEdits(base)) return none;
+  if (!notes.readable()) return { ...none, problem: UNREADABLE };
   const f = readMergeEdits(base, notes);
-  if (!f) return { lines: [], later: null };
+  if (!f) return { ...none, problem: 'the record of the edits this merge took over can’t be read — nothing was changed' };
   const cur = notes.overlay(f.eventId);
-  const edited = (o: NoteOverlay | null | undefined): string => stableStringify(
-    [o?.title, o?.summary, o?.decisions, o?.actions, o?.speakerNames ?? {}, o?.segSpeakers ?? {}, o?.segHtml ?? {}]);
-  const later = f.applied && edited(cur) !== edited(f.after) ? cur ?? null : null;
-  if (!dryRun) {
-    if (f.applied) putOverlay(notes, f.eventId, f.before);
-    fs.rmSync(editsPath(base), { force: true });
-  }
-  return { lines: ['restore every recording\'s own edits as they were before the merge'], later };
+  // Already back to what it was: a quit during an earlier unmerge.
+  if (same(cur, f.before)) return none;
+  // Never applied (a quit first): the entry should still be as before.
+  const from = f.applied ? f.after : f.before;
+  const fields = [...new Set(diffNoteOverlay(content(from), content(cur)).map((op) => op.field as string))].filter((x) => !NOT_EDITS.has(x));
+  return { ...none, fields, overlay: fields.length ? cur ?? null : null };
+}
+
+/** Unmerge: the merged note's overlay entry goes back to what it was. Call before the merge's files are removed. */
+export function undoCarry(base: string, notes: NotesPort): void {
+  const f = readMergeEdits(base, notes);
+  if (!f) return;
+  putOverlay(notes, f.eventId, f.before);
+  fs.rmSync(editsPath(base), { force: true });
 }
 
 const contextPath = (base: string): string => `${base}.merge-context.txt`;
 const correctedPath = (base: string): string => `${base}.corrected-transcript.txt`;
+
+/** The flagged terms Notes shows on a merged note: none of its own until the merged summary lands (getNote). */
+function shownTerms(base: string, eventId: string, notes: NotesPort): Array<{ id: string; heard: string }> {
+  const merged = readText(`${base}.transcript.txt`) ?? '';
+  const done = readJson<{ summarized?: boolean }>(`${base}.merge.json`)?.summarized === true;
+  return done ? flaggedTerms(`${base}.note.json`, merged, notes.glossary(eventId)) : deriveTermsFromGlossary(merged, notes.glossary(eventId));
+}
+
+/** Words confirmed on the merged note so far: ids the merge did not set itself, read against the terms they were given for. */
+function confirmedWords(f: MergeEditsFile, terms: ReadonlyArray<{ id: string; heard: string }>, overlay: NoteOverlay | undefined): string[] {
+  const mine = new Set(f.after.resolvedTermIds ?? []);
+  const added = (overlay?.resolvedTermIds ?? []).filter((id) => !mine.has(id));
+  return [...new Set([...(f.confirmed ?? []), ...termsByState(terms, added).resolved])];
+}
 
 /**
  * Every summary run of a merged record (the first, a retry, Re-summarize)
  * reads the transcript with the user's corrections in it, the names they
  * confirmed and the parts' notes as they left them. null = this merge has no
  * edits record (automatic, or made by an older build): summarized as before.
+ * Throws when the edits can't be read: a summary without them would pass for
+ * one with them, and the run is retried.
  */
 export function prepareMergedSummary(base: string, notes: NotesPort, tzOffsetMin = -new Date().getTimezoneOffset()): { transcript: string; context: string } | null {
+  if (!hasMergeEdits(base)) return null;
+  if (!notes.readable()) throw new Error(UNREADABLE);
   const f = readMergeEdits(base, notes);
   const merged = readText(`${base}.transcript.txt`);
   if (!f?.applied || !merged?.startsWith('[merged transcript of ')) return null;
   const overlay = notes.overlay(f.eventId);
-  if (readJson<{ summarized?: boolean }>(`${base}.merge.json`)?.summarized === true) {
-    // The terms confirmed on the merged note itself: their ids die with the
-    // note.json this run replaces.
-    const now = termsByState(flaggedTerms(`${base}.note.json`, merged, notes.glossary(f.eventId)), overlay?.resolvedTermIds);
-    write(base, { ...f, settled: [...new Set([...f.settled, ...now.resolved])] });
-  }
+  // The ids confirmed on the note die with the note.json this run replaces.
+  const shown = shownTerms(base, f.eventId, notes);
+  write(base, { ...f, shown, confirmed: confirmedWords(f, shown, overlay) });
   const hm = (ms: number): string => new Date(ms + tzOffsetMin * 60_000).toISOString().slice(11, 16);
   fs.writeFileSync(correctedPath(base), correctedTranscript(merged, overlay));
   fs.writeFileSync(contextPath(base), mergeContextText({ parts: f.parts, shape: f.shape, overlay, hm }));
@@ -315,11 +307,18 @@ export function clearMergedSummaryInput(base: string): void {
 
 /** The merged summary landed: its flagged terms are new, so the confirmed ones are matched again by word. */
 export function finishMergedSummary(base: string, notes: NotesPort, now = Date.now()): void {
+  if (!hasMergeEdits(base) || !notes.readable()) return;
   const f = readMergeEdits(base, notes);
   if (!f?.applied) return;
-  const ids = resolvedIdsFor(flaggedTerms(`${base}.note.json`, readText(`${base}.transcript.txt`) ?? '', notes.glossary(f.eventId)), f.settled);
   const cur = content(notes.overlay(f.eventId));
-  const next: NoteOverlay = { ...cur, resolvedTermIds: ids.length ? ids : undefined, ...(cur.transcriptTouchedAt ? { noteAt: now } : {}) };
+  const confirmed = confirmedWords(f, f.shown ?? [], cur);
+  const terms = flaggedTerms(`${base}.note.json`, readText(`${base}.transcript.txt`) ?? '', notes.glossary(f.eventId));
+  const list = (words: string[]): string[] | undefined => { const ids = resolvedIdsFor(terms, words); return ids.length ? ids : undefined; };
+  // `after` keeps only the merge's own ids, so a term the user confirmed on
+  // the merged note still counts as their edit when it is unmerged.
+  const { shown: _s, ...rest } = f;
+  write(base, { ...rest, confirmed, after: { ...f.after, resolvedTermIds: list(f.settled) } });
+  const next: NoteOverlay = { ...cur, resolvedTermIds: list([...f.settled, ...confirmed]), ...(cur.transcriptTouchedAt ? { noteAt: now } : {}) };
   const ops = diffNoteOverlay(cur, next);
   if (ops.length) notes.apply(f.eventId, ops);
 }

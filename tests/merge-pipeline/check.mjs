@@ -71,7 +71,7 @@ export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => f
 export const powerMonitor = { on: noop, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
 export const shell = { openPath: async () => '', openExternal: async () => {} };
 export class BrowserWindow { static getAllWindows() { return []; } }
-export const safeStorage = { isEncryptionAvailable: () => false, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() };
+export const safeStorage = { isEncryptionAvailable: () => !!globalThis.__ycalDrive, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() };
 export const ipcMain = { handle: noop, on: noop };
 export const dialog = {}; export const globalShortcut = { register: noop }; export const protocol = {};
 export default { app, Notification, powerSaveBlocker, powerMonitor, shell, BrowserWindow, safeStorage, ipcMain };
@@ -86,9 +86,10 @@ export async function uploadMeetingArtifacts(i) {
   return { uploaded: { transcript: 'id-t', summary: 'id-s' }, errors: {} };
 }
 export async function uploadMeetingNoteSidecar() { return null; }
-export async function listMeetingArchive() { return null; }
+export async function listMeetingArchive(id, acct) { const d = globalThis.__ycalDrive; if (!d) return null; if (d.offline) throw new Error('offline'); return d.archive ? { has: { transcript: true, summary: true }, meta: { hostname: d.archive.hostname } } : null; }
+export async function fetchMeetingArtifact() { const f = '${HOME}/archived-transcript'; fsMod.writeFileSync(f, globalThis.__ycalDrive.archive.transcript); return f; }
 export async function listAllMeetingArchives() { return []; }
-export async function deleteMeetingArchive() { return { ok: true }; }
+export async function deleteMeetingArchive() { if (globalThis.__ycalDrive) globalThis.__ycalDrive.archive = null; return { driveDeleted: 1 }; }
 export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `);
 
@@ -241,7 +242,7 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   await MR.retryPendingSummaries();
   const n = notes();
   check('5: the last automatic attempt of a merged summary fails → one notice, and it names the merged summary',
-    n.length === 1 && n[0].title === 'yCal · merged summary failed' && /one part's summary/.test(n[0].body ?? '') && JSON.parse(read(marker)).gaveUp === true,
+    n.length === 1 && n[0].title === 'yCal · merged summary failed' && /no summary yet/.test(n[0].body ?? '') && JSON.parse(read(marker)).gaveUp === true,
     JSON.stringify({ n, marker: read(marker).slice(0, 200) }));
   fs.rmSync(CTL, { force: true });
 }
@@ -297,6 +298,45 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   check('7: unmerge → both recordings\' files and edits as before, the restored note queued for upload (no account signed in here)',
     u.ok && read(`${p}.transcript.txt`) === before.p && read(`${p}.summary.md`) === before.s && same(entry('meet-7a'), own['meet-7a']) && same(entry('meet-7b'), own['meet-7b'])
     && !fs.existsSync(`${q}.merged-into.json`) && !fs.existsSync(`${p}.merge-edits.json`) && fs.existsSync(`${p}.upload-pending.json`), JSON.stringify({ u: u.text, e: entry('meet-7a') }));
+}
+
+// ── 8. into an event, with Drive: what unmerge may take off it, and when it must not start ─
+{
+  reset(); clean();
+  // `meet-into`: an id no calendar is asked about, so nothing here reaches Google.
+  fs.writeFileSync(path.join(USERDATA, 'accounts.json'), JSON.stringify({ version: 1, accounts: [{ id: 'acct', email: 'a@example.com', name: 'A', refreshToken_enc: Buffer.from('x').toString('base64') }] }));
+  const p = take('2026-12-18_1900__Weekly__meet-8a', 'meet-8a', '19:00', '19:30');
+  take('2026-12-18_1932__Weekly__meet-8b', 'meet-8b', '19:32', '19:50');
+  const drive = globalThis.__ycalDrive = { archive: null, offline: false };
+  const start = Object.fromEntries(fs.readdirSync(REC).map((n) => [n, read(path.join(REC, n))]));
+  const rec = () => path.join(REC, (fs.readdirSync(REC).find((n) => n.endsWith('__meet-into.merge.json')) ?? 'none').replace('.merge.json', ''));
+  const mergeInto = async () => {
+    const r = await MR.mergeRecordingsCli(['meet-8a', 'meet-8b'], { dryRun: false, force: false, into: 'meet-into', title: 'Club', accountId: 'acct', hideSegments: true, background: true });
+    await until(() => info(rec())?.summarized === true && uploads().some((u) => u.eventId === 'meet-into') && !fs.existsSync(`${rec()}.summary-pending.json`));
+    await until(() => MR.listRecordings().every((x) => x.state === 'done' || x.state === 'failed'));
+    return r;
+  };
+  const m = await mergeInto();
+  drive.archive = { transcript: uploads().find((u) => u.eventId === 'meet-into')?.transcript, hostname: 'x' };
+  const re = await MR.reprocessRecording('meet-8a', `${p}.m4a`, 'Weekly').then(() => 'ran', (e) => e.message);
+  check('8: a recording of such a merge can\'t be re-processed: said at once, nothing run', m.ok && /unmerge it first/.test(re) && read(`${p}.transcript.txt`) === start['2026-12-18_1900__Weekly__meet-8a.transcript.txt'], JSON.stringify({ m: m.text, re }));
+  drive.offline = true;
+  const all = () => JSON.stringify(fs.readdirSync(REC).sort().map((n) => [n, read(path.join(REC, n))]));
+  const merged = all();
+  const off = await MR.unmergeRecordingCli('meet-into', { dryRun: false });
+  check('8: Drive can\'t be asked → unmerge refuses, nothing changed here', !off.ok && /nothing was unmerged/.test(off.text) && all() === merged, off.text);
+  drive.offline = false;
+  const ok = await MR.unmergeRecordingCli('meet-into', { dryRun: false });
+  check('8: …then it works: the merged note is off Drive, the recordings\' files are what they were', ok.ok && drive.archive === null && all() === JSON.stringify(Object.entries(start).sort(([a], [b]) => (a < b ? -1 : 1))), ok.text);
+
+  uploads().length = 0;
+  await mergeInto();
+  drive.archive = { transcript: '[00:01] Me: the real one\n', hostname: os.hostname() };
+  take('2026-12-18_2000__Club__meet-into', 'meet-into', '20:00', '20:30');
+  uploads().length = 0;
+  const real = await MR.unmergeRecordingCli('meet-into', { dryRun: false });
+  check('8: the event was recorded here since: that note stays on Drive and is uploaded, not lost with the merge',
+    real.ok && drive.archive?.transcript.includes('the real one') && uploads().some((u) => u.eventId === 'meet-into' && /in 2026-12-18_2000/.test(u.transcript)) && fs.existsSync(path.join(REC, '2026-12-18_2000__Club__meet-into.m4a')), JSON.stringify({ t: real.text, u: uploads() }));
 }
 
 fs.rmSync(stubDir, { recursive: true, force: true });

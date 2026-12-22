@@ -200,7 +200,7 @@ async function boot(): Promise<void> {
       }
       r({ ok: true, eventId: id, kept: [{ key: 'self', text: '2 speaker names, edited summary (given to the new summary)' }, { key: 'meet-p2', text: '13 edited lines' }].filter((k) => req.keys.includes(k.key)), terms: 7, notes: [] });
     }, 200)),
-    recordingsUnmerge: (eventId: string) => { const { merged: _m, ...n } = data.noteBodies[eventId]; data.noteBodies[eventId] = n; return ok({}); },
+    recordingsUnmerge: (eventId: string, force?: boolean) => { if (!force && overlay.notes[eventId]?.segHtml) return Promise.resolve({ ok: false, error: 'edited since the merge', edited: ['segHtml'] }); const { merged: _m, ...n } = data.noteBodies[eventId]; data.noteBodies[eventId] = n; return ok({}); },
     voiceprintReject: () => Promise.resolve({ ok: true }),
     recorderResummarize: () => new Promise((r) => setTimeout(() => r({ ok: true }), 600)),
     // The intent page's batch: the real @shared/resummarizeBatch with a fake 700 ms summary per item.

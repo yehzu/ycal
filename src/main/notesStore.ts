@@ -62,7 +62,7 @@ import {
   cachedArchivePath,
 } from './meetingArchive';
 import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './meetRecorder';
-import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, supersededTakes } from './recordingMerge';
+import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes } from './recordingMerge';
 import { mergedParts } from './mergeEditsStore';
 import { deriveTermsFromGlossary, escapeHtml, escapeRegex, parseTranscript, segIdOf, termsFromNoteJson, type RawLine } from '@shared/noteTranscript';
 
@@ -561,17 +561,21 @@ export async function getNote(
 
   // Gather raw bodies. Local wins; Drive fills the gaps.
   let transcript = readFileSafe(src?.transcriptFile ?? null);
-  let noteBody = readFileSafe(src?.noteFile ?? null);
-  let summaryMd = readFileSafe(src?.summaryFile ?? null);
+  // Until a merge's own summary lands, the summary on disk (or Drive) is one
+  // recording's: shown under the joined transcript it would read as the
+  // meeting's, and an edit of it would later cover the real one.
+  const unsummarized = !!src?.audioFile && mergedSummaryMissing(src.audioFile);
+  let noteBody = unsummarized ? null : readFileSafe(src?.noteFile ?? null);
+  let summaryMd = unsummarized ? null : readFileSafe(src?.summaryFile ?? null);
 
   if (!transcript && accountId) {
     try { transcript = readFileSafe(await fetchMeetingArtifact(eventId, accountId, 'transcript')); }
     catch { /* none on Drive */ }
   }
-  if (!noteBody && accountId) {
+  if (!noteBody && accountId && !unsummarized) {
     noteBody = await fetchMeetingNoteSidecar(eventId, accountId);
   }
-  if (!noteBody && !summaryMd && accountId) {
+  if (!noteBody && !summaryMd && accountId && !unsummarized) {
     try { summaryMd = readFileSafe(await fetchMeetingArtifact(eventId, accountId, 'summary')); }
     catch { /* none on Drive */ }
   }
@@ -650,7 +654,7 @@ export async function getNote(
   const pendingTermCount = terms.length;
   const merged = src?.audioFile ? mergedParts(src.audioFile.replace(/\.m4a$/, '')) : null;
   const hasTranscript = !!(src?.hasTranscript || transcript);
-  const hasSummary = !!(src?.hasSummary || summaryMd || noteJson);
+  const hasSummary = !!((src?.hasSummary && !unsummarized) || summaryMd || noteJson);
 
   return {
     id: eventId,

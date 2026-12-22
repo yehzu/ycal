@@ -858,10 +858,15 @@ function NoteDoc({
   const unmerge = async (): Promise<void> => {
     const n = base.merged?.length ?? 0;
     if (!window.confirm(`Split this note back into its ${n} recordings?\n\n`
-      + 'Each recording gets its own note and your earlier edits back. The merged summary, '
-      + 'and edits made on this merged note, are not carried over.')) return;
+      + 'Each recording gets its own note and your earlier edits back. The merged summary goes.')) return;
     setUnmerging(true);
-    const r = await window.ycal.recordingsUnmerge(base.id);
+    let r = await window.ycal.recordingsUnmerge(base.id);
+    if (!r.ok && r.edited) {
+      if (!window.confirm('You edited this merged note after merging.\n\n'
+        + 'Those edits belong to no single recording, so they will not show in any note. '
+        + 'A copy is saved as a file next to the recordings. Unmerge anyway?')) { setUnmerging(false); return; }
+      r = await window.ycal.recordingsUnmerge(base.id, true);
+    }
     setUnmerging(false);
     if (!r.ok) window.alert('Could not unmerge: ' + r.error);
     onUnmerged();
@@ -1289,6 +1294,7 @@ function NoteDoc({
 
       {/* processing overlay — shows for any in-flight reprocess on this note,
           including ones started from the event popover */}
+      {unmerging && !busy && <div className="nt-proc"><div className="nt-proc-card"><div className="nt-proc-ttl">Unmerging…</div></div></div>}
       {(busy || reproc) && (
         <ProcessingOverlay
           state={recStatus?.state ?? 'processing'}

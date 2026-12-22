@@ -1188,8 +1188,8 @@ async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   if (args.positional[0] === 'from-meet') return cmdRecordingsFromMeet(args, io);
   if (args.positional[0] === 'unmerge') {
     const id = args.positional[1];
-    if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run]');
-    const res = await unmergeRecordingCli(id, { dryRun: args.flags['dry-run'] === true });
+    if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run] [--force]');
+    const res = await unmergeRecordingCli(id, { dryRun: args.flags['dry-run'] === true, force: args.flags.force === true });
     (res.ok ? io.out : io.err).write(res.text);
     return res.ok ? 0 : 1;
   }
@@ -2077,9 +2077,10 @@ COMMANDS
                             confirmed terms move to the merged note; edited
                             summaries are given to the new summary.
                             Flags: --dry-run (print the plan + transcript
-                            preview, write nothing), --force (rebuild an
-                            existing merge; replace a note the --into event
-                            already has),
+                            preview, write nothing), --force (replace a
+                            note the --into event already has; rebuild a
+                            merge that has no hand edits — one that has
+                            them is unmerged first),
                             --into <calendar-event-id> [--title "<t>"]
                             (the merged note belongs to that calendar event;
                             the segments are hidden from Notes, files kept)
@@ -2087,7 +2088,10 @@ COMMANDS
                             Undo a merge (primary = earliest segment, or the
                             --into event): segments shown again with their
                             own edits, a --into record (and the note it
-                            uploaded) removed. Flags: --dry-run
+                            uploaded) removed. Refuses when the merged note
+                            was edited since the merge, or Drive can't be
+                            asked. Flags: --dry-run, --force (unmerge an
+                            edited one; its edits are kept in a file)
   recordings from-meet <event-id>
                             Make the note from the Google Meet recording
                             attached to that event (nobody recorded it with

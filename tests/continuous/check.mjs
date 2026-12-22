@@ -665,7 +665,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     /const seriesId = seriesIdFromEventId\(eventId\) \?\? cachedEventSeries\(eventId\);/.test(SRC) && /ids: seriesRule\(state\.assign, seriesId, state\.alias\)/.test(SRC));
   check('G tripwire: the real port writes through runIntentCommand assign / clear',
     /assign: \(eventId, ids\) => \{ const r = runIntentCommand\(\{ type: 'assign', eventId, ids \}\)/.test(SRC) && /clear: \(eventId\) => \{ const r = runIntentCommand\(\{ type: 'clear', eventId \}\)/.test(SRC)
-    && /intents: intentsPort \}\);/.test(SRC) && /unmergeSegments\(recordingsDir\(\), primaryId, \{ \.\.\.opts, intents: intentsPort, notes: notesPort \}\)/.test(SRC));
+    && /intents: intentsPort \}\);/.test(SRC) && /unmergeSegments\(recordingsDir\(\), primaryId, \{ dryRun, force: opts\.force, intents: intentsPort, notes: notesPort \}\)/.test(SRC));
 }
 
 // ── H. merges vs the Notes duration of #24 (recordingDuration.ts) ───────
@@ -1420,7 +1420,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('P4 --into: rebuilt from the members, no own copies made', p2?.written === true && read(`${rec}.transcript.txt`).includes('B transcribed again') && !read(`${rec}.transcript.txt`).includes('only the first audio')
       && !fs.existsSync(`${rec}.segment-transcript.txt`) && JSON.parse(read(`${rec}.merge.json`)).into === true);
     check('P4 tripwire: postProcess adopts a fresh transcription of a merge record (summary or not), then runs the merged summary',
-      /\} finally \{[\s\S]{0,1000}if \(!summaryOnly && scriptStartedAt > 0\) \{\s*try \{\s*const overlayNotes = getNotesOverlayFile\(\)\.notes as unknown as Record<string, Record<string, unknown>>;\s*reprocessedMerge = rebuildMergeAfterReprocess\(audioFile, \{ since: scriptStartedAt, summaryOk: scriptOk, overlayNotes, notes: notesPort \}\);/.test(SRC)
+      /\} finally \{[\s\S]{0,1000}if \(!summaryOnly && scriptStartedAt > 0\) \{\s*try \{\s*const overlayNotes = getNotesOverlayFile\(\)\.notes as unknown as Record<string, Record<string, unknown>>;\s*reprocessedMerge = rebuildMergeAfterReprocess\(audioFile, \{ since: scriptStartedAt, summaryOk: scriptOk, overlayNotes \}\);/.test(SRC)
       && /scriptStartedAt = Date\.now\(\);\s*const stdout = await execScript\([\s\S]{0,250}\);\s*scriptOk = true;/.test(SRC)
       && /const follow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile, accountId\);\s*if \(follow\.mergedSummary\) \{[\s\S]{0,120}void summarizeMerge\(primary, follow\.mergedAccountId\)/.test(SRC));
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1967,7 +1967,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('Re: the merged summary in flight → busy', M.unmergeBusy(dir, 'meet-a', [], new Set([path.basename(bA)])).some((x) => /merged summary/.test(x)));
     check('Re: no such merge → not busy here (unmerge refuses it itself)', eq(M.unmergeBusy(dir, 'meet-q', [{ eventId: 'meet-q', state: 'processing' }], none), []));
     check('Re tripwire: unmergeRecordingCli asks unmergeBusy (statuses + merged summaries in flight) before it undoes anything',
-      /export async function unmergeRecordingCli[\s\S]{0,200}const busy = unmergeBusy\(recordingsDir\(\), primaryId, \[\.\.\.recordings\.values\(\)\], mergeSummariesInFlight\);\s*if \(busy\.length > 0 && !opts\.dryRun\) \{\s*return \{ ok: false, text: `still recording \/ processing: \$\{busy\.join\(', '\)\} — try again when it is done\\n` \};\s*\}\s*const plan = unmergeSegments\(/.test(SRC));
+      /export async function unmergeRecordingCli[\s\S]{0,300}const isBusy = \(\): string\[\] => unmergeBusy\(recordingsDir\(\), primaryId, \[\.\.\.recordings\.values\(\)\], mergeSummariesInFlight\);[\s\S]{0,300}if \(!opts\.dryRun && isBusy\(\)\.length > 0\) return refuse\(isBusy\(\)\);\s*const undo = [\s\S]{0,900}await removeMergedArchive\([\s\S]{0,400}if \(isBusy\(\)\.length > 0\) return refuse\(isBusy\(\)\);[\s\S]{0,80}plan = undo\(false\);/.test(SRC));
     check('Re tripwire: summarizeMerge holds its primary in mergeSummariesInFlight until it ends',
       /async function summarizeMerge\([^)]*\): Promise<void> \{\s*const key = path\.basename\(primary\.base\);\s*mergeSummariesInFlight\.add\(key\);\s*try \{[\s\S]{0,900}\} finally \{\s*mergeSummariesInFlight\.delete\(key\);\s*\}/.test(SRC));
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2176,8 +2176,8 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     const n = M.summaryGaveUpNotice('Weekly', 6, missing);
     M.markMergeSummarized(p1);
     const after = M.mergedSummaryMissing(`${p1}.m4a`);
-    check('T⑦: a merge whose merged summary never landed → a merged-summary notice (says the note shows one part\'s summary); once summarized → no longer missing',
-      missing === true && n.title === 'yCal · merged summary failed' && /merged transcript is saved/.test(n.body) && /one part's summary/.test(n.body) && /Re-summarize/.test(n.body) && after === false,
+    check('T⑦: a merge whose merged summary never landed → a merged-summary notice (says the note has no summary yet); once summarized → no longer missing',
+      missing === true && n.title === 'yCal · merged summary failed' && /merged transcript is saved/.test(n.body) && /no summary yet/.test(n.body) && /Re-summarize/.test(n.body) && after === false,
       JSON.stringify({ missing, n, after }));
     const plain = M.summaryGaveUpNotice('Standup', 6, M.mergedSummaryMissing(path.join(dir, 'nope.m4a')));
     fs.writeFileSync(`${p1}.merge.json`, JSON.stringify({ ...JSON.parse(read(`${p1}.merge.json`)), summarized: false }));

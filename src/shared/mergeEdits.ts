@@ -22,9 +22,8 @@
 //               the summary as the user's corrected notes (`mergeContextText`)
 //               and kept with the merge, readable in the merged note.
 //
-// A merge can be rebuilt (a part added or re-processed) after the user edited
-// the merged note: `splitMergedOverlay` takes its corrections apart per part,
-// and the same `composeOverlay` puts them back around the new line counts.
+// A merge that carried edits is never rebuilt or merged again: it is unmerged
+// first, which gives every recording its own entry back.
 
 import type { NoteAction, NoteOverlay } from './types';
 import { applyActionDone } from './noteActionDone';
@@ -42,7 +41,7 @@ export interface PartShape {
   labels: string[];
 }
 
-/** How a merged transcript was put together: enough to take its overlay apart. */
+/** How a merged transcript was put together. */
 export interface MergeShape {
   parts: PartShape[];
   /** Labels other than SPKn that got a part prefix. */
@@ -91,47 +90,6 @@ export function editsFromOverlay(overlay: NoteOverlay | undefined, shape: PartSh
     const label = labelFor(spk);
     if (n === null || label === undefined) dropped.push(`segSpeakers.${id}`);
     else edits.speakers[n] = { key: shape.key, label };
-  }
-  return { edits, dropped };
-}
-
-/** A merged note's corrections, taken apart per part (by take key). */
-export function splitMergedOverlay(overlay: NoteOverlay | undefined, shape: MergeShape): { edits: Map<string, PartEdits>; dropped: string[] } {
-  const edits = new Map(shape.parts.map((p) => [p.key, emptyEdits()] as const));
-  const dropped: string[] = [];
-  const split = new Set(shape.split);
-  // merged speaker id → every part's label behind it (a shared `Me` has several)
-  const owners = new Map<string, Array<{ key: string; label: string }>>();
-  shape.parts.forEach((p, i) => {
-    for (const label of p.labels) {
-      const id = speakerIdOf(mergedLabel(label, i + 1, split));
-      owners.set(id, [...(owners.get(id) ?? []), { key: p.key, label }]);
-    }
-  });
-  const at = (id: string): { key: string; line: number } | null => {
-    let n = segNumber(id);
-    if (n === null) return null;
-    for (const p of shape.parts) {
-      if (n <= p.lines) return { key: p.key, line: n };
-      n -= p.lines;
-    }
-    return null;
-  };
-  for (const [id, name] of Object.entries(overlay?.speakerNames ?? {})) {
-    const own = owners.get(id);
-    if (!own) { dropped.push(`speakerNames.${id}`); continue; }
-    for (const o of own) edits.get(o.key)!.names[o.label] = name;
-  }
-  for (const [id, html] of Object.entries(overlay?.segHtml ?? {})) {
-    const p = at(id);
-    if (!p) dropped.push(`segHtml.${id}`); else edits.get(p.key)!.html[p.line] = html;
-  }
-  for (const [id, spk] of Object.entries(overlay?.segSpeakers ?? {})) {
-    const p = at(id);
-    const own = owners.get(spk);
-    if (!p || !own) { dropped.push(`segSpeakers.${id}`); continue; }
-    // A label the parts share: the line's own part, when it has that label.
-    edits.get(p.key)!.speakers[p.line] = own.find((o) => o.key === p.key) ?? own[0];
   }
   return { edits, dropped };
 }
@@ -231,7 +189,7 @@ export function resolvedIdsFor(terms: ReadonlyArray<{ id: string; heard: string 
 
 /** One part's note as the user left it (its own edits over its own summary). */
 export interface PartNote {
-  /** The take's file stem; '' = the note of an earlier merge of these takes. */
+  /** The take's file stem. */
   key: string;
   title: string;
   startedAt: number;
@@ -343,7 +301,7 @@ export function mergeContextText(input: {
       out.push(`${head}${p.edited.includes(field) ? ' (edited by the user)' : ''}:`);
       for (const x of items) out.push(`- ${oneLine(x)}`);
     };
-    out.push('', p.key ? `=== Recording ${i + 1}: ${input.hm(p.startedAt)}–${input.hm(p.endedAt)} · ${oneLine(p.title)} ===` : '=== The earlier note of these recordings, joined ===');
+    out.push('', `=== Recording ${i + 1}: ${input.hm(p.startedAt)}–${input.hm(p.endedAt)} · ${oneLine(p.title)} ===`);
     list('summary', 'Summary', p.summary);
     list('decisions', 'Decisions', p.decisions);
     list('actions', 'Action items', p.actions.map((a) => `${a.owner ? `${a.owner}: ` : ''}${a.text}${a.done ? ' [done]' : ''}`));
