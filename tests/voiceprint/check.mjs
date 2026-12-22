@@ -73,7 +73,7 @@ async function bundle(entry, extraAlias = {}) {
 }
 
 const VP = await bundle('src/shared/voiceprint.ts');
-const { sortPlaybackLines, renderPlaybackCheck } = await bundle('src/shared/playbackCheck.ts');
+const { sortPlaybackLines, renderPlaybackCheck, namesByLabel } = await bundle('src/shared/playbackCheck.ts');
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const {
   VOICE_AUTO_SCORE, VOICE_AUTO_LEAD, VOICE_CANDIDATE_SCORE, VOICE_MIN_SPEECH_S,
@@ -879,6 +879,9 @@ function remoteMeeting(seedShift = 0) {
     check('report: a line that sounds like the user is listed as staying Me', kept.lines[0].keep === 'own' && kept.lines[0].like >= 0.5, JSON.stringify(kept));
     const c = sortPlaybackLines(dry.r);
     const md = renderPlaybackCheck('Weekly', c, new Map([['SPK2', 'Pat | Example']]));
+    const said = [{ id: 'sp-spk1', label: 'SPK1', name: 'Guess One' }, { id: 'sp-spk2', label: 'SPK2', name: 'Guess Two' }];
+    check('report: a name the user gave in Notes beats the guessed one', eq([...namesByLabel(said, { 'sp-spk2': 'Pat Example' })], [['SPK1', 'Guess One'], ['SPK2', 'Pat Example']])
+      && /namesByLabel\(note\?\.speakers \?\? \[\], got\.eventId \? getNotesOverlayFile\(\)/.test(src('src/main/cli.ts')));
     check('report: worded as a list, the unchecked lines apart', /1 of 3 "Me" lines .* Nothing was changed/.test(md) && /## Would change \(1\)[\s\S]*\| 00:12 \| played back \| Pat \\\| Example \(SPK2\) \| said online \|[\s\S]*## Stays Me, not checked \(1\)[\s\S]*\| 00:20 \| brief/.test(md), md);
     const unknown = run([]);
     check('room: with no known lag, playback names no remote speaker', /\] Other: played back/.test(unknown) && /\] Room·1: guest/.test(unknown), unknown);

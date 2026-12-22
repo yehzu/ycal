@@ -60,6 +60,7 @@ import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
 } from './meetingArchive';
 import { getNote, listNotes } from './notesStore';
+import { getNotesOverlayFile } from './notesOverlayStore';
 import { meetImportRequest, meetImportScanStart, meetImportStatus } from './meetImportRunner';
 import type { MeetImportStatus } from '@shared/meetImport';
 import { peekIntentState } from './intentsStore';
@@ -71,7 +72,7 @@ import {
   addToMergedNote, mergeRecordingsCli, unmergeRecordingCli,
   checkPlayback,
 } from './meetRecorder';
-import { renderPlaybackCheck, sortPlaybackLines } from '@shared/playbackCheck';
+import { namesByLabel, renderPlaybackCheck, sortPlaybackLines } from '@shared/playbackCheck';
 import { dedupEvents } from '@shared/dedup';
 import { htmlToPlainText } from '@shared/htmlText';
 import { DEFAULT_MERGE_CRITERIA, IPC } from '@shared/types';
@@ -1204,7 +1205,7 @@ async function cmdCheckPlayback(args: ParsedArgs, io: CliIo): Promise<number> {
   const got = await checkPlayback(target).catch((e: unknown) => { throw new CliError(e instanceof Error ? e.message : String(e)); });
   const check = sortPlaybackLines(got.report);
   const note = got.eventId ? await getNote(got.eventId, null).catch(() => null) : null;
-  const names = new Map((note?.speakers ?? []).map((s) => [s.label, s.name]));
+  const names = namesByLabel(note?.speakers ?? [], got.eventId ? getNotesOverlayFile().notes[got.eventId]?.speakerNames : undefined);
   emit({ command: 'recordings check-playback', eventId: got.eventId, title: got.title, ...check }, getFormat(args),
     () => renderPlaybackCheck(got.title, check, names), io);
   return 0;
@@ -2189,7 +2190,8 @@ COMMANDS
                             Which "Me" lines are really the loudspeakers, as
                             a before/after list (--format markdown). Changes
                             nothing; transcribes a copy again, so it takes
-                            minutes. The setting that applies it:
+                            minutes, and a meeting that ends meanwhile is
+                            transcribed after it. The setting that applies it:
                             recorderRelabelPlayback.enabled
   transcript <event-id>     Print the transcript for one recording.
                             Or: --query "<title-substring>"  (must be unique)
@@ -2233,7 +2235,8 @@ COMMANDS
                             your Macs. Reprocessing that meeting on any Mac
                             stores its sample again, unless it is refused.
   voiceprint restore-sample <name> <sample-id>
-                            Put one deleted on this Mac back.
+                            Put a deleted one back, on all your Macs. Only
+                            the Mac it was deleted on can: the copy is there.
   voiceprint backfill       Compute voiceprints for recent diarized meetings
                             that lack them (background; never re-summarises).
                             Flag: --dry-run. Progress: voiceprint status.
