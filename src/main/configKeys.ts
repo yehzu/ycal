@@ -233,6 +233,14 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     patch: (_s, v) => ({ ui: { recorderVoiceprint: { enabled: v as boolean } } }),
   },
   {
+    key: 'recorderRoomSpeakers.enabled',
+    type: 'boolean',
+    default: true,
+    description: 'Online meeting with others in your room: label them Room·n instead of Me (needs recorderVoiceprint.enabled). Applies to recordings processed from now on.',
+    read: (s) => s.ui.recorderRoomSpeakers?.enabled,
+    patch: (_s, v) => ({ ui: { recorderRoomSpeakers: { enabled: v as boolean } } }),
+  },
+  {
     key: 'recorderMeetImport.enabled',
     type: 'boolean',
     default: true,

@@ -289,6 +289,13 @@ export interface UiSettings {
   recorderVoiceprint?: {
     enabled: boolean;
   };
+  // Online meetings with somebody else in the user's room: tell the voices
+  // on the mic apart ([Room·n] / [Unsure] beside [Me]). On unless switched
+  // off (`ycal config set recorderRoomSpeakers.enabled false`); works only
+  // with recorderVoiceprint on, which is what recognises the user.
+  recorderRoomSpeakers?: {
+    enabled: boolean;
+  };
   // Continuous recording of auto-detected Meets (@shared/continuousRecording).
   // Every field optional; missing = CONTINUOUS_DEFAULTS. No Settings UI yet —
   // reached through `ycal config set recorderContinuous.<field> <n>`.

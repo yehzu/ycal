@@ -78,14 +78,10 @@ def parse_transcript(path: Path) -> list[tuple[float, str, str]]:
     return out
 
 
-def load_segments(path: Path) -> list[tuple[float, str, str]]:
-    """post-meet.sh's unmerged segments (JSONL: off in ms, label, text)."""
-    out: list[tuple[float, str, str]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            d = json.loads(line)
-            out.append((d["off"] / 1000.0, d["label"], d["text"]))
-    return out
+def read_segments(path: Path) -> list[dict]:
+    """post-meet.sh's unmerged segments (JSONL: off in ms, label, text, and
+    dur in ms when voiceprints are on)."""
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def merge_turns(segs: list[tuple[float, float, int]], gap: float) -> list[tuple[float, float, int]]:
@@ -167,6 +163,9 @@ def make_labeler(
     return label_at
 
 
+_LOADED = None  # (processor, model): the mic may be read after the system channel
+
+
 def run_model(audio_path: str) -> list[dict] | int:
     """Speaker turns ({Start, End, Speaker}) for a mono wav, or an exit code.
 
@@ -174,6 +173,7 @@ def run_model(audio_path: str) -> list[dict] | int:
     them as the reason diarization was skipped: 3 missing dependency,
     4 model load failed, 5 inference failed.
     """
+    global _LOADED
     # The model is public; nothing here needs to phone home beyond the
     # one-time weight download.
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
@@ -187,16 +187,20 @@ def run_model(audio_path: str) -> list[dict] | int:
         print(f"[diarize] missing dependency: {e}. Run Setup Diarization in yCal.", file=sys.stderr)
         return 3
 
-    print("[diarize] loading Nemotron-3-Diarization (first run downloads ~379 MB)…",
-          file=sys.stderr, flush=True)
-    try:
-        processor = AutoProcessor.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
-        model = AutoModelForAudioFrameClassification.from_pretrained(
-            MODEL_ID, revision=MODEL_REVISION, dtype=torch.float32,
-        ).eval()
-    except Exception as e:
-        print(f"[diarize] model load failed: {e}", file=sys.stderr)
-        return 4
+    if _LOADED is None:
+        print("[diarize] loading Nemotron-3-Diarization (first run downloads ~379 MB)…",
+              file=sys.stderr, flush=True)
+        try:
+            _LOADED = (
+                AutoProcessor.from_pretrained(MODEL_ID, revision=MODEL_REVISION),
+                AutoModelForAudioFrameClassification.from_pretrained(
+                    MODEL_ID, revision=MODEL_REVISION, dtype=torch.float32,
+                ).eval(),
+            )
+        except Exception as e:
+            print(f"[diarize] model load failed: {e}", file=sys.stderr)
+            return 4
+    processor, model = _LOADED
 
     # post-meet.sh hands us 16 kHz mono already; convert anyway so a
     # reprocess of an odd file can't feed the model the wrong rate.
@@ -232,7 +236,51 @@ def run_model(audio_path: str) -> list[dict] | int:
     return raw
 
 
-def write_voices(args, raw, keep, intervals, seg_path) -> None:
+def split_room(args, segments: list[dict], sys_raw: list[dict]) -> dict:
+    """Other people in the user's room (voiceprint.py#split_mic): relabels
+    the [Me] entries of `segments` in place and returns their vectors. Any
+    failure leaves every line as it was."""
+    def say(msg: str) -> None:
+        print(f"[diarize] room: {msg}", file=sys.stderr, flush=True)
+        if args.speakers_log:
+            with open(args.speakers_log, "a", encoding="utf-8") as f:
+                f.write(f"room speakers: {msg}\n")
+
+    try:
+        mine = [d for d in segments if d["label"] == "Me" and d.get("dur")]
+        if not mine:
+            return {}
+        if args.mic_turns:
+            raw = json.loads(Path(args.mic_turns).read_text(encoding="utf-8"))
+        else:
+            raw = run_model(args.mic_audio)
+            if isinstance(raw, int):
+                say(f"the mic could not be diarized (exit {raw}) — nothing changed")
+                return {}
+        turns: dict[int, list[tuple[float, float]]] = defaultdict(list)
+        for s in raw:
+            if s["End"] > s["Start"]:
+                turns[s["Speaker"]].append((float(s["Start"]), float(s["End"])))
+        lag_ms = args.bleed_lag_ms if args.bleed_lag_ms is not None else (args.sys_offset_ms or None)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import voiceprint
+        got = voiceprint.split_mic(
+            mic_audio=args.mic_audio, mic_turns=dict(turns),
+            sys_turns=[(float(s["Start"]), float(s["End"])) for s in sys_raw if s["End"] > s["Start"]],
+            lines=[(d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0) for d in mine],
+            lag_s=None if lag_ms is None else lag_ms / 1000.0,
+            library_path=args.voice_library, say=say)
+        if got is None:
+            return {}
+        for d, lab in zip(mine, got["labels"]):
+            d["label"] = lab
+        return got["vectors"]
+    except Exception as e:  # noqa: BLE001 — the transcript without this step is what it always was
+        say(f"failed, nothing changed: {e}")
+        return {}
+
+
+def write_voices(args, raw, keep, intervals, segments, room_vectors) -> None:
     """Voiceprints for this meeting (voiceprint.py). Never fatal: the
     transcript is already written, and a failure here only means this
     meeting teaches and recognises nobody."""
@@ -251,13 +299,9 @@ def write_voices(args, raw, keep, intervals, seg_path) -> None:
             if s["End"] > s["Start"] and s["Speaker"] in keep:
                 turns[names[s["Speaker"]]].append((float(s["Start"]), float(s["End"])))
         me_segments: list[tuple[float, float]] = []
-        if seg_path is not None and seg_path.is_file():
-            for line in seg_path.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                d = json.loads(line)
-                if d.get("label") == "Me" and d.get("dur"):
-                    me_segments.append((d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0))
+        for d in segments:
+            if d.get("label") == "Me" and d.get("dur"):
+                me_segments.append((d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0))
         voiceprint.compute(
             mode=args.voice_mode,
             diar_audio=args.audio,
@@ -269,6 +313,7 @@ def write_voices(args, raw, keep, intervals, seg_path) -> None:
             sys_turns_raw=[(float(s["Start"]), float(s["End"])) for s in raw if s["End"] > s["Start"]],
             sys_offset_s=max(0, args.sys_offset_ms) / 1000.0,
             lag_s=(args.bleed_lag_ms / 1000.0) if args.bleed_lag_ms is not None else None,
+            room_vectors=room_vectors,
         )
         print(f"[diarize] voiceprints written to {args.voices_out}", file=sys.stderr, flush=True)
     except Exception as e:  # noqa: BLE001 — any failure only costs the voiceprints
@@ -297,6 +342,12 @@ def main() -> int:
     ap.add_argument("--bleed-lag-ms", type=int, default=None,
                     help="speakers.json merge.bleed.lagMs: how much later the system channel"
                          " carries what the mic re-captured")
+    ap.add_argument("--room-speakers", action="store_true",
+                    help="online meeting: also separate the voices on the mic, so somebody sharing"
+                         " the user's room is [Room·n] and not [Me] (needs --mic-audio, --voice-library,"
+                         " --segments)")
+    ap.add_argument("--speakers-log", help="post-meet.sh's decision log, appended to")
+    ap.add_argument("--mic-turns", help="like --turns, for the mic")
     ap.add_argument("--turns",
                     help="JSON list of {Start, End, Speaker} turns to use instead of running the"
                          " model — lets the labelling be tested without torch or the weights")
@@ -354,17 +405,23 @@ def main() -> int:
     # transcript joins every run of [Other] segments into one line, and a run
     # can hold several speakers. The merged transcript stays the fallback.
     seg_path = Path(args.segments) if args.segments else None
+    segments: list[dict] = []
+    room_vectors: dict = {}
     if seg_path is not None and seg_path.is_file() and seg_path.stat().st_size > 0:
-        lines = load_segments(seg_path)
+        segments = read_segments(seg_path)
+        if args.room_speakers and args.mic_audio and args.voice_library and args.voice_mode != "room":
+            room_vectors = split_room(args, segments, raw)
+        lines = [(d["off"] / 1000.0, d["label"], d["text"]) for d in segments]
     else:
         lines = parse_transcript(Path(args.transcript))
     rows: list[list] = []  # [t, label, text], same-label neighbours joined
     upgraded = 0
     unmatched = 0
     for t, spk, txt in lines:
-        if spk in ("Me", "Me?"):
+        if spk != "Other":
             # The mic's lines are not this channel's to name. [Me?] is the
-            # merge's mark for a mic line that is probably playback.
+            # merge's mark for a mic line that is probably playback;
+            # [Room·n] / [Unsure] come from split_room.
             lab = spk
         else:
             lab = label_at(t)
@@ -381,7 +438,7 @@ def main() -> int:
 
     Path(args.out).write_text("\n".join(out_lines) + "\n")
     if args.voices_out and args.voice_library:
-        write_voices(args, raw, keep, intervals, seg_path)
+        write_voices(args, raw, keep, intervals, segments, room_vectors)
     print(
         f"[diarize] upgraded {upgraded} [Other] segments, "
         f"{unmatched} unmatched (kept as [Other]); {len(out_lines)} lines written",

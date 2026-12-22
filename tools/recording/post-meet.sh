@@ -59,6 +59,12 @@
 #                          (per-speaker vectors + matches) and the summary
 #                          prompt gets the voice-recognised names as fixed.
 #                          Unset: nothing of this runs and no file appears.
+#   YCAL_ROOM_SPEAKERS     set to "1" by yCal with YCAL_VOICEPRINT unless
+#                          recorderRoomSpeakers.enabled is off. In an online
+#                          meeting the mic is then diarized too: when somebody
+#                          shares the user's room, their lines become [Room·n]
+#                          and lines nobody can be named for [Unsure]. With
+#                          only the user at the mic nothing changes.
 #   YCAL_INTENTS_BLOCK     file with the user's intent list (id — path) and
 #                          the ask for an "intents" field in the JSON; yCal
 #                          writes it only when intents exist. Substituted at
@@ -1130,7 +1136,13 @@ SPEAKERS_PY
       if [[ "${YCAL_VOICEPRINT:-}" == "1" && -s "${YCAL_VOICE_LIBRARY:-/dev/null}" ]]; then
         rm -f "${base}.voices.json"
         voice_args=(--voices-out "${base}.voices.json" --voice-library "$YCAL_VOICE_LIBRARY" --voice-mode "$mode")
-        if [[ "$mode" != "room" && -s "$mic_wav" ]]; then voice_args+=(--mic-audio "$mic_wav"); fi
+        if [[ "$mode" != "room" && -s "$mic_wav" ]]; then
+          voice_args+=(--mic-audio "$mic_wav")
+          # Somebody sharing the user's room: their lines are not [Me].
+          if [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" && "$skip_mic" != "1" ]]; then
+            voice_args+=(--room-speakers --speakers-log "$speakers_log")
+          fi
+        fi
         bleed_lag_ms="$(python3 -c 'import json,sys
 try: print(int(((json.load(open(sys.argv[1])).get("merge") or {}).get("bleed") or {}).get("lagMs")))
 except Exception: pass' "$speakers_json" 2>/dev/null || true)"
@@ -1441,6 +1453,16 @@ if grep -q '^\[[0-9:]*\] Me?:' "$transcript" 2>/dev/null; then
   {
     echo ""
     echo "Note on [Me?] lines: these were picked up by the user's microphone but are PROBABLY the loudspeakers playing remote participants — usually a second, rougher copy of an adjacent [Other]/[SPKn] line. Do not attribute [Me?] lines to the user (\"You\" above): no decisions, action items or opinions from them. Use one only if it clearly adds something its neighbouring lines lack, and then treat the speaker as unknown."
+    echo ""
+  } >> "$context_block_file"
+fi
+
+# [Room·n] / [Unsure] lines: other people in the user's own room, told apart
+# on the user's microphone (diarize.py --room-speakers).
+if grep -Eq '^\[[0-9:]*\] (S[0-9]+·)?(Room·[0-9]+|Unsure):' "$transcript" 2>/dev/null; then
+  {
+    echo ""
+    echo "Note on [Room·n] and [Unsure] lines: other people sat in the user's room and spoke into the user's microphone. Each [Room·n] is one of them — NOT the user; map it to an attendee on evidence, as you would an [SPKn], and include it in the speaker mapping and speakerMap (key \"Room·1\", exactly as the label is written). [Unsure] lines are too short or too mixed to tell who spoke: never attribute them to the user or to anyone by name."
     echo ""
   } >> "$context_block_file"
 fi

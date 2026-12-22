@@ -41,6 +41,23 @@ export const VOICE_MIN_SPEECH_S = 8;
  *  the user rejected for them (不是他) — as close as a candidate would be —
  *  and closer to that rejected voice than to the person's own print. */
 export const VOICE_NEGATIVE_BLOCK = 0.5;
+// Who is on the mic of an online meeting (voiceprint.py#split_mic). Measured
+// on 15 of the owner's recordings (T-764), as the share of a mic voice's
+// speech with system-channel speech under it at the known channel lag: 50
+// loudspeaker voices 0.73–0.97, the colleague in the room 0.12 and 0.17, and
+// four voices in between (0.42–0.63) that could not be told — those must
+// never become a person in the room. Against the owner's print: the owner
+// 0.66–0.75, the colleague ≤ 0.29.
+/** At least this much of a mic voice under system speech = playback. */
+export const MIC_ECHO_MIN_COVER = 0.7;
+/** Somebody else in the user's room: at most this much… */
+export const MIC_ROOM_MAX_COVER = 0.3;
+/** …and at least this share of the voice's speech is clear of every other voice. */
+export const MIC_ROOM_MIN_CLEAN = 0.33;
+/** A line goes to a voice only with this much speech under it (seconds)… */
+export const MIC_LINE_MIN_SPEECH_S = 0.5;
+/** …and this share of it that voice's; anything less is [Unsure]. */
+export const MIC_LINE_MIN_SHARE = 0.6;
 /** Vectors kept per person (newest win). */
 export const VOICE_MAX_VECTORS_PER_PERSON = 30;
 /** meeting-voices.json keeps meetings this recent. */
@@ -56,6 +73,11 @@ export const VOICE_THRESHOLDS = {
   candidate: VOICE_CANDIDATE_SCORE,
   minSpeechS: VOICE_MIN_SPEECH_S,
   negativeBlock: VOICE_NEGATIVE_BLOCK,
+  echoMinCover: MIC_ECHO_MIN_COVER,
+  roomMaxCover: MIC_ROOM_MAX_COVER,
+  roomMinClean: MIC_ROOM_MIN_CLEAN,
+  lineMinSpeechS: MIC_LINE_MIN_SPEECH_S,
+  lineMinShare: MIC_LINE_MIN_SHARE,
 } as const;
 
 export const VOICEPRINTS_FILE = 'voiceprints.json';
@@ -609,7 +631,7 @@ export function resolveSpeakerName(input: {
   return { name: null, source: null };
 }
 
-/** Notes' placeholder names ("Speaker 2", "Other speaker", raw labels):
+/** Notes' placeholder names ("Speaker 2", "Room 1", "Other speaker", raw labels):
  *  never learned as a person. */
 export const isDefaultSpeakerName = (name: string): boolean =>
-  /^(speaker\s*\d+|other speaker|other|spk\s*\d+|me\??|unknown|unmapped)$/i.test(name.trim());
+  /^(speaker\s*\d+|other speaker|other|spk\s*\d+|room[\s·]*\d+|unsure|me\??|unknown|unmapped)$/i.test(name.trim());

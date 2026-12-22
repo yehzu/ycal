@@ -92,6 +92,8 @@ function prettyLabel(label: string, meName: string | null): string {
   if (part) return `${prettyLabel(part[2], meName)} (part ${part[1]})`;
   const spk = l.match(/^spk\s*(\d+)$/i);
   if (spk) return `Speaker ${spk[1]}`;
+  const room = l.match(/^Room·(\d+)$/);   // somebody else in the user's room
+  if (room) return `Room ${room[1]}`;
   return l;
 }
 
@@ -163,7 +165,7 @@ function buildSpeakers(
     const match = voices?.matches[label] ?? null;
     const { name: resolved, source } = resolveSpeakerName({ voice: match, claude, ownerName: meName });
     const name = resolved || prettyLabel(label, meName);
-    const isUnmapped = !resolved && /^(spk\s*\d+|other)$/i.test(label.trim());
+    const isUnmapped = !resolved && /^(spk\s*\d+|room·\d+|other|unsure)$/i.test(label.trim());
     const voice: NoteSpeakerVoice | undefined = match
       ? { status: match.status, name: match.owner ? (meName || 'Me') : match.name, personId: match.personId, score: match.score, ...(match.owner ? { owner: true } : {}) }
       : undefined;
@@ -356,7 +358,7 @@ function parseSummaryMarkdown(md: string): ParsedSummary {
       out.followups.push(...splitBullets(s.body));
     } else if (/speaker mapping|speaker map|講者/.test(h)) {
       for (const b of splitBullets(s.body)) {
-        const m = b.match(/\[?(SPK\s*\d+|Me|Other)\]?\s*[—:-]\s*(.+)$/i);
+        const m = b.match(/\[?(SPK\s*\d+|Room·\d+|Me|Other)\]?\s*[—:-]\s*(.+)$/i);
         if (!m) continue;
         const name = m[2].replace(/\(.*?\)\s*$/, '').trim();
         if (name && !/unmapped|unknown/i.test(name)) out.speakerMap[m[1].trim()] = name;
