@@ -26,7 +26,7 @@ const MIN = 60_000;
 {
   // Before the update neither yCal left a mark; Drive has the later one's note.
   reset();
-  const older = async (fn) => { drive.hook = (op, n) => { if (n.startsWith('note-')) throw new Error('0.8.72 knows no marks'); }; await fn(); drive.hook = null; };
+  const older = async (fn) => { drive.hook = (op, n) => { if (op === 'upsert' && n.startsWith('note-')) throw new Error('0.8.72 knows no marks'); }; await fn(); await sync(); drive.hook = null; };
   on('A'); const s = [take('0958', 'cal', { size: 1000 }), take('1049', 'meet-a')]; await retry(); await older(() => mergePlain(s));
   on('B'); const t = [take('0959', 'meet-c', { size: 1000 }), take('1050', 'meet-d')]; await retry();
   // …which 0.8.71 still put over the other's
@@ -127,9 +127,18 @@ for (const [what, o, when] of [['with a structured note', { note: true }, /trans
   reset(); on('A'); const s = take('0958', 'cal', { size: 1000, ...o });
   if (o.summary === false) fs.writeFileSync(path.join(REC, `${s}.summary-pending.json`), JSON.stringify({ eventId: 'cal', title: 'Club', accountId: 'acct', attempts: 1, firstFailedAt: new Date().toISOString(), lastAttemptAt: new Date().toISOString(), own: true, unmerged: true }));
   let landed = false;
-  drive.hook = (op, n) => { if (!landed && op === 'mtime' && when.test(n)) { landed = true; landB(9000); } };
-  await retry(); drive.hook = null; const mid = allB(); await retry(); await retry();
+  drive.after = (n) => { if (!landed && when.test(n)) { landed = true; landB(9000); } };   // before Drive's answer is even back
+  await retry(); drive.after = null; const mid = allB(); await retry(); await retry();
   check(`another Mac's bigger note lands in the middle of an upload ${what}: all of it stays, its structured note and summary too`, landed && mid && allB() && !pendings().length, { mid, files: ['transcript.txt', 'summary.md', 'note.json', 'meta.json'].map(from), pend: pendings() });
+}
+{
+  // …whose transcript alone is there so far, in the moment after ours
+  reset(); on('A'); take('0958', 'cal', { size: 1000 }); let first = true;
+  drive.after = (n) => { if (first && /transcript/.test(n)) { first = false; drive.put(n, 'mac-B full'); } };
+  await retry(); drive.after = null;
+  const mid = [from('transcript.txt'), from('summary.md'), from('meta.json')].join(), waits = pendings().length === 1;
+  landB(9000); await retry();
+  check('…of which only the transcript is there yet, written the moment ours was: ours stops there, and theirs ends up whole', mid === 'mac-B,,' && waits && allB() && !pendings().length, { mid, waits });
 }
 {
   reset(); on('A'); fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: true } }));
@@ -143,7 +152,7 @@ for (const [what, o, when] of [['with a structured note', { note: true }, /trans
   // nobody else is there: nothing is held back
   const out = {};
   for (const [what, f] of Object.entries({
-    'Drive does not say when a file was written': async () => { let n = 0; drive.hook = (op) => { if (op === 'mtime' && n++ < 2) throw new Error('503'); }; take('0958', 'cal'); await retry(); },
+    'Drive does not say when a file was written': async () => { drive.untimed = true; take('0958', 'cal'); await retry(); },
     'uploaded again while the listing still shows the state before': async () => {
       const s = take('0958', 'cal'); await retry(); const old = new Map([...drive].map(([n, f]) => [n, f.at]));
       await MR.resummarizeRecording('cal', path.join(REC, `${s}.m4a`), 'Club', 'acct');

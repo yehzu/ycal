@@ -1,7 +1,7 @@
 // Merges and unmerges between the user's Macs, over Drive (@shared/noteMerge
 // has the files and the rules). Electron-free: Drive and the recorder come in
 // as ports, so tests/merge-sync runs it for several Macs on one Drive.
-import { type MergeMark, type UnmergeAsk, claimExpired, isMergeSyncName, marksNote, mergeMarkName, mergeRival, parseMergeSync, unmergeAskName } from '@shared/noteMerge';
+import { type MergeMark, type UnmergeAsk, claimExpired, isMarkFor, isMergeSyncName, marksNote, mergeMarkName, mergeRival, parseMergeSync, unmergeAskName } from '@shared/noteMerge';
 import type { LocalMerge } from './recordingMerge';
 
 export interface SyncFile { id: string; name: string; modifiedTime?: string; createdTime?: string }
@@ -21,20 +21,29 @@ export interface MergeFiles {
   asks: Array<{ file: SyncFile; ask: UnmergeAsk }>;
   /** A request that could not be read: what it says is not known, not "nothing". */
   unreadAsk: boolean;
+  /** Marks that could not be read, by file name: another Mac's merge may be behind one. */
+  unreadMarks: string[];
 }
 
 /** The merge files in one account's listing. */
 export async function readMergeFiles(files: readonly SyncFile[], read: (fileId: string) => Promise<string>): Promise<MergeFiles> {
-  const out: MergeFiles = { marks: [], asks: [], unreadAsk: false };
+  const out: MergeFiles = { marks: [], asks: [], unreadAsk: false, unreadMarks: [] };
   for (const file of files) {
     if (!isMergeSyncName(file.name)) continue;
     let text: string;
-    try { text = await read(file.id); } catch { if (file.name.startsWith('note-unmerge.')) out.unreadAsk = true; continue; }
+    try { text = await read(file.id); } catch { if (file.name.startsWith('note-unmerge.')) out.unreadAsk = true; else out.unreadMarks.push(file.name); continue; }
     const x = parseMergeSync(file.name, text);
     if (x && 'mark' in x) out.marks.push({ file, mark: x.mark });
     else if (x) out.asks.push({ file, ask: x.ask });
   }
   return out;
+}
+
+/** Every mark for one event, or an error: one that can't be read may be the merge asked about. */
+async function marksFor(eventId: string, listed: readonly SyncFile[], read: (fileId: string) => Promise<string>): Promise<MergeFiles['marks']> {
+  const { marks, unreadMarks } = await readMergeFiles(listed.filter((f) => isMarkFor(f.name, eventId)), read);
+  if (unreadMarks.length) throw new Error('a mark of a merge there could not be read');
+  return marks.filter((x) => x.mark.eventId === eventId);
 }
 
 export interface SyncDeps {
@@ -115,6 +124,8 @@ export async function syncMerges(deps: SyncDeps): Promise<SyncReport> {
       };
       for (const { m, notes } of now) {
         const note = notes.get(accountId) ?? 'none';
+        const own = mergeMarkName(m.eventId, deps.deviceId);
+        if (files.unreadMarks.includes(own)) throw new Error(`${own} could not be read`);
         const there = mine.find((x) => x.mark.eventId === m.eventId);
         // Not known where the note is: what the mark says of it holds only for that very note anyway.
         if (note === 'unknown' && there?.mark.mergeId === m.mergeId && there.mark.claimedAt === undefined) continue;
@@ -124,7 +135,7 @@ export async function syncMerges(deps: SyncDeps): Promise<SyncReport> {
         if (there && there.mark.mergeId !== mark.mergeId) await dropAsks(there.mark);   // merged again since
         // A claim that ran out lost its place in line: another Mac may have gone ahead. (Written over, it would keep it.)
         if (there && claimExpired(there.mark, deps.now())) await deps.drive.remove(accountId, there.file.id);
-        await deps.drive.put(accountId, mergeMarkName(m.eventId, deps.deviceId), JSON.stringify(mark));
+        await deps.drive.put(accountId, own, JSON.stringify(mark));
         report.written++;
       }
       for (const x of mine) {
@@ -167,8 +178,8 @@ export async function claimMerge(eventId: string, deps: { drive: SyncDrive; devi
     for (const a of accounts) {
       // Merged here before: it keeps its place. An old claim does not: another
       // Mac may have gone ahead when it ran out.
-      const own = await readMergeFiles((await deps.drive.list(a)).filter((f) => f.name === file), (id) => deps.drive.read(a, id));
-      if (own.marks.some((x) => x.mark.claimedAt === undefined)) continue;
+      const marks = await marksFor(eventId, await deps.drive.list(a), (id) => deps.drive.read(a, id));
+      if (marks.some((x) => x.mark.deviceId === deps.deviceId && x.mark.claimedAt === undefined)) continue;
       for (const f of await deps.drive.list(a)) if (f.name === file) await deps.drive.remove(a, f.id);
       await deps.drive.put(a, file, body);
       placed.push(a);
@@ -177,8 +188,8 @@ export async function claimMerge(eventId: string, deps: { drive: SyncDrive; devi
     for (const account of accounts) {
       // Drive may list a new file a moment late; while ours is missing, another's can be too.
       for (let tries = 0; ; tries++) {
-        const { marks } = await readMergeFiles(await deps.drive.list(account), (id) => deps.drive.read(account, id));
-        const here = marks.filter((x) => x.mark.eventId === eventId).map((x) => ({ mark: x.mark, createdAt: Date.parse(x.file.createdTime ?? '') || 0 }));
+        const marks = await marksFor(eventId, await deps.drive.list(account), (id) => deps.drive.read(account, id));
+        const here = marks.map((x) => ({ mark: x.mark, createdAt: Date.parse(x.file.createdTime ?? '') || 0 }));
         if (here.some((x) => x.mark.deviceId === deps.deviceId)) { seen.push({ account: deps.drive.accountName(account), marks: here }); break; }
         if (tries >= 4) throw new Error('what was just written there is not listed yet');
         await deps.wait(1_000);
@@ -200,16 +211,17 @@ export async function claimMerge(eventId: string, deps: { drive: SyncDrive; devi
  * the note there is that merge's, and a recording here waits until it is
  * undone. `merged` = what goes up is a merge made here: it waits only for one
  * that was first (both got past claimMerge: Drive listed a mark late), and an
- * account that can't be asked throws. For a recording it does not: in doubt
- * it is uploaded, as always.
+ * account that can't be asked throws. For a recording it does not (one account
+ * signed out would hold every upload); a mark that is there and can't be read
+ * throws for both.
  */
 export async function otherMacsMerge(eventId: string, merged: boolean, deps: { drive: SyncDrive; deviceId: string | null; now: () => number }): Promise<MergeMark | null> {
   const seen = [];
   for (const account of deps.drive.accountIds()) {
-    try {
-      const { marks } = await readMergeFiles(await deps.drive.list(account), (id) => deps.drive.read(account, id));
-      seen.push({ account: deps.drive.accountName(account), marks: marks.filter((x) => x.mark.eventId === eventId).map((x) => ({ mark: x.mark, createdAt: Date.parse(x.file.createdTime ?? '') || 0 })) });
-    } catch (e) { if (merged) throw e; }
+    let listed: SyncFile[];
+    try { listed = await deps.drive.list(account); } catch (e) { if (merged) throw e; continue; }
+    const marks = await marksFor(eventId, listed, (id) => deps.drive.read(account, id));
+    seen.push({ account: deps.drive.accountName(account), marks: marks.map((x) => ({ mark: x.mark, createdAt: Date.parse(x.file.createdTime ?? '') || 0 })) });
   }
   if (merged) return mergeRival(seen, deps.deviceId ?? '', deps.now());
   return seen.flatMap((s) => s.marks.map((x) => x.mark)).find((m) => m.deviceId !== deps.deviceId && !claimExpired(m, deps.now())) ?? null;
@@ -232,8 +244,7 @@ export async function askToUnmerge(
   for (const accountId of deps.drive.accountIds()) {
     try {
       const listed = await deps.drive.list(accountId);
-      const { marks } = await readMergeFiles(listed, (id) => deps.drive.read(accountId, id));
-      for (const { mark } of marks) if (mark.eventId === eventId && mark.deviceId !== deps.deviceId && mark.claimedAt === undefined) {
+      for (const { mark } of await marksFor(eventId, listed, (id) => deps.drive.read(accountId, id))) if (mark.deviceId !== deps.deviceId && mark.claimedAt === undefined) {
         found.push({ accountId, mark });
         if (listed.some((f) => f.name === deps.transcriptName(eventId) && marksNote(mark, f.modifiedTime))) meant ??= mark.mergeId;
       }

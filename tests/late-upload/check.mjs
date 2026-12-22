@@ -53,7 +53,8 @@ const stubs = {
     async file(name) { return d.has(name) ? { id: name, name, size: String(d.get(name).length), modifiedTime: d.at.get(name) } : null; }
     async modifiedTime(id) { return d.at.get(id); }
     async read(id) { return d.get(id); }
-    async upsert(name, body) { await d.onUpsert?.(name); if (d.down) throw new Error('offline'); d.put(name, body); return name; }
+    async upsert(name, body) { return (await this.write(name, body)).id; }
+    async write(name, body) { await d.onUpsert?.(name); if (d.down) throw new Error('offline'); d.put(name, body); return { id: name, modifiedTime: d.at.get(name) }; }
     async delete(id) { if (d.stuck?.test(id)) throw new Error('503'); d.delete(id); }
   }`,
 };

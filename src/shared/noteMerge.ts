@@ -54,6 +54,8 @@ const safe = (s: string): string => s.replace(/[^A-Za-z0-9._@-]+/g, '-').slice(0
 const name = (prefix: string, eventId: string, deviceId: string): string => `${prefix}${safe(eventId)}.${deviceId.replace(/[^A-Za-z0-9-]+/g, '-')}.json`;
 export const mergeMarkName = (eventId: string, deviceId: string): string => name(MARK, eventId, deviceId);
 export const unmergeAskName = (eventId: string, to: string, deviceId: string): string => name(ASK, `${safe(eventId)}.${to}`, deviceId);
+/** Is this file some Mac's mark for that event? Told from the name alone. */
+export const isMarkFor = (n: string, eventId: string): boolean => n.startsWith(`${MARK}${safe(eventId)}.`) && !n.slice(MARK.length + safe(eventId).length + 1, -'.json'.length).includes('.');
 export const isMergeSyncName = (n: string): boolean => (n.startsWith(MARK) || n.startsWith(ASK)) && n.endsWith('.json');
 
 const str = (x: unknown): x is string => typeof x === 'string' && x !== '';

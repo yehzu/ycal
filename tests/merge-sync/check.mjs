@@ -73,7 +73,7 @@ check('one bad entry in the list of recordings: only that one is dropped', S.par
     m.unmerge = async (ev) => { if (m.busy) return false; m.undone.push(ev); m.list = m.list.filter((x) => x.eventId !== ev); return true; };
     m.drive = {
       accountIds: () => signedIn, accountName: (a) => a, list: async (a) => { await turn(m); return [...at(a).keys()].filter((n) => { const left = m.lag?.get(a + n) ?? 0; if (left > 0) m.lag.set(a + n, left - 1); return left <= 0; }).map((n) => ({ id: n, name: n, createdTime: new Date(born.get(a + n)).toISOString(), modifiedTime: new Date(wrote.get(a + n)).toISOString() })); },
-      read: async (a, n) => at(a).get(n), put: async (a, n, b) => { await turn(m); change(); at(a); write(a, n, b); }, remove: async (a, n) => { await turn(m); change(); at(a).delete(n); },
+      read: async (a, n) => { if (m.unread?.test(n)) throw new Error('503'); return at(a).get(n); }, put: async (a, n, b) => { await turn(m); change(); at(a); write(a, n, b); }, remove: async (a, n) => { await turn(m); change(); at(a).delete(n); },
     };
     return m;
   };
@@ -234,6 +234,20 @@ check('one bad entry in the list of recordings: only that one is dropped', S.par
   const a1 = await Y.askToUnmerge('cal', merge().mergeId, air), a2 = await Y.askToUnmerge('cal', S.mergeIdOf('mini', 5), air), a3 = await Y.askToUnmerge('cal', 'gone', air);
   await Y.syncMerges(mini); await Y.syncMerges(m5);
   check('…asked by name for one and then the other: neither request replaces the other; one that is gone is refused', a1.on === 'M5' && a2.on === 'MINI' && !a3.ok && m5.undone.length === 1 && mini.undone.length === 1 && names() === 0, { a1, a2, a3, n: names() });
+
+  // a mark is listed but can't be read just now
+  ({ m5, mini, air } = start());
+  await Y.syncMerges(m5);
+  mini.unread = /note-merge\.cal\.m5/;
+  const blind = await Y.claimMerge('cal', mini), other2 = await Y.claimMerge('cal-2', mini);
+  const asks = []; for (const merged of [true, false]) { try { asks.push(await Y.otherMacsMerge('cal', merged, mini)); } catch { asks.push('waits'); } }
+  check('another Mac\'s mark can\'t be read: not taken for "no merge" — a merge is refused, an upload waits; other events go on', !blind.ok && /could not be read/.test(blind.refused) && other2.ok && asks.join() === 'waits,waits' && await Y.otherMacsMerge('cal-2', true, mini) === null, { blind, other2, asks });
+  accts.work.clear(); accts.home.clear();
+  await Y.claimMerge('cal', mini); mini.unread = /mini/; mini.list = [{ ...merge(5), owes: true }]; clock += S.MERGE_CLAIM_MS + 1;
+  const born1 = born.get('homenote-merge.cal.mini.json'), r1 = await Y.syncMerges(mini); mini.unread = null; await Y.syncMerges(mini);
+  check('this Mac\'s own expired claim can\'t be read: not written over, which would keep its old place in line', r1.written === 0 && r1.unreachable > 0 && born.get('homenote-merge.cal.mini.json') > born1, r1);
+  check('a mark\'s event is told from its name, not from part of it', S.isMarkFor(S.mergeMarkName('cal', 'd-1'), 'cal') && !S.isMarkFor(S.mergeMarkName('cal.x', 'd-1'), 'cal') && !S.isMarkFor(S.mergeMarkName('cal-2', 'd-1'), 'cal'));
+  ({ m5, mini, air } = start()); await Y.syncMerges(m5);
 
   mini.down = ['work', 'home'];
   let threw = false; try { await Y.otherMacsMerge('cal', true, mini); } catch { threw = true; }

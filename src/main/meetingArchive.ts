@@ -599,9 +599,7 @@ class OneWriter {
   }
   async put(name: string, body: Buffer | string): Promise<string> {
     if (!(await this.unchanged())) throw new OtherWriter();
-    const id = await this.api.upsert(name, body);
-    let at: string | null | undefined = null;
-    try { at = await this.api.modifiedTime(id); } catch { /* it is there all the same */ }
+    const { id, modifiedTime: at } = await this.api.write(name, body);
     if (at) OneWriter.wrote.set(id, (OneWriter.wrote.get(id) ?? new Set()).add(at)); else this.untimed.add(id);
     return id;
   }

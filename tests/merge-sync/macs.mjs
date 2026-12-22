@@ -55,7 +55,8 @@ const stubs = {
       async file(n) { await h('file', n); return d.has(n) ? f(n) : null; }
       async modifiedTime(n) { await h('mtime', n); return d.get(n).at; }
       async read(n) { await h('read', n); return d.get(n).body; }
-      async upsert(n, b) { await h('upsert', n); d.put(n, b); return n; }
+      async upsert(n, b) { return (await this.write(n, b)).id; }
+      async write(n, b) { await h('upsert', n); d.put(n, b); const at = d.untimed ? null : d.get(n).at; await d.after?.(n); return { id: n, modifiedTime: at }; }
       async delete(n) { await h('delete', n); d.delete(n); }
     }`,
 };
@@ -91,5 +92,5 @@ export const rows = async () => (await N.listNotesWithRemote()).notes;
 export const rowIds = async () => (await rows()).map((n) => n.eventId).sort().join();
 export const body = (n) => String(drive.get(n)?.body ?? '(none)');
 export const pendings = () => fs.readdirSync(REC).filter((n) => n.endsWith('.upload-pending.json')).map((n) => n.slice(16, -20));
-export const reset = () => { drive.clear(); drive.hook = drive.listing = null; drive.told = []; drive.down = false; drive.calls.length = 0; time.off = 0; for (const m of ['A', 'B', 'C', 'D']) { on(m); for (const n of fs.readdirSync(REC)) fs.rmSync(path.join(REC, n), { force: true, recursive: true }); fs.rmSync(path.join(USERDATA, 'meeting-cache'), { recursive: true, force: true }); } on('A'); };
+export const reset = () => { drive.clear(); drive.hook = drive.listing = drive.after = null; drive.untimed = false; drive.told = []; drive.down = false; drive.calls.length = 0; time.off = 0; for (const m of ['A', 'B', 'C', 'D']) { on(m); for (const n of fs.readdirSync(REC)) fs.rmSync(path.join(REC, n), { force: true, recursive: true }); fs.rmSync(path.join(USERDATA, 'meeting-cache'), { recursive: true, force: true }); } on('A'); };
 export const cleanup = () => fs.rmSync(HOME, { recursive: true, force: true });

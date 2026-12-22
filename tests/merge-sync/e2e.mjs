@@ -48,7 +48,8 @@ const stubs = {
       async file(n) { return d.has(n) ? f(n) : null; }
       async modifiedTime(n) { return d.get(n).at; }
       async read(n) { return d.get(n).body; }
-      async upsert(n, b) { d.put(n, b); return n; }
+      async upsert(n, b) { return (await this.write(n, b)).id; }
+      async write(n, b) { d.put(n, b); return { id: n, modifiedTime: d.get(n).at }; }
       async delete(n) { if (d.stuck?.test(n)) throw new Error('503'); d.delete(n); }
     }`,
 };
