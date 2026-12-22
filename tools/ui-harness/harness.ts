@@ -45,6 +45,44 @@ function seedOps(demo: Json): Array<[number, IntentOpBody]> {
   return bodies;
 }
 
+// ?history=busy — a denser fictional history for the canvas's transitions
+// (tests/intents/history-motion.mjs): 19 active intents + 2 archived, three
+// levels, 15 entries of up to 9 changes, most of them a few minutes apart.
+// The first six roots predate the history (no entry), as after an upgrade.
+function seedBusy(demo: Json): { base: IntentOpBody[]; groups: Array<[number, IntentOpBody[]]>; assign: Array<[string, string]> } {
+  const c = demo.createdAt as number;
+  const at = (d: number, h: number, m: number) => new Date(2026, 11, d, h, m).getTime();
+  const mk = (kind: 'create' | 'fork', node: string, name: string, parent: string | null, order: number, color: string) => ({ kind, node, name, parent, order, color, createdAt: c }) as IntentOpBody;
+  const move = (node: string, parent: string | null, order: number): IntentOpBody => ({ kind: 'move', node, parent, order });
+  const reorder = (node: string, order: number): IntentOpBody => ({ kind: 'reorder', node, order });
+  const base = ([['upkeep', 'Upkeep', '#6d5fa3'], ['mentoring', 'Mentoring', '#c07a2e'], ['product', 'New product line', '#4a6fa5'], ['coord', 'Coordination', '#3f7f9e'], ['family', 'Family', '#3f7f9e'], ['together', 'Time together', '#4a6fa5']] as const)
+    .map(([id, name, color], k) => mk('create', id, name, null, k, color));
+  const groups: IntentOpBody[][] = [
+    [mk('create', 'acme', 'Acme', null, 0, '#9a4f6a'), move('upkeep', 'acme', 0), move('mentoring', 'acme', 1), move('product', 'acme', 2), move('coord', 'acme', 3),
+      mk('create', 'personal', 'Personal', null, 1, '#4a6fa5'), move('family', 'personal', 0), move('together', 'family', 0), { kind: 'rename', node: 'coord', name: 'Project coordination' }],
+    [mk('fork', 'atlas', 'Atlas assistant', 'acme', 4, '#4f9273')],
+    [mk('fork', 'health', 'Health', 'personal', 1, '#c07a2e')],
+    [reorder('product', -1), reorder('upkeep', 3.5), mk('fork', 'errands', 'Errands', 'acme', 5, '#4f9273'), mk('fork', 'homeerr', 'Home errands', 'family', 1, '#6d5fa3'), { kind: 'merge', node: 'atlas', into: 'errands' }, reorder('health', -1)],
+    [{ kind: 'rename', node: 'health', name: 'Wellness' }, mk('fork', 'practice', 'Practice', 'health', 0, '#4a6fa5'), mk('fork', 'sport', 'Sport', 'health', 1, '#3f7f9e')],
+    [mk('fork', 'school', 'School', 'family', 2, '#c07a2e')],
+    [{ kind: 'rename', node: 'school', name: 'School and lessons' }],
+    [{ kind: 'color', node: 'acme', color: '#4f9273' }, { kind: 'color', node: 'personal', color: '#b0605a' }],
+    [mk('fork', 'house', 'House keeping', 'family', 3, '#6d5fa3')],
+    [mk('fork', 'second', 'Second trip', 'family', 1.5, '#9a4f6a')],
+    [mk('create', 'side', 'Side project', null, -1, '#4a6fa5'), reorder('together', 9)],
+    [mk('fork', 'culture', 'Culture', 'acme', 1.5, '#9a4f6a')],
+    [{ kind: 'archive', node: 'second' }],
+    [mk('fork', 'friends', 'Friends', 'personal', -0.5, '#b0605a')],
+    [mk('fork', 'platform', 'Platform team', 'acme', 6, '#8a6d4f'), move('upkeep', 'platform', 0), move('product', 'platform', 1), reorder('culture', 9), reorder('coord', 0.5),
+      reorder('mentoring', 0), reorder('together', -1), reorder('sport', -1), reorder('house', 0.5)],
+  ];
+  return {
+    base,
+    groups: groups.map((g, k): [number, IntentOpBody[]] => [k < groups.length - 1 ? at(16, 20, 5 + k * 3) : at(18, 9, 40), g]),
+    assign: [['gx_sync', 'coord'], ['evalh', 'coord'], ['hiring', 'mentoring'], ['oneone_mei', 'mentoring'], ['gym', 'sport'], ['dinner', 'together'], ['office_hours', 'product'], ['metrics', 'upkeep'], ['ceo_11', 'house'], ['gx_demo', 'errands']],
+  };
+}
+
 async function boot(): Promise<void> {
   const res = await fetch('/__harness/data.json');
   if (!res.ok) {
@@ -99,7 +137,24 @@ async function boot(): Promise<void> {
     for (const fn of intentListeners) fn(intents);
     return intents;
   };
-  if (!emptyIntents && data.intentsDemo) {
+  const busy = !emptyIntents && !!data.intentsDemo && new URLSearchParams(location.search).get('history') === 'busy';
+  if (busy) {
+    const b = seedBusy(data.intentsDemo);
+    const start = translateGroup(emptyLww(), b.base, b.groups[0][0] - 60_000);
+    if (!start.ok) throw new Error(start.error);
+    let st: IntentState = { intents: start.intents, assign: emptyLww() };
+    for (const [t, ops] of b.groups) {
+      const r = translateGroup(st.intents, ops, t);
+      if (!r.ok) throw new Error(r.error);
+      record({ kind: 'group', ops, changes: diffChanges('i', st.intents, r.intents, touchedKeys(st.intents, r.intents)) }, t);
+      st = { ...st, intents: r.intents };
+    }
+    for (const [eventId, id] of b.assign) {
+      const r = applyIntentCommand(st, { type: 'assign', eventId, seriesId: null, ids: [id] }, data.intentsDemo.createdAt);
+      if (r.ok) st = r.state;
+    }
+    intents = { ...st, alias: aliasFromLww(st.intents) };
+  } else if (!emptyIntents && data.intentsDemo) {
     let f = emptyLww();
     for (const [t, b] of seedOps(data.intentsDemo)) {
       const r = translateGroup(f, [b], t);

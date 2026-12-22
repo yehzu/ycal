@@ -37,6 +37,7 @@ import {
   applyBodies, carryItems, cycleResolveBodies, historyAt, stateFromLww, undoneSet,
   type CarryRequest, type HistoryEntry, type IntentOp, type IntentOpBody, type ReplayState,
 } from '@shared/intentOps';
+import { IN_MS, OUT_MS, SEEN, planMotion, type Actor, type Gutter, type Plan, type Pose } from './intentsMotion';
 
 type Body = IntentOpBody;
 type Result = { ok: true; notice?: string; id?: string; unrecorded?: true } | { ok: false; error: string };
@@ -123,6 +124,10 @@ const MERGE_DWELL = 420;   // ms the pointer must rest on a node before a merge 
 const ROW = 44, GROUP_GAP = 16, GAP = 96, PENDING_ROW = 60;
 const MAX_NAME = 80;
 const DAY = 864e5;
+const CAM_MS = 300;
+const MAX_PACE = 3;
+const LINE_OUT_MS = 50;
+const NEAR = 20;           // px from its place at which a node gets its lines
 const fmtDate = (t: number) => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const fmtShort = (t: number) => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const fmtTime = (t: number) => new Date(t).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -246,7 +251,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   const q = <T extends Element = HTMLElement>(sel: string): T => root.querySelector(sel) as T;
   const sh = q('.sh'), cv = q('.cv'), world = q('.world');
   const edgesSvg = q<SVGSVGElement>('.edges'), overlay = q<SVGSVGElement>('.overlay');
-  const chip = q('.chip'), indR = q('.ind-rebase'), indS = q('.ind-slot'), indM = q('.ind-merge'), toastEl = q('.toast');
+  const chip = q('.chip'), indR = q('.ind-rebase'), indS = q('.ind-slot'), indM = q('.ind-merge'), toastEl = q('.toast'), legend = q('.legend');
   const zPct = q('[data-z="pct"]');
 
   let data = initial;
@@ -284,9 +289,19 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   let VIEW_ST: St | null = null;
   const VP = { tx: 40, ty: 40, s: 1 };
   let L: Layout | null = null;
-  const CUR = new Map<string, Pos>();
-  const els = new Map<string, HTMLElement & { _sig?: string; _fresh?: boolean }>();
+  // What is on screen right now (leaving nodes included) — never where it is going; that is L.
+  const CUR = new Map<string, Pose>();
+  const els = new Map<string, HTMLElement & { _sig?: string }>();
+  const leaving = new Map<string, HTMLElement & { _sig?: string }>();    // fading out; taken back if wanted again
   let ANIM: number | null = null;
+  let PLAN: Plan | null = null;
+  let CLOCK = 0, FRAME = 0;       // when PLAN began, and the frame last drawn
+  let PACE = 1;                   // how fast PLAN runs: faster when the ones before it were cut short
+  const WANTED = new Map<string, number>();                               // not on screen yet → since when it should be
+  interface Edge { child: string; parent: string; col: string; ghost: boolean; o: number; on: boolean; seen: number; d?: string }
+  const EDGES = new Map<string, Edge>();                                  // `child|parent` → the line, with its opacity now
+  let CAM: { from: typeof VP; to: typeof VP; t0: number } | null = null;  // the viewport on its way, on a clock of its own
+  let autoVP = true;              // the viewport is ours: nobody panned or zoomed since the last Fit
   let GHOSTS = new Map<string, { kind: 'merge' | 'end'; into?: string }>();
   let fitted = false;
   let destroyed = false;
@@ -465,6 +480,9 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       }
       pos.set(id, { id, x: colX[d], y, w: it.w, h: it.h, d, top, bot, colR: colX[d] + colW[d], kids: ks.map((k) => k.id), parent: it.lp });
     })(ROOT, 0);
+    // The root is the fixed point: whatever grows, it stays at 0.
+    const y0 = pos.get(ROOT)!.y;
+    for (const p of pos.values()) { p.y -= y0; p.top -= y0; p.bot -= y0; }
     // Drop zones. merge = node body. rebase = the node's "child lane": from
     // its right edge through the connector gap, a little into its children
     // column (24px with children, 150px — a whole slot — for a leaf). Lanes
@@ -505,21 +523,19 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     const items = buildItems(st);
     const keep = new Set<string>();
     for (const it of items) {
-      let e = els.get(it.id), fresh = false;
-      if (!e) { e = document.createElement('div'); e.className = 'nd'; e.dataset.id = it.id; world.appendChild(e); els.set(it.id, e); fresh = true; }
-      fill(e, it); keep.add(it.id); e._fresh = fresh;
+      let e = els.get(it.id);
+      if (!e) {
+        e = leaving.get(it.id); leaving.delete(it.id);       // still fading out: the same element comes back
+        if (!e) { e = document.createElement('div'); e.dataset.id = it.id; world.appendChild(e); }
+        els.set(it.id, e);
+      }
+      fill(e, it); keep.add(it.id);
     }
-    for (const [id, e] of els) if (!keep.has(id)) { els.delete(id); CUR.delete(id); e.classList.add('gone'); setTimeout(() => e.remove(), 300); }
+    for (const [id, e] of els) if (!keep.has(id)) { els.delete(id); leaving.set(id, e); e.classList.add('gone'); }
     for (const it of items) { const e = els.get(it.id)!; it.w = e.offsetWidth; it.h = e.offsetHeight; }
+    const was = L;
     L = doLayout(items);
-    for (const it of items) {
-      const e = els.get(it.id)!;
-      if (!e._fresh) continue;
-      const p = L.pos.get(it.id)!; const par = it.lp ? CUR.get(it.lp) : undefined;
-      CUR.set(it.id, par && anim ? { ...p, x: par.x + par.w - p.w, y: par.y, colR: par.colR } : { ...p });
-      if (anim) { e.style.opacity = '0'; requestAnimationFrame(() => (e.style.opacity = '')); }
-    }
-    tweenTo(anim ? 240 : 0);
+    moveTo(was, anim);
     cv.classList.toggle('past', isPast());
     renderHeader(); renderExtras(); placeForkbar();
     if (EDIT) {
@@ -528,46 +544,129 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     }
   }
   function renderExtras(): void { renderDraft(); renderTimeline(); }
-  function tweenTo(ms: number): void {
-    const from = new Map([...CUR].map(([k, v]) => [k, { ...v }]));
-    const t0 = performance.now();
-    if (ANIM) cancelAnimationFrame(ANIM);
-    const step = (now: number) => {
-      if (!L) return;
-      const k = ms ? Math.min(1, (now - t0) / ms) : 1, e = 1 - Math.pow(1 - k, 3);
-      for (const [id, p] of L.pos) {
-        const f = from.get(id) || p;
-        CUR.set(id, { ...p, x: f.x + (p.x - f.x) * e, y: f.y + (p.y - f.y) * e, colR: f.colR + (p.colR - f.colR) * e });
-      }
-      drawNodesAndEdges();
-      ANIM = k < 1 ? requestAnimationFrame(step) : null;
-    };
-    if (ms) ANIM = requestAnimationFrame(step); else step(t0);
-  }
-  function drawNodesAndEdges(): void {
+  const gutters = (l: Layout | null): Gutter[] => (l ? l.colW.map((w, d) => ({ x0: l.colX[d] + w, x1: l.colX[d + 1] + (d === l.colW.length - 1 ? 300 : 0) })) : []);
+  const sameTarget = (a: Layout, b: Layout): boolean => a.pos.size === b.pos.size && [...b.pos].every(([id, p]) => {
+    const o = a.pos.get(id);
+    return !!o && o.x === p.x && o.y === p.y && o.w === p.w && o.h === p.h && o.parent === p.parent;
+  });
+  /** From what is on screen to L (intentsMotion.ts); `was` is the layout it was heading for. */
+  function moveTo(was: Layout | null, anim: boolean): void {
     if (!L) return;
-    let s = '';
-    for (const [id, p] of CUR) {
-      const e = els.get(id); if (!e) continue;
-      e.style.left = p.x + 'px'; e.style.top = (p.y - p.h / 2) + 'px';
+    if (!anim) { settle(); return; }
+    // Same tree at the same places (dragging the playhead between two entries): let it run on.
+    if (was && sameTarget(was, L)) { if (!PLAN) settle(); return; }
+    const actors: Actor[] = [];
+    const began = ANIM ? FRAME : performance.now();
+    // Scrubbing faster than a transition takes: the next one runs as much
+    // faster as this one fell short, or the tree would never catch up.
+    PACE = ANIM && PLAN ? Math.min(MAX_PACE, Math.max(1, PLAN.dur / Math.max(1, FRAME - CLOCK))) : 1;
+    for (const [id, p] of L.pos) {
+      const from = CUR.get(id) ?? null;
+      if (from && from.o > SEEN) WANTED.delete(id); else if (!WANTED.has(id)) WANTED.set(id, began);
+      actors.push({ id, from, to: { x: p.x, y: p.y, w: p.w, h: p.h }, waited: (began - (WANTED.get(id) ?? began)) * PACE });
     }
+    for (const id of WANTED.keys()) if (!L.pos.has(id)) WANTED.delete(id);
+    for (const id of leaving.keys()) { const c = CUR.get(id); if (c) actors.push({ id, from: c, to: null }); }
+    PLAN = planMotion(actors, [...gutters(was), ...gutters(L)]);
+    // Replacing a running one: count from the frame on screen, so that a
+    // drag that replaces it on every mouse move still gets somewhere.
+    if (ANIM) cancelAnimationFrame(ANIM); else FRAME = began;
+    CLOCK = FRAME;
+    draw(0, 0);
+    ANIM = requestAnimationFrame(step);
+  }
+  function step(now: number): void {
+    ANIM = null;
+    if (!L || destroyed) return;
+    // A frame's own time can lie before the call that asked for it.
+    const at = Math.max(now, FRAME), dt = (at - FRAME) * PACE;
+    FRAME = at;
+    if (CAM) {
+      const k = Math.min(1, (at - CAM.t0) / CAM_MS), u = 1 - (1 - k) * (1 - k), { from, to } = CAM;
+      VP.tx = from.tx + (to.tx - from.tx) * u; VP.ty = from.ty + (to.ty - from.ty) * u; VP.s = from.s + (to.s - from.s) * u;
+      if (k >= 1) CAM = null;
+      applyVP();
+    }
+    if (PLAN) { const t = (at - CLOCK) * PACE; if (!draw(t, dt) && t >= PLAN.dur) settle(); }
+    if (PLAN || CAM) ANIM = requestAnimationFrame(step);
+  }
+  /** Every node at its place, at once. The viewport, if on its way, goes on: it must not jump under the pointer. */
+  function settle(): void {
+    if (!L) return;
+    if (ANIM && !CAM) { cancelAnimationFrame(ANIM); ANIM = null; }
+    PLAN = null;
+    for (const e of leaving.values()) e.remove();
+    leaving.clear(); CUR.clear(); EDGES.clear(); WANTED.clear();
+    for (const [id, p] of L.pos) CUR.set(id, { x: p.x, y: p.y, w: p.w, h: p.h, s: 1, o: 1 });
+    draw(0, 0);
+  }
+  /** One frame, `t` ms (PLAN's own) into PLAN (none: at rest) and `dt` after the last. True while a line is still fading. */
+  function draw(t: number, dt: number): boolean {
+    if (!L) return false;
+    if (PLAN) {
+      for (const [id, e] of leaving) {
+        const p = PLAN.at(id, t);
+        if (p && p.o > SEEN) CUR.set(id, p); else { e.remove(); leaving.delete(id); CUR.delete(id); }
+      }
+      for (const id of L.pos.keys()) { const p = PLAN.at(id, t); if (p) CUR.set(id, p); }
+    }
+    for (const [id, p] of CUR) {
+      const e = els.get(id) ?? leaving.get(id); if (!e) continue;
+      e.style.left = p.x + 'px'; e.style.top = (p.y - p.h / 2) + 'px';
+      e.style.transform = p.s === 1 ? '' : `scale(${p.s})`;
+      // Only while it is ours: at rest the classes decide (dim, drag source…).
+      e.classList.toggle('tw', p.o < 1); e.style.opacity = p.o < 1 ? String(p.o) : '';
+    }
+    return drawEdges(t, dt);
+  }
+  /**
+   * A line that was there and whose ends both go straight stays attached;
+   * any other one shows once both ends are all but there, and goes when
+   * either leaves for elsewhere.
+   */
+  function drawEdges(t: number, dt: number): boolean {
+    if (!L) return false;
+    const plan = PLAN, want = new Set<string>();
+    let fading = false, s = '';
     for (const [id, lp] of L.pos) {
       if (id === ROOT || !lp.parent) continue;
-      const c = CUR.get(id), par = CUR.get(lp.parent); if (!c || !par) continue;
-      const it = L.byId.get(id)!, pit = L.byId.get(lp.parent)!;
-      const x1 = par.x + par.w, y1 = par.y, xc = par.colR, x2 = c.x, y2 = c.y, dx = Math.max(18, (x2 - xc) * 0.55);
-      const ghost = it.ghost || it.pending || (DRAG && DRAG.mode === 'node' && DRAG.started && DRAG.sub?.has(id)) || (BUBBLE && BUBBLE.src === id);
-      const col = pit.hub ? 'var(--imap-edge-hub)' : pit.color;
-      s += `<path d="M${x1} ${y1} H${xc} C${xc + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}" fill="none" stroke="${ghost ? 'var(--imap-edge-ghost)' : col}" stroke-width="${ghost ? 1.3 : 1.8}" stroke-opacity="${ghost ? 1 : 0.75}"${ghost ? ' stroke-dasharray="5 4"' : ''}/>`;
+      const key = `${id}|${lp.parent}`, it = L.byId.get(id)!, pit = L.byId.get(lp.parent)!;
+      const ghost = !!(it.ghost || it.pending || (DRAG && DRAG.mode === 'node' && DRAG.started && DRAG.sub?.has(id)) || (BUBBLE && BUBBLE.src === id));
+      const col = (pit.hub ? 'var(--imap-edge-hub)' : pit.color) ?? '';
+      const e = EDGES.get(key) ?? { child: id, parent: lp.parent, col, ghost, o: plan ? 0 : 1, on: !plan, seen: 0 };
+      e.col = col; e.ghost = ghost; EDGES.set(key, e);
+      const there = (n: string): boolean => { const c = CUR.get(n), p = L!.pos.get(n)!; return !plan || t >= plan.arrives(n) || (!!c && Math.hypot(c.x - p.x, c.y - p.y) < NEAR); };
+      if ((e.on && (!plan || (plan.straight(id) && plan.straight(lp.parent)))) || (there(id) && there(lp.parent))) want.add(key);
+    }
+    for (const [key, e] of EDGES) {
+      const on = want.has(key);
+      if (e.on && !on) e.o = e.seen;             // fades from what was on screen, not from what it was due
+      e.on = on;
+      e.o = !plan ? (on ? 1 : 0) : Math.max(0, Math.min(1, e.o + (on ? dt / IN_MS : -dt / LINE_OUT_MS)));
+      if (on ? e.o < 1 : e.o > 0) fading = true;
+      const c = CUR.get(e.child), par = CUR.get(e.parent);
+      if (!on && (e.o <= 0 || !e.d)) { EDGES.delete(key); continue; }
+      // One on its way out fades where it was: drawn out after a node that leaves, it would sweep across the others.
+      if (on && c && par) {
+        // The bend starts at the right edge of the parent's column, wherever that is by now.
+        const d = L.pos.get(e.parent)!, x1 = par.x + par.w * par.s, y1 = par.y;
+        const xc = Math.max(x1, d.colR + par.x - d.x), x2 = c.x, y2 = c.y, dx = Math.max(18, (x2 - xc) * 0.55);
+        e.d = `M${x1} ${y1} H${xc} C${xc + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}`;
+      }
+      const o = on ? Math.min(e.o, c?.o ?? 0, par?.o ?? 0) : e.o; e.seen = o;
+      if (o <= 0 || !e.d) continue;
+      s += `<path d="${e.d}" fill="none" stroke="${e.ghost ? 'var(--imap-edge-ghost)' : e.col}" stroke-width="${e.ghost ? 1.3 : 1.8}" stroke-opacity="${(e.ghost ? 1 : 0.75) * o}"${e.ghost ? ' stroke-dasharray="5 4"' : ''}/>`;
     }
     let k = 0;
-    for (const [gid, g] of GHOSTS) {                 // dashed merge arrow ghost → target
+    for (const [gid, g] of GHOSTS) {                 // dashed merge arrow ghost → target, once both are in place
       if (g.kind !== 'merge' || !g.into || !CUR.get(gid) || !CUR.get(g.into) || !L.byId.get(gid)) continue;
+      if (plan && (t < plan.arrives(gid) + IN_MS || t < plan.arrives(g.into))) continue;
       const a = CUR.get(gid)!, b = CUR.get(g.into)!, x = Math.min(a.x, b.x) + 30, col = L.byId.get(gid)!.color; k++;
       s += `<defs><marker id="imah${k}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="${col}"/></marker></defs>`;
       s += `<path d="M${x} ${a.y + a.h / 2} V${b.y - b.h / 2 - 3}" stroke="${col}" stroke-width="2" stroke-dasharray="5 4" fill="none" marker-end="url(#imah${k})"/>`;
     }
     edgesSvg.innerHTML = s;
+    return fading;
   }
 
   // ── viewport ───────────────────────────────────────────────────────────
@@ -576,17 +675,40 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     cv.style.backgroundPosition = `${VP.tx}px ${VP.ty}px`; cv.style.backgroundSize = `${22 * VP.s}px ${22 * VP.s}px`;
     zPct.textContent = Math.round(VP.s * 100) + '%';
   }
-  function fit(): void {
-    if (!L) return;
+  /** The part of the canvas nothing lies over: clear of the Gestures box and the zoom buttons along the bottom. */
+  function safeArea(): { x0: number; x1: number; y0: number; y1: number } | null {
+    const W = cv.clientWidth, H = cv.clientHeight;
+    return W && H ? { x0: 16, x1: W - 16, y0: 14, y1: H - 14 - legend.offsetHeight - 10 } : null;
+  }
+  function extent(): { x0: number; x1: number; y0: number; y1: number } | null {
+    if (!L) return null;
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (const p of L.pos.values()) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x + p.w); y0 = Math.min(y0, p.y - p.h / 2); y1 = Math.max(y1, p.y + p.h / 2); }
-    const W = cv.clientWidth, H = cv.clientHeight;
-    if (!W || !H || !isFinite(x0)) return;
-    VP.s = Math.max(0.4, Math.min(1, (W - 120) / Math.max(1, x1 - x0), (H - 100) / Math.max(1, y1 - y0)));
-    VP.tx = 60 - x0 * VP.s; VP.ty = 10 + ((H - 100) - (y1 - y0) * VP.s) / 2 - y0 * VP.s;
-    applyVP();
+    return isFinite(x0) ? { x0, x1, y0, y1 } : null;
   }
+  function fitVP(): typeof VP | null {
+    const a = safeArea(), b = extent(); if (!a || !b) return null;
+    const s = Math.max(0.4, Math.min(1, (cv.clientWidth - 120) / Math.max(1, b.x1 - b.x0), (a.y1 - a.y0) / Math.max(1, b.y1 - b.y0)));
+    return { s, tx: 60 - b.x0 * s, ty: a.y0 + ((a.y1 - a.y0) - (b.y1 - b.y0) * s) / 2 - b.y0 * s };
+  }
+  function fit(): void {
+    const v = fitVP(); if (!v) return;
+    CAM = null; autoVP = true; Object.assign(VP, v); applyVP();
+  }
+  /** Bring the whole tree into view if part of it is not — else leave the viewport alone, and the root where it is. */
+  function keepInView(anim: boolean): void {
+    if (!autoVP || EDIT || DRAG || BUBBLE) return;
+    const a = safeArea(), b = extent(), v = CAM ? CAM.to : VP; if (!a || !b) return;
+    if (b.x0 * v.s + v.tx >= a.x0 - 1 && b.x1 * v.s + v.tx <= a.x1 + 1 && b.y0 * v.s + v.ty >= a.y0 - 1 && b.y1 * v.s + v.ty <= a.y1 + 1) return;
+    const to = fitVP()!;
+    if (!anim) { CAM = null; Object.assign(VP, to); applyVP(); return; }
+    if (!ANIM) { FRAME = performance.now(); ANIM = requestAnimationFrame(step); }
+    CAM = { from: { ...VP }, to, t0: FRAME };
+  }
+  /** The user moved the viewport: from now on it is theirs, until Fit. */
+  const takeVP = (): void => { CAM = null; autoVP = false; };
   function zoomAt(f: number, sx: number, sy: number): void {
+    takeVP();
     const ns = Math.max(0.35, Math.min(2.2, VP.s * f));
     VP.tx = sx - (sx - VP.tx) * ns / VP.s; VP.ty = sy - (sy - VP.ty) * ns / VP.s; VP.s = ns; applyVP();
   }
@@ -597,7 +719,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if ((e.target as Element).closest('.dpanel')) return;
     e.preventDefault();
     if (e.ctrlKey || e.metaKey) { const p = scrPt(e); zoomAt(Math.exp(-e.deltaY * 0.01), p.x, p.y); }
-    else { VP.tx -= e.deltaX; VP.ty -= e.deltaY; applyVP(); }
+    else { takeVP(); VP.tx -= e.deltaX; VP.ty -= e.deltaY; applyVP(); }
   };
   cv.addEventListener('wheel', onWheel, { passive: false });
   q('.zoom').addEventListener('click', (e) => {
@@ -647,6 +769,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (e.button !== 0) return;
     const tgt = e.target as HTMLElement;
     if (tgt.closest('.zoom,.pop,.forkbar,.legend,.dpanel,.palette')) return;
+    CAM = null;                                  // a hand on the canvas: it stands still from here
     if (DIALOG) closeDialog();
     if (PALETTE) closePalette();
     if (BUBBLE) { cancelMerge(); return; }
@@ -670,7 +793,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   const onMove = (e: MouseEvent): void => {
     if (!DRAG) return;
     const p = scrPt(e), dist = Math.hypot(p.x - DRAG.sp.x, p.y - DRAG.sp.y);
-    if (DRAG.mode === 'pan') { VP.tx = DRAG.tx0! + p.x - DRAG.sp.x; VP.ty = DRAG.ty0! + p.y - DRAG.sp.y; applyVP(); return; }
+    if (DRAG.mode === 'pan') { if (dist > 0) takeVP(); VP.tx = DRAG.tx0! + p.x - DRAG.sp.x; VP.ty = DRAG.ty0! + p.y - DRAG.sp.y; applyVP(); return; }
     if (DRAG.mode === 'ro') { if (dist > 4) { toast(RO_MSG); DRAG = null; } return; }
     if (!DRAG.started) { if (dist < 4) return; DRAG.started = true; if (DRAG.mode === 'node') startNodeDrag(); else startFork(); }
     if (DRAG.mode === 'node') moveNodeDrag(p); else moveFork(p);
@@ -1302,10 +1425,10 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   function setView(v: { idx: number; x: number; seq: number | null; t: number }): void {
     if (EDIT) cancelEdit(); if (BUBBLE) closeBubble(); closeDialog(); closePalette();
     const was = !!VIEW;
-    VIEW = v; VIEW_ST = stateAt(v.idx, v.t); SEL = null; render(true);
+    VIEW = v; VIEW_ST = stateAt(v.idx, v.t); SEL = null; render(true); keepInView(true);
     if (!was) host.onPast?.(true);
   }
-  function backToNow(): void { if (!VIEW) return; VIEW = null; VIEW_ST = null; render(true); host.onPast?.(false); }
+  function backToNow(): void { if (!VIEW) return; VIEW = null; VIEW_ST = null; render(true); keepInView(true); host.onPast?.(false); }
   function stepMarker(dir: number): void {
     if (!TL) return; const ms = TL.markers;
     if (!VIEW) { if (dir < 0 && ms.length) viewAtMarker(ms[ms.length - 1].seq); return; }
@@ -1375,7 +1498,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   }
   const ro = new ResizeObserver(() => {
     if (STALE && root.offsetParent !== null) render(false);
-    if (!fitted && cv.clientWidth) { fitted = true; fit(); }
+    if (!fitted && cv.clientWidth) { fitted = true; fit(); } else keepInView(false);
     renderExtras();
   });
   ro.observe(root);
@@ -1404,6 +1527,8 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       wkbars: () => tlSvg.querySelectorAll('.wkbar').length,
       idByName: (n: string) => [...LIVE.nodes.values()].find((x) => x.name === n && !x.archived)?.id,
       busy: () => !!(ANIM || DRAG || BUSY),
+      /** Where the layout puts every node of the tree shown (page px: left edge, vertical centre). */
+      target: () => { const c = cv.getBoundingClientRect(); return Object.fromEntries([...(L?.pos ?? [])].map(([id, p]) => { const a = toScr(p.x, p.y); return [id, [a.x + c.left, a.y + c.top]]; })); },
       sel: () => SEL,
       editing: () => EDIT && { ...EDIT },
       nodeRect: (id: string) => { const r = els.get(id)?.getBoundingClientRect(); return r && { x: r.left, y: r.top, w: r.width, h: r.height }; },
@@ -1432,7 +1557,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       }
       recompute();
       if (VIEW) VIEW_ST = stateAt(VIEW.idx, VIEW.t);
-      render();
+      render(); keepInView(true);
     },
     select(id: string | null) {
       if (SEL === id) return;
