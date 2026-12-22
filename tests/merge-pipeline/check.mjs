@@ -320,7 +320,7 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   const m = await mergeInto();
   drive.archive = { transcript: uploads().find((u) => u.eventId === 'meet-into')?.transcript, hostname: 'x' };
   const re = await MR.reprocessRecording('meet-8a', `${p}.m4a`, 'Weekly').then(() => 'ran', (e) => e.message);
-  check('8: a recording of such a merge can\'t be re-processed: said at once, nothing run', m.ok && /unmerge it first/.test(re) && read(`${p}.transcript.txt`) === start['2026-12-18_1900__Weekly__meet-8a.transcript.txt'], JSON.stringify({ m: m.text, re }));
+  check('8: a recording of such a merge can\'t be re-processed: said at once, nothing run', m.ok && /part of a merged note/.test(re) && read(`${p}.transcript.txt`) === start['2026-12-18_1900__Weekly__meet-8a.transcript.txt'], JSON.stringify({ m: m.text, re }));
   drive.offline = true;
   const all = () => JSON.stringify(fs.readdirSync(REC).sort().map((n) => [n, read(path.join(REC, n))]));
   const merged = all();

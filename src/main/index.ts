@@ -96,6 +96,8 @@ import type {
   MeetingArtifactKind, MergeRequest, MergeResult, NoteOverlay, NoteOverlayOp, UnmergeResult,
 } from '@shared/types';
 
+import { APP_UNMERGE, UNMERGE_LATER } from '@shared/mergeEdits';
+
 const __dirname_ = path.dirname(fileURLToPath(import.meta.url));
 
 // Resolve the dock/window icon. In dev we point at the source PNG; in
@@ -768,14 +770,15 @@ function registerIpc() {
         hideSegments: true, background: true,
       });
       if (r.refused || !r.ok || !r.eventId) {
-        // The refusals name the CLI's --force; the dialog has none.
-        return { ok: false, error: (r.refused ?? 'the recordings could not be merged').replace(/(?: — |, or | \()use --force.*$/, '') };
+        // The refusals name the CLI's --force and unmerge; the app has neither.
+        return { ok: false, error: (r.refused ?? 'the recordings could not be merged').replace(/(?: — |, or | \()use --force.*$/, '').replace(/ — unmerge .*$/, `. ${UNMERGE_LATER}`) };
       }
       const carry = r.plan?.carry;
       return { ok: true, eventId: r.eventId, kept: carry?.kept ?? [], terms: carry?.file.settled.length ?? 0, notes: (carry?.lines ?? []).filter((l) => l.startsWith('not kept')) };
     } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   });
   ipcMain.handle(IPC.RecordingsUnmerge, async (_e, eventId: string, force?: boolean): Promise<UnmergeResult> => {
+    if (!APP_UNMERGE) return { ok: false, error: UNMERGE_LATER };
     try {
       const r = await unmergeRecordingCli(eventId, { dryRun: false, force: force === true });
       return r.ok || r.unmerged ? { ok: true as const, notes: r.notes ?? [] } : { ok: false as const, error: (/REFUSED: ([^]*)/.exec(r.text)?.[1] ?? r.text).trim(), ...(r.edited ? { edited: r.edited } : {}) };

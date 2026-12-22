@@ -210,7 +210,7 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
   const same = merge(w.dir, w.st, ['meet-b', 'meet-c']);
   check('3: the same ones again, done already: nothing to do', same.ok && same.upToDate && !same.written && still());
   check('3: its recordings can\'t be re-processed (first, member); another one can',
-    /unmerge it first/.test(M.reprocessBlocked(`${w.B}.m4a`)) && /unmerge it first/.test(M.reprocessBlocked(`${w.C}.m4a`)) && M.reprocessBlocked(`${w.A}.m4a`) === null);
+    /part of a merged note/.test(M.reprocessBlocked(`${w.B}.m4a`)) && /part of a merged note/.test(M.reprocessBlocked(`${w.C}.m4a`)) && M.reprocessBlocked(`${w.A}.m4a`) === null);
   for (const t of [w.B, w.C]) {
     fs.writeFileSync(`${t}.transcript.txt`, '[00:01] Me: again\n');
     const r = M.rebuildMergeAfterReprocess(`${t}.m4a`, { since: Date.now() - 1000, summaryOk: true, overlayNotes: {}, tzOffsetMin: TZ });
@@ -397,7 +397,7 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
     eq(c.map((x) => [x.eventId, x.sameMeet, !!x.blocked, x.edited.length > 0]), [['meet-a', true, false, true], ['meet-b', true, false, true], ['meet-c', true, false, true], ['meet-x', false, true, false]]), c);
   merge(w.dir, w.st, ['meet-a', 'meet-b'], { into: INTO });
   const c2 = M.mergeCandidates(w.dir, 'meet-c', w.st.notes(), TZ);
-  check('9: hidden recordings are not offered, the merged note is blocked', eq(c2.map((x) => [x.eventId, x.blocked && /unmerge it first/.test(x.blocked)]), [['cal-book', true], ['meet-c', null], ['meet-x', false]]), c2);
+  check('9: hidden recordings are not offered, the merged note is blocked', eq(c2.map((x) => [x.eventId, x.blocked && /already a merged note/.test(x.blocked)]), [['cal-book', true], ['meet-c', null], ['meet-x', false]]), c2);
   check('9: the merged note lists its recordings with their own notes', eq(S.mergedParts(path.join(w.dir, fs.readdirSync(w.dir).find((n) => n.endsWith('cal-book.m4a')).slice(0, -4))).map((p) => p.summary), [['A corrected'], ['B own']]));
   w.end();
 }
@@ -416,7 +416,7 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
   const r = merge(w.dir, st, ['2026-12-20_1025__Weekly__cal-x', 'meet-q'], { hideSegments: true });
   const c = M.mergeCandidates(w.dir, 'meet-q', st.notes(), TZ);
   check('9a: a second merge on an event that has one is refused, and its other take is not offered', !r.ok && /already has a merged note/.test(r.refused) && eq(files(w.dir), f) && eq(st.notes(), n)
-    && /unmerge/.test(c.find((k) => k.key === '2026-12-20_1025__Weekly__cal-x')?.blocked ?? ''), { r: r.refused, c });
+    && /already has a merged note/.test(c.find((k) => k.key === '2026-12-20_1025__Weekly__cal-x')?.blocked ?? ''), { r: r.refused, c });
   w.end();
 }
 {
@@ -455,6 +455,31 @@ for (const into of [null, INTO]) {
   for (const n of fs.readdirSync(w.dir)) if (n.startsWith(path.basename(p.primary.base) + '.')) fs.rmSync(path.join(w.dir, n));
   check('9a: a merge whose files are gone hides nothing', hid === 2 && M.supersededTakes(w.dir).size === 0 && M.hiddenEventIds(w.dir).size === 0);
   w.end();
+}
+{
+  // only the merged note's audio deleted in Finder: Notes can't list it, so it hides nothing
+  const w = bookClub();
+  merge(w.dir, w.st, w.ids, { hideSegments: true });
+  const hid = M.supersededTakes(w.dir).size;
+  fs.rmSync(`${w.A}.m4a`);
+  check('9a: …nor does one whose audio alone was deleted', hid === 2 && M.supersededTakes(w.dir).size === 0 && M.hiddenEventIds(w.dir).size === 0);
+  w.end();
+  const v = bookClub();
+  merge(v.dir, v.st, v.ids, { into: INTO });
+  fs.rmSync(`${v.A}.m4a`);
+  check('9a: …while an --into note keeps its own link to that audio, and keeps hiding its recordings', M.supersededTakes(v.dir).size === 3);
+  v.end();
+}
+{
+  // unmerge is not reachable from the app yet
+  const src = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+  const view = src('src/renderer/src/components/NotesView.tsx'), main = src('src/main/index.ts'), cli = src('src/main/cli.ts');
+  check('9a: the app has no Unmerge: switched off, the only button behind the switch, main refuses the call first',
+    E.APP_UNMERGE === false && /\? APP_UNMERGE && <button[^>]*title="Split this note/.test(view) && (view.match(/void unmerge\(\)/g) ?? []).length === 1
+    && /RecordingsUnmerge, async [^\n]*\n\s*if \(!APP_UNMERGE\) return \{ ok: false/.test(main));
+  check('9a: …and says so before a merge and on the merged note', /can’t be undone in the app yet/.test(src('src/renderer/src/components/MergeDialog.tsx')) && /base\.merged && !APP_UNMERGE && <p/.test(view));
+  check('9a: the CLI lists the known gaps and stops unless --yes (or a dry run)',
+    /if \(args\.flags\['dry-run'\] !== true && args\.flags\.yes !== true\) throw new CliError\(UNMERGE_LIMITS\);\s*const res = await unmergeRecordingCli/.test(cli) && (cli.match(/unmergeRecordingCli\(/g) ?? []).length === 1);
 }
 {
   // the first recording's audio is gone when an edited --into merge is unmerged

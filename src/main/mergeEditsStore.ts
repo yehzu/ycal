@@ -313,7 +313,7 @@ export function prepareMergedSummary(base: string, notes: NotesPort, tzOffsetMin
   const merged = readText(`${base}.transcript.txt`);
   if (!merged?.startsWith('[merged transcript of ')) return null;
   const f = readMergeEdits(base, notes);
-  if (!f?.applied) throw new Error('this merge was interrupted before your edits were moved over — unmerge it, then merge again');
+  if (!f?.applied) throw new Error('this merge was interrupted before your edits were moved over; they are safe. Run `ycal recordings unmerge` on it, then merge again');
   const overlay = notes.overlay(f.eventId);
   // The ids confirmed on the note die with the note.json this run replaces.
   const shown = shownTerms(base, f.eventId, notes);

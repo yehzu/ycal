@@ -4,6 +4,7 @@
 // what the merge does.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CalendarEvent, MergeCandidate, MergeRequest, MergeResult } from '@shared/types';
+import { APP_UNMERGE, UNMERGE_LATER } from '@shared/mergeEdits';
 import { formatTime } from '../dates';
 
 const PREVIEW_DELAY_MS = 250;
@@ -134,7 +135,8 @@ export function MergeDialog({ eventId, eventsBetween, onClose, onMerged }: {
                       </ul>
                     </>}
                     {preview.notes.map((n) => <p key={n} className="bad">{n}</p>)}
-                    <p>A new summary is written from the corrected transcripts and notes. You can unmerge at any time.</p>
+                    <p>A new summary is written from the corrected transcripts and notes. Your recordings and earlier edits are kept.</p>
+                    {!APP_UNMERGE && <p><b>This can’t be undone in the app yet.</b> {UNMERGE_LATER}</p>}
                   </>}
           </div>
         </>}

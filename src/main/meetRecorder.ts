@@ -3560,7 +3560,7 @@ async function postProcess(
     if (nowFollow.heldForEdits) {
       rlog(`postProcess(${eventId}) re-processed segment not uploaded — merged note ${(reprocessedMerge as MergePlan | null)?.primary?.eventId} keeps its per-line edits on Drive`);
       notify('yCal · merged note kept',
-        `${title || 'Meeting'} — this part was transcribed again, but the merged note has edits on its transcript lines, so it was left as it is. Unmerge and merge again to take in the new transcription.`);
+        `${title || 'Meeting'} — this part was transcribed again, but the merged note has edits on its transcript lines, so it was left as it is. To take in the new transcription, run \`ycal recordings unmerge\` and merge again.`);
     }
     const uploadedKinds = nowFollow.uploadNow ? await uploadArtifacts({
       eventId,

@@ -64,6 +64,7 @@ import {
 import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './meetRecorder';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes } from './recordingMerge';
 import { mergedParts } from './mergeEditsStore';
+import { UNMERGE_LATER } from '@shared/mergeEdits';
 import { deriveTermsFromGlossary, escapeHtml, escapeRegex, parseTranscript, segIdOf, termsFromNoteJson, type RawLine } from '@shared/noteTranscript';
 
 
@@ -507,7 +508,7 @@ export async function deleteNote(
   // nothing left to unmerge.
   const audio = localSourcesFor(eventId)?.audioFile;
   if (audio && isMergedRecord(audio)) {
-    return { ok: false, removed: 0, driveDeleted: 0, error: 'This note joins several recordings. Unmerge it first, then delete the recordings you don’t want.' };
+    return { ok: false, removed: 0, driveDeleted: 0, error: `This note joins several recordings, so it can’t be deleted yet. ${UNMERGE_LATER}` };
   }
   const local = deleteLocalRecording(eventId);
   if (!local.ok) {

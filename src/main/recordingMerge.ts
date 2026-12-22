@@ -42,6 +42,7 @@ import {
   type IntentEntry, type IntoRemote, type TargetSeries, segKey, type SegmentInfo, describeGroup, describeIntentCarry, isAdHocId, judgeIntoRemote, localDay, sameMeet, planIntentCarry, mergeTranscripts, overlayHasEdits, planMergeGroup,
 } from '@shared/continuousRecording';
 import type { MergeCandidate } from '@shared/types';
+import { UNMERGE_LATER } from '@shared/mergeEdits';
 import { isMeetImportTake } from './meetImport';
 import { type CarryPlan, type NotesPort, UNREADABLE, applyCarry, clearLegacyEdits, editedLegacyMerge, editedSinceMerge, hasMergeEdits, planCarry, undoCarry, writeCarry } from './mergeEditsStore';
 
@@ -321,7 +322,7 @@ export function reprocessBlocked(audioFile: string): string | null {
   const everything = loadSegments(path.dirname(audioFile));
   const self = everything.find((x) => path.resolve(x.audioFile) === path.resolve(audioFile));
   return self && lockedMergeOf(self, everything)
-    ? 'this recording is part of a merged note that keeps your edits — unmerge it first, then reprocess the recording'
+    ? `this recording is part of a merged note that keeps your edits, so it can't be reprocessed. ${UNMERGE_LATER}`
     : null;
 }
 
@@ -628,9 +629,9 @@ export function hasMergeRecords(dir: string): boolean {
 /** Shown on every `ycal recordings merge` run, dry-run included. */
 export const EXPERIMENTAL_LINE = 'Experimental feature — run with --dry-run first.';
 
-/** A marker whose merge is gone (its files were deleted): it hides nothing, or its take could never be seen again. */
+/** A marker whose merge is gone (its record or its audio was deleted, so Notes can't list it): it hides nothing, or its take could never be seen again. */
 const orphaned = (m: Record<string, unknown>, names: readonly string[]): boolean =>
-  typeof m.primaryKey === 'string' && !names.includes(`${m.primaryKey}.merge.json`);
+  typeof m.primaryKey === 'string' && !(names.includes(`${m.primaryKey}.merge.json`) && names.includes(`${m.primaryKey}.m4a`));
 
 /**
  * File stems of takes a merge hid (`--into` members, retired primaries).
@@ -1129,10 +1130,10 @@ export function mergeCandidates(
     .sort((a, b) => a.startedAt - b.startedAt)
     .map((s) => {
       const ov = shownTakeOf(s.eventId, everything, hidden) === s.key ? overlayNotes[s.eventId] : undefined;
-      const blocked = readJson(`${s.base}.merge.json`) ? 'already a merged note — unmerge it first'
+      const blocked = readJson(`${s.base}.merge.json`) ? 'already a merged note'
         : markerOwner(s, everything) ? 'already part of a merged note'
           : isMeetImportTake(s.audioFile) ? 'made from a Meet recording — its audio is not kept here'
-          : otherMergeOf(s.eventId, s.key, everything) ? 'this event already has a merged note — unmerge it first'
+          : otherMergeOf(s.eventId, s.key, everything) ? 'this event already has a merged note'
           : s.manual ? 'started by hand — manual recordings never merge'
             : !s.hasTranscript ? 'no transcript yet' : null;
       return {
