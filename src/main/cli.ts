@@ -1183,13 +1183,21 @@ async function cmdRecordingsFromMeet(args: ParsedArgs, io: CliIo): Promise<numbe
   return res.ok ? 0 : 1;
 }
 
+// Not in the app yet (APP_UNMERGE); whoever runs it here says --yes to these.
+const UNMERGE_LIMITS = `unmerge has known gaps — nothing was changed. Re-run with --yes to go ahead (--dry-run shows what it would do).
+  1. Two recordings of the same event: Drive ends up with the earlier one, and other Macs show that one.
+  2. If yCal quits half-way and unmerge is run again, the first recording's own edits may be left only in <recording>.unmerged-edits-<time>.json.
+  3. If another Mac recorded the event too, and edits sync in during the unmerge, the merged note may replace that recording's note on Drive.
+  4. A first recording that never had a summary shows the merged one until a summary of its own succeeds.`;
+
 async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   if (args.positional[0] === 'merge') return cmdRecordingsMerge(args, io);
   if (args.positional[0] === 'from-meet') return cmdRecordingsFromMeet(args, io);
   if (args.positional[0] === 'unmerge') {
     const id = args.positional[1];
-    if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run]');
-    const res = await unmergeRecordingCli(id, { dryRun: args.flags['dry-run'] === true });
+    if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run] [--yes] [--force]');
+    if (args.flags['dry-run'] !== true && args.flags.yes !== true) throw new CliError(UNMERGE_LIMITS);
+    const res = await unmergeRecordingCli(id, { dryRun: args.flags['dry-run'] === true, force: args.flags.force === true });
     (res.ok ? io.out : io.err).write(res.text);
     return res.ok ? 0 : 1;
   }
@@ -2072,18 +2080,28 @@ COMMANDS
                             the event id after the last "__" in the .m4a
                             name): one merged transcript with [gap HH:MM–HH:MM]
                             markers + one new summary (one extra summary
-                            run). Audio files stay separate. Refuses when a
-                            segment's note was edited by hand.
+                            run). Audio files stay separate. Hand edits
+                            are kept: speaker names, transcript lines and
+                            confirmed terms move to the merged note; edited
+                            summaries are given to the new summary.
                             Flags: --dry-run (print the plan + transcript
-                            preview, write nothing), --force (merge despite
-                            hand edits / rebuild an existing merge),
+                            preview, write nothing), --force (replace a
+                            note the --into event already has; rebuild a
+                            merge that has no hand edits — one that has
+                            them is unmerged first),
                             --into <calendar-event-id> [--title "<t>"]
                             (the merged note belongs to that calendar event;
                             the segments are hidden from Notes, files kept)
   recordings unmerge <primary-id>
                             Undo a merge (primary = earliest segment, or the
-                            --into event): segments shown again, a --into
-                            record removed. Flags: --dry-run
+                            --into event): segments shown again with their
+                            own edits, a --into record (and the note it
+                            uploaded) removed. Refuses when the merged note
+                            was edited since the merge, or Drive can't be
+                            asked. Has known gaps (listed when run without
+                            --yes), so not in the app yet. Flags: --dry-run,
+                            --yes (required to unmerge), --force (unmerge an
+                            edited one; its edits are kept in a file)
   recordings from-meet <event-id>
                             Make the note from the Google Meet recording
                             attached to that event (nobody recorded it with

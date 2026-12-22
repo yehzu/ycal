@@ -33,6 +33,7 @@
     "test:recorder": "node tests/recorder/check.mjs",
     "test:summary-retry": "node tests/summary-retry/check.mjs",
     "test:merge-pipeline": "node tests/merge-pipeline/check.mjs",
+    "test:merge-edits": "node tests/merge-edits/check.mjs",
     "test:grace-relaunch": "node tests/grace-relaunch/check.mjs",
     "test:meet-import": "node tests/meet-import/check.mjs && node tests/meet-import/pipeline.mjs",
     "test:launch": "node tests/launch/check.mjs",

@@ -583,11 +583,13 @@ const LINE_RE = /^\[(\d+):(\d+)(?::(\d+))?\]\s*(.*)$/;
  * SPK1 of one segment and SPK1 of the next are, as far as anything knows,
  * different people. In a merged transcript every SPKn is prefixed with its
  * segment (S2·SPK1); `Me` (the mic owner) and `Other` / `Me?` are left as
- * they are. Nothing matches speakers across segments automatically.
+ * they are — except those in `split`, which the user named differently from
+ * one segment to the next (@shared/mergeEdits labelsToSplit). Nothing matches
+ * speakers across segments automatically.
  */
-export function namespaceSpeaker(rest: string, segment: number): string {
-  const m = /^(SPK\d+)(\s*:.*)$/.exec(rest);
-  return m ? `S${segment}·${m[1]}${m[2]}` : rest;
+export function namespaceSpeaker(rest: string, segment: number, split?: ReadonlySet<string>): string {
+  const m = /^(SPK\d+)(\s*:.*)$/.exec(rest) ?? (split?.size ? /^([^:]+?)(\s*:.*)$/.exec(rest) : null);
+  return m && (/^SPK\d+$/.test(m[1]) || split?.has(m[1])) ? `S${segment}·${m[1]}${m[2]}` : rest;
 }
 
 /** First line of a merged transcript: says what the labels mean, to readers and to the summary. */
@@ -606,6 +608,7 @@ export const GAP_LINE_RE = /^\[gap \d{2}:\d{2}[–-]\d{2}:\d{2}\]/;
 export function mergeTranscripts(
   parts: ReadonlyArray<{ segment: SegmentInfo; text: string }>,
   tzOffsetMin: number,
+  split?: ReadonlySet<string>,
 ): string {
   const sorted = [...parts].sort((a, b) => a.segment.startedAt - b.segment.startedAt);
   if (sorted.length === 0) return '';
@@ -628,7 +631,7 @@ export function mergeTranscripts(
       const m = LINE_RE.exec(line);
       if (!m) { out.push(line); continue; }
       const sec = m[3] ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
-      out.push(`[${stamp(sec + offset, long)}] ${many ? namespaceSpeaker(m[4], k + 1) : m[4]}`);
+      out.push(`[${stamp(sec + offset, long)}] ${many ? namespaceSpeaker(m[4], k + 1, split) : m[4]}`);
     }
   });
   return out.join('\n') + '\n';

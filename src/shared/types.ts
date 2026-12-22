@@ -999,6 +999,11 @@ export const IPC = {
   RecorderResummarizeBatchCancel: 'ycal:recorderResummarizeBatchCancel',
   RecorderResummarizeBatchStatus: 'ycal:recorderResummarizeBatchStatus',
   RecorderResummarizeBatchChanged: 'ycal:recorderResummarizeBatchChanged',  // main → renderer push
+  // Joining recordings of one meeting (src/main/recordingMerge.ts): what can
+  // be joined with a recording, the merge itself (`dryRun` = preview), undo.
+  RecordingsMergeCandidates: 'ycal:recordingsMergeCandidates',
+  RecordingsMerge: 'ycal:recordingsMerge',
+  RecordingsUnmerge: 'ycal:recordingsUnmerge',
   // People directory — plaintext (email | name | title per line) the
   // recorder consults to add job titles to the summary prompt context.
   RecorderGetPeople: 'ycal:recorderGetPeople',
@@ -1274,7 +1279,47 @@ export interface MeetingNote extends MeetingNoteSummary {
   correctedBy: string | null;
   source: 'note-json' | 'parsed-markdown' | 'transcript-only';
   peaks: number[];              // 0..1 pseudo-waveform for the scrubber
+  merged?: MergedPart[];        // a merged note: the recordings behind it, in time order
 }
+
+// One recording behind a merged note: its own note as the user left it.
+export interface MergedPart {
+  startedAt: number;
+  endedAt: number;
+  edited: string[];             // fields edited by hand before the merge
+  summary: string[];
+  decisions: string[];
+  actions: Array<{ text: string; owner: string | null; done: boolean }>;
+}
+
+// One recording the Merge dialog can offer.
+export interface MergeCandidate {
+  key: string;                  // the take's file stem
+  eventId: string;
+  title: string;
+  startedAt: number;
+  endedAt: number;
+  edited: string[];
+  sameMeet: boolean;            // same room as the opened one: ticked to begin with
+  blocked: string | null;       // why it can't be merged; null = it can
+}
+
+// What a merge keeps of one recording's hand edits.
+export interface MergeKept { key: string; text: string }
+
+export interface MergeRequest {
+  keys: string[];
+  // The calendar event the merged note belongs to; absent = the first recording's.
+  into?: { eventId: string; title: string; accountId?: string };
+  dryRun?: boolean;
+}
+export type MergeResult =
+  | { ok: true; eventId: string; kept: MergeKept[]; terms: number; notes: string[] }
+  | { ok: false; error: string };
+// `edited` = refused only because the merged note was edited since the merge
+// (overlay fields); asked again with force, unmerge keeps a copy of those edits.
+// `notes` = unmerged, but the user should know this (Drive, a summary still missing).
+export type UnmergeResult = { ok: true; notes?: string[] } | { ok: false; error: string; edited?: string[] };
 
 // Per-note correction overlay. Mirrors the design's localStorage
 // `noteEdits` — every field is optional and merged over the base note.

@@ -71,6 +71,8 @@ export async function uploadMeetingArtifacts(i) {
 export async function archiveStateAnywhere() { return globalThis.__miArchive ?? { exists: false, origin: null, accountId: null }; }
 export async function uploadMeetingNoteSidecar() { return null; }
 export async function listMeetingArchive() { return null; }
+export async function removeMeetingNoteSidecar() {}
+export async function fetchMeetingArtifact() { throw new Error("none"); }
 export async function listAllMeetingArchives() { return []; }
 export async function deleteMeetingArchive() { return { ok: true }; }
 `);

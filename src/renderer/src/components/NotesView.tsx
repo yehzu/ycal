@@ -15,7 +15,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  GlossaryCategory, MeetingNote, MeetingNoteSummary, NoteAction, NoteOverlay,
+  CalendarEvent, GlossaryCategory, MeetingNote, MergedPart, MeetingNoteSummary, NoteAction, NoteOverlay,
   NoteSegment, NoteSpeaker, NoteStatus, NoteTerm, RecordingStatus,
 } from '@shared/types';
 import {
@@ -24,6 +24,8 @@ import {
 import type { NotesStore } from '../notes';
 import { useGlossary, type GlossaryStore } from '../glossary';
 import { mdInline } from '../mdInline';
+import { MergeDialog } from './MergeDialog';
+import { APP_UNMERGE, UNMERGE_LATER } from '@shared/mergeEdits';
 import { applyActionDone, toggleActionDone } from '@shared/noteActionDone';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
@@ -282,8 +284,10 @@ function Editable({
 
 // ── top-level view ───────────────────────────────────────────────────────
 export function NotesView({
-  selectedId, onSelectId, store: extStore, hideList = false,
+  selectedId, onSelectId, store: extStore, hideList = false, eventsBetween,
 }: {
+  // Timed events of the visible calendars, for filing a merged note.
+  eventsBetween: (from: number, to: number) => Promise<CalendarEvent[]>;
   selectedId: string | null;
   onSelectId: (id: string | null) => void;
   // B redesign: App owns one notes store shared by the left-column list and
@@ -417,6 +421,9 @@ export function NotesView({
           flash={flash}
           onDelete={handleDelete}
           onReload={() => { void store.reloadNote(base.id, base.accountId ?? null); }}
+          eventsBetween={eventsBetween}
+          onMerged={(id, gone) => { void store.recordingsChanged(id, gone).then(() => onSelectId(id)); }}
+          onUnmerged={() => { void store.recordingsChanged(base.id, [base.id]); }}
         />
       ) : selSummary ? (
         <div className="nt-doc"><div className="nt-doc-empty">
@@ -574,10 +581,33 @@ function NoteCard({
   );
 }
 
+// ── a merged note: the recordings behind it, each note as the user left it ──
+function MergedParts({ parts }: { parts: MergedPart[] }) {
+  return (
+    <details className="nt-merged">
+      <summary>Merged from {parts.length} recordings</summary>
+      {parts.map((p, i) => (
+        <div key={i} className="nt-merged-part">
+          <h4>{formatTime(new Date(p.startedAt))} – {formatTime(new Date(p.endedAt))}{p.edited.length > 0 && <span> · your edited note</span>}</h4>
+          {([['Summary', p.summary], ['Decisions', p.decisions], ['Actions', p.actions.map((a) => (a.owner ? `${a.owner}: ` : '') + a.text)]] as const)
+            .filter(([, items]) => items.length > 0)
+            .map(([head, items]) => (
+              <div key={head}><b>{head}</b><ul>{items.map((x, k) => <li key={k} dangerouslySetInnerHTML={{ __html: mdInline(x) }} />)}</ul></div>
+            ))}
+        </div>
+      ))}
+    </details>
+  );
+}
+
 // ── right document ──────────────────────────────────────────────────────
 function NoteDoc({
   base, overlay, recStatus, patchOverlay, glossary, savedTick, flash, onDelete, onReload,
+  eventsBetween, onMerged, onUnmerged,
 }: {
+  eventsBetween: (from: number, to: number) => Promise<CalendarEvent[]>;
+  onMerged: (eventId: string, gone: string[]) => void;
+  onUnmerged: () => void;
   base: MeetingNote;
   overlay: NoteOverlay | undefined;
   recStatus: RecordingStatus | null;
@@ -823,6 +853,26 @@ function NoteDoc({
       }
     });
   }, [reproc, fromMeet, base.id]);
+  // ── merge / unmerge the recordings of one meeting ──
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [unmerging, setUnmerging] = useState(false);
+  const unmerge = async (): Promise<void> => {
+    const n = base.merged?.length ?? 0;
+    if (!window.confirm(`Split this note back into its ${n} recordings?\n\n`
+      + 'Each recording gets its own note and your earlier edits back. The merged summary goes.')) return;
+    setUnmerging(true);
+    let r = await window.ycal.recordingsUnmerge(base.id);
+    if (!r.ok && r.edited) {
+      if (!window.confirm('You edited this merged note after merging.\n\n'
+        + 'Those edits belong to no single recording, so they will not show in any note. '
+        + 'A copy is saved as a file next to the recordings. Unmerge anyway?')) { setUnmerging(false); return; }
+      r = await window.ycal.recordingsUnmerge(base.id, true);
+    }
+    setUnmerging(false);
+    if (!r.ok) window.alert('Could not unmerge: ' + r.error);
+    else if (r.notes?.length) window.alert('Unmerged.\n\n' + r.notes.join('\n\n'));
+    onUnmerged();
+  };
   const doApplyDictionary = (): void => applyFixes(dictResolvableFixes());
 
   // ── highlight selection toolbar ──
@@ -1047,6 +1097,11 @@ function NoteDoc({
               : 'Auto-transcribed'}</span>}
           <span className={'nt-saved' + (showSaved ? ' show' : '')}><span className="pulse" />Saved</span>
           <div className="nt-status-actions">
+            {base.merged
+              ? APP_UNMERGE && <button className="nt-btn" disabled={busy || unmerging} title="Split this note back into its recordings"
+                  onClick={() => void unmerge()}>{unmerging ? 'Unmerging…' : 'Unmerge'}</button>
+              : base.audioFile && !fromMeet && <button className="nt-btn" disabled={busy} title="Join recordings of the same meeting into one note"
+                  onClick={() => setMergeOpen(true)}>Merge with…</button>}
             <button className="nt-btn nt-btn-danger" title="Delete this recording permanently"
               onClick={() => onDelete(base.id, base.accountId, note.title)}>Delete</button>
             {note.status !== 'corrected'
@@ -1054,6 +1109,11 @@ function NoteDoc({
               : <button className="nt-btn is-done" onClick={() => setField('status', 'review')}>✓ Corrected — reopen</button>}
           </div>
         </div>
+
+        {base.merged && <MergedParts parts={base.merged} />}
+        {base.merged && !APP_UNMERGE && <p className="nt-merged-later">{UNMERGE_LATER} The recordings and your edits from before the merge are kept.</p>}
+        {mergeOpen && <MergeDialog eventId={base.id} eventsBetween={eventsBetween} onClose={() => setMergeOpen(false)}
+          onMerged={(id, gone) => { setMergeOpen(false); onMerged(id, gone); }} />}
 
         {/* pipeline strip */}
         <PipelineStrip
@@ -1237,6 +1297,7 @@ function NoteDoc({
 
       {/* processing overlay — shows for any in-flight reprocess on this note,
           including ones started from the event popover */}
+      {unmerging && !busy && <div className="nt-proc"><div className="nt-proc-card"><div className="nt-proc-ttl">Unmerging…</div></div></div>}
       {(busy || reproc) && (
         <ProcessingOverlay
           state={recStatus?.state ?? 'processing'}

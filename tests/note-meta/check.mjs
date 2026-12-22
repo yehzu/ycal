@@ -63,7 +63,7 @@ function stub(o = {}) {
     isDemoMode: () => false, demoNote: () => null, demoNotes: () => [],
     listRecentRecordings: () => o.recents ?? [], recordingsDir: () => tmp,
     supersededTakes: () => new Set(), hasMergeRecords: () => false, betterNoteTake: () => false,
-    hiddenEventIds: () => new Set(), mergeAwareDuration: () => null,
+    hiddenEventIds: () => new Set(), mergeAwareDuration: () => null, isMergedRecord: () => false, mergedSummaryMissing: () => o.unsummarized === true, mergedParts: () => null,
     findAccountForArchive: async () => 'acct',
     fetchMeetingArtifact: async (_e, _a, kind) => { if (kind !== 'transcript') throw new Error('none'); const p = path.join(tmp, 't.txt'); fs.writeFileSync(p, '[00:05] SPK1: hello'); return p; },
     fetchMeetingNoteSidecar: async () => JSON.stringify({ summary: ['s'], decisions: [], actions: [] }),
@@ -100,6 +100,20 @@ function stub(o = {}) {
     transcriptFile: null, summaryFile: null, hasTranscript: false, hasSummary: false }] });
   await N.getNote(EVENT, 'acct');
   check('a local take keeps its filename fallback — no extra Drive read', calls.metaFetch, 0);
+}
+
+{
+  // A merge whose own summary has not landed: what is on disk is one part's.
+  const base = path.join(tmp, `2026-12-21_1600__Merged__${EVENT}`);
+  fs.writeFileSync(`${base}.transcript.txt`, '[00:05] SPK1: hello');
+  fs.writeFileSync(`${base}.note.json`, JSON.stringify({ summary: ['one part only'], decisions: ['d'], actions: [] }));
+  fs.writeFileSync(`${base}.summary.md`, '## TL;DR\none part only\n');
+  const rec = { eventId: EVENT, baseName: path.basename(base), audioFile: `${base}.m4a`, transcriptFile: `${base}.transcript.txt`, summaryFile: `${base}.summary.md`, hasTranscript: true, hasSummary: true };
+  stub({ recents: [rec], unsummarized: true });
+  const n = await N.getNote(EVENT, 'acct');
+  check('merged, its summary still missing → no summary shown, not one part\'s, not Drive\'s', [n.summary, n.decisions, n.hasSummary, n.source], [[], [], false, 'transcript-only']);
+  stub({ recents: [rec] });
+  check('…once it has landed it shows', (await N.getNote(EVENT, 'acct')).summary, ['one part only']);
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });
