@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const Y = await import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({
+  entryPoints: [path.join(ROOT, 'src/main/mergeSync.ts')], bundle: true, format: 'esm', platform: 'node', write: false, alias: { '@shared': path.join(ROOT, 'src/shared') },
+})).outputFiles[0].text).toString('base64'));
 const S = await import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({
   entryPoints: [path.join(ROOT, 'src/shared/noteMerge.ts')], bundle: true, format: 'esm', platform: 'node', write: false,
 })).outputFiles[0].text).toString('base64'));
@@ -48,6 +51,80 @@ const back = S.parseMergeSync(mn, JSON.stringify(mark())), askBack = S.parseMerg
 check('written and read back the same', JSON.stringify(back.mark) === JSON.stringify(mark()) && JSON.stringify(askBack.ask) === JSON.stringify(ask()), { back, askBack });
 check('broken, half-written, or from a later version: says nothing', ['', '{', 'null', '[]', JSON.stringify(mark({ v: 2 })), JSON.stringify(mark({ hides: 'x' })), JSON.stringify(mark({ mergeId: '' }))].every((t) => S.parseMergeSync(mn, t) === null) && S.parseMergeSync(an, JSON.stringify(ask({ askedAt: null }))) === null);
 check('one bad entry in the list of recordings: only that one is dropped', S.parseMergeSync(mn, JSON.stringify(mark({ hides: [null, { eventId: 'x' }, { eventId: 'meet-a', startedAt: T }] }))).mark.hides.length === 1);
+
+// ── several Macs on one Drive ────────────────────────────────────────────
+{
+  // acct → name → body. A Mac is signed in to some accounts; `down` = accounts it can't reach; `failAfter` = quits after n changes.
+  const accts = { work: new Map(), home: new Map() };
+  const mac = (deviceId, signedIn, merges = []) => {
+    const m = { deviceId, hostname: deviceId.toUpperCase(), merges: () => m.list, list: merges, down: [], busy: false, undone: [], failAfter: Infinity, log: () => {}, now: () => 7 };
+    const at = (a) => { if (m.down.includes(a)) throw new Error('offline'); return accts[a]; };
+    const change = () => { if (m.failAfter-- <= 0) throw new Error('quit'); };
+    m.unmerge = async (ev) => { if (m.busy) return false; m.undone.push(ev); m.list = m.list.filter((x) => x.eventId !== ev); return true; };
+    m.drive = {
+      accountIds: () => signedIn, list: async (a) => [...at(a).keys()].map((n) => ({ id: n, name: n })),
+      read: async (a, n) => at(a).get(n), put: async (a, n, b) => { change(); at(a).set(n, b); }, remove: async (a, n) => { change(); at(a).delete(n); },
+    };
+    return m;
+  };
+  const merge = (n = 111) => ({ eventId: 'cal', mergeId: S.mergeIdOf('k', n), ready: true, hides: [{ eventId: 'meet-a', startedAt: T }, { eventId: 'meet-b', startedAt: T + H }] });
+  // What a Mac's list leaves out, read the way the list reads it.
+  const hidden = async (m) => { const marks = [], asks = []; for (const a of m.drive.accountIds()) { const f = await Y.readMergeFiles(await m.drive.list(a), (i) => m.drive.read(a, i)); marks.push(...f.marks.map((x) => x.mark)); asks.push(...f.asks.map((x) => x.ask)); } return list(S.mergesSeen(all, marks, asks, new Set(), m.deviceId).hidden); };
+  const names = () => [...accts.work.keys(), ...accts.home.keys()].length;
+  const start = () => { accts.work.clear(); accts.home.clear(); return { m5: mac('m5', ['work', 'home'], [merge()]), mini: mac('mini', ['work', 'home']), air: mac('air', ['home']) }; };
+
+  let { m5, mini, air } = start();
+  await Y.syncMerges(m5);
+  check('a merge made before (0.8.69) is told by the next run, in every account', names() === 2 && await hidden(mini) === 'meet-a,meet-b' && await hidden(air) === 'meet-a,meet-b');
+  const again = await Y.syncMerges(m5);
+  check('…and nothing is written again when nothing changed', again.written === 0 && again.removed === 0, again);
+  await Y.syncMerges(mini);
+  check('another Mac\'s run touches none of it', names() === 2);
+
+  const asked = await Y.askToUnmerge('cal', air);
+  check('unmerge asked on a Mac without the recordings: it names the Mac, and every Mac on that account shows them at once', asked.ok && asked.on === 'M5' && await hidden(air) === '' && await hidden(mini) === '', asked);
+  m5.busy = true;
+  const wait = await Y.syncMerges(m5);
+  check('the Mac with the recordings is busy: nothing undone, the request stays', wait.waiting.join() === 'cal' && await hidden(mini) === '' && m5.list.length === 1, wait);
+  m5.busy = false;
+  await Y.askToUnmerge('cal', mini);
+  const did = await Y.syncMerges(m5);
+  check('…then it unmerges once, though two Macs asked, and leaves no file behind', did.unmerged.join() === 'cal' && m5.undone.length === 1 && names() === 0, { did, left: names() });
+  m5.list = [merge(222)];
+  await Y.syncMerges(m5);
+  check('merged again: hidden again, nobody asked for this one', await hidden(mini) === 'meet-a,meet-b' && (await Y.syncMerges(m5)).unmerged.length === 0);
+
+  ({ m5, mini, air } = start());
+  await Y.syncMerges(m5); await Y.askToUnmerge('cal', air);
+  m5.list = [merge(222)];
+  const re = await Y.syncMerges(m5);
+  check('merged again before the request was seen: the new merge stays, the old request goes', re.unmerged.length === 0 && m5.list.length === 1 && await hidden(air) === 'meet-a,meet-b' && names() === 2, { re, n: names() });
+
+  // cut short after every single change, then run again
+  let ok = true, runs = 0;
+  for (let n = 0; n < 10; n++) {
+    ({ m5, mini, air } = start());
+    m5.failAfter = n; await Y.syncMerges(m5).catch(() => {}); m5.failAfter = Infinity; await Y.syncMerges(m5);
+    ok &&= names() === 2 && await hidden(air) === 'meet-a,meet-b';
+    await Y.askToUnmerge('cal', mini);
+    m5.failAfter = n; await Y.syncMerges(m5).catch(() => {}); m5.failAfter = Infinity;
+    ok &&= await hidden(mini) === '' && await hidden(air) === '';      // half-way: too many rows, never too few
+    await Y.syncMerges(m5);
+    ok &&= names() === 0 && m5.undone.length === 1; runs++;
+  }
+  check(`cut short after each change (${runs} points): the next run finishes, and no recording is missing meanwhile`, ok, { n: names(), undone: m5.undone });
+
+  ({ m5, mini, air } = start());
+  m5.down = ['home'];
+  const part = await Y.syncMerges(m5);
+  check('one account can\'t be reached: the other is served, the rest follows', part.unreachable === 1 && await hidden(mini) === 'meet-a,meet-b' && await hidden(air) === '' && (m5.down = [], await Y.syncMerges(m5), await hidden(air)) === 'meet-a,meet-b', part);
+  air.down = ['home'];
+  const off = await Y.askToUnmerge('cal', air);
+  check('asked while offline: refused, and it says why', !off.ok && /could not be reached/.test(off.error), off);
+  air.down = [];
+  const none = await Y.askToUnmerge('other', air);
+  check('asked for a note no Mac merged: refused', !none.ok && /no other Mac/.test(none.error), none);
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

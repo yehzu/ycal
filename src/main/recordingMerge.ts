@@ -45,6 +45,7 @@ import {
 } from '@shared/continuousRecording';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { additionProblem, firstLines } from '@shared/mergeEdits';
+import { mergeIdOf } from '@shared/noteMerge';
 import type { SummaryPendingMarker } from '@shared/summaryRetry';
 import { isMeetImportTake } from './meetImport';
 import { summaryPendingPath } from './summaryRetrySweep';
@@ -868,6 +869,35 @@ export function betterNoteTake(a: { audioFile: string; sizeBytes: number }, b: {
     if (ma !== isMergedRecord(b.audioFile)) return ma;
   }
   return a.sizeBytes > b.sizeBytes;
+}
+
+/** A merge made on this Mac, as the other Macs need to know it (mergeSync.ts). */
+export interface LocalMerge {
+  eventId: string;
+  mergeId: string;
+  /** Its summary is made and nothing of it still waits to go to Drive. */
+  ready: boolean;
+  /** The hidden recordings with a note of their own, at the time their archive carries (the file name's minute). */
+  hides: Array<{ eventId: string; startedAt: number }>;
+}
+
+/** Every merge on this Mac, those of earlier versions too. One being undone is still one. */
+export function localMerges(dir: string): LocalMerge[] {
+  if (!hasMergeRecords(dir)) return [];
+  const all = loadSegments(dir), hidden = hiddenMergedSegments(dir);
+  const out: LocalMerge[] = [];
+  for (const p of all) {
+    const info = readJson(`${p.base}.merge.json`);
+    if (!info || typeof info.mergedAt !== 'number') continue;
+    const members = new Set(previousMemberKeys(info));
+    const hides = all.filter((s) => s !== p && members.has(s.key) && hidden.has(s.key) && s.eventId !== p.eventId)
+      .map((s) => ({ eventId: s.eventId, startedAt: Math.floor(s.startedAt / 60_000) * 60_000 }));
+    out.push({
+      eventId: p.eventId, mergeId: mergeIdOf(p.key, info.mergedAt), hides,
+      ready: info.summarized === true && info.unmerging !== true && !fs.existsSync(uploadPendingPath(p.audioFile)),
+    });
+  }
+  return out;
 }
 
 /** Event ids whose every local take is hidden (their Drive row is hidden too). */
