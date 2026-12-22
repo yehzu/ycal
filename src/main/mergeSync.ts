@@ -1,8 +1,8 @@
-// Merges and unmerges between the user's Macs, over Drive (@shared/noteMerge
+// Merges on the user's several Macs, told over Drive (@shared/noteMerge
 // has the files and the rules). Electron-free: Drive and the recorder come in
 // as ports, so tests/merge-sync runs it for several Macs on one Drive.
 import {
-  type ListedMark, type MergeMark, type UnmergeAsk, claimExpired, isMarkFor, isMergeSyncName, markHolds, mergeMarkName, mergeRival, parseMergeSync, unmergeAskName,
+  type ListedMark, type MergeMark, claimExpired, isMarkFor, isMergeSyncName, markHolds, mergeMarkName, mergeRival, parseMergeMark,
 } from '@shared/noteMerge';
 import type { LocalMerge } from './recordingMerge';
 import { textHash } from './textHash';
@@ -19,23 +19,19 @@ export interface SyncDrive {
 
 export interface MergeFiles {
   marks: Array<{ file: SyncFile; mark: MergeMark }>;
-  asks: Array<{ file: SyncFile; ask: UnmergeAsk }>;
-  /** A request that could not be read: what it says is not known, not "nothing". */
-  unreadAsk: boolean;
   /** Marks that could not be read, by file name: another Mac's merge may be behind one. */
   unreadMarks: string[];
 }
 
 /** The merge files in one account's listing. */
 export async function readMergeFiles(files: readonly SyncFile[], read: (fileId: string) => Promise<string>): Promise<MergeFiles> {
-  const out: MergeFiles = { marks: [], asks: [], unreadAsk: false, unreadMarks: [] };
+  const out: MergeFiles = { marks: [], unreadMarks: [] };
   for (const file of files) {
     if (!isMergeSyncName(file.name)) continue;
     let text: string;
-    try { text = await read(file.id); } catch { if (file.name.startsWith('note-unmerge.')) out.unreadAsk = true; else out.unreadMarks.push(file.name); continue; }
-    const x = parseMergeSync(file.name, text);
-    if (x && 'mark' in x) out.marks.push({ file, mark: x.mark });
-    else if (x) out.asks.push({ file, ask: x.ask });
+    try { text = await read(file.id); } catch { out.unreadMarks.push(file.name); continue; }
+    const mark = parseMergeMark(text);
+    if (mark) out.marks.push({ file, mark });
   }
   return out;
 }
@@ -59,12 +55,10 @@ export interface SyncDeps {
   merges(): LocalMerge[];
   /** The archive's file name for an event's transcript. */
   transcriptName(eventId: string): string;
-  /** Undo this merge here, keeping a copy of edits made on the merged note. false = not now (busy, Drive away). */
-  unmerge(eventId: string): Promise<boolean>;
   log(line: string): void;
 }
 
-export interface SyncReport { unreachable: number; written: number; removed: number; unmerged: string[]; waiting: string[] }
+export interface SyncReport { unreachable: number; written: number; removed: number }
 
 type Listed = { accountId: string; listed: SyncFile[]; files: MergeFiles };
 
@@ -80,14 +74,13 @@ async function hashOn(drive: SyncDrive, accountId: string, f: SyncFile): Promise
 
 /**
  * What this Mac owes the others: a mark in the account that has (or is about
- * to get) a merged note, none anywhere else, and the merges another Mac asked
- * to undo, undone. Compares what is there with the files here each time, so a
+ * to get) a merged note, none anywhere else. Compares what is there with the files here each time, so a
  * merge of an earlier version, or a quit half-way, is made good by the next
- * run. Touches only this device's marks, and requests made to it.
+ * run. Touches only this device's marks.
  */
 export async function syncMerges(deps: SyncDeps): Promise<SyncReport> {
   const { drive, deviceId } = deps;
-  const report: SyncReport = { unreachable: 0, written: 0, removed: 0, unmerged: [], waiting: [] };
+  const report: SyncReport = { unreachable: 0, written: 0, removed: 0 };
   const seen: Listed[] = [];
   for (const accountId of drive.accountIds()) {
     try {
@@ -95,15 +88,7 @@ export async function syncMerges(deps: SyncDeps): Promise<SyncReport> {
       seen.push({ accountId, listed, files: await readMergeFiles(listed, (id) => drive.read(accountId, id)) });
     } catch { report.unreachable++; }
   }
-  const asked = seen.flatMap((s) => s.files.asks.map((a) => a.ask)).filter((a) => a.to === deviceId);
-  for (const m of deps.merges()) {
-    const by = asked.find((a) => a.eventId === m.eventId && a.mergeId === m.mergeId);
-    if (!by) continue;
-    const ok = await deps.unmerge(m.eventId).catch((e) => { deps.log(`merge sync: unmerge of ${m.eventId} failed: ${e instanceof Error ? e.message : String(e)}`); return false; });
-    (ok ? report.unmerged : report.waiting).push(m.eventId);
-    deps.log(`merge sync: ${by.hostname || by.deviceId} asked to unmerge ${m.eventId} — ${ok ? 'done' : 'not now, tried again later'}`);
-  }
-  const merges = deps.merges();   // after the unmerges
+  const merges = deps.merges();
   for (const s of seen) {
     const { accountId, files } = s;
     try {
@@ -112,11 +97,17 @@ export async function syncMerges(deps: SyncDeps): Promise<SyncReport> {
       for (const m of merges) {
         const old = mine.find((x) => x.mark.eventId === m.eventId)?.mark;
         const sent = m.accountId === accountId;
-        let noteAt: string | undefined, listed = 0;
+        // What this Mac's mark names is still there: its note, also when the
+        // merged one here was made again since (one more recording) and that
+        // is not up yet. Two merges of one event: can't tell whose it was.
+        const before = old?.claimedAt === undefined && merges.filter((x) => x.eventId === m.eventId).length === 1 ? old?.noteAt : undefined;
+        let noteAt: string | undefined, listed = 0, asHere = false;
         try {
           for (const f of s.listed.filter((x) => x.name === deps.transcriptName(m.eventId))) {
             listed++;
-            if (f.modifiedTime && await hashOn(drive, accountId, f) === m.hash()) noteAt = f.modifiedTime;
+            if (!f.modifiedTime) continue;
+            if (await hashOn(drive, accountId, f) === m.hash()) { noteAt = f.modifiedTime; asHere = true; }
+            else if (f.modifiedTime === before) noteAt ??= before;
           }
         } catch { asIs.add(m.eventId); continue; }   // what a mark says holds only for that very note anyway
         // Drive may list a new file a moment late.
@@ -124,7 +115,7 @@ export async function syncMerges(deps: SyncDeps): Promise<SyncReport> {
         // Another note has its place, or somebody deleted it: this merge is on
         // this Mac only, and a mark would hold the others off for nothing.
         if (!noteAt && !(sent && onItsWay)) continue;
-        const ready = !!noteAt && !m.owes && !m.ending;
+        const ready = asHere && !m.owes && !m.ending;
         wanted.push({
           v: 1, eventId: m.eventId, mergeId: m.mergeId, deviceId, hostname: deps.hostname, ready, ...(noteAt ? { noteAt } : {}),
           hides: ready ? await partsOn(m, old, seen, report.unreachable > 0, deps) : [],
@@ -132,11 +123,6 @@ export async function syncMerges(deps: SyncDeps): Promise<SyncReport> {
       }
       const stays = (x: MergeMark): boolean => asIs.has(x.eventId) || (x.claimedAt !== undefined && !claimExpired(x, deps.now()));   // …or being merged right now
       const going = mine.filter((x) => !wanted.some((w) => w.eventId === x.mark.eventId) && !stays(x.mark));
-      const replaced = mine.filter((x) => wanted.some((w) => w.eventId === x.mark.eventId && w.mergeId !== x.mark.mergeId));
-      // A mark without its request hides again: first it stops hiding, then
-      // the requests go, then the mark.
-      for (const x of [...going, ...replaced]) if (x.mark.ready) await drive.put(accountId, x.file.name, JSON.stringify({ ...x.mark, ready: false }));
-      for (const { ask, file } of files.asks) if (ask.to === deviceId && !merges.some((m) => m.eventId === ask.eventId && m.mergeId === ask.mergeId)) await drive.remove(accountId, file.id);
       for (const x of going) { await drive.remove(accountId, x.file.id); report.removed++; }
       for (const w of wanted) {
         const own = mergeMarkName(w.eventId, deviceId), there = mine.find((x) => x.mark.eventId === w.eventId);
@@ -207,7 +193,7 @@ export async function claimMerge(eventId: string, accountId: string, deps: OneDr
     const rival = mergeRival(now, deviceId, deps.now());
     if (!rival) return { ok: true, release };
     await release();
-    return { ok: false, refused: `${rival.hostname || 'another Mac'} ${rival.claimedAt === undefined ? 'has already merged its recordings' : 'is merging its recordings'} into this event — unmerge that note first, or merge there`, release };
+    return { ok: false, refused: `${rival.hostname || 'another Mac'} ${rival.claimedAt === undefined ? 'has already merged its recordings' : 'is merging its recordings'} into this event — unmerge it there first, or merge there`, release };
   } catch (e) {
     await release();
     return { ok: false, refused: `Drive could not be checked for a merge on another Mac (${e instanceof Error ? e.message : String(e)}) — try again when online`, release };
@@ -227,26 +213,8 @@ export async function otherMacsMerge(eventId: string, accountId: string, merged:
   return marks.find((m) => m.mark.deviceId !== deps.deviceId && markHolds(m, deps.now()))?.mark ?? null;
 }
 
-/**
- * Ask the Mac that made a merge to undo it: a request beside its mark. The
- * merge meant is `mergeId`, as this Mac's list showed it, or without one the
- * latest whose note is on Drive now. Refused when no mark is found, or it
- * can't be told because Drive can't be asked.
- */
-export async function askToUnmerge(eventId: string, mergeId: string | undefined, deps: OneDrive & { deviceId: string; hostname: string }): Promise<{ ok: boolean; on: string; error?: string }> {
-  let error = '';
-  const found: Array<{ accountId: string; mark: MergeMark }> = [];
-  for (const accountId of deps.drive.accountIds()) {
-    try {
-      for (const { mark, there } of await marksFor(eventId, deps.transcriptName(eventId), await deps.drive.list(accountId), (id) => deps.drive.read(accountId, id))) {
-        if (mark.deviceId !== deps.deviceId && mark.claimedAt === undefined && (mergeId ? mark.mergeId === mergeId : there)) found.push({ accountId, mark });
-      }
-    } catch (e) { error = e instanceof Error ? e.message : String(e); }
-  }
-  const { accountId, mark } = found.sort((a, b) => (b.mark.noteAt ?? '').localeCompare(a.mark.noteAt ?? ''))[0] ?? {};
-  if (!accountId || !mark) return { ok: false, on: '', error: error ? `Google Drive could not be reached (${error})` : 'no other Mac says it merged this note' };
-  const ask: UnmergeAsk = { v: 1, eventId, mergeId: mark.mergeId, to: mark.deviceId, deviceId: deps.deviceId, hostname: deps.hostname, askedAt: deps.now() };
-  try { await deps.drive.put(accountId, unmergeAskName(eventId, mark.deviceId, deps.deviceId), JSON.stringify(ask)); }
-  catch (e) { return { ok: false, on: mark.hostname, error: `Google Drive could not be reached (${e instanceof Error ? e.message : String(e)})` }; }
-  return { ok: true, on: mark.hostname };
+/** Is the note there for this event another Mac's merged one? Throws when the account can't be asked. */
+export async function mergedNoteOfAnother(eventId: string, accountId: string, deps: OneDrive): Promise<MergeMark | null> {
+  const marks = await marksFor(eventId, deps.transcriptName(eventId), await deps.drive.list(accountId), (id) => deps.drive.read(accountId, id));
+  return marks.find((m) => m.mark.deviceId !== deps.deviceId && m.there)?.mark ?? null;
 }

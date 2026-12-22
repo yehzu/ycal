@@ -513,7 +513,8 @@ export class NobodysNote extends Error { constructor() { super('Drive holds file
  * Mac in its metadata, the size of this very recording, or a transcript this
  * Mac has (its name changes with the network) — and no newer transcript of
  * somebody else's beside it. A note made from the event's Meet recording is
- * nobody's: any real recording replaces it, as ever. One that can't be placed
+ * nobody's: any real recording replaces it, as ever — unless one is on its way
+ * there already (a transcript newer than the import's metadata). One that can't be placed
  * is not ours: wrongly kept, it is one Re-summarize away; wrongly replaced, it
  * is gone from Drive unnoticed. Throws when Drive can't be asked.
  */
@@ -525,13 +526,13 @@ export async function otherMacsNote(
   const transcript = await api.file(nameFor(eventId, 'transcript'));
   if (!transcript && !(await api.file(nameFor(eventId, 'summary')))) return null;
   const meta = metaFile ? JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta> : null;
-  if (meta?.origin === MEET_IMPORT_ORIGIN) return null;
   const mineByMeta = meta !== null && (fromThisMac(meta) || (own.audioBytes !== undefined && meta.audioBytes === own.audioBytes));
   // A whole upload writes the metadata last.
   const since = !!(transcript?.modifiedTime && metaFile?.modifiedTime && transcript.modifiedTime > metaFile.modifiedTime);
-  if (mineByMeta && !since) return null;
+  const imported = meta?.origin === MEET_IMPORT_ORIGIN;
+  if ((mineByMeta || imported) && !since) return null;
   if (transcript && own.transcripts?.includes(textHash((await api.read(transcript.id)).toString('utf-8')))) return null;
-  if (!meta || mineByMeta) return { hostname: null, uploadedAt: null, known: false };
+  if (!meta || mineByMeta || imported) return { hostname: null, uploadedAt: null, known: false };
   return { hostname: meta.hostname ?? null, uploadedAt: meta.hostname ? meta.uploadedAt ?? null : null, known: true };
 }
 

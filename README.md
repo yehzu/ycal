@@ -508,27 +508,27 @@ fails, the retry replaces it too, unless the note in Drive was uploaded again
 in the meantime.
 
 **Several Macs.** A merge made on one Mac shows as one note on the others too,
-once its summary is on Drive. Any of them can unmerge it: the recordings show
-again right away, and the merged note goes when the Mac that has them is online
-with yCal open (it looks every 10 minutes). Edits made on the merged note are
-kept in a file on that Mac.
+once its summary is on Drive. Unmerge it on the Mac that merged it, which has the
+recordings; the others say which one that is.
 
 - When two Macs merge into the same calendar event, the first one wins and the
   other changes nothing. One that merged offline finds out later: its merged note
-  waits on that Mac and goes to Drive once the first is unmerged.
+  waits on that Mac and goes to Drive once the first is unmerged — unless the
+  first Mac's own recording of the event takes the place; then it stays where it
+  is, with a notice, and Re-summarize puts it there.
 - The others hide recordings only behind the very merged note they are in. When
   another note takes its place on Drive, they are listed again.
 - When another Mac has its own recording of a merged event, that recording
   stays there, with a notice, and goes to Drive by itself after the unmerge. If
   the merged note never reaches Drive (its Mac is off), it waits a day at most.
+  Deleting it there deletes that recording only: the merged note stays on Drive,
+  with its edits, unless you delete it again.
 - A recording of the same event made on another Mac is never hidden: only the
   very recordings that are in the merged note are.
 - Every Mac needs this version. An older yCal still lists every recording
   beside the merged note, and does not wait with its upload.
-- If the Mac that made a merge is gone for good, its merged note stays marked
-  "Unmerging" on the others after you unmerge it there. Nothing is lost: the
-  recordings' own notes are on Drive. Delete the merged note on any Mac to be
-  rid of it.
+- If the Mac that made a merge is gone for good, delete the merged note on any
+  other: its recordings, whose own notes are still on Drive, are listed again.
 
 ### Exit codes
 

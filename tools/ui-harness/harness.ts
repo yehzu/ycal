@@ -157,17 +157,11 @@ async function boot(): Promise<void> {
       return ok({ data: rhythm });
     },
     rhythmSetDefault: () => ok({ data: rhythm }),
-    // ?mergedOn=1: the newest note was merged on another Mac, its recordings listed again once asked to unmerge
+    // ?mergedOn=1: the newest note was merged on another Mac
     notesList: () => {
       const n = data.notes[0];
-      if (new URLSearchParams(location.search).get('mergedOn') && n && !n.mergedOn) n.mergedOn = { mergeId: 'm', hostname: 'MacBook-M5', unmerging: false };
+      if (new URLSearchParams(location.search).get('mergedOn') && n && !n.mergedOn) n.mergedOn = { hostname: 'MacBook-M5' };
       return ok({ notes: [...data.notes] });
-    },
-    recordingsAskUnmerge: (eventId: string) => {
-      const i = data.notes.findIndex((x: Json) => x.id === eventId), n = data.notes[i];
-      data.notes[i] = { ...n, mergedOn: { ...n.mergedOn, unmerging: true } };
-      for (const [k, min] of [['meet-p1', 0], ['meet-p2', 49]] as const) data.notes.push({ ...n, id: k, eventId: k, title: 'abc-defg-hij', startedAt: n.startedAt + min * 60_000, mergedOn: undefined });
-      return ok({ on: 'MacBook-M5' });
     },
     notesListLocal: () => ok({ notes: data.notes }),
     noteGet: ({ eventId }: Json) => (data.noteBodies[eventId]

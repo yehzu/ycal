@@ -28,7 +28,6 @@ import type {
   MergeCandidate,
   MergeRequest,
   MergeResult,
-  AskUnmergeResult,
   UnmergeResult,
   AddToMergeResult,
   NoteOverlay,
@@ -292,12 +291,6 @@ const api = {
   recordingsMergeCandidates: (eventId: string): Promise<Result<{ candidates: MergeCandidate[] }>> =>
     ipcRenderer.invoke(IPC.RecordingsMergeCandidates, eventId),
   recordingsMerge: (req: MergeRequest): Promise<MergeResult> => ipcRenderer.invoke(IPC.RecordingsMerge, req),
-  recordingsAskUnmerge: (eventId: string, mergeId?: string): Promise<AskUnmergeResult> => ipcRenderer.invoke(IPC.RecordingsAskUnmerge, eventId, mergeId),
-  onRecordingsChanged: (cb: () => void): (() => void) => {
-    const h = (): void => cb();
-    ipcRenderer.on(IPC.RecordingsChanged, h);
-    return () => { ipcRenderer.removeListener(IPC.RecordingsChanged, h); };
-  },
   recordingsUnmerge: (eventId: string, force?: boolean): Promise<UnmergeResult> => ipcRenderer.invoke(IPC.RecordingsUnmerge, eventId, force),
   recordingsAddToMerge: (eventId: string, key: string, sure?: boolean): Promise<AddToMergeResult> => ipcRenderer.invoke(IPC.RecordingsAddToMerge, eventId, key, sure),
   recorderGetPeople: (): Promise<{ ok: true; body: string } | { ok: false; error: string }> =>
@@ -397,7 +390,7 @@ const api = {
   // Permanently delete a note (local files + Drive copy + overlay).
   notesDelete: (
     payload: { eventId: string; accountId?: string | null },
-  ): Promise<Result<{ removed: number; driveDeleted: number }>> =>
+  ): Promise<Result<{ removed: number; driveDeleted: number; keptOn?: string }>> =>
     ipcRenderer.invoke(IPC.NotesDelete, payload),
   // 記住講者的聲音 — library list / clear / forget one person / 不是他.
   voiceprintList: (): Promise<Result<{ people: VoicePersonSummary[] }>> =>

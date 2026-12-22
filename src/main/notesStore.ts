@@ -60,12 +60,15 @@ import {
   fetchArchiveMeta,
   deleteMeetingArchive,
   cachedArchivePath,
+  archivedTranscriptName,
 } from './meetingArchive';
+import { mergedNoteOfAnother } from './mergeSync';
+import { syncDrive } from './mergeSyncDrive';
 import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes, takesOutside } from './recordingMerge';
 import { mergedParts } from './mergeEditsStore';
-import { type MergeMark, type UnmergeAsk, mergesSeen } from '@shared/noteMerge';
+import { type MergeMark, mergesSeen } from '@shared/noteMerge';
 import { peekDeviceId } from './device';
 import { deriveTermsFromGlossary, escapeHtml, escapeRegex, parseTranscript, segIdOf, termsFromNoteJson, type RawLine } from '@shared/noteTranscript';
 
@@ -516,17 +519,28 @@ export { applyOverlayOps, getNotesOverlayFile, setNoteOverlay } from './notesOve
 // is still removed and the row won't come back from the cache.
 export async function deleteNote(
   eventId: string, accountId?: string | null,
-): Promise<{ ok: boolean; removed: number; driveDeleted: number; error?: string }> {
+): Promise<{ ok: boolean; removed: number; driveDeleted: number; keptOn?: string; error?: string }> {
   // Deleting a merged note would leave the recordings behind it hidden with
   // nothing left to unmerge.
   const audio = localSourcesFor(eventId)?.audioFile;
   if (audio && isMergedRecord(audio)) {
     return { ok: false, removed: 0, driveDeleted: 0, error: `This note joins several recordings, so it can’t be deleted. Unmerge it first, then delete the ones you don’t want.` };
   }
+  // This Mac's own recording of an event another Mac merged: the note on
+  // Drive, and the edits, are the merged one's. Only the recording here goes.
+  let others: MergeMark | null = null, unclear = '';
+  if (audio) {
+    try {
+      const acct = accountId ?? await findAccountForArchive(eventId);
+      if (acct) others = await mergedNoteOfAnother(eventId, acct, { drive: syncDrive, deviceId: peekDeviceId(), now: Date.now, transcriptName: archivedTranscriptName });
+    } catch (e) { unclear = `Google Drive could not be checked, so what is there was left alone (${e instanceof Error ? e.message : String(e)})`; }
+  }
   const local = deleteLocalRecording(eventId);
   if (!local.ok) {
     return { ok: false, removed: 0, driveDeleted: 0, error: local.error };
   }
+  if (others) return { ok: true, removed: local.removed, driveDeleted: 0, keptOn: others.hostname || 'another Mac' };
+  if (unclear) return { ok: true, removed: local.removed, driveDeleted: 0, error: unclear };
 
   let driveDeleted = 0;
   let error: string | undefined;
@@ -817,21 +831,19 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
   // "Drive has nothing" (signed out entirely is a real empty list).
   let remoteComplete = accountsFileReadable();
   let archives: Awaited<ReturnType<typeof listAllMeetingArchives>> = [];
-  const marks: Array<{ accountId: string; mark: MergeMark }> = [], asks: UnmergeAsk[] = [];
-  let unreadAsk = false;
+  const marks: Array<{ accountId: string; mark: MergeMark }> = [];
   try {
     archives = await listAllMeetingArchives({
       onAccountError: () => { remoteComplete = false; },
-      onMergeFiles: (f, accountId) => { marks.push(...f.marks.map((x) => ({ accountId, mark: x.mark }))); asks.push(...f.asks.map((x) => x.ask)); unreadAsk ||= f.unreadAsk; },
+      onMergeFiles: (f, accountId) => { marks.push(...f.marks.map((x) => ({ accountId, mark: x.mark }))); },
     });
   } catch { remoteComplete = false; }
   const glossaryEntries = getGlossary().entries;
   const hiddenMerged = hiddenEventIds(recordingsDir());
-  // What another Mac merged. A request to unmerge that could not be read may
-  // be for any of them: nothing is hidden then.
+  // What another Mac merged.
   const seen = mergesSeen(
     archives.map((a) => ({ eventId: a.eventId, accountId: a.accountId, hasTranscript: a.has.transcript, hasSummary: a.has.summary, transcriptAt: a.transcriptAt ?? null })),
-    unreadAsk ? [] : marks, asks, new Set([...byEvent.keys(), ...hiddenMerged]), peekDeviceId(),
+    marks, new Set([...byEvent.keys(), ...hiddenMerged]), peekDeviceId(),
   );
   for (const a of archives) {
     if (hiddenMerged.has(a.eventId) || seen.hidden.has(a.eventId)) continue;

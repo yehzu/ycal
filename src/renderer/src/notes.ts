@@ -34,7 +34,7 @@ export interface NotesStore {
   ensureNote: (eventId: string, accountId?: string | null) => Promise<void>;
   reloadNote: (eventId: string, accountId?: string | null) => Promise<void>;
   patchOverlay: (eventId: string, fn: (cur: NoteOverlay) => NoteOverlay) => void;
-  deleteNote: (eventId: string, accountId?: string | null) => Promise<{ ok: boolean; error?: string }>;
+  deleteNote: (eventId: string, accountId?: string | null) => Promise<{ ok: boolean; keptOn?: string; error?: string }>;
   // After a merge / unmerge in main: `gone` rows leave at once (the full list
   // confirms later), the note at `eventId` is read again.
   recordingsChanged: (eventId: string, gone: string[]) => Promise<void>;
@@ -123,13 +123,10 @@ export function useMeetingNotes(): NotesStore {
     void refreshList();
     void window.ycal.notesGetOverlay().then(apply);
     const off = window.ycal.onNotesOverlayChanged((next) => { apply(next); maybeRefresh(); });
-    // Unmerged here because another Mac asked.
-    const offRec = window.ycal.onRecordingsChanged(() => { void refreshList(); });
     window.addEventListener('focus', maybeRefresh);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       off();
-      offRec();
       window.removeEventListener('focus', maybeRefresh);
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -174,13 +171,14 @@ export function useMeetingNotes(): NotesStore {
       const next = { ...prev }; delete next[eventId]; return next;
     });
     const prev = overlayRef.current;
-    if (eventId in prev.notes) {
+    // `keptOn`: another Mac's merged note stays, and the edits are its own.
+    if (!res.keptOn && eventId in prev.notes) {
       const notes = { ...prev.notes }; delete notes[eventId];
       overlayRef.current = { ...prev, notes, updatedAt: Date.now() };
       setOverlay(overlayRef.current);
     }
     void refreshList();
-    return { ok: true as const };
+    return { ok: true as const, keptOn: res.keptOn };
   }, [refreshList]);
 
   const recordingsChanged = useCallback(async (eventId: string, gone: string[]) => {

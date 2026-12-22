@@ -70,7 +70,7 @@ import {
 } from './voiceprintStore';
 import {
   diagnoseDetection, getMeetSignal, listRecentRecordings, listRecordings,
-  addToMergedNote, askOtherMacToUnmerge, mergeCandidatesFor, mergeRecordingsCli, unmergeRecordingCli,
+  addToMergedNote, mergeCandidatesFor, mergeRecordingsCli, unmergeRecordingCli,
   recordingsDir, reprocessRecording, resummarizeRecording, safeRecordingPath, startMeetRecorder,
   enqueueResummarizeBatch, cancelResummarizeBatch, resummarizeBatchStatus,
   startRecordingManual, stopMeetRecorder, stopRecordingManual,
@@ -93,7 +93,7 @@ import {
 } from './notesStore';
 import type {
   EventGlossary, GlossaryEntry, GlossaryFile, MeetingArchiveSummary,
-  MeetingArtifactKind, MergeRequest, MergeResult, NoteOverlay, NoteOverlayOp, AskUnmergeResult, UnmergeResult, AddToMergeResult,
+  MeetingArtifactKind, MergeRequest, MergeResult, NoteOverlay, NoteOverlayOp, UnmergeResult, AddToMergeResult,
 } from '@shared/types';
 
 
@@ -782,12 +782,6 @@ function registerIpc() {
       return r.ok || r.unmerged ? { ok: true as const, notes: r.notes ?? [] } : { ok: false as const, error: (/REFUSED: ([^]*)/.exec(r.text)?.[1] ?? r.text).trim(), ...(r.edited ? { edited: r.edited } : {}) };
     } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
   });
-  ipcMain.handle(IPC.RecordingsAskUnmerge, async (_e, eventId: string, mergeId?: string): Promise<AskUnmergeResult> => {
-    try {
-      const r = await askOtherMacToUnmerge(eventId, mergeId);
-      return r.ok ? { ok: true, on: r.on } : { ok: false, error: r.error ?? 'the other Mac could not be asked' };
-    } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
-  });
   ipcMain.handle(IPC.RecordingsAddToMerge, async (_e, eventId: string, key: string, sure?: boolean): Promise<AddToMergeResult> => {
     try {
       const plan = await addToMergedNote(eventId, key, { dryRun: sure !== true });
@@ -1097,7 +1091,7 @@ function registerIpc() {
     try {
       const res = await deleteNote(payload.eventId, payload.accountId ?? null);
       return res.ok
-        ? { ok: true as const, removed: res.removed, driveDeleted: res.driveDeleted }
+        ? { ok: true as const, removed: res.removed, driveDeleted: res.driveDeleted, keptOn: res.keptOn }
         : { ok: false as const, error: res.error ?? 'delete failed' };
     } catch (e) {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };

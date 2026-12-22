@@ -37,7 +37,7 @@ import type { CalendarEvent, RecentRecording, RecorderRoomTab, RecordingStatus, 
 import { dedupEvents } from '@shared/dedup';
 import { getUiSettings } from './settings';
 import { getCaptureMic, getCaptureVoiceProcessing, getDeviceId, peekDeviceId } from './device';
-import { askToUnmerge, claimMerge, otherMacsMerge, syncMerges } from './mergeSync';
+import { claimMerge, mergedNoteOfAnother, otherMacsMerge, syncMerges } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
 import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
 import { setRecordings } from './recorderBus';
@@ -3510,12 +3510,6 @@ export function syncMergeMarks(): Promise<void> {
       const r = await syncMerges({
         drive: syncDrive, deviceId: getDeviceId(), hostname: os.hostname().replace(/\.local$/, ''), log: rlog, now: Date.now,
         merges: () => localMerges(recordingsDir()), transcriptName: archivedTranscriptName,
-        // The user was told on the other Mac that edits of the merged note go to a file.
-        unmerge: async (eventId) => {
-          const u = await unmergeRecordingCli(eventId, { dryRun: false, force: true });
-          if (u.ok || u.unmerged) for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(IPC.RecordingsChanged);
-          return u.ok || u.unmerged === true;
-        },
       });
       mergeSyncOwed = r.unreachable > 0;
     } while (mergeSyncAgain);
@@ -3523,9 +3517,13 @@ export function syncMergeMarks(): Promise<void> {
   return mergeSyncRun;
 }
 
-/** Unmerge a note whose recordings are on another Mac: ask that Mac. */
-export function askOtherMacToUnmerge(eventId: string, mergeId?: string): Promise<{ ok: boolean; on: string; error?: string }> {
-  return askToUnmerge(eventId, mergeId, { transcriptName: archivedTranscriptName, drive: syncDrive, deviceId: getDeviceId(), hostname: os.hostname().replace(/\.local$/, ''), now: Date.now });
+/** The Mac whose merged note Drive has for this event, when that is another one: only there can it be unmerged. */
+export async function mergedOnAnotherMac(eventId: string): Promise<string | null> {
+  for (const accountId of syncDrive.accountIds()) {
+    const mark = await mergedNoteOfAnother(eventId, accountId, { drive: syncDrive, deviceId: peekDeviceId(), now: Date.now, transcriptName: archivedTranscriptName }).catch(() => null);
+    if (mark) return mark.hostname || 'another Mac';
+  }
+  return null;
 }
 
 async function postProcess(
@@ -4475,6 +4473,9 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     }
   }
   const uploadAudio = imported ? false : (ui.recordingUploadAudio ?? true);
+  // Before the first file: a quit between two of them left the merged
+  // transcript there with one recording's summary, and nothing to finish it.
+  if (merged && !fs.existsSync(pendingMarkerPath(input.audioFile))) markUploadPending({ ...input, accountId }, 'upload in progress');
 
   try {
     if (input.transcriptFile && fs.existsSync(input.transcriptFile)) rememberSent(input.audioFile, fs.readFileSync(input.transcriptFile, 'utf8'));

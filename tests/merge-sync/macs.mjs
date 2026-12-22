@@ -67,7 +67,7 @@ const stubs = {
     }`,
 };
 const built = await esbuild.build({
-  stdin: { contents: `export * as MR from './src/main/meetRecorder.ts'; export * as M from './src/main/recordingMerge.ts'; export * as N from './src/main/notesStore.ts'; export * as AR from './src/main/meetingArchive.ts';`, resolveDir: ROOT, loader: 'ts' },
+  stdin: { contents: `export * as MR from './src/main/meetRecorder.ts'; export * as M from './src/main/recordingMerge.ts'; export * as N from './src/main/notesStore.ts'; export * as AR from './src/main/meetingArchive.ts'; export * as OV from './src/main/notesOverlayStore.ts';`, resolveDir: ROOT, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent', alias: { '@shared': path.join(ROOT, 'src/shared') },
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   plugins: [{ name: 'stubs', setup(b) {
@@ -76,7 +76,7 @@ const built = await esbuild.build({
   } }],
 });
 const bundle = path.join(HOME, 'bundle.mjs'); fs.writeFileSync(bundle, built.outputFiles[0].text);
-export const { MR, M, N, AR } = await import(bundle);
+export const { MR, M, N, AR, OV } = await import(bundle);
 if (os.homedir() !== HOME || MR.recordingsDir() !== REC) { console.error('STOP: HOME not switched'); process.exit(2); }
 export const at = (hm) => RD.parse(`2026-12-20T${hm}:00+08:00`);
 export const take = (hhmm, eventId, { size, summary = true, note, pending = true, acct = 'acct' } = {}) => {

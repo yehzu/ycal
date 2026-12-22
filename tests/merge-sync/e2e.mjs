@@ -84,7 +84,7 @@ const device = (id) => { const f = path.join(USERDATA, 'device.json'); fs.writeF
 const onOther = async (fn) => { fs.renameSync(REC, AWAY); fs.mkdirSync(REC); device('2'); try { return await fn(); } finally { fs.rmSync(REC, { recursive: true, force: true }); fs.renameSync(AWAY, REC); device('1'); } };
 const rows = async () => (await N.listNotesWithRemote()).notes;
 const ids = (l) => l.map((n) => n.eventId).sort().join();
-const syncFiles = () => [...drive.keys()].filter((n) => /^note-(un)?merge\./.test(n)).length;
+const syncFiles = () => [...drive.keys()].filter((n) => /^note-merge\./.test(n)).length;
 
 const stems = [take('0958', 'meet-a'), take('1049', 'meet-b'), take('1200', 'meet-c')];
 await MR.retryPendingUploads();
@@ -93,14 +93,12 @@ const m = await MR.mergeRecordingsCli(stems, { dryRun: false, force: false, into
 await MR.syncMergeMarks();
 const here = ids(await rows()), there = await onOther(rows);
 check('merged here: both Macs list one note, the other one says where its recordings are',
-  before === 'meet-a,meet-b,meet-c' && m.ok && here === 'cal-club' && ids(there) === 'cal-club' && there[0].mergedOn?.unmerging === false && !!there[0].mergedOn.hostname, { before, m: m.text, here, there });
+  before === 'meet-a,meet-b,meet-c' && m.ok && here === 'cal-club' && ids(there) === 'cal-club' && !!there[0].mergedOn?.hostname, { before, m: m.text, here, there });
 
-const asked = await onOther(() => MR.askOtherMacToUnmerge('cal-club'));
-const wait = await onOther(rows);
-check('unmerge asked on the other Mac: it lists the recordings at once, and the note as being unmerged',
-  asked.ok && ids(wait) === 'cal-club,meet-a,meet-b,meet-c' && wait.find((n) => n.eventId === 'cal-club').mergedOn.unmerging === true, { asked, wait: wait.map((n) => [n.eventId, n.mergedOn]) });
+const refused = await onOther(async () => ({ on: await MR.mergedOnAnotherMac('cal-club'), r: await MR.unmergeRecordingCli('cal-club', { dryRun: false }) }));
+check('unmerge on the other Mac: not possible there, it can say where, and nothing changes', !refused.r.ok && !!refused.on && await MR.mergedOnAnotherMac('cal-club') === null && ids(await onOther(rows)) === 'cal-club' && syncFiles() === 1, refused);
 
-await MR.syncMergeMarks();
+await MR.unmergeRecordingCli('cal-club', { dryRun: false }); await MR.syncMergeMarks();
 check('the Mac with the recordings unmerges: both list the three, the merged note is off Drive, no file is left',
   ids(await rows()) === 'meet-a,meet-b,meet-c' && ids(await onOther(rows)) === 'meet-a,meet-b,meet-c' && ![...drive.keys()].some((n) => n.includes('cal-club')) && syncFiles() === 0, { here: ids(await rows()), drive: [...drive.keys()] });
 

@@ -1018,8 +1018,6 @@ export const IPC = {
   RecordingsMergeCandidates: 'ycal:recordingsMergeCandidates',
   RecordingsMerge: 'ycal:recordingsMerge',
   RecordingsUnmerge: 'ycal:recordingsUnmerge',
-  RecordingsAskUnmerge: 'ycal:recordingsAskUnmerge',
-  RecordingsChanged: 'ycal:recordingsChanged',
   RecordingsAddToMerge: 'ycal:recordingsAddToMerge',
   // People directory — plaintext (email | name | title per line) the
   // recorder consults to add job titles to the summary prompt context.
@@ -1280,9 +1278,9 @@ export interface MeetingNoteSummary {
   // A merged note: how many recordings of its event are not in it (recorded
   // after the merge, or left out). They are on this Mac only. Absent = none.
   outsideCount?: number;
-  // A merged note whose recordings are on another Mac: that Mac's name, and
-  // whether it was asked to unmerge it (it does when it is next online).
-  mergedOn?: { mergeId: string; hostname: string; unmerging: boolean };
+  // A merged note whose recordings are on another Mac: only there can it be
+  // unmerged.
+  mergedOn?: { hostname: string };
 }
 
 // The full structured note for one meeting (base, pre-overlay).
@@ -1355,8 +1353,6 @@ export type MergeResult =
 // note: they stay as they are, so the new summary's version of them won't show
 // (asked first: `ask` = nothing was done yet).
 export type AddToMergeResult = { ok: true } | { ok: false; error: string; ask?: string[] };
-/** Another Mac was asked to unmerge a note; `on` = that Mac. */
-export type AskUnmergeResult = { ok: true; on: string } | { ok: false; error: string };
 export type UnmergeResult = { ok: true; notes?: string[] } | { ok: false; error: string; edited?: string[] };
 
 // Per-note correction overlay. Mirrors the design's localStorage
