@@ -236,7 +236,9 @@ export function withPart(base: string, f: MergeEditsFile, keys: readonly string[
   const confirmed = confirmedWords(f, shownTerms(base, f.eventId, notes, was), overlay).filter((w) => !open.includes(w));
   return {
     ...f,
-    ...(overlay?.resolvedTermIds?.length ? { confirmed, counted: overlay.resolvedTermIds } : {}),
+    // Also when no id is left: a word the last summary no longer flags is still in `f.confirmed`.
+    ...(confirmed.length || f.confirmed ? { confirmed } : {}),
+    ...(overlay?.resolvedTermIds?.length ? { counted: overlay.resolvedTermIds } : {}),
     shape: { ...f.shape, parts: [...f.shape.parts.filter((p) => keys.includes(p.key)), shape] },
     parts: [...f.parts.filter((p) => keys.includes(p.key)), partNote(take, undefined, shape)],
     settled: f.settled.filter((w) => !open.includes(w)),

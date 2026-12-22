@@ -595,6 +595,20 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
     w.end();
   }
 
+  // …confirmed once, gone from the next summary, then flagged in the one added: nobody confirmed it there
+  {
+    const w = bookClub(), st = w.st, { id, key, base, L } = late(w, { into: INTO });
+    fs.writeFileSync(`${L}.note.json`, '{"summary":["LATE"],"terms":[{"heard":"zed"}]}');
+    const land = (words) => { fs.writeFileSync(`${base}.note.json`, JSON.stringify({ terms: words.map((heard) => ({ heard })) })); M.markMergeSummarizedIfMerged(base); S.finishMergedSummary(base, st.port); };
+    land(['zed']); st.edit(id, { resolvedTermIds: ['t-0'] });
+    S.prepareMergedSummary(base, st.port, TZ); land(['other']);
+    const gone = st.content(id).resolvedTermIds;
+    const r = M.addToMerge(w.dir, id, key, { notes: st.port, tzOffsetMin: TZ });
+    S.prepareMergedSummary(base, st.port, TZ); land(['zed']);
+    check('8c: a word confirmed before, no longer flagged, then flagged in the one added: open', r.ok && !gone && !st.content(id).resolvedTermIds, { gone, now: st.content(id).resolvedTermIds });
+    w.end();
+  }
+
   // a quit at every write, then added again
   const WR = ['writeFileSync', 'renameSync'];
   let points = 0; const bad = [];
