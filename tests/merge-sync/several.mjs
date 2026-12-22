@@ -393,6 +393,24 @@ for (const cutAt of ['meet__cal.summary.md', 'meet__cal.meta.json', 'quit']) for
   on('B'); take('1001', 'cal', { size: 9000 }); await retry();
   check('…the same for a merged note that goes up for the first time, days after the merge', cut && joined() === 'cal,meet-a' && pendings().length === 1, { cut, there: joined(), pend: pendings() });
 }
+for (const [hours, away] of [[25, '25 hours'], [7 * 24, 'a week']]) {
+  // A's upload is cut right after the transcript, and A is off from then on
+  reset(); on('A'); const s = [take('1000', 'meet-a', { size: 1000 }), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal'); await settle(); await sync();
+  on('B'); take('1001', 'cal', { size: 9000 }); await retry();
+  on('A'); let cut = false; drive.hook = () => { if (cut) throw new Error('offline'); }; drive.after = (n) => { if (n === 'meet__cal.transcript.txt') cut = true; };
+  await MR.resummarizeRecording('cal', audioOf('cal'), 'Club', 'acct'); await settle(); drive.hook = drive.after = null;
+  time.off += hours * 60 * MIN; on('B'); await retry(); const then = [from('transcript.txt'), joined(), pendings().length].join('|');
+  on('A'); await retry(); await sync();
+  check(`cut short, and that Mac stays away for ${away}: another Mac's bigger recording goes on waiting, and the note is made whole when it is back`, cut && then === 'mac-A|meet-a,meet-b|1' && whole() === 'mac-A' && joined() === 'meet-a,meet-b' && !pendings().length && JSON.parse(marks()[0][1]).ready, { cut, then, end: whole(), pend: pendings(), marks: marks() });
+}
+{
+  // …but a merge of which nothing went up holds for a day only
+  reset(); on('A'); const s = [take('1000', 'meet-a', { size: 1000 }), take('1100', 'meet-b')]; await retry();
+  drive.hook = (op, n) => { if (op === 'upsert' && n.startsWith('meet__')) throw new Error('503'); }; await mergeInto(s, 'cal'); await settle(); await sync(); drive.hook = null; const none = joined() === '' && marks().length === 1;
+  on('B'); take('1001', 'cal', { size: 900 }); time.off += 23 * 60 * MIN; await retry(); const early = [whole(), pendings().length].join();
+  time.off += 2 * 60 * MIN; await retry();
+  check('…while a merged note of which nothing went up holds it off for a day, and then no longer', none && early === ',1' && whole() === 'mac-B' && !pendings().length, { none, early, end: whole(), pend: pendings() });
+}
 {
   // the mark can't be written: nothing of the note goes up without it
   reset(); on('A'); const s = [take('1000', 'meet-a'), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal'); await settle(); await sync(); const was = body('meet__cal.summary.md'), at0 = drive.get('meet__cal.transcript.txt').at;

@@ -4441,7 +4441,11 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
   if (merged) noteMergeAccount(input.audioFile.replace(/\.m4a$/, ''), accountId);
   if (!isAdHocId(input.eventId) && !(merged && replacesOthers(input.audioFile))) {
     let theirs: Awaited<ReturnType<typeof otherMacsMerge>> = null;
-    try { theirs = await otherMacsMerge(input.eventId, accountId, merged, { drive: syncDrive, deviceId: peekDeviceId(), now: Date.now, transcriptName: archivedTranscriptName }); }
+    const account = accountId;
+    try {
+      theirs = await otherMacsMerge(input.eventId, account, merged, { drive: syncDrive, deviceId: peekDeviceId(), now: Date.now, transcriptName: archivedTranscriptName },
+        async () => (await mergedNoteThere(input.eventId, account, input.audioFile)) !== null);
+    }
     catch (e) {
       rlog(`upload(${input.eventId}) could not check for a merge on another Mac — kept pending: ${e instanceof Error ? e.message : String(e)}`);
       markUploadPending({ ...input, accountId }, 'could not check for a merge on another Mac');

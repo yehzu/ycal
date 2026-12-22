@@ -38,7 +38,7 @@ export interface MergeMark {
 /** A claim nobody followed up (yCal quit) stops counting after this. */
 export const MERGE_CLAIM_MS = 30 * 60_000;
 export const claimExpired = (m: MergeMark, now: number): boolean => m.claimedAt !== undefined && Math.abs(now - m.claimedAt) > MERGE_CLAIM_MS;
-/** A merge whose note does not arrive (that Mac is off) holds the others' uploads off no longer than this. */
+/** A merge whose note does not arrive (that Mac is off) holds the others' uploads off no longer than this. Once some of it is there, that does (otherMacsMerge). */
 export const MERGE_PENDING_MS = 24 * 60 * 60_000;
 
 const MARK = 'note-merge.';
