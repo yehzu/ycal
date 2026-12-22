@@ -121,6 +121,11 @@ Add more accounts via the **+** in the account stack. Each account's calendars a
   that has the recordings; the other Macs still list the separate ones.
   Keep all Macs on the same version: one older than 0.8.72 leaves lines given
   to an added speaker ("Someone else…") out of a merge it makes.
+  A merge never replaces a note another Mac put on Drive for the same event: it
+  is refused with the reason. To use this Mac's recordings instead, Re-summarize
+  the event's own recording here first, then merge. If the other note only turns
+  up when the merged one is uploaded (you merged offline, or yCal merged by
+  itself), the merged note stays on this Mac and a notification says so.
   Known limits, to be fixed in a later version:
   - After merging two recordings of the same event, Drive holds the first one's
     audio: the merged transcript counts its times from there. This Mac keeps
@@ -221,7 +226,7 @@ For dev work, `npm run ycal -- <args>` runs the CLI from the freshly built sourc
 | `ycal recordings` | List archived meeting recordings (Drive appdata). `--limit <n>`. |
 | `ycal recordings add <merged-note-id> <file-stem>` | Add a later recording of a merged note's event at the end of the note and summarize again (the app's *Add to this note*). Lines, names and edits already in the note stay where they are. Refuses one that overlaps the note's recordings, was started by hand or has no transcript. `--dry-run`. |
 | `ycal recordings unmerge <primary-id>` | Undo a merge, as the app's Unmerge does (primary = the earliest segment, or the `--into` event): segments shown again with their own edits as they were, a `--into` record and the note it uploaded removed (a recording of that event made since stays, here and on Drive). Refuses, changing nothing, when the merged note was edited since the merge or Drive can't be asked; `--force` (in the app: Unmerge again when asked) unmerges an edited one and keeps those edits in `<first segment>.unmerged-edits-<time>.json`, in the recordings folder beside that segment's audio. No note shows them again: open the file in a text editor and copy what you need (`overlay.summary` is the edited summary, `overlay.speakerNames` the names, `overlay.segHtml` the edited lines). `--dry-run`. |
-| `ycal recordings merge <id> <id> [...]` | Experimental — run with `--dry-run` first. Join segments of one Meet recorded separately (local files; id = the event id after the last `__` in the `.m4a` name): one merged transcript with `[gap HH:MM–HH:MM]` markers and one new summary (one extra summary run). Audio stays separate. `--dry-run` prints the plan and a transcript preview without writing. Hand edits are kept: speaker names, transcript lines and confirmed terms move to the merged note, edited summaries are given to the new summary (`--dry-run` lists them). A merge that kept hand edits is made once: to add a recording or re-process one, unmerge it first. `--force` rebuilds a merge that has none. `--into <calendar-event-id> [--title "…"] [--account <email>]` gives the merged note to that calendar event and hides the segments from Notes (files kept); it refuses when Drive already holds a note for that event from another Mac (or can't be checked) unless `--force`, and `--dry-run` shows that check. A segment without a transcript is skipped and shown as a gap. The note goes to the Drive of the account the event belongs to; when that can't be told the merge is refused, and `--account <email>` names it. The command answers once the recordings are merged; the summary follows in the background. |
+| `ycal recordings merge <id> <id> [...]` | Experimental — run with `--dry-run` first. Join segments of one Meet recorded separately (local files; id = the event id after the last `__` in the `.m4a` name): one merged transcript with `[gap HH:MM–HH:MM]` markers and one new summary (one extra summary run). Audio stays separate. `--dry-run` prints the plan and a transcript preview without writing. Hand edits are kept: speaker names, transcript lines and confirmed terms move to the merged note, edited summaries are given to the new summary (`--dry-run` lists them). A merge that kept hand edits is made once: to add a recording or re-process one, unmerge it first. `--force` rebuilds a merge that has none. `--into <calendar-event-id> [--title "…"] [--account <email>]` gives the merged note to that calendar event and hides the segments from Notes (files kept); it refuses when Drive already holds a note for that event from another Mac (or can't be checked) unless `--force`, and `--dry-run` shows that check. Without `--into`, a merge is refused when Drive holds the event's note from another Mac; `--force` then merges on this Mac only and leaves that note on Drive. A segment without a transcript is skipped and shown as a gap. The note goes to the Drive of the account the event belongs to; when that can't be told the merge is refused, and `--account <email>` names it. The command answers once the recordings are merged; the summary follows in the background. |
 | `ycal recordings check-playback <event-id>` | Which "Me" lines of a recording are really the loudspeakers, as a before / after list (`--format markdown`), lines too short to check apart (those stay "Me"). Changes nothing; transcribes a copy again, so it takes minutes. `ycal config set recorderRelabelPlayback.enabled true` applies it to recordings transcribed from then on. |
 | `ycal recordings from-meet <event-id>` | Make the note from the Google Meet recording attached to that event (a meeting nobody recorded with yCal) now, instead of waiting for the automatic check. Starts it in the running app and returns; `--status` shows what the importer is doing (per-account permission, downloads, retries), `--scan` checks for new recordings now. Refused when the meeting already has a note, a take on this Mac, or another Mac is on it; `--force` redoes an earlier import (never a recorded note). |
 | `ycal transcript <event-id>` | Raw transcript text. Or `--query "<title>"`. |
@@ -495,7 +500,24 @@ guessed (an ad-hoc Meet with no calendar event goes to the first account). An up
 meeting already in Drive (a short retake or the other Mac's stray capture).
 When this Mac has a bigger recording of the event, the one Notes shows, even a
 slightly bigger one in Drive stays.
-Reprocess from the Notes view is the explicit way to replace it.
+Reprocess from the Notes view is the explicit way to replace it; if that upload
+fails, the retry replaces it too, unless the note in Drive was uploaded again
+in the meantime.
+
+**Known limits: Unmerge when another Mac recorded the same event.** They need
+Drive to fail halfway through an Unmerge, so that yCal puts the merged note
+back on Drive before you unmerge again. The other Mac's note can then be
+missing from Drive afterwards:
+
+- The other Mac's own upload was tried while the merged note was back, and its
+  recording is more than 5% smaller than the merged note's. It is skipped and
+  not tried again.
+- The other Mac uploaded its whole note before the merged one was put back,
+  and its recording is not more than 5% bigger. The merged note replaces it,
+  and Unmerge then removes that one.
+
+Nothing is lost on the Mac that recorded it. Run `ycal recorder backfill`
+there, or Reprocess the note, to put it on Drive again.
 
 ### Exit codes
 
