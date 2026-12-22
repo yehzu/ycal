@@ -901,7 +901,7 @@ export function unmergeSegments(dir: string, primaryId: string, opts: { dryRun?:
     : noteTakeAfterUnmerge(primary, previousMemberKeys(info), all, supersededTakes(dir));
   const summarized = next === primary ? restoreOwnFiles(primary.base, false, info).summary : !!next && fs.existsSync(`${next.base}.summary.md`);
   const settle = (): void => {
-    for (const s of all) if (s !== next && s !== primary && s.eventId === primary.eventId && fs.existsSync(uploadPendingPath(s.audioFile))) lines.push(`recording ${s.key}: stays on this Mac (Drive keeps one recording's note per event)`);
+    if (next) for (const s of all) if (s !== next && s !== primary && s.eventId === primary.eventId && fs.existsSync(uploadPendingPath(s.audioFile))) lines.push(`recording ${s.key}: stays on this Mac (Drive keeps one recording's note per event)`);
     if (doIt) settleUnmerge(primary, into, next, summarized, all);
   };
   if (opts.notes) {
@@ -987,7 +987,8 @@ export const uploadPendingPath = (audioFile: string): string => audioFile.replac
  * second run compares. Then `next`, the recording whose note is the event's
  * from here on, is what Drive is owed (its marker waits for merge.json to be
  * gone: `after`), and no other recording of the event is: one held beside the
- * merged note would go up later, over `next`'s.
+ * merged note would go up later, over `next`'s. Without a `next` (none has a
+ * transcript) there is nothing to protect: what waited still goes up.
  */
 function settleUnmerge(primary: SegmentFile, into: boolean, next: SegmentFile | null, summarized: boolean, all: SegmentFile[]): void {
   const takes = all.filter((s) => s.eventId === primary.eventId);
@@ -1010,7 +1011,21 @@ function settleUnmerge(primary: SegmentFile, into: boolean, next: SegmentFile | 
       after: primary.key, error: 'unmerged: its own note is not on Drive yet', failedAt: new Date().toISOString(),
     }, null, 2));
   }
-  for (const s of takes) if (s !== next) fs.rmSync(uploadPendingPath(s.audioFile), { force: true });
+  for (const s of takes) if (s !== next && (next || s === primary)) fs.rmSync(uploadPendingPath(s.audioFile), { force: true });
+}
+
+/**
+ * Is this recording (still) the one whose note its event shows? Asked when an
+ * upload an unmerge left owing goes up, not when it was written down: the event
+ * may have been recorded again since, longer, and that one is on Drive by then.
+ */
+export function carriesEventNote(audioFile: string): boolean {
+  const dir = path.dirname(audioFile);
+  const all = loadSegments(dir);
+  const self = all.find((x) => path.resolve(x.audioFile) === path.resolve(audioFile));
+  if (!self) return false;
+  if (readJson(`${self.base}.merge.json`)) return true;
+  return noteTakeAfterUnmerge(self, [], all, supersededTakes(dir)) === self;
 }
 
 /** The recording whose note an event shows once its plain merge is undone (the size rule of betterNoteTake). */

@@ -98,7 +98,7 @@ import { isAdHocId,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, heldByMerge, outsideTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
+import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareMergedSummary } from './mergeEditsStore';
 
@@ -4135,7 +4135,8 @@ type UploadArtifactsInput = {
   startedAt: number;
   endsAt: number | undefined;
   force?: boolean;
-  /// What an unmerge owes Drive (its marker says `force`): still so if it fails again.
+  /// What an unmerge owes Drive (its marker says `force`): still so if it fails
+  /// again, but it only replaces what is there while Notes shows this recording.
   owed?: boolean;
 };
 
@@ -4144,7 +4145,8 @@ type UploadArtifactsInput = {
 // in-memory status is gone by then). Written on any failure, removed on
 // success or on a deliberate guard skip; retryPendingUploads() sweeps them.
 // An unmerge writes one too (recordingMerge.ts#settleUnmerge): `force` = it
-// replaces the merged note whatever its size, `after` = not before that
+// replaces the merged note whatever its size (unless the event was recorded
+// again since, longer: carriesEventNote), `after` = not before that
 // merge's record is gone (the unmerge was cut short: run again, it finishes).
 const pendingMarkerPath = uploadPendingPath;
 interface UploadPendingMarker { eventId?: string; title?: string; accountId?: string | null; startedAt?: number; endsAt?: number | null; force?: boolean; after?: string }
@@ -4180,6 +4182,11 @@ function clearUploadPending(audioFile: string): void {
 
 function takeBesideMerge(audioFile: string): OutsideTake | null {
   try { return outsideTake(audioFile); } catch { return null; }
+}
+
+// In doubt the ordinary size guard decides.
+function stillCarriesNote(audioFile: string): boolean {
+  try { return carriesEventNote(audioFile); } catch { return false; }
 }
 
 // In doubt it is uploaded, as every recording always was.
@@ -4290,7 +4297,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       transcriptFile: input.transcriptFile,
       summaryFile: input.summaryFile,
       uploadAudio,
-      force: input.force || input.owed,
+      force: input.force || (input.owed && stillCarriesNote(input.audioFile)),
       ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
     if (res.skipped) {

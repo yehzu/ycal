@@ -549,6 +549,21 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   await MR.retryPendingUploads();
   check('14: the restored note can\'t go up, twice: the next retry still puts it over the merged one', stillForced === true && uploads().length === 1 && uploads()[0].force === true && uploads()[0].transcript === read(`${a}.transcript.txt`) && pendings().length === 0, JSON.stringify(uploads()));
 
+  // …and by the time it can, the event was recorded again: longer (Notes shows that one), or shorter
+  for (const [ev, size, forced] of [['cal-14h', 5000, false], ['cal-14i', 200, true]]) {
+    ({ a, ids } = two(ev));
+    await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, hideSegments: true });
+    globalThis.__ycalOnUpload = () => { throw new Error('offline'); };
+    await MR.unmergeRecordingCli(ev, { dryRun: false });
+    const l2 = take(`2026-12-18_1100__W__${ev}`, ev, '11:00', '12:29'); fs.writeFileSync(`${l2}.m4a`, 'x'.repeat(size));
+    await MR.retryPendingUploads();   // fails once more with the other one there: what it is owed is not forgotten
+    const kept = JSON.parse(read(`${a}.upload-pending.json`)).force === true;
+    globalThis.__ycalOnUpload = undefined; uploads().length = 0;
+    await MR.retryPendingUploads();
+    check(`14: recorded again, ${forced ? 'shorter' : 'longer'}, before the restored note could go up: it ${forced ? 'still replaces what is on Drive' : 'no longer replaces a longer recording there'}`,
+      kept && uploads().length === 1 && uploads()[0].transcript === read(`${a}.transcript.txt`) && !!uploads()[0].force === forced && pendings().length === 0, JSON.stringify({ kept, u: uploads(), p: pendings() }));
+  }
+
   // cut short before the merge was gone: nothing goes up until it is finished
   ({ a, ids } = two('cal-14c'));
   await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, hideSegments: true });

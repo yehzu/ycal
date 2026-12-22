@@ -512,6 +512,15 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
     if (how.into) check('8d: into an event: the recording taking its place has no summary: the one on Drive is not its own', M.unmergeSegments && marker(next, 'summary')?.unmerged === true && u.own?.key === path.basename(next));
     w.end();
   }
+  // into an event recorded since, but not transcribed: no note to put there, so its own upload still waits
+  {
+    const w = bookClub(), p = merge(w.dir, w.st, w.ids, { into: INTO }), id = p.primary.eventId, base = p.primary.base;
+    const l = w.take(`2026-12-20_1300__Club__${id}`, id, '13:00', '13:20', ['x'], null, 40); fs.rmSync(`${l}.transcript.txt`);
+    for (const x of [l, base]) fs.writeFileSync(`${x}.upload-pending.json`, JSON.stringify({ eventId: id, title: 'Club', accountId: 'acct-9' }));
+    const u = M.unmergeSegments(w.dir, id, { notes: w.st.port });
+    check('8d: into an event, its own recording has no transcript: that one still goes up, the merged note does not', u.ok && u.own === null && marker(l)?.accountId === 'acct-9' && !marker(base) && !u.lines.some((x) => /stays on this Mac/.test(x)), u);
+    w.end();
+  }
   // a merge by a build that kept no extra context: its file is left alone
   const w = bookClub();
   merge(w.dir, w.st, w.ids, { hideSegments: true });
