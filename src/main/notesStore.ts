@@ -57,6 +57,7 @@ import {
   fetchMeetingNoteSidecar,
   findAccountForArchive,
   readCachedMeta,
+  fetchArchiveMeta,
   deleteMeetingArchive,
   cachedArchivePath,
 } from './meetingArchive';
@@ -635,7 +636,11 @@ export async function getNote(
     catch { /* none on Drive */ }
   }
 
-  const meta = readCachedMeta(eventId);
+  // A Drive-only note this Mac has not listed yet has no cached meta — and,
+  // with no local take, no filename to fall back on either: ask Drive, or it
+  // reads "Untitled meeting" dated today.
+  const meta = readCachedMeta(eventId)
+    ?? (!src && accountId ? await fetchArchiveMeta(eventId, accountId) : null);
   const meName = readContextMeName(src?.audioFile ?? null);
   const entries = getEffectiveEntries(eventId);
 

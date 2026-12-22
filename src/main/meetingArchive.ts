@@ -1006,6 +1006,26 @@ export async function fetchMeetingNoteSidecar(
   }
 }
 
+// Read one meeting's meta sidecar straight from Drive, for a reader that
+// found no cached meta.json — a note that lives only on Drive and that no
+// listing on this Mac has seen yet (a Meet-recording import keeps no local
+// take anywhere). Without it the note has no title or start time. Nothing is
+// written: the cache stays the listing's and the upload's (see
+// writeCacheMetaAtomic). null when there is no meta or Drive can't answer.
+export async function fetchArchiveMeta(eventId: string, accountId: string): Promise<ArchiveMeta | null> {
+  try {
+    const api = await apiFor(accountId);
+    const remote = await api.file(metaNameFor(eventId));
+    if (!remote?.id) return null;
+    const parsed: unknown = JSON.parse((await api.read(remote.id)).toString('utf-8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as ArchiveMeta;
+  } catch (e) {
+    console.error('[yCal meetingArchive] meta fetch failed', e);
+    return null;
+  }
+}
+
 // Permanently delete a meeting's entire archive: every `meet__<eventId>.*`
 // file in the account's appdata (audio / transcript / summary / meta /
 // glossary / note sidecars) plus the local meeting-cache directory. The
