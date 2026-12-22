@@ -3643,6 +3643,7 @@ async function postProcess(
             if (voiceLibraryFile) {
               envExtras.YCAL_VOICEPRINT = '1';
               envExtras.YCAL_VOICE_LIBRARY = voiceLibraryFile;
+              if (getUiSettings().recorderRoomSpeakers?.enabled !== false) envExtras.YCAL_ROOM_SPEAKERS = '1';
               voiceprintOn = true;
             }
           }
