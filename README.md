@@ -489,7 +489,9 @@ The work runs inside yCal, one recording at a time, so the command returns
 right away. Each recording goes to the Google account that owns its calendar
 event; one no signed-in account can see stays pending instead of being
 guessed (an ad-hoc Meet with no calendar event goes to the first account). An upload never replaces a clearly bigger recording of the same
-meeting already in Drive (a short retake or the other Mac's stray capture);
+meeting already in Drive (a short retake or the other Mac's stray capture).
+When this Mac has a bigger recording of the event, the one Notes shows, even a
+slightly bigger one in Drive stays.
 Reprocess from the Notes view is the explicit way to replace it.
 
 ### Exit codes

@@ -98,7 +98,7 @@ import { isAdHocId,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
+import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareMergedSummary } from './mergeEditsStore';
 
@@ -4226,6 +4226,11 @@ function stillCarriesNote(audioFile: string): boolean {
   try { return carriesEventNote(audioFile); } catch { return false; }
 }
 
+// In doubt the guard keeps its allowance.
+function outranked(audioFile: string): boolean {
+  try { return outrankedTake(audioFile); } catch { return false; }
+}
+
 // In doubt it is uploaded, as every recording always was.
 function waitsBesideMerge(audioFile: string): boolean {
   try { return besideMerge(audioFile); }
@@ -4335,6 +4340,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       summaryFile: input.summaryFile,
       uploadAudio,
       force: input.force || (input.owed && stillCarriesNote(input.audioFile)),
+      outranked: outranked(input.audioFile),
       ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
     if (res.skipped) {

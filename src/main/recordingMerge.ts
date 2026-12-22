@@ -1021,12 +1021,19 @@ function settleUnmerge(primary: SegmentFile, into: boolean, next: SegmentFile | 
  * may have been recorded again since, longer, and that one is on Drive by then.
  */
 export function carriesEventNote(audioFile: string): boolean {
+  return noteCarrier(audioFile) === 'self';
+}
+/** Does another recording on this Mac carry it, for certain (one it can't place: no)? */
+export function outrankedTake(audioFile: string): boolean {
+  return noteCarrier(audioFile) === 'other';
+}
+function noteCarrier(audioFile: string): 'self' | 'other' | null {
   const dir = path.dirname(audioFile);
   const all = loadSegments(dir);
   const self = all.find((x) => path.resolve(x.audioFile) === path.resolve(audioFile));
-  if (!self) return false;
-  if (readJson(`${self.base}.merge.json`)) return true;
-  return noteTakeAfterUnmerge(self, [], all, supersededTakes(dir)) === self;
+  if (!self) return null;
+  if (readJson(`${self.base}.merge.json`)) return 'self';
+  return noteTakeAfterUnmerge(self, [], all, supersededTakes(dir)) === self ? 'self' : 'other';
 }
 
 /** The recording whose note an event shows once its plain merge is undone (the size rule of betterNoteTake). */
