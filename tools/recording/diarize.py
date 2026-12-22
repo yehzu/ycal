@@ -274,6 +274,11 @@ def split_room(args, segments: list[dict], sys_raw: list[dict]) -> dict:
             return {}
         for d, lab in zip(mine, got["labels"]):
             d["label"] = lab
+            if lab == "Other":
+                # Playback: the system channel says it `lag` later, which need
+                # not be the offset the transcript was aligned by. No known
+                # lag: nobody can be looked up, the line stays [Other].
+                d["at"] = None if lag_ms is None else (d["off"] + lag_ms - max(0, args.sys_offset_ms)) / 1000.0
         return got["vectors"]
     except Exception as e:  # noqa: BLE001 — the transcript without this step is what it always was
         say(f"failed, nothing changed: {e}")
@@ -411,20 +416,21 @@ def main() -> int:
         segments = read_segments(seg_path)
         if args.room_speakers and args.mic_audio and args.voice_library and args.voice_mode != "room":
             room_vectors = split_room(args, segments, raw)
-        lines = [(d["off"] / 1000.0, d["label"], d["text"]) for d in segments]
+        # (stamp, label, text, when to look the speaker up)
+        lines = [(d["off"] / 1000.0, d["label"], d["text"], d.get("at", d["off"] / 1000.0)) for d in segments]
     else:
-        lines = parse_transcript(Path(args.transcript))
+        lines = [(t, spk, txt, t) for t, spk, txt in parse_transcript(Path(args.transcript))]
     rows: list[list] = []  # [t, label, text], same-label neighbours joined
     upgraded = 0
     unmatched = 0
-    for t, spk, txt in lines:
+    for t, spk, txt, at in lines:
         if spk != "Other":
             # The mic's lines are not this channel's to name. [Me?] is the
             # merge's mark for a mic line that is probably playback;
             # [Room·n] / [Unsure] come from split_room.
             lab = spk
         else:
-            lab = label_at(t)
+            lab = label_at(at) if at is not None else None
             if lab:
                 upgraded += 1
             else:

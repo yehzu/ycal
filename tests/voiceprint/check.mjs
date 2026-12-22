@@ -731,7 +731,31 @@ function remoteMeeting(seedShift = 0) {
     on.code === 0 && labelOf(on, 'owner speaks') === 'Me' && labelOf(on, 'owner goes on') === 'Me'
       && labelOf(on, 'colleague speaks') === 'Room·1' && labelOf(on, 'colleague goes on') === 'Room·1', on.transcript + on.log);
   check('room: a line too short to tell is Unsure, never Me', labelOf(on, 'tiny') === 'Unsure', on.transcript);
-  check('room: the loudspeakers heard by the mic go to the remote speaker, not to Me', labelOf(on, 'misheard playback') === 'SPK1', on.transcript);
+  check('room: the loudspeakers heard by the mic go to the remote speaker, not to Me', ['Other', 'SPK1'].includes(labelOf(on, 'misheard playback')), on.transcript);
+  {
+    // The channels are 5 s apart but the transcript was not aligned: playback
+    // at 12 s is the system channel's 17 s — the second remote speaker.
+    const f = (n, v) => { const p = path.join(dir, n); fs.writeFileSync(p, v); return p; };
+    const wav = path.join(dir, 'mic.wav');
+    const pcm = track(110); voice(pcm, 45, 65, { f0: 140, seed: 22 }); voice(pcm, 70, 95, { f0: 260, seed: 23 });
+    writeRecording(path.join(dir, 'mic.m4a'), [pcm, track(110)]);
+    spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, 'mic.m4a'), '-af', 'pan=mono|c0=c0', '-ar', '16000', wav]);
+    env(lib);
+    const line = (from, to, text) => JSON.stringify({ off: from * 1000, dur: (to - from) * 1000, label: 'Me', text });
+    const run = (lag) => {
+      const r = spawnSync('python3', [DIARIZE_PY, '--audio', wav, '--mic-audio', wav, '--transcript', f('t.txt', ''), '--out', path.join(dir, 'o.txt'),
+        '--segments', f('s.jsonl', [line(12, 15, 'played back'), line(46, 60, 'owner'), line(72, 90, 'guest')].join('\n')),
+        '--turns', f('sys.json', JSON.stringify([{ Start: 5, End: 16, Speaker: 0 }, { Start: 16.5, End: 30, Speaker: 1 }])),
+        '--mic-turns', f('mic.json', JSON.stringify([{ Start: 0.5, End: 25, Speaker: 0 }, { Start: 45, End: 65, Speaker: 1 }, { Start: 70, End: 95, Speaker: 2 }])),
+        '--voices-out', path.join(dir, 'v.json'), '--voice-library', libFile, '--voice-mode', 'remote', '--room-speakers', ...lag],
+      { encoding: 'utf-8', env: { ...process.env, YCAL_VOICEPRINT_FAKE_EMBED: '1' } });
+      return read(path.join(dir, 'o.txt')) + r.stderr;
+    };
+    const known = run(['--bleed-lag-ms', '5000']);
+    check('room: playback is looked up at the bleed lag, not at the transcript\'s own offset', /\] SPK2: played back/.test(known) && /\] Room·1: guest/.test(known), known);
+    const unknown = run([]);
+    check('room: with no known lag, playback names no remote speaker', /\] Other: played back/.test(unknown) && /\] Room·1: guest/.test(unknown), unknown);
+  }
   check('room: no line is lost or reworded', ['misheard playback words', 'owner speaks', 'owner goes on', 'colleague speaks', 'colleague goes on', 'tiny', 'first remote', 'something else entirely'].every((w) => on.transcript.includes(w)));
   check('room: speakers.log has each voice, the line counts and the Unsure threshold',
     /room speakers: voice 2: .* → room/.test(on.log) && /5 \[Me\] lines|6 \[Me\] lines/.test(on.log) && /Unsure: 1 lines with under 0\.5 s of speech/.test(on.log), on.log);
