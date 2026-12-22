@@ -42,7 +42,7 @@ const CTL = path.join(HOME, 'post-meet.ctl');
 const RUNS = path.join(HOME, 'post-meet.runs');
 fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
 audio="$1"; base="\${audio%.m4a}"
-echo "room=\${YCAL_ROOM_SPEAKERS:-unset} voices=\${YCAL_VOICEPRINT:-unset}" > '${HOME}/read-room'
+echo "room=\${YCAL_ROOM_SPEAKERS:-unset} voices=\${YCAL_VOICEPRINT:-unset} playback=\${YCAL_RELABEL_PLAYBACK:-unset}" > '${HOME}/read-room'
 echo "$(basename "$base") summaryOnly=\${YCAL_SUMMARY_ONLY:-0}" >> '${RUNS}'
 if [ "$YCAL_SUMMARY_ONLY" != "1" ]; then
   printf '[00:01] Me: re-transcribed %s\\n' "$(basename "$base")" > "$base.transcript.txt"
@@ -724,11 +724,13 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   const on = { recorderDiarize: { enabled: true, hfToken: null }, recorderVoiceprint: { enabled: true } };
   const got = {
     default: await asked(on), off: await asked({ ...on, recorderRoomSpeakers: { enabled: false } }), backOn: await asked({ ...on, recorderRoomSpeakers: { enabled: true } }),
+    playbackOn: await asked({ ...on, recorderRelabelPlayback: { enabled: true } }), playbackAlone: await asked({ ...on, recorderRoomSpeakers: { enabled: false }, recorderRelabelPlayback: { enabled: true } }),
     noVoices: await asked({ recorderDiarize: on.recorderDiarize }), resummarize: await asked(on, 'resummarizeRecording'),
   };
   check('16: on by default with voiceprints on; off when switched off; never without voiceprints, never for a Re-summarize',
-    got.default === 'room=1 voices=1' && got.off === 'room=unset voices=1' && got.backOn === 'room=1 voices=1'
-      && got.noVoices === 'room=unset voices=unset' && got.resummarize.startsWith('room=unset'), JSON.stringify(got));
+    got.default === 'room=1 voices=1 playback=unset' && got.off === 'room=unset voices=1 playback=unset' && got.backOn === 'room=1 voices=1 playback=unset'
+      && got.playbackOn === 'room=1 voices=1 playback=1' && got.playbackAlone === 'room=unset voices=1 playback=1'
+      && got.noVoices === 'room=unset voices=unset playback=unset' && got.resummarize.startsWith('room=unset'), JSON.stringify(got));
   fs.writeFileSync(settings, was);
 }
 

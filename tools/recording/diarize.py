@@ -237,10 +237,12 @@ def run_model(audio_path: str) -> list[dict] | int:
 
 
 def split_room(args, segments: list[dict], sys_raw: list[dict]) -> tuple[dict, list | None]:
-    """Other people in the user's room (voiceprint.py#split_mic): relabels
-    the [Me] entries of `segments` in place. Returns their vectors and when
-    anybody was speaking on the mic (None: not known). Any failure leaves
-    every line as it was."""
+    """The voices on the mic (voiceprint.py#split_mic): other people in the
+    user's room, and the loudspeakers. Relabels the [Me] entries of `segments`
+    in place; playback heard by a user alone is marked on the entry
+    ("playback") and relabelled only with --relabel-playback. Returns the
+    room's vectors and when anybody was speaking on the mic (None: not known).
+    Any failure leaves every line as it was."""
     speech: list[tuple[float, float]] | None = None
     def say(msg: str) -> None:
         print(f"[diarize] room: {msg}", file=sys.stderr, flush=True)
@@ -272,22 +274,49 @@ def split_room(args, segments: list[dict], sys_raw: list[dict]) -> tuple[dict, l
             sys_turns=[(float(s["Start"]), float(s["End"])) for s in sys_raw if s["End"] > s["Start"]],
             lines=[(d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0) for d in mine],
             lag_s=None if lag_ms is None else lag_ms / 1000.0,
-            library_path=args.voice_library, say=say)
+            library_path=args.voice_library, say=say,
+            room_speakers=args.room_speakers, relabel_playback=args.relabel_playback)
         if got is None:
             return {}, speech
-        for d, lab in zip(mine, got["labels"]):
-            if lab is None:
+        # Playback: the system channel says it `lag` later, which need not be
+        # the offset the transcript was aligned by. No known lag: nobody can
+        # be looked up, the line stays [Other].
+        at = lambda d: None if lag_ms is None else (d["off"] + lag_ms - max(0, args.sys_offset_ms)) / 1000.0
+        for d, hit in zip(mine, got.get("playback") or []):
+            if hit is None:
                 continue
+            d["playback"] = {**hit, "at": at(d)}
+            if args.relabel_playback and not hit["own"]:
+                d["label"], d["at"] = "Other", at(d)
+        for d, lab in zip(mine, got.get("labels") or []):
             d["label"] = lab
             if lab == "Other":
-                # Playback: the system channel says it `lag` later, which need
-                # not be the offset the transcript was aligned by. No known
-                # lag: nobody can be looked up, the line stays [Other].
-                d["at"] = None if lag_ms is None else (d["off"] + lag_ms - max(0, args.sys_offset_ms)) / 1000.0
-        return got["vectors"], speech
+                d["at"] = at(d)
+        return got.get("vectors") or {}, speech
     except Exception as e:  # noqa: BLE001 — the transcript without this step is what it always was
         say(f"failed, nothing changed: {e}")
         return {}, speech
+
+
+def write_playback_report(path: str, segments: list[dict], label_at) -> None:
+    """The [Me] lines the relabelling is about, for `ycal recordings
+    check-playback`: what each is or would be called, how sure that is, and
+    what the remote side was saying at that moment."""
+    remote = [(d["off"], d["off"] + (d.get("dur") or 0), d["text"])
+              for d in segments if d["label"] == "Other" and "playback" not in d]
+    rows = []
+    for d in segments:
+        hit = d.get("playback")
+        if hit is None:
+            continue
+        a, b = (hit["at"] * 1000.0, hit["at"] * 1000.0 + d["dur"]) if hit["at"] is not None else (0, 0)
+        rows.append({
+            "off": d["off"], "dur": d["dur"], "text": d["text"], "like": hit["like"],
+            "to": "Me" if hit["own"] else (label_at(hit["at"]) if hit["at"] is not None else None) or "Other",
+            "remote": " ".join(t for s, e, t in remote if s < b and e > a),
+        })
+    mine = sum(1 for d in segments if d["label"] == "Me" or "playback" in d)
+    Path(path).write_text(json.dumps({"version": 1, "me": mine, "lines": rows}, ensure_ascii=False), encoding="utf-8")
 
 
 def write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech) -> None:
@@ -310,6 +339,8 @@ def write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech)
                 turns[names[s["Speaker"]]].append((float(s["Start"]), float(s["End"])))
         me_segments: list[tuple[float, float]] = []
         for d in segments:
+            if "playback" in d and not d["playback"]["own"]:
+                continue   # not the user's voice, relabelled or not
             if d.get("label") == "Me" and d.get("dur"):
                 me_segments.append((d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0))
         voiceprint.compute(
@@ -357,6 +388,10 @@ def main() -> int:
                     help="online meeting: also separate the voices on the mic, so somebody sharing"
                          " the user's room is [Room·n] and not [Me] (needs --mic-audio, --voice-library,"
                          " --segments)")
+    ap.add_argument("--relabel-playback", action="store_true",
+                    help="online meeting, the user alone at the mic: [Me] lines that are the loudspeakers"
+                         " go to the remote speaker (needs what --room-speakers needs)")
+    ap.add_argument("--playback-report", help="write those lines here as JSON, relabelled or not")
     ap.add_argument("--speakers-log", help="post-meet.sh's decision log, appended to")
     ap.add_argument("--mic-turns", help="like --turns, for the mic")
     ap.add_argument("--turns",
@@ -455,8 +490,11 @@ def main() -> int:
     # Written before the mic is looked at: should the system kill this process
     # there (memory), post-meet.sh still has the remote speakers' labels.
     upgraded, unmatched, written = write_out()
-    if args.room_speakers and args.mic_audio and args.voice_library and args.voice_mode != "room":
+    if ((args.room_speakers or args.relabel_playback or args.playback_report)
+            and args.mic_audio and args.voice_library and args.voice_mode != "room"):
         room_vectors, mic_speech = split_room(args, segments, raw)
+        if args.playback_report:
+            write_playback_report(args.playback_report, segments, label_at)
         upgraded, unmatched, written = write_out()
     if args.voices_out and args.voice_library:
         write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech)

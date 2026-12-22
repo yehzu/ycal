@@ -73,6 +73,8 @@ async function bundle(entry, extraAlias = {}) {
 }
 
 const VP = await bundle('src/shared/voiceprint.ts');
+const { sortPlaybackLines, renderPlaybackCheck } = await bundle('src/shared/playbackCheck.ts');
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const {
   VOICE_AUTO_SCORE, VOICE_AUTO_LEAD, VOICE_CANDIDATE_SCORE, VOICE_MIN_SPEECH_S,
   VOICE_MAX_VECTORS_PER_PERSON, VOICE_MEETING_RETAIN_DAYS, VOICE_THRESHOLDS,
@@ -628,7 +630,7 @@ echo "stub note"
 `;
 const DIARIZE_STUB = `#!/bin/bash
 mic=()
-case " $* " in *" --room-speakers "*) mic=(--mic-turns "$STUB_DIR/mic-turns.json");; esac
+case " $* " in *" --room-speakers "*|*" --relabel-playback "*|*" --playback-report "*) mic=(--mic-turns "$STUB_DIR/mic-turns.json");; esac
 exec python3 "$@" --turns "$STUB_DIR/turns.json" \${mic[@]+"\${mic[@]}"}
 `;
 
@@ -723,9 +725,9 @@ function remoteMeeting(seedShift = 0) {
   const libFile = path.join(dir, 'library.json');
   const teach = runPost({ ...remoteMeeting(), env: (() => { fs.writeFileSync(libFile, JSON.stringify(librarySnapshot(emptyKeyed()))); return { YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: libFile, YCAL_VOICEPRINT_FAKE_EMBED: '1' }; })() });
   const lib = applyKeyedOps(emptyKeyed(), learnOwnerOps(emptyKeyed(), 'meet-1', teach.voices.speakers.Me, T0), T0);
-  const env = (library, room = true) => {
+  const env = (library, room = true, playback = false) => {
     fs.writeFileSync(libFile, JSON.stringify(librarySnapshot(library)));
-    return { YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: libFile, YCAL_VOICEPRINT_FAKE_EMBED: '1', ...(room ? { YCAL_ROOM_SPEAKERS: '1' } : {}) };
+    return { YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: libFile, YCAL_VOICEPRINT_FAKE_EMBED: '1', ...(room ? { YCAL_ROOM_SPEAKERS: '1' } : {}), ...(playback ? { YCAL_RELABEL_PLAYBACK: '1' } : {}) };
   };
   // 5–30 a remote voice, heard again by the mic; 45–65 the user; 70–95 (guest) a colleague beside them.
   const meeting = ({ guest = true, owner = true, micTurns } = {}) => {
@@ -787,10 +789,11 @@ function remoteMeeting(seedShift = 0) {
       return read(path.join(dir, 'o.txt')) + r.stderr;
     };
     const sys2 = [{ Start: 5, End: 16, Speaker: 0 }, { Start: 16.5, End: 30, Speaker: 1 }];
-    const solo = alone(sys2, ['--room-speakers']);
+    const on2 = ['--room-speakers', '--relabel-playback'];
+    const solo = alone(sys2, on2);
     check('alone: playback goes to the remote speaker, everything else stays Me (no Room, no Unsure)',
       /\] SPK2: played back/.test(solo) && /\] Me: owner faint/.test(solo) && !/Room·|\] Unsure/.test(solo) && /1 of 3 \[Me\] lines are loudspeaker playback/.test(solo), solo);
-    const over = alone([...sys2, { Start: 49, End: 71, Speaker: 0 }], ['--room-speakers']);
+    const over = alone([...sys2, { Start: 49, End: 71, Speaker: 0 }], on2);
     check('alone: the user talking over the others all along is never called playback', /\] Me: owner faint/.test(over), over);
     // The model put one sentence of the user's under the playback voice.
     const mixed = track(110);
@@ -798,7 +801,7 @@ function remoteMeeting(seedShift = 0) {
     writeRecording(path.join(dir, 'mixed.m4a'), [mixed, track(110)]);
     const mixedWav = path.join(dir, 'mixed.wav');
     spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, 'mixed.m4a'), '-af', 'pan=mono|c0=c0', '-ar', '16000', mixedWav]);
-    const own = alone(sys2, ['--room-speakers', '--mic-audio', mixedWav]);
+    const own = alone(sys2, [...on2, '--mic-audio', mixedWav]);
     check('alone: a line under a playback voice that itself sounds like the user stays Me',
       /\] Me: played back/.test(own) && /1 lines under a playback voice sound like the owner/.test(own), own);
     // One line that runs on 25 s after the user stopped: the sample is the speech.
@@ -808,6 +811,25 @@ function remoteMeeting(seedShift = 0) {
     check('owner print: the sample is made of speech, not of the silence whisper\'s lines run over', tight > 17 && tight <= 19.1 && loose > 40, `${tight} / ${loose}`);
     const off = alone(sys2);
     check('alone: switched off, the playback line stays Me', /\] Me: played back owner faint/.test(off), off);
+    const voicesOf = (extra) => { alone(sys2, extra); return read(path.join(dir, 'v.json')); };
+    check('alone: the owner\'s sample is the same whether playback is relabelled or not', voicesOf(['--room-speakers']) === voicesOf(on2));
+    // The report: the same lines and labels as the relabelling gives, with
+    // nothing relabelled; a line under 1.5 s is said to be unchecked.
+    const rep = path.join(dir, 'report.json');
+    const short = f('short.jsonl', [line(12, 15, 'played back'), line(20, 21, 'brief'), line(46, 60, 'owner'),
+      JSON.stringify({ off: 17500, dur: 3000, label: 'Other', text: 'said online' })].join('\n'));
+    const report = (extra) => { const text = alone(sys2, ['--segments', short, '--playback-report', rep, ...extra]); return { text, r: JSON.parse(read(rep)) }; };
+    const dry = report(['--room-speakers']);
+    check('report: lists the lines, changes none', /\] Me: played back/.test(dry.text) && !/SPK\d: (played back|brief)/.test(dry.text) && dry.r.me === 3
+      && dry.r.lines.map((l) => `${l.text}→${l.to}`).join() === 'played back→SPK2,brief→SPK2', JSON.stringify(dry.r) + dry.text);
+    check('report: a line too short to check says so, a longer one has its likeness', dry.r.lines[1].like === null && dry.r.lines[0].like < 0.5, JSON.stringify(dry.r));
+    check('report: what was said online at that moment', dry.r.lines[0].remote === 'said online', JSON.stringify(dry.r));
+    check('report: the same with relabelling on, and without the room setting', eq(report(on2).r, dry.r) && eq(report([]).r, dry.r));
+    const kept = (alone(sys2, ['--room-speakers', '--playback-report', rep, '--mic-audio', mixedWav]), JSON.parse(read(rep)));
+    check('report: a line that sounds like the user is listed as staying Me', kept.lines[0].to === 'Me' && kept.lines[0].like >= 0.5, JSON.stringify(kept));
+    const c = sortPlaybackLines(dry.r);
+    const md = renderPlaybackCheck('Weekly', c, new Map([['SPK2', 'Pat | Example']]));
+    check('report: worded as a list, the unchecked lines apart', /2 of 3 "Me" lines .* Nothing was changed/.test(md) && /## Checked[^\n]*\(1\)[\s\S]*\| 00:12 \| played back \| Pat \\\| Example \(SPK2\) \| said online \|[\s\S]*## Too short[^\n]*\(1\)[\s\S]*\| 00:20 \| brief/.test(md), md);
     const unknown = run([]);
     check('room: with no known lag, playback names no remote speaker', /\] Other: played back/.test(unknown) && /\] Room·1: guest/.test(unknown), unknown);
   }
@@ -828,18 +850,29 @@ function remoteMeeting(seedShift = 0) {
     const got = runPost({ ...m, env: env(library) });
     const diff = ['code', 'transcript', 'speakers', 'summary', 'prompt'].filter((k) => off[k] !== got[k]);
     check(`room: ${name} — identical to the switch off`, off.code === 0 && !diff.length && why.test(got.log)
-      && (sample === 'speech only' ? got.voices.speakers.Me.secs <= off.voices.speakers.Me.secs : JSON.stringify(off.voices) === JSON.stringify(got.voices)),
+      && (sample === 'any' ? true : sample === 'speech only' ? got.voices.speakers.Me.secs <= off.voices.speakers.Me.secs : JSON.stringify(off.voices) === JSON.stringify(got.voices)),
       `differs: ${diff} ${got.transcript}${got.log}`);
   };
   // …except a line that is plainly the loudspeakers, which goes to the remote speaker.
   const onlyPlayback = (name, m, why) => {
     const off = runPost({ ...m, env: env(lib, false) });
-    const got = runPost({ ...m, env: env(lib) });
+    const got = runPost({ ...m, env: env(lib, true, true) });
     const words = (r) => r.transcript.split('\n').flatMap((l) => { const x = l.match(/\] ([^:]+): (.*)/); return x ? x[2].split(' ').map((w) => `${x[1]}:${w}`) : []; }).sort().join();
     check(`room: ${name} — only the playback line changes`,
       off.code === 0 && got.code === 0 && labelOf(off, 'misheard playback') === 'Me' && labelOf(got, 'misheard playback') === 'SPK1' && why.test(got.log)
         && words(got) === words({ transcript: off.transcript.replace('Me: misheard playback words', 'SPK1: misheard playback words') }), got.transcript + off.transcript + got.log);
   };
+  // Relabelling is its own switch, off by default: then not a word of the
+  // transcript differs from the one without this step.
+  same('the user alone, relabelling playback off', meeting({ guest: false }), lib, /loudspeaker playback — left as \[Me\], relabelling is switched off/, { sample: 'speech only' });
+  same('owner never recognised, relabelling playback off', meeting({ owner: false }), lib, /left as \[Me\]/, { sample: 'any' });
+  {
+    const m = meeting();
+    const off = runPost({ ...m, env: env(lib, false) });
+    const got = runPost({ ...m, env: env(lib, false, true) });
+    check('room: only relabelling playback on — the colleague is not told apart, playback still moves',
+      got.code === 0 && got.transcript === off.transcript.replace('Me: misheard playback words', 'SPK1: misheard playback words') || (labelOf(got, 'misheard playback') === 'SPK1' && labelOf(got, 'colleague speaks') === 'Me' && !/Room·|Unsure/.test(got.transcript)), got.transcript + got.log);
+  }
   onlyPlayback('the user alone (with loudspeakers)', meeting({ guest: false }), /nobody else heard in the room/);
   onlyPlayback('the user split over two voices by the model', meeting({ guest: false, micTurns: [{ Start: 5, End: 30, Speaker: 0 }, { Start: 45, End: 55, Speaker: 1 }, { Start: 55, End: 65, Speaker: 2 }] }), /nobody else heard in the room/);
   onlyPlayback('a voice in the room but the owner never recognised', meeting({ owner: false }), /the owner's was not recognised/);

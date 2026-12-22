@@ -551,14 +551,21 @@ def label_mic_lines(lines, turns, kinds, names, th):
     return out, short
 
 
-def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, say):
+def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, say, room_speakers=True, relabel_playback=False):
     """New labels for the mic's lines (None = keep that one), or None when
     there is nothing to change at all.
 
     mic_turns: {channel: [(start, end)]}; sys_turns: [(start, end)] on the
     system channel's own clock; lines: [(start, end)] of the [Me] lines.
     [Room·n] and [Unsure] appear only when BOTH the user and somebody else in
-    the room were recognised as such. Returns {"labels": [...], "vectors": {label: …}}.
+    the room were recognised as such, and room_speakers is on. Returns
+    {"labels": [...], "vectors": {label: …}}.
+
+    Otherwise the user is alone at the mic, and the answer is {"playback":
+    [None or {"like": …, "own": bool}]}: the lines under a loudspeaker voice, how
+    much each sounds like the user (None: too short to tell) and whether it is
+    the user's after all. The caller decides whether they are relabelled;
+    relabel_playback only words the log.
     """
     library = json.loads(Path(library_path).read_text(encoding="utf-8"))
     if not any(p.get("owner") and p.get("centroid") for p in library.get("people") or []):
@@ -571,31 +578,33 @@ def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, sa
     for n in notes:
         say(n)
     room = [c for c, k in kinds.items() if k == "room"]
-    if not room or "owner" not in kinds.values():
-        say("other voices in the room but the owner's was not recognised — nobody named" if room
-            else "nobody else heard in the room")
+    if not room_speakers or not room or "owner" not in kinds.values():
+        say("nobody else heard in the room" if not room
+            else "other voices in the room — not told apart, switched off" if not room_speakers
+            else "other voices in the room but the owner's was not recognised — nobody named")
         # Without a known lag there is no telling which remote speaker it was.
         echo = {c: k if k == "echo" else "owner" for c, k in kinds.items()}
         labels, _ = label_mic_lines(lines, mic_turns, echo, {}, library["thresholds"]) if lag_s is not None else ([], 0)
-        labels = [lab if lab == "Other" else None for lab in labels]
+        found = [{"like": None, "own": False} if lab == "Other" else None for lab in labels]
         # Each line is asked once more on its own: the user's words must not
         # be handed to somebody else, so one that sounds like them stays.
         prints = [p["centroid"] for p in library["people"] if p.get("owner") and p.get("centroid")]
         prints += [vectors[c]["v"] for c, k in kinds.items() if k == "owner"]
-        kept = 0
-        for i, (s, e) in enumerate(lines[:len(labels)]):
-            if labels[i] is None or e - s < LINE_VOICE_MIN_S:
+        for hit, (s, e) in zip(found, lines):
+            if hit is None or e - s < LINE_VOICE_MIN_S:
                 continue
             v = embed(audio[int(s * SR):int(min(e, s + UNIT_S) * SR)])
-            if v and max(cosine(v, p) for p in prints) >= library["thresholds"]["candidate"]:
-                labels[i] = None
-                kept += 1
+            if v:
+                hit["like"] = max(cosine(v, p) for p in prints)
+                hit["own"] = hit["like"] >= library["thresholds"]["candidate"]
+        kept = sum(1 for hit in found if hit and hit["own"])
         if kept:
             say(f"{kept} lines under a playback voice sound like the owner → kept as [Me]")
-        moved = sum(1 for lab in labels if lab)
-        say(f"{moved} of {len(lines)} [Me] lines are loudspeaker playback → the remote speaker; the rest stay [Me]"
+        moved = sum(1 for hit in found if hit and not hit["own"])
+        say(f"{moved} of {len(lines)} [Me] lines are loudspeaker playback" + (
+            " → the remote speaker; the rest stay [Me]" if relabel_playback else " — left as [Me], relabelling is switched off")
             if moved else "nothing changed")
-        return {"labels": labels, "vectors": {}} if moved else None
+        return {"playback": found} if any(found) else None
     # One person the model put on two channels is one label.
     names, first = {}, {}
     th = library["thresholds"]

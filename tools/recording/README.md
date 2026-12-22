@@ -116,10 +116,8 @@ of its speech lies under system-channel speech at the channel lag), *you*
 speech, at least a third of it clear of every other voice, ≥ 8 s, and not
 like the owner print), or *unknown*. A voice like the owner print is never
 playback, however much it overlaps the others. `Room·n` and `Unsure` appear
-**only when both you and somebody else were recognised**. Otherwise the one
-change is a `Me` line held by a playback voice: it goes to the remote speaker
-who said it (needs a measured channel lag), unless the line itself (≥ 1.5 s)
-sounds like you; every other line stays `Me`. When
+**only when both you and somebody else were recognised**; otherwise no line
+changes (but see *Loudspeaker lines* below). When
 somebody shares the room, each whisper segment goes to the voice holding ≥ 60 % of the speech under it; with less, or under 0.5 s of
 speech, it is `Unsure`, never `Me`. `<audio>.speakers.log` has a `room
 speakers:` line per voice and the counts. The thresholds live in
@@ -129,6 +127,18 @@ remote speaker's own line says, usually less well; you said almost nothing
 (< 8 s) → nobody in the room is named; the channel lag could not be measured (no playback on the mic) → the
 strictest lag is assumed, which usually means not applied.
 `ycal config set recorderRoomSpeakers.enabled false` switches it off.
+
+**Loudspeaker lines when you are alone.** Off by default:
+`ycal config set recorderRelabelPlayback.enabled true`
+(`YCAL_RELABEL_PLAYBACK`, `diarize.py --relabel-playback`). A `Me` line held by
+a playback voice then goes to the remote speaker who said it (needs a measured
+channel lag), unless the line itself sounds like you; every other line stays
+`Me`. A line under 1.5 s can't be asked on its own and follows its voice. It is
+off by default because it changes the labels of nearly every meeting taken
+without headphones. `ycal recordings check-playback <event-id> --format markdown`
+shows what it would change in one recording, the lines too short to check
+apart, and changes nothing. Relabelled or not, those lines are never part of
+your voice sample.
 
 **Diarization status.** `diarization` is `"ok"`, `"disabled"`, or
 `"skipped:<reason>"` — `venv-not-ready`, `missing-dependency`,

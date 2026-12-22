@@ -69,7 +69,9 @@ import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
   type BackfillReport,
   addToMergedNote, mergeRecordingsCli, unmergeRecordingCli,
+  checkPlayback,
 } from './meetRecorder';
+import { renderPlaybackCheck, sortPlaybackLines } from '@shared/playbackCheck';
 import { dedupEvents } from '@shared/dedup';
 import { htmlToPlainText } from '@shared/htmlText';
 import { DEFAULT_MERGE_CRITERIA, IPC } from '@shared/types';
@@ -1194,9 +1196,24 @@ async function cmdRecordingsFromMeet(args: ParsedArgs, io: CliIo): Promise<numbe
   return res.ok ? 0 : 1;
 }
 
+// `ycal recordings check-playback <event-id | file-stem>` — what
+// recorderRelabelPlayback would change in one recording. Writes nothing.
+async function cmdCheckPlayback(args: ParsedArgs, io: CliIo): Promise<number> {
+  const target = args.positional[1];
+  if (!target || args.positional.length > 2) throw new CliError('usage: ycal recordings check-playback <event-id | recording-file-stem>');
+  const got = await checkPlayback(target).catch((e: unknown) => { throw new CliError(e instanceof Error ? e.message : String(e)); });
+  const check = sortPlaybackLines(got.report);
+  const note = got.eventId ? await getNote(got.eventId, null).catch(() => null) : null;
+  const names = new Map((note?.speakers ?? []).map((s) => [s.label, s.name]));
+  emit({ command: 'recordings check-playback', eventId: got.eventId, title: got.title, ...check }, getFormat(args),
+    () => renderPlaybackCheck(got.title, check, names), io);
+  return 0;
+}
+
 async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   if (args.positional[0] === 'merge') return cmdRecordingsMerge(args, io);
   if (args.positional[0] === 'from-meet') return cmdRecordingsFromMeet(args, io);
+  if (args.positional[0] === 'check-playback') return cmdCheckPlayback(args, io);
   if (args.positional[0] === 'add') {
     const [, id, take] = args.positional;
     if (!id || !take || args.positional.length > 3) throw new CliError('usage: ycal recordings add <merged-note-event-id> <recording-file-stem> [--dry-run]');
@@ -2153,6 +2170,12 @@ COMMANDS
                             import; never replaces a recorded note).
                             Also: --status (what the automatic importer is
                             doing), --scan (check for new recordings now)
+  recordings check-playback <event-id | file-stem>
+                            Which "Me" lines are really the loudspeakers, as
+                            a before/after list (--format markdown). Changes
+                            nothing; transcribes a copy again, so it takes
+                            minutes. The setting that applies it:
+                            recorderRelabelPlayback.enabled
   transcript <event-id>     Print the transcript for one recording.
                             Or: --query "<title-substring>"  (must be unique)
   summary    <event-id>     Print the raw summary artifact (Markdown note).

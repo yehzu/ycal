@@ -63,11 +63,19 @@
 #                          Unset: nothing of this runs and no file appears.
 #   YCAL_ROOM_SPEAKERS     set to "1" by yCal with YCAL_VOICEPRINT unless
 #                          recorderRoomSpeakers.enabled is off. In an online
-#                          meeting the mic is then diarized too: lines that
-#                          are the loudspeakers go to the remote speaker, and
-#                          when somebody shares the user's room, their lines
-#                          become [Room·n] and lines nobody can be named for
+#                          meeting the mic is then diarized too: when somebody
+#                          shares the user's room, their lines become
+#                          [Room·n], the loudspeakers' go to the remote
+#                          speaker and lines nobody can be named for are
 #                          [Unsure].
+#   YCAL_RELABEL_PLAYBACK  set to "1" by yCal with YCAL_VOICEPRINT when
+#                          recorderRelabelPlayback.enabled is on (default
+#                          off): with the user alone at the mic, [Me] lines
+#                          that are the loudspeakers go to the remote speaker.
+#   YCAL_PLAYBACK_REPORT   path: list those lines there as JSON, whether they
+#                          are relabelled or not (`ycal recordings
+#                          check-playback`).
+#   YCAL_TRANSCRIPT_ONLY   when "1", stop after the transcript: no summary.
 #   YCAL_INTENTS_BLOCK     file with the user's intent list (id — path) and
 #                          the ask for an "intents" field in the JSON; yCal
 #                          writes it only when intents exist. Substituted at
@@ -1145,6 +1153,14 @@ SPEAKERS_PY
           if [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" && "$skip_mic" != "1" ]]; then
             voice_args+=(--room-speakers --speakers-log "$speakers_log")
           fi
+          # The user alone, no headphones: loudspeaker lines are not [Me].
+          if [[ "${YCAL_RELABEL_PLAYBACK:-}" == "1" && "$skip_mic" != "1" ]]; then
+            voice_args+=(--relabel-playback)
+            [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" ]] || voice_args+=(--speakers-log "$speakers_log")
+          fi
+          if [[ -n "${YCAL_PLAYBACK_REPORT:-}" && "$skip_mic" != "1" ]]; then
+            voice_args+=(--playback-report "$YCAL_PLAYBACK_REPORT")
+          fi
         fi
         bleed_lag_ms="$(python3 -c 'import json,sys
 try: print(int(((json.load(open(sys.argv[1])).get("merge") or {}).get("bleed") or {}).get("lagMs")))
@@ -1305,6 +1321,8 @@ if [[ -n "${YCAL_TRANSCRIPT_FILTER:-}" && -s "${YCAL_TRANSCRIPT_FILTER:-/dev/nul
     apply_glossary "$YCAL_SUMMARY_TRANSCRIPT" "${YCAL_SUMMARY_HAND_LINES:-}"
   fi
 fi
+
+if [[ "${YCAL_TRANSCRIPT_ONLY:-}" == "1" ]]; then echo "$transcript"; exit 0; fi
 
 # === Summarization ==========================================================
 # Note on the read -d '' pattern: macOS ships bash 3.2, whose parser

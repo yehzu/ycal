@@ -89,6 +89,9 @@ const isUpdateCommand = command === 'update' || command === 'upgrade';
 // --all also brew installs and a 1–3 GB model download. It streams its log as
 // `err` frames so the terminal shows progress, and gets a long budget.
 const isRecorderSetup = command === 'recorder' && subcommand === 'setup';
+// Transcribes a copy of the recording again: minutes, and it waits its turn
+// behind a recording being processed.
+const isCheckPlayback = command === 'recordings' && subcommand === 'check-playback';
 // `watch` streams too, but differently: it emits stdout lines as they happen
 // and never finishes on its own. It therefore gets NO read timeout — a quiet
 // calendar is the normal case, and cutting the connection after 30 silent
@@ -135,7 +138,7 @@ function readTimeoutOverride() {
 const timeoutOverride = readTimeoutOverride();
 const longBudgetMs = isUpdateCommand
   ? UPDATE_READ_TIMEOUT_MS
-  : isRecorderSetup ? RECORDER_SETUP_READ_TIMEOUT_MS : null;
+  : isRecorderSetup || isCheckPlayback ? RECORDER_SETUP_READ_TIMEOUT_MS : null;
 const readTimeoutMs = longBudgetMs !== null
   ? Math.max(longBudgetMs, timeoutOverride ?? 0)
   : Math.max(MIN_READ_TIMEOUT_MS, timeoutOverride ?? DEFAULT_READ_TIMEOUT_MS);
