@@ -54,6 +54,14 @@ export function readSummaryPending(marker: string): Partial<SummaryPendingMarker
   } catch { return null; }
 }
 
+/// A marker an unmerge left (`after` = the merge's file stem) waits until that
+/// merge is gone. One without its audio is: an --into record loses the audio
+/// just before merge.json, and a quit between the two leaves nothing that can
+/// be unmerged again.
+export function waitsForUnmerge(dir: string, after: string | undefined): boolean {
+  return !!after && ['merge.json', 'm4a'].every((x) => fs.existsSync(path.join(dir, `${after}.${x}`)));
+}
+
 /// Unmerged and still without a summary of its own (SummaryPendingMarker.unmerged):
 /// a summary Drive holds for its event is the merged meeting's.
 export function awaitsOwnSummary(audioFile: string): boolean {
@@ -122,7 +130,7 @@ export async function sweepPendingSummaries(deps: SummarySweepDeps): Promise<Sum
     const eventId = (typeof m.eventId === 'string' && m.eventId) || eventIdFromAudioFile(audioFile);
     if (!eventId) continue;
     // An unmerge cut short: run again, it finishes, and then this is due.
-    if (m.after && fs.existsSync(path.join(deps.dir, `${m.after}.merge.json`))) { report.stillPending++; continue; }
+    if (waitsForUnmerge(deps.dir, m.after)) { report.stillPending++; continue; }
     // Leave it alone while this event is in the pipeline — the same file
     // being processed, or the meeting being recorded again right now.
     if (deps.isBusy(eventId, audioFile)) { report.stillPending++; continue; }

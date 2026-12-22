@@ -71,7 +71,7 @@ import {
 } from '@shared/activeMeetPresence';
 import { isSummaryPending, judgeSummaryRetry, nextSummaryPending } from '@shared/summaryRetry';
 import {
-  type SummarySweepReport, awaitsOwnSummary, beginAutomaticRetry, readSummaryPending, summaryPendingPath,
+  type SummarySweepReport, awaitsOwnSummary, beginAutomaticRetry, readSummaryPending, summaryPendingPath, waitsForUnmerge,
   sweepPendingSummaries,
 } from './summaryRetrySweep';
 import {
@@ -4280,7 +4280,7 @@ export async function retryPendingUploads(): Promise<{ retried: number; stillPen
     const m = readUploadPending(audioFile);
     const eventId = m?.eventId ?? eventIdFromAudioFile(audioFile);
     if (!eventId) continue;
-    if (unmerging.has(eventId) || (m?.after && fs.existsSync(path.join(recordingsDir(), `${m.after}.merge.json`)))) { stillPending++; continue; }
+    if (unmerging.has(eventId) || waitsForUnmerge(recordingsDir(), m?.after)) { stillPending++; continue; }
     retried++;
     await uploadPending(audioFile);
     if (fs.existsSync(marker)) stillPending++;

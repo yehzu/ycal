@@ -591,6 +591,23 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   const un = await MR.unmergeRecordingCli(ev, { dryRun: false });
   check('14: the recording taking the merged note\'s place has no summary: the merged one is taken off Drive, its own is due', un.ok && uploads().length === 1 && uploads()[0].summary === null && eq(globalThis.__ycalNoSummary, [ev]) && JSON.parse(read(`${own}.summary-pending.json`)).unmerged === true, JSON.stringify({ un, u: uploads() }));
 
+  // the same, cut short between the merged note's audio and its record: nothing is left to unmerge again
+  ({ a, ids } = two('cal-14g'));
+  const evg = 'cal-14y';
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, into: evg, title: 'Club', accountId: 'acct', hideSegments: true });
+  const recg = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${evg}.m4a`)).replace('.m4a', ''));
+  const og = take(`2026-12-18_1200__Club__${evg}`, evg, '12:00', '12:30'); fs.rmSync(`${og}.summary.md`);
+  uploads().length = 0;
+  const rm2 = fsd.rmSync;
+  fsd.rmSync = (f, ...o) => { if (String(f) === `${recg}.merge.json`) throw new Error('quit'); return rm2(f, ...o); };
+  let quit2 = false; try { await MR.unmergeRecordingCli(evg, { dryRun: false }); } catch { quit2 = true; } finally { fsd.rmSync = rm2; }
+  const stuck = fs.existsSync(`${recg}.merge.json`) && !fs.existsSync(`${recg}.m4a`) && fs.existsSync(`${og}.upload-pending.json`);
+  await MR.retryPendingUploads();
+  const went = uploads()[0]?.transcript === read(`${og}.transcript.txt`) && !fs.existsSync(`${og}.upload-pending.json`);
+  const sp = `${og}.summary-pending.json`; fs.writeFileSync(sp, JSON.stringify({ ...JSON.parse(read(sp)), lastAttemptAt: '2026-01-01T00:00:00Z' }));
+  const sr = await MR.retryPendingSummaries();
+  check('14: cut short with only the merge record left: the recording taking its place still goes up, and gets its summary', quit2 && stuck && went && sr.retried === 1 && fs.existsSync(`${og}.summary.md`) && !fs.existsSync(sp), JSON.stringify({ quit2, stuck, went, sr, u: uploads() }));
+
   // started by hand beside a merged note: it can't be added, so the notice does not say to
   ({ a, ids } = two('cal-14f'));
   await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, hideSegments: true });
