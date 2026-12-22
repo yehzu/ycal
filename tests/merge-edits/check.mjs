@@ -797,15 +797,15 @@ for (const into of [null, INTO]) {
   v.end();
 }
 {
-  // unmerge is not reachable from the app yet
+  // the app and the CLI unmerge through one function, which asks before it drops edits
   const src = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
   const view = src('src/renderer/src/components/NotesView.tsx'), main = src('src/main/index.ts'), cli = src('src/main/cli.ts');
-  check('9a: the app has no Unmerge: switched off, the only button behind the switch, main refuses the call first',
-    E.APP_UNMERGE === false && /\? APP_UNMERGE && <button[^>]*title="Split this note/.test(view) && (view.match(/void unmerge\(\)/g) ?? []).length === 1
-    && /RecordingsUnmerge, async [^\n]*\n\s*if \(!APP_UNMERGE\) return \{ ok: false/.test(main));
-  check('9a: …and says so before a merge and on the merged note', /can’t be undone in the app yet/.test(src('src/renderer/src/components/MergeDialog.tsx')) && /base\.merged && !APP_UNMERGE && <p/.test(view));
-  check('9a: the CLI lists the known gaps and stops unless --yes (or a dry run)',
-    /if \(args\.flags\['dry-run'\] !== true && args\.flags\.yes !== true\) throw new CliError\(UNMERGE_LIMITS\);\s*const res = await unmergeRecordingCli/.test(cli) && (cli.match(/unmergeRecordingCli\(/g) ?? []).length === 1);
+  check('9a: a merged note has one Unmerge button, which asks first, and again when the note was edited since',
+    /base\.merged\s*\? <button[^>]*title="Split this note[^]{0,80}onClick=\{\(\) => void unmerge\(\)\}/.test(view) && (view.match(/void unmerge\(\)/g) ?? []).length === 1
+    && /const unmerge = async[^]{0,120}if \(!window\.confirm\([^]{0,260}recordingsUnmerge\(base\.id\);\s*if \(!r\.ok && r\.edited\) \{\s*if \(!window\.confirm\([^]{0,360}recordingsUnmerge\(base\.id, true\)/.test(view));
+  check('9a: …through the same function as the CLI, forced only on that second yes',
+    /RecordingsUnmerge, async [^\n]*\n\s*try \{\n\s*const r = await unmergeRecordingCli\(eventId, \{ dryRun: false, force: force === true \}\)/.test(main) && (cli.match(/unmergeRecordingCli\(/g) ?? []).length === 1);
+  check('9a: nothing says unmerge is still to come', ![view, main, cli, src('src/renderer/src/components/MergeDialog.tsx'), src('src/main/notesStore.ts'), src('src/main/recordingMerge.ts'), src('README.md')].some((x) => /UNMERGE_LATER|APP_UNMERGE|not in the app yet|next version/.test(x)));
 }
 {
   // the first recording's audio is gone when an edited --into merge is unmerged

@@ -1194,10 +1194,6 @@ async function cmdRecordingsFromMeet(args: ParsedArgs, io: CliIo): Promise<numbe
   return res.ok ? 0 : 1;
 }
 
-// Not in the app yet (APP_UNMERGE); whoever runs it here says --yes to these.
-const UNMERGE_LIMITS = `unmerge is not in the app yet — nothing was changed. Re-run with --yes to go ahead (--dry-run shows what it would do).
-  1. Other Macs keep listing the merged note until this one has updated Drive.`;
-
 async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   if (args.positional[0] === 'merge') return cmdRecordingsMerge(args, io);
   if (args.positional[0] === 'from-meet') return cmdRecordingsFromMeet(args, io);
@@ -1213,8 +1209,7 @@ async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   }
   if (args.positional[0] === 'unmerge') {
     const id = args.positional[1];
-    if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run] [--yes] [--force]');
-    if (args.flags['dry-run'] !== true && args.flags.yes !== true) throw new CliError(UNMERGE_LIMITS);
+    if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run] [--force]');
     const res = await unmergeRecordingCli(id, { dryRun: args.flags['dry-run'] === true, force: args.flags.force === true });
     (res.ok ? io.out : io.err).write(res.text);
     return res.ok ? 0 : 1;
@@ -2125,8 +2120,7 @@ COMMANDS
                             own edits, a --into record (and the note it
                             uploaded) removed. Refuses when the merged note
                             was edited since the merge, or Drive can't be
-                            asked. Not in the app yet. Flags: --dry-run,
-                            --yes (required to unmerge), --force (unmerge an
+                            asked. Flags: --dry-run, --force (unmerge an
                             edited one; its edits are kept in a file)
   recordings from-meet <event-id>
                             Make the note from the Google Meet recording

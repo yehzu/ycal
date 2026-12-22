@@ -44,7 +44,7 @@ import {
   type IntentEntry, type IntoRemote, type TargetSeries, segKey, type SegmentInfo, MERGED_SPEAKER_NOTE, describeGroup, describeIntentCarry, gapLine, isAdHocId, transcriptPart, judgeIntoRemote, localDay, sameMeet, planIntentCarry, mergeTranscripts, overlayHasEdits, planMergeGroup,
 } from '@shared/continuousRecording';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
-import { UNMERGE_LATER, additionProblem, firstLines } from '@shared/mergeEdits';
+import { additionProblem, firstLines } from '@shared/mergeEdits';
 import type { SummaryPendingMarker } from '@shared/summaryRetry';
 import { isMeetImportTake } from './meetImport';
 import { summaryPendingPath } from './summaryRetrySweep';
@@ -508,7 +508,7 @@ export function reprocessBlocked(audioFile: string): string | null {
     return 'this recording was being added to the merged note when yCal quit — choose “Add to this note” again first';
   }
   return self && lockedMergeOf(self, everything)
-    ? `this recording is part of a merged note that keeps your edits, so it can't be reprocessed. ${UNMERGE_LATER}`
+    ? `this recording is part of a merged note that keeps your edits, so it can't be reprocessed. Unmerge that note first.`
     : null;
 }
 
