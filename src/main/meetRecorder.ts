@@ -100,7 +100,7 @@ import { isAdHocId,
 import { remapCutTranscriptFile } from './gapCutFiles';
 import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
-import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareMergedSummary } from './mergeEditsStore';
+import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareEditedSummary, prepareMergedSummary } from './mergeEditsStore';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
 // single entry point for "everything recorder" without index needing to
@@ -3621,7 +3621,9 @@ async function postProcess(
         const mergedRecord = summaryOnly && isMergedRecord(audioFile);
         // A merge that kept hand edits: the summary reads the corrected
         // transcript, the confirmed names and the parts' edited notes.
-        const mergeInput = mergedRecord ? prepareMergedSummary(audioFile.replace(/\.m4a$/, ''), notesPort) : null;
+        // Any other note: only when the user added a speaker to it.
+        const stem = audioFile.replace(/\.m4a$/, '');
+        const mergeInput = (mergedRecord ? prepareMergedSummary(stem, notesPort) : null) ?? (summaryOnly ? prepareEditedSummary(stem, eventId, notesPort) : null);
         if (mergeInput) {
           envExtras.YCAL_SUMMARY_TRANSCRIPT = mergeInput.transcript;
           envExtras.YCAL_SUMMARY_HAND_LINES = mergeInput.handLines;
