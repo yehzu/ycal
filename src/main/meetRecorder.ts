@@ -98,7 +98,7 @@ import {
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { type ArchiveDrive, busySelectors, heldByMerge, ownTakesOf, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, writeSegmentInfo } from './recordingMerge';
+import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, heldByMerge, ownTakesOf, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareMergedSummary } from './mergeEditsStore';
 
@@ -3215,6 +3215,25 @@ export async function mergeRecordingsCli(
 }
 
 /**
+ * Put a later recording of a merged note's event into the note (the app's
+ * "Add to this note", `ycal recordings add`). Returns once the files are
+ * written; the merged summary runs on, unless `wait`.
+ */
+export async function addToMergedNote(noteId: string, takeKey: string, opts: { dryRun: boolean; wait?: boolean }): Promise<{ ok: boolean; refused: string | null; frozen: string[] }> {
+  const statuses = [...recordings.values()];
+  const busy = [...unmergeBusy(recordingsDir(), noteId, statuses, mergeSummariesInFlight), ...busySelectors([takeKey], recordingsDir(), statuses)];
+  if (busy.length > 0) return { ok: false, refused: 'still recording or processing — try again when it is done', frozen: [] };
+  const r = addToMerge(recordingsDir(), noteId, takeKey, { notes: notesPort, dryRun: opts.dryRun });
+  if (r.ok && !opts.dryRun && r.primary) {
+    const p = r.primary;
+    rlog(`merge(add) ${takeKey} added to ${p.eventId}`);
+    const summary = summarizeMerge(p).catch((e) => rlog(`merge(add) summary of ${p.eventId} failed — retried later: ${e instanceof Error ? e.message : String(e)}`));
+    if (opts.wait) await summary;
+  } else if (!r.ok) rlog(`merge(add) ${takeKey} not added to ${noteId} — ${r.refused}`);
+  return { ok: r.ok, refused: r.refused, frozen: r.frozen };
+}
+
+/**
  * `ycal recordings unmerge <primary-id> [--dry-run] [--force]` (cli.ts), and
  * the app's Unmerge. `edited` = refused because the merged note was edited
  * since the merge; `force` goes ahead and keeps a copy of those edits.
@@ -3258,11 +3277,12 @@ export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boo
   if (!plan.ok) return stop({ ok: false, text: `${text}REFUSED: ${plan.refused}\n`, ...(plan.edited ? { edited: plan.edited } : {}) });
   text += plan.lines.join('\n') + '\n';
   rlog(`unmerge(cli) ${primaryId}: ${plan.lines.length} step(s)`);
-  if (dropArchive) {
-    // The event was recorded here since: that recording's note takes the
-    // merged one's place on Drive (kept pending when it can't go up now).
+  if (primary) {
+    // An --into merge, and the event was recorded here too: that recording's
+    // note takes the merged one's place on Drive (kept pending when it can't
+    // go up now; not forced, so a longer one there stays).
     const size = (f: string): number => { try { return fs.statSync(f).size; } catch { return 0; } };
-    const own = ownTakesOf(recordingsDir(), dropArchive).sort((a, b) => size(b.audioFile) - size(a.audioFile))[0];
+    const own = ownTakesOf(recordingsDir(), primary.eventId).sort((a, b) => size(b.audioFile) - size(a.audioFile))[0];
     if (own) await uploadArtifacts(artifactsInputFor(own.audioFile, { eventId: own.eventId, title: own.title }));
   }
   if (plan.resummarize) {
@@ -3606,8 +3626,12 @@ async function postProcess(
     // summary run must not trigger another merge.
     // Opt-in (recorderContinuous.autoMerge, default off).
     if (!summaryOnly && !explicit && !background) gateAutoMerge(getUiSettings().recorderContinuous, () => autoMergeAfter(eventId, audioFile));
+    const beside = !background && !summaryOnly && waitsBesideMerge(audioFile);
     if (!background) {
-      const n = new Notification({
+      const n = new Notification(beside ? {
+        title: 'yCal · recorded, not in the merged note yet',
+        body: `${title || 'Meeting'} — open its note and choose “Add to this note”.`,
+      } : {
         title: 'yCal · meeting notes ready',
         body: title,
       });
@@ -4041,6 +4065,15 @@ function clearUploadPending(audioFile: string): void {
   try { fs.unlinkSync(pendingMarkerPath(audioFile)); } catch { /* none */ }
 }
 
+// In doubt it is uploaded, as every recording always was.
+function waitsBesideMerge(audioFile: string): boolean {
+  try { return besideMerge(audioFile); }
+  catch (e) {
+    rlog(`upload: could not tell whether ${path.basename(audioFile)} belongs beside a merged note — uploading it:`, e);
+    return false;
+  }
+}
+
 // Every outcome goes to recorder.log: until 2026-10-22 these were
 // console-only, and 49 recordings missing from Drive left no trace at all.
 async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audio' | 'transcript' | 'summary'>> {
@@ -4048,6 +4081,13 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
   if (heldByMerge(input.audioFile)) {
     rlog(`upload(${input.eventId}) skipped — part of this event's merged note, which stays on Drive`);
     clearUploadPending(input.audioFile);
+    return [];
+  }
+  // Recorded beside that merged note: it would replace it. Kept pending, so
+  // it goes up by itself once the note is unmerged or gone.
+  if (waitsBesideMerge(input.audioFile)) {
+    if (!fs.existsSync(pendingMarkerPath(input.audioFile))) rlog(`upload(${input.eventId}) held — this event has a merged note on Drive that this recording is not part of`);
+    markUploadPending(input, 'held: not part of this event\'s merged note');
     return [];
   }
   // Resolve which account's appdata to push to: the event's own account.

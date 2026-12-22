@@ -23,6 +23,7 @@ import { planIntentResummarize, type ResumPlan } from '../intentResummarize';
 import type { ResummarizeBatchStatus } from '@shared/resummarizeBatch';
 import { legacyActionDone, toggleActionDone } from '@shared/noteActionDone';
 import { isAdhocRecordingId, noteAsEvent } from '@shared/noteEvent';
+import { OutsideBadge } from './OutsideBadge';
 
 // ── context (calendar views + popover read it; null = feature off) ────────
 
@@ -465,6 +466,7 @@ export function IntentInbox({
             <i className="f-pip" style={{ background: noteColor(n.hue) }} />{ov?.title ?? n.title}
           </button>
           <span className="f-tags">
+            <OutsideBadge count={n.outsideCount} />
             {a.state !== 'unfiled' && <TagsFor store={store} assignment={a} guesses={[]} onOpen={openIntentFromCtx} />}
           </span>
         </div>
@@ -496,6 +498,7 @@ export function IntentInbox({
           {ov?.title ?? e.title}
         </button>
         <span className="f-tags">
+          <OutsideBadge count={v.note?.outsideCount} />
           {/* Unfiled rows show the guess Enter would accept (dashed); Space shows the rest. */}
           <TagsFor store={store} assignment={v.assignment} guesses={v.guesses.slice(0, 1)} onOpen={openIntentFromCtx} />
           {/* A rule-less series folded into one row (review item 7). */}

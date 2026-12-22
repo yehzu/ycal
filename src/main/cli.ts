@@ -68,7 +68,7 @@ import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
 import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
   type BackfillReport,
-  mergeRecordingsCli, unmergeRecordingCli,
+  addToMergedNote, mergeRecordingsCli, unmergeRecordingCli,
 } from './meetRecorder';
 import { dedupEvents } from '@shared/dedup';
 import { htmlToPlainText } from '@shared/htmlText';
@@ -1184,15 +1184,22 @@ async function cmdRecordingsFromMeet(args: ParsedArgs, io: CliIo): Promise<numbe
 }
 
 // Not in the app yet (APP_UNMERGE); whoever runs it here says --yes to these.
-const UNMERGE_LIMITS = `unmerge has known gaps — nothing was changed. Re-run with --yes to go ahead (--dry-run shows what it would do).
-  1. Two recordings of the same event: Drive ends up with the earlier one, and other Macs show that one.
-  2. If yCal quits half-way and unmerge is run again, the first recording's own edits may be left only in <recording>.unmerged-edits-<time>.json.
-  3. If another Mac recorded the event too, and edits sync in during the unmerge, the merged note may replace that recording's note on Drive.
-  4. A first recording that never had a summary shows the merged one until a summary of its own succeeds.`;
+const UNMERGE_LIMITS = `unmerge is not in the app yet — nothing was changed. Re-run with --yes to go ahead (--dry-run shows what it would do).
+  1. Other Macs keep listing the merged note until this one has updated Drive.`;
 
 async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   if (args.positional[0] === 'merge') return cmdRecordingsMerge(args, io);
   if (args.positional[0] === 'from-meet') return cmdRecordingsFromMeet(args, io);
+  if (args.positional[0] === 'add') {
+    const [, id, take] = args.positional;
+    if (!id || !take || args.positional.length > 3) throw new CliError('usage: ycal recordings add <merged-note-event-id> <recording-file-stem> [--dry-run]');
+    const dryRun = args.flags['dry-run'] === true;
+    const r = await addToMergedNote(id, take, { dryRun, wait: true });
+    if (!r.ok) { io.err.write(`REFUSED: ${r.refused}\n`); return 1; }
+    io.out.write(`${dryRun ? 'DRY RUN — nothing written\nwould add' : 'added'} ${take} at the end of ${id}${dryRun ? '' : '; the merged summary was made again (or is retried — see recorder.log)'}\n`
+      + (r.frozen.length ? `note: ${r.frozen.join(', ')} edited by hand on the merged note stay as they are\n` : ''));
+    return 0;
+  }
   if (args.positional[0] === 'unmerge') {
     const id = args.positional[1];
     if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run] [--yes] [--force]');
@@ -2092,14 +2099,19 @@ COMMANDS
                             --into <calendar-event-id> [--title "<t>"]
                             (the merged note belongs to that calendar event;
                             the segments are hidden from Notes, files kept)
+  recordings add <merged-note-id> <file-stem>
+                            Add a later recording of a merged note's event
+                            (its .m4a name without the extension) at the end
+                            of the note and summarize again. Until then it
+                            stays on this Mac: uploading it would replace
+                            the merged note. Flags: --dry-run
   recordings unmerge <primary-id>
                             Undo a merge (primary = earliest segment, or the
                             --into event): segments shown again with their
                             own edits, a --into record (and the note it
                             uploaded) removed. Refuses when the merged note
                             was edited since the merge, or Drive can't be
-                            asked. Has known gaps (listed when run without
-                            --yes), so not in the app yet. Flags: --dry-run,
+                            asked. Not in the app yet. Flags: --dry-run,
                             --yes (required to unmerge), --force (unmerge an
                             edited one; its edits are kept in a file)
   recordings from-meet <event-id>

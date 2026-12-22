@@ -70,7 +70,7 @@ import {
 } from './voiceprintStore';
 import {
   diagnoseDetection, getMeetSignal, listRecentRecordings, listRecordings,
-  mergeCandidatesFor, mergeRecordingsCli, unmergeRecordingCli,
+  addToMergedNote, mergeCandidatesFor, mergeRecordingsCli, unmergeRecordingCli,
   recordingsDir, reprocessRecording, resummarizeRecording, safeRecordingPath, startMeetRecorder,
   enqueueResummarizeBatch, cancelResummarizeBatch, resummarizeBatchStatus,
   startRecordingManual, stopMeetRecorder, stopRecordingManual,
@@ -93,7 +93,7 @@ import {
 } from './notesStore';
 import type {
   EventGlossary, GlossaryEntry, GlossaryFile, MeetingArchiveSummary,
-  MeetingArtifactKind, MergeRequest, MergeResult, NoteOverlay, NoteOverlayOp, UnmergeResult,
+  MeetingArtifactKind, MergeRequest, MergeResult, NoteOverlay, NoteOverlayOp, UnmergeResult, AddToMergeResult,
 } from '@shared/types';
 
 import { APP_UNMERGE, UNMERGE_LATER } from '@shared/mergeEdits';
@@ -783,6 +783,16 @@ function registerIpc() {
       const r = await unmergeRecordingCli(eventId, { dryRun: false, force: force === true });
       return r.ok || r.unmerged ? { ok: true as const, notes: r.notes ?? [] } : { ok: false as const, error: (/REFUSED: ([^]*)/.exec(r.text)?.[1] ?? r.text).trim(), ...(r.edited ? { edited: r.edited } : {}) };
     } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
+  });
+  ipcMain.handle(IPC.RecordingsAddToMerge, async (_e, eventId: string, key: string, sure?: boolean): Promise<AddToMergeResult> => {
+    try {
+      const plan = await addToMergedNote(eventId, key, { dryRun: sure !== true });
+      if (!plan.ok) return { ok: false, error: plan.refused ?? 'it could not be added' };
+      if (sure === true) return { ok: true };
+      if (plan.frozen.length) return { ok: false, error: 'lists edited by hand', ask: plan.frozen };
+      const r = await addToMergedNote(eventId, key, { dryRun: false });
+      return r.ok ? { ok: true } : { ok: false, error: r.refused ?? 'it could not be added' };
+    } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   });
   ipcMain.handle(IPC.RecorderGetPeople, () => {
     try {

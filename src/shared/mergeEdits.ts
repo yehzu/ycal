@@ -23,7 +23,9 @@
 //               and kept with the merge, readable in the merged note.
 //
 // A merge that carried edits is never rebuilt or merged again: it is unmerged
-// first, which gives every recording its own entry back.
+// first, which gives every recording its own entry back. One thing can be
+// added: a later recording of the same event, at the end — no line before it
+// moves, and it has no edits of its own (its event's entry is the merged note's).
 
 import type { NoteAction, NoteOverlay } from './types';
 import { applyActionDone } from './noteActionDone';
@@ -47,6 +49,8 @@ export interface PartShape {
   lines: number;
   /** Speaker labels in its own transcript (Me / Other / SPK1 …). */
   labels: string[];
+  /** Added to a finished merge: every label of it has the prefix, whatever `split` says. */
+  added?: boolean;
 }
 
 /** How a merged transcript was put together. */
@@ -74,6 +78,35 @@ export function shapeOf(key: string, transcript: string): PartShape {
 /** A part's label as the merged transcript writes it (k is 1-based). */
 export function mergedLabel(label: string, k: number, split: ReadonlySet<string>): string {
   return isSpk(label) || split.has(label) ? `S${k}·${label}` : label;
+}
+
+const labelOf = (label: string, part: PartShape, k: number, split: ReadonlySet<string>): string =>
+  (part.added ? `S${k}·${label}` : mergedLabel(label, k, split));
+
+/** A merged transcript up to (and with) its first `n` spoken lines. */
+export function firstLines(merged: string, n: number): string {
+  const out: string[] = [];
+  let seen = 0;
+  for (const line of merged.split(/\r?\n/)) {
+    const spoken = /^\[\d+:\d+(?::\d+)?\]\s*[^:]+?:/.test(line);
+    if (seen === n && (spoken || line.startsWith('[gap '))) break;
+    if (spoken) seen++;
+    out.push(line);
+  }
+  return out.join('\n').trimEnd();
+}
+
+/**
+ * Do the lines of `text` (its own transcript) follow the `n` lines `merged`
+ * already had, those unchanged, and nothing else? null = yes.
+ */
+export function additionProblem(before: string, merged: string, text: string, k: number): string | null {
+  const was = parseTranscript(before).lines, own = parseTranscript(text).lines, all = parseTranscript(merged).lines;
+  if (all.length !== was.length + own.length) return `${all.length} lines instead of ${was.length} + ${own.length}`;
+  const off = all.findIndex((l, i) => (i < was.length
+    ? l.text !== was[i].text || l.label !== was[i].label
+    : l.text !== own[i - was.length].text || l.label !== `S${k}·${own[i - was.length].label}`));
+  return off < 0 ? null : `line ${off + 1} is not where it should be`;
 }
 
 /** The corrections of a note that is not a merge. `dropped` = keys that match nothing in its transcript. */
@@ -286,12 +319,12 @@ export function mergeContextText(input: {
 }): string {
   const names = input.overlay?.speakerNames ?? {};
   const split = new Set(input.shape.split);
-  const labels = [...new Set(input.shape.parts.flatMap((p, i) => p.labels.map((l) => mergedLabel(l, i + 1, split))))];
+  const labels = [...new Set(input.shape.parts.flatMap((p, i) => p.labels.map((l) => labelOf(l, p, i + 1, split))))];
   const confirmed = labels.filter((l) => names[speakerIdOf(l)]);
   // Only per-part labels: a guess for a shared Me / Other is one part's.
   const guesses = input.parts.flatMap((p) => {
     const k = input.shape.parts.findIndex((x) => x.key === p.key) + 1;
-    return k ? Object.entries(p.guesses ?? {}).map(([l, n]) => [mergedLabel(l, k, split), n] as const) : [];
+    return k ? Object.entries(p.guesses ?? {}).map(([l, n]) => [labelOf(l, input.shape.parts[k - 1], k, split), n] as const) : [];
   }).filter(([l]) => /^S\d+·/.test(l) && !names[speakerIdOf(l)]);
   const out: string[] = [
     'This transcript joins several recordings of one meeting. Write ONE note for the whole meeting.',

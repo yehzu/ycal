@@ -63,7 +63,7 @@ import {
 } from './meetingArchive';
 import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
-import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes } from './recordingMerge';
+import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes, takesOutside } from './recordingMerge';
 import { mergedParts } from './mergeEditsStore';
 import { UNMERGE_LATER } from '@shared/mergeEdits';
 import { deriveTermsFromGlossary, escapeHtml, escapeRegex, parseTranscript, segIdOf, termsFromNoteJson, type RawLine } from '@shared/noteTranscript';
@@ -659,6 +659,7 @@ export async function getNote(
   const title = (meta?.title || src?.titleFromName || 'Untitled meeting').trim();
   const pendingTermCount = terms.length;
   const merged = src?.audioFile ? mergedParts(src.audioFile.replace(/\.m4a$/, '')) : null;
+  const outside = merged && src?.audioFile ? takesOutside(src.audioFile) : [];
   const hasTranscript = !!(src?.hasTranscript || transcript);
   const hasSummary = !!((src?.hasSummary && !unsummarized) || summaryMd || noteJson);
 
@@ -694,6 +695,7 @@ export async function getNote(
     source,
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
     ...(merged ? { merged } : {}),
+    ...(outside.length ? { outside, outsideCount: outside.length } : {}),
     ...(noteJson && parseIntentGuesses(noteJson.intents).length
       ? { intentGuesses: parseIntentGuesses(noteJson.intents) } : {}),
     ...(summary[0] ? { summaryHead: summary[0] } : {}),
@@ -745,7 +747,18 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
       startedAt: at, transcriptEndSec: tEnd, audioMtimeMs: r.modifiedAt,
       metaStartedAt: meta?.startedAt, metaEndsAt: meta?.endsAt, adhoc: isAdhocRecordingId(r.eventId),
     });
-    byEvent.set(r.eventId, buildLocalSummary(r, meta?.title || title, at, entries, durationSec));
+    const row = buildLocalSummary(r, meta?.title || title, at, entries, durationSec);
+    if (merges && isMergedRecord(r.audioFile)) {
+      const outside = takesOutside(r.audioFile);
+      if (outside.length) {
+        row.outsideCount = outside.length;
+        // So an open note is read again when one appears or gets its transcript.
+        for (const o of outside) for (const x of ['m4a', 'transcript.txt']) {
+          try { row.updatedAt = Math.max(row.updatedAt ?? 0, fs.statSync(path.join(recordingsDir(), `${o.key}.${x}`)).mtimeMs); } catch { /* absent */ }
+        }
+      }
+    }
+    byEvent.set(r.eventId, row);
   }
   return byEvent;
 }

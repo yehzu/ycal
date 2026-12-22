@@ -21,7 +21,9 @@
 //                                them; an automatic merge refuses them. A
 //                                merge with this file is made once: nothing
 //                                rebuilds, absorbs or re-processes it, it
-//                                is unmerged first (`lockedMergeOf`).
+//                                is unmerged first (`lockedMergeOf`). Only a
+//                                later recording of its own event can still
+//                                be put at its end (`addToMerge`).
 //   <first>.unmerged-edits-<ms>.json  edits made on a merged note itself,
 //                                kept when it was unmerged anyway.
 // The merged summary is one summary-only post-meet.sh run on the primary
@@ -39,14 +41,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  type IntentEntry, type IntoRemote, type TargetSeries, segKey, type SegmentInfo, describeGroup, describeIntentCarry, isAdHocId, judgeIntoRemote, localDay, sameMeet, planIntentCarry, mergeTranscripts, overlayHasEdits, planMergeGroup,
+  type IntentEntry, type IntoRemote, type TargetSeries, segKey, type SegmentInfo, MERGED_SPEAKER_NOTE, describeGroup, describeIntentCarry, gapLine, isAdHocId, transcriptPart, judgeIntoRemote, localDay, sameMeet, planIntentCarry, mergeTranscripts, overlayHasEdits, planMergeGroup,
 } from '@shared/continuousRecording';
-import type { MergeCandidate } from '@shared/types';
-import { UNMERGE_LATER } from '@shared/mergeEdits';
+import type { MergeCandidate, OutsideTake } from '@shared/types';
+import { UNMERGE_LATER, additionProblem, firstLines } from '@shared/mergeEdits';
 import type { SummaryPendingMarker } from '@shared/summaryRetry';
 import { isMeetImportTake } from './meetImport';
 import { summaryPendingPath } from './summaryRetrySweep';
-import { type CarryPlan, type NotesPort, UNREADABLE, applyCarry, clearLegacyEdits, dropMergeEdits, editedLegacyMerge, editedSinceMerge, hasMergeEdits, planCarry, undoCarry, writeCarry } from './mergeEditsStore';
+import { type CarryPlan, type NotesPort, UNREADABLE, applyCarry, clearLegacyEdits, dropMergeEdits, editedLegacyMerge, editedSinceMerge, hasMergeEdits, planCarry, readMergeEdits, undoCarry, withPart, writeCarry, writeMergeEdits } from './mergeEditsStore';
 
 export interface SegmentFile extends SegmentInfo {
   /** The audio file's stem — unique per take, unlike eventId. */
@@ -326,6 +328,108 @@ export function heldByMerge(audioFile: string): boolean {
   const everything = loadSegments(path.dirname(audioFile));
   const self = everything.find((x) => path.resolve(x.audioFile) === path.resolve(audioFile));
   return !!self && markerOwner(self, everything)?.eventId === self.eventId;
+}
+
+/**
+ * A take recorded beside a merged note of its own event — after the merge, or
+ * left out of it: that note is the event's on Drive, so this one waits here
+ * until it is added (addToMerge) or the note is unmerged. False on a Mac with
+ * no merges, without looking further.
+ */
+export function besideMerge(audioFile: string): boolean {
+  const dir = path.dirname(audioFile);
+  if (!hasMergeRecords(dir)) return false;
+  const everything = loadSegments(dir);
+  const self = everything.find((x) => path.resolve(x.audioFile) === path.resolve(audioFile));
+  return !!self && !readJson(`${self.base}.merge.json`) && !!otherMergeOf(self.eventId, self.key, everything);
+}
+
+/** The recordings of a merged note's event that are not in it, in time order; `blocked` = why one can't be added. */
+export function takesOutside(mergedAudio: string): OutsideTake[] {
+  const everything = loadSegments(path.dirname(mergedAudio));
+  const primary = everything.find((x) => path.resolve(x.audioFile) === path.resolve(mergedAudio));
+  const info = primary && readJson(`${primary.base}.merge.json`);
+  if (!primary || !info) return [];
+  const members = previousMemberKeys(info);
+  const end = Math.max(...(info.segments as Array<{ endedAt?: number }>).map((s) => s.endedAt ?? Infinity));
+  return everything
+    .filter((s) => s !== primary && s.eventId === primary.eventId && !members.includes(s.key) && !markerOwner(s, everything))
+    .sort((a, b) => a.startedAt - b.startedAt)
+    .map((s) => ({
+      key: s.key, startedAt: s.startedAt, endedAt: s.endedAt,
+      blocked: !s.hasTranscript ? 'it has no transcript yet'
+        : s.manual ? 'recordings started by hand are never merged'
+          : isMeetImportTake(s.audioFile) ? 'it was made from a Meet recording'
+            : !hasMergeEdits(primary.base) ? 'the note was merged by an older version — unmerge it first'
+              : s.startedAt < end ? 'it overlaps the recordings in the note' : null,
+    }));
+}
+
+/**
+ * Add a later recording of a merged note's event to the note: its transcript
+ * goes to the end, so every line, name and edit already there stays where it
+ * is, and its speakers get labels of their own (`S4·Me`) — a name given in the
+ * note never lands on them. The caller runs the merged summary again.
+ * Written so that a quit anywhere is made good by adding it again: the lines
+ * the record does not know yet are cut off first; merge.json, which makes it a
+ * part, comes after both; its marker last (without one it is merely not hidden
+ * by name, and still held from Drive).
+ */
+export function addToMerge(dir: string, noteId: string, takeKey: string, opts: { notes: NotesPort; tzOffsetMin?: number; dryRun?: boolean }): { ok: boolean; refused: string | null; primary: SegmentFile | null; frozen: string[] } {
+  const no = (refused: string): { ok: false; refused: string; primary: null; frozen: string[] } => ({ ok: false, refused, primary: null, frozen: [] });
+  const everything = loadSegments(dir);
+  const primaries = everything.filter((s) => (s.key === noteId || s.eventId === noteId) && readJson(`${s.base}.merge.json`));
+  if (primaries.length !== 1) return no(`no merged note for ${noteId}`);
+  const primary = primaries[0];
+  const info = readJson(`${primary.base}.merge.json`)!;
+  const take = everything.find((s) => s.key === takeKey);
+  const outside = takesOutside(primary.audioFile).find((x) => x.key === takeKey);
+  if (!take || !outside) return no(`${takeKey} is not a recording of this event outside its merged note`);
+  if (outside.blocked) return no(`this recording can't be added: ${outside.blocked}`);
+  if (fs.existsSync(`${take.base}.post-pending.json`)) return no('this recording is still waiting to be processed — try again when it is done');
+  if (!opts.notes.readable()) return no(UNREADABLE);
+  const record = readMergeEdits(primary.base, opts.notes);
+  if (!record?.applied) return no('this merge was interrupted before it was finished — unmerge it, then merge again');
+
+  const segments = info.segments as Array<Record<string, unknown>>;
+  const keys = previousMemberKeys(info);
+  const known = record.shape.parts.filter((p) => keys.includes(p.key));
+  const t0 = segments[0]?.startedAt, last = segments[segments.length - 1]?.endedAt;
+  let live = '', own = '';
+  try { live = fs.readFileSync(`${primary.base}.transcript.txt`, 'utf8'); own = fs.readFileSync(`${take.base}.transcript.txt`, 'utf8'); } catch { /* below */ }
+  if (known.length !== keys.length || typeof t0 !== 'number' || typeof last !== 'number' || !live.startsWith('[merged transcript of ') || !own) {
+    return no('the merged note\'s files are not as the merge left them — unmerge it, then merge again');
+  }
+  const k = keys.length + 1;
+  const before = firstLines(live, known.reduce((n, p) => n + p.lines, 0));
+  const tz = opts.tzOffsetMin ?? -new Date().getTimezoneOffset();
+  const merged = [
+    MERGED_SPEAKER_NOTE(k), ...before.split('\n').slice(1), gapLine(last, take.startedAt, tz),
+    ...transcriptPart(own, (take.startedAt - t0) / 1000, (take.endedAt - t0) / 1000 >= 3600, (rest) => `S${k}·${rest}`),
+  ].join('\n') + '\n';
+  const problem = additionProblem(before, merged, own, k);
+  if (problem) return no(`this recording can't be placed safely: ${problem}`);
+  const overlay = opts.notes.overlay(primary.eventId);
+  const plan = {
+    ok: true, refused: null, primary,
+    // Lists edited on the merged note win over any new summary (as always).
+    frozen: (['summary', 'decisions', 'actions'] as const).filter((x) => overlay?.[x]?.length),
+  };
+  if (opts.dryRun) return plan;
+
+  fs.writeFileSync(`${primary.base}.transcript.txt.tmp`, merged);
+  fs.renameSync(`${primary.base}.transcript.txt.tmp`, `${primary.base}.transcript.txt`);
+  writeMergeEdits(primary.base, withPart(record, keys, take, own, opts.notes));
+  const file = `${primary.base}.merge.json`;
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({
+    ...info, summarized: false, segments: [...segments, segmentRecord(take)],
+    gaps: [...(Array.isArray(info.gaps) ? info.gaps : []), { from: last, to: take.startedAt, ms: take.startedAt - last }],
+  }, null, 2));
+  fs.renameSync(`${file}.tmp`, file);
+  fs.writeFileSync(`${take.base}.merged-into.json`, JSON.stringify({
+    version: 1, primary: primary.eventId, primaryKey: primary.key, audio: path.basename(primary.audioFile), hidden: true, ...(info.into === true ? {} : { replaced: true }),
+  }, null, 2));
+  return plan;
 }
 
 /** Why a take can't be transcribed again, null = it can (reprocessRecording asks first). */

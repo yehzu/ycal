@@ -13,7 +13,8 @@
 //
 // Such a merge is made once and undone whole: it is never rebuilt, absorbed
 // by another merge or re-processed (recordingMerge.ts refuses: unmerge
-// first), so the record always describes exactly what is on disk.
+// first), so the record always describes exactly what is on disk. The one
+// change it takes is a later recording of its own event, at the end (withPart).
 
 import fs from 'node:fs';
 import type { GlossaryEntry, MergedPart, MergeKept, NoteOverlay, NoteOverlayOp } from '@shared/types';
@@ -217,6 +218,24 @@ export function planCarry(input: {
 export function writeCarry(base: string, plan: CarryPlan): void {
   write(base, plan.file);
 }
+
+/**
+ * The record with one more part: a recording of the merged note's own event,
+ * put at the end. It brings its note and its open words; the overlay (before,
+ * after and now) has nothing to change. `keys` = the parts merge.json lists —
+ * one an interrupted add left here only is replaced.
+ */
+export function withPart(f: MergeEditsFile, keys: readonly string[], take: CarryTake, transcript: string, notes: NotesPort): MergeEditsFile {
+  const shape: PartShape = { ...shapeOf(take.key, transcript), added: true };
+  const { open } = termsByState(flaggedTerms(`${take.base}.note.json`, transcript, notes.glossary(take.eventId)), undefined);
+  return {
+    ...f,
+    shape: { ...f.shape, parts: [...f.shape.parts.filter((p) => keys.includes(p.key)), shape] },
+    parts: [...f.parts.filter((p) => keys.includes(p.key)), partNote(take, undefined, shape)],
+    settled: f.settled.filter((w) => !open.includes(w)),
+  };
+}
+export const writeMergeEdits = write;
 
 /** After them: the overlay, then the record says so. */
 export function applyCarry(base: string, plan: CarryPlan, notes: NotesPort): void {
