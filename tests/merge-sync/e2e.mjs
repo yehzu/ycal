@@ -49,7 +49,7 @@ const stubs = {
       async modifiedTime(n) { return d.get(n).at; }
       async read(n) { return d.get(n).body; }
       async upsert(n, b) { d.put(n, b); return n; }
-      async delete(n) { d.delete(n); }
+      async delete(n) { if (d.stuck?.test(n)) throw new Error('503'); d.delete(n); }
     }`,
 };
 const built = await esbuild.build({
@@ -102,6 +102,38 @@ check('unmerge asked on the other Mac: it lists the recordings at once, and the 
 await MR.syncMergeMarks();
 check('the Mac with the recordings unmerges: both list the three, the merged note is off Drive, no file is left',
   ids(await rows()) === 'meet-a,meet-b,meet-c' && ids(await onOther(rows)) === 'meet-a,meet-b,meet-c' && ![...drive.keys()].some((n) => n.includes('cal-club')) && syncFiles() === 0, { here: ids(await rows()), drive: [...drive.keys()] });
+
+// ── a recording of the same event on the other Mac ───────────────────────
+const noteOf = (ev) => /in (2026\S+|\S+)/.exec(String(drive.get(`meet__${ev}.transcript.txt`)?.body ?? ''))?.[1] ?? null;
+const again = async () => { drive.clear(); fs.rmSync(REC, { recursive: true, force: true }); fs.mkdirSync(REC); const s = [take('0958', 'meet-a'), take('1049', 'meet-b')]; await MR.retryPendingUploads(); await MR.mergeRecordingsCli(s, { dryRun: false, force: false, into: 'cal-club', title: 'Club', accountId: 'acct', hideSegments: true }); await MR.syncMergeMarks(); };
+{
+  await again();
+  const mergedNote = String(drive.get('meet__cal-club.transcript.txt').body);
+  const MINI = path.join(HOME, 'mini-rec');
+  const onMini = async (fn) => { fs.renameSync(REC, AWAY); fs.existsSync(MINI) ? fs.renameSync(MINI, REC) : fs.mkdirSync(REC); device('2'); try { return await fn(); } finally { fs.renameSync(REC, MINI); fs.renameSync(AWAY, REC); device('1'); } };
+  const held = await onMini(async () => { const own = take('1000', 'cal-club'); await MR.retryPendingUploads(); await MR.retryPendingUploads(); return fs.existsSync(path.join(REC, `${own}.upload-pending.json`)); });
+  const kept = String(drive.get('meet__cal-club.transcript.txt').body) === mergedNote;
+  await MR.unmergeRecordingCli('cal-club', { dryRun: false }); await MR.syncMergeMarks();
+  const gone = noteOf('cal-club') === null;
+  const left = await onMini(async () => { await MR.retryPendingUploads(); return fs.readdirSync(REC).some((n) => n.endsWith('.upload-pending.json')); });
+  check('another Mac recorded the event too: its recording waits while the merged note is there, and goes up by itself after the unmerge',
+    held && kept && gone && !left && noteOf('cal-club') === '2026-12-20_1000__Club__cal-club', { held, kept, gone, left, note: noteOf('cal-club') });
+}
+{
+  // an older yCal there does not know to wait: its whole note lands after an unmerge that Drive cut short
+  await again();
+  drive.stuck = /summary/;
+  const first = await MR.unmergeRecordingCli('cal-club', { dryRun: false }); drive.stuck = null;
+  const ready = () => JSON.parse(String([...drive].find(([n]) => n.startsWith('note-merge.'))?.[1].body ?? '{}')).ready;
+  for (let i = 0; i < 40 && ready() !== false; i++) await new Promise((r) => setTimeout(r, 25));   // by itself
+  drive.put('meet__cal-club.transcript.txt', '[00:01] Me: in air'); drive.put('meet__cal-club.summary.md', 'air'); drive.put('meet__cal-club.meta.json', JSON.stringify({ hostname: 'air', audioBytes: 20, uploadedAt: new Date(clock).toISOString() }));
+  await MR.retryPendingUploads();
+  const stays = noteOf('cal-club') === 'air';
+  const list = ids(await onOther(rows));
+  const second = await MR.unmergeRecordingCli('cal-club', { dryRun: false });
+  check('…whose yCal is older and did not wait: the merged note is not put back over it, nothing is hidden behind it, and unmerging leaves it',
+    !first.ok && stays && list === 'cal-club,meet-a,meet-b' && second.ok && noteOf('cal-club') === 'air', { first, stays, list, second, note: noteOf('cal-club') });
+}
 
 fs.rmSync(HOME, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);

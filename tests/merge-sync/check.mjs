@@ -176,6 +176,19 @@ check('one bad entry in the list of recordings: only that one is dropped', S.par
   check('Drive lists the new mark a little late: waited for', slow.ok, slow);
   await Y.syncMerges(mini);
   check('a claim under way is not swept as a merge that is gone', names() === 2, names());
+
+  // asked before an upload
+  ({ m5, mini, air } = start());
+  const free = await Y.otherMacsMerge('cal', false, mini);
+  await Y.syncMerges(m5);
+  check('before an upload: nobody merged → goes; merged on another Mac → waits; this Mac\'s own merge, another event → goes',
+    free === null && (await Y.otherMacsMerge('cal', false, mini))?.hostname === 'M5' && await Y.otherMacsMerge('cal', false, m5) === null && await Y.otherMacsMerge('cal-2', false, mini) === null);
+  mini.list = [{ ...merge(), mergeId: S.mergeIdOf('mini', 5) }];
+  await Y.syncMerges(mini);
+  check('merged on both all the same: only the later one waits', await Y.otherMacsMerge('cal', true, m5) === null && (await Y.otherMacsMerge('cal', true, mini))?.hostname === 'M5');
+  mini.down = ['work', 'home'];
+  let threw = false; try { await Y.otherMacsMerge('cal', true, mini); } catch { threw = true; }
+  check('Drive can\'t be asked: a merged note waits, a recording goes up as always', threw && await Y.otherMacsMerge('cal', false, mini) === null);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

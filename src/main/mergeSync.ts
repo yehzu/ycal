@@ -156,6 +156,27 @@ export async function claimMerge(eventId: string, deps: { drive: SyncDrive; devi
 }
 
 /**
+ * Drive keeps one note per event. Asked before this Mac uploads its own: has
+ * another Mac merged its recordings into this event (or is about to)? Then
+ * the note there is that merge's, and a recording here waits until it is
+ * undone. `merged` = what goes up is a merge made here: it waits only for one
+ * that was first (both got past claimMerge: Drive listed a mark late), and an
+ * account that can't be asked throws. For a recording it does not: in doubt
+ * it is uploaded, as always.
+ */
+export async function otherMacsMerge(eventId: string, merged: boolean, deps: { drive: SyncDrive; deviceId: string | null; now: () => number }): Promise<MergeMark | null> {
+  const seen = [];
+  for (const account of deps.drive.accountIds()) {
+    try {
+      const { marks } = await readMergeFiles(await deps.drive.list(account), (id) => deps.drive.read(account, id));
+      seen.push({ account: deps.drive.accountName(account), marks: marks.filter((x) => x.mark.eventId === eventId).map((x) => ({ mark: x.mark, createdAt: Date.parse(x.file.createdTime ?? '') || 0 })) });
+    } catch (e) { if (merged) throw e; }
+  }
+  if (merged) return mergeRival(seen, deps.deviceId ?? '', deps.now());
+  return seen.flatMap((s) => s.marks.map((x) => x.mark)).find((m) => m.deviceId !== deps.deviceId && !claimExpired(m, deps.now())) ?? null;
+}
+
+/**
  * Ask the Mac that made a merge to undo it: a request beside its mark, in
  * every account that has the mark. Refused when no mark is found, or an
  * account can't be asked and none of the others has it.

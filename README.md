@@ -491,7 +491,25 @@ guessed (an ad-hoc Meet with no calendar event goes to the first account). An up
 meeting already in Drive (a short retake or the other Mac's stray capture).
 When this Mac has a bigger recording of the event, the one Notes shows, even a
 slightly bigger one in Drive stays.
-Reprocess from the Notes view is the explicit way to replace it.
+Reprocess from the Notes view is the explicit way to replace it; if that upload
+fails, the retry replaces it too, unless the note in Drive was uploaded again
+in the meantime.
+
+**Several Macs.** A merge made on one Mac shows as one note on the others too,
+once its summary is on Drive. Any of them can unmerge it: the recordings show
+again right away, and the merged note goes when the Mac that has them is online
+with yCal open (it looks every 10 minutes). Edits made on the merged note are
+kept in a file on that Mac.
+
+- When two Macs merge into the same calendar event, the first one wins and the
+  other changes nothing.
+- When another Mac has its own recording of a merged event, that recording
+  stays there, with a notice, and goes to Drive by itself after the unmerge.
+- Every Mac needs this version. An older yCal still lists every recording
+  beside the merged note, and does not wait with its upload.
+- If the Mac that made a merge is gone for good, its merged note stays marked
+  "Unmerging" on the others after you unmerge it there. Nothing is lost: the
+  recordings' own notes are on Drive.
 
 ### Exit codes
 

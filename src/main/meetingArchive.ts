@@ -453,6 +453,11 @@ export interface UploadInput {
   // This Mac has a bigger recording of the event, the one whose note Notes
   // shows: a different take for certain, so the guard makes no allowance.
   outranked?: boolean;
+  // The user asked for this file at this time (ISO) and the upload failed:
+  // as `force`, unless the archive was written again since.
+  asked?: string;
+  // Not over a note another Mac uploaded, whatever the sizes.
+  yields?: boolean;
   // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
   // has no capture of its own: no audioBytes is recorded, so the overwrite
   // guard never protects it from a real recording uploaded later.
@@ -488,6 +493,47 @@ async function archivedCaptureBytes(api: DriveAppDataAPI, eventId: string): Prom
   }
 }
 
+// Was this event's note uploaded after `at`, other than by an earlier, partly
+// failed try of this same recording? Drive can't say = no, as above.
+async function archivedAfter(api: DriveAppDataAPI, eventId: string, at: string, ownAudioBytes: number | undefined): Promise<boolean> {
+  try {
+    const metaFile = await api.file(metaNameFor(eventId));
+    if (!metaFile) return false;
+    const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
+    const own = meta.hostname === os.hostname() && meta.audioBytes === ownAudioBytes;
+    return !own && typeof meta.uploadedAt === 'string' && meta.uploadedAt > at;
+  } catch { return false; }
+}
+
+async function archivedHost(api: DriveAppDataAPI, eventId: string): Promise<string | null> {
+  const metaFile = await api.file(metaNameFor(eventId));
+  if (!metaFile) return null;
+  return (JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>).hostname ?? null;
+}
+
+// Two Macs may upload the same event's note at once, file by file. Before
+// each file: is every one of them as it was when this upload began, or as this
+// upload wrote it? If not, somebody else is at it: stop, or Drive ends up with
+// half of each note under one name. (A listing may lag behind our own write,
+// so what was there before counts as unchanged too.)
+class OneWriter {
+  private constructor(private api: DriveAppDataAPI, private safe: string, private known: Map<string, Set<string>>) {}
+  static async begin(api: DriveAppDataAPI, eventId: string): Promise<OneWriter> {
+    const w = new OneWriter(api, safeEventId(eventId), new Map());
+    for (const f of await w.files()) w.saw(f.name, f.modifiedTime);
+    return w;
+  }
+  private async files(): Promise<AppDataFile[]> { return (await this.api.list()).filter((f) => parseName(f.name)?.eventIdSafe === this.safe); }
+  private saw(name: string, at: string | null | undefined): void { if (at) this.known.set(name, (this.known.get(name) ?? new Set()).add(at)); }
+  async put(name: string, body: Buffer | string): Promise<string> {
+    for (const f of await this.files()) if (f.modifiedTime && !this.known.get(f.name)?.has(f.modifiedTime)) throw new OtherWriter();
+    const id = await this.api.upsert(name, body);
+    this.saw(name, await this.api.modifiedTime(id));
+    return id;
+  }
+}
+class OtherWriter extends Error { constructor() { super('another upload of this note is under way'); } }
+
 // Upload whichever of {audio, transcript, summary} are present on disk
 // to the event-owning account's appdata. Best-effort: a failure on one
 // kind doesn't block the others. Writes meta.json last so a partial run
@@ -503,20 +549,28 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
   try {
     if (input.audioFile && !input.origin) localAudioBytes = fs.statSync(input.audioFile).size;
   } catch { /* missing audio → no guard basis */ }
-  if (!input.force && localAudioBytes !== undefined) {
+  const drive = await OneWriter.begin(api, input.eventId);
+  const skip = (reason: string): UploadResult => {
+    rlog(`upload(${input.eventId}) skipped — ${reason}`);
+    return {
+      uploaded: {},
+      meta: {
+        eventId: input.eventId, title: input.title, startedAt: input.startedAt,
+        accountId: input.accountId, uploadedAt: new Date().toISOString(), sizes: {},
+      },
+      errors: {},
+      skipped: reason,
+    };
+  };
+  if (input.yields) {
+    const host = await archivedHost(api, input.eventId);
+    if (host && host !== os.hostname()) return skip(`the note there is ${host}'s`);
+  }
+  const forced = input.force || (!!input.asked && !(await archivedAfter(api, input.eventId, input.asked, localAudioBytes)));
+  if (!forced && localAudioBytes !== undefined) {
     const archived = await archivedCaptureBytes(api, input.eventId);
     if (archived !== null && archived > localAudioBytes * (input.outranked ? 1 : OVERWRITE_GUARD_RATIO)) {
-      const reason = `archive already holds a bigger take (${archived} B > ${localAudioBytes} B)`;
-      rlog(`upload(${input.eventId}) skipped — ${reason}`);
-      return {
-        uploaded: {},
-        meta: {
-          eventId: input.eventId, title: input.title, startedAt: input.startedAt,
-          accountId: input.accountId, uploadedAt: new Date().toISOString(), sizes: {},
-        },
-        errors: {},
-        skipped: reason,
-      };
+      return skip(`archive already holds a bigger take (${archived} B > ${localAudioBytes} B)`);
     }
   }
   // Preserve the real meeting start across reprocesses. The filename stamp is
@@ -574,19 +628,25 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
     if (!fs.existsSync(file)) continue;
     try {
       const body = fs.readFileSync(file);
-      const id = await api.upsert(nameFor(input.eventId, kind), body);
+      const id = await drive.put(nameFor(input.eventId, kind), body);
       result.uploaded[kind] = { driveFileId: id, bytes: body.length };
       result.meta.sizes[kind] = body.length;
     } catch (e) {
       result.errors[kind] = e instanceof Error ? e.message : String(e);
+      // The meta would claim the other's files: it is not written. Tried again later.
+      if (e instanceof OtherWriter) return result;
     }
   }
+
+  // Not one file got through: the note on Drive is still whosever it was, and
+  // its meta must go on saying so.
+  if (Object.keys(result.errors).length > 0 && Object.keys(result.uploaded).length === 0) return result;
 
   // Write meta last so a partial upload doesn't leave fake "completed"
   // breadcrumbs. If meta fails, the artifacts are still readable; the
   // CLI listing will fall back to enumerating files by prefix.
   try {
-    await api.upsert(metaNameFor(input.eventId), JSON.stringify(result.meta, null, 2));
+    await drive.put(metaNameFor(input.eventId), JSON.stringify(result.meta, null, 2));
   } catch (e) {
     result.errors.meta = e instanceof Error ? e.message : String(e);
   }

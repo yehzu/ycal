@@ -495,6 +495,10 @@ export function removingFrom(base: string): Record<string, string> {
   const x = readJson(`${base}.merge.json`)?.removing;
   return x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, string> : {};
 }
+/** The merged note is whole on Drive again. */
+export function clearRemoving(base: string): void {
+  if (readJson(`${base}.merge.json`)?.removing) stampMerge(base, { removing: undefined });
+}
 export function noteRemoving(base: string, accountId: string, modifiedAt: string): void {
   stampMerge(base, { removing: { ...removingFrom(base), [accountId]: modifiedAt } });
 }
@@ -894,7 +898,7 @@ export function localMerges(dir: string): LocalMerge[] {
       .map((s) => ({ eventId: s.eventId, startedAt: Math.floor(s.startedAt / 60_000) * 60_000 }));
     out.push({
       eventId: p.eventId, mergeId: mergeIdOf(p.key, info.mergedAt), hides,
-      ready: info.summarized === true && info.unmerging !== true && !fs.existsSync(uploadPendingPath(p.audioFile)),
+      ready: info.summarized === true && info.unmerging !== true && !info.removing && !fs.existsSync(uploadPendingPath(p.audioFile)),
     });
   }
   return out;
