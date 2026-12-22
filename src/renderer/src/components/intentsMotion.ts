@@ -107,8 +107,28 @@ function fix(tr: Track, moments: number): Track {
   }
   return tr;
 }
-/** Is this way free of everybody in `others`? Coarse moments first: most ways fail there. */
+/**
+ * Are two boxes on top of one another at moment `c`, or on the way from there
+ * to the next? Between two moments both go (all but) straight, so one passes
+ * the other's place along a line: a long way at speed can't slip through.
+ */
+function touch(A: Float32Array, B: Float32Array, c: number): boolean {
+  if (A[c] > A[c + 1] || B[c] > B[c + 1]) return false;
+  // how far apart, per side (all four negative: on top of one another), now and at the next moment
+  const l = B[c] - A[c + 1] - CLEAR, r = A[c] - B[c + 1] - CLEAR, u = B[c + 2] - A[c + 3] - CLEAR, d = A[c + 2] - B[c + 3] - CLEAR;
+  if (l < 0 && r < 0 && u < 0 && d < 0) return true;
+  const n = c + 4;
+  if (n >= A.length || A[n] > A[n + 1] || B[n] > B[n + 1]) return false;
+  const l2 = B[n] - A[n + 1] - CLEAR; if (l >= 0 && l2 >= 0) return false;
+  const r2 = A[n] - B[n + 1] - CLEAR; if (r >= 0 && r2 >= 0) return false;
+  const u2 = B[n + 2] - A[n + 3] - CLEAR; if (u >= 0 && u2 >= 0) return false;
+  const d2 = A[n + 2] - B[n + 3] - CLEAR; if (d >= 0 && d2 >= 0) return false;
+  // from the last side to close to the first to open again
+  const shut = (g: number, h: number): number => (g >= 0 ? g / (g - h) : 0), open = (g: number, h: number): number => (g < 0 && h >= 0 ? g / (g - h) : 1);
+  return Math.max(shut(l, l2), shut(r, r2), shut(u, u2), shut(d, d2)) < Math.min(open(l, l2), open(r, r2), open(u, u2), open(d, d2));
+}
 let lastHit = 0;          // where the way before this one failed: the next often fails there too
+/** Is this way free of everybody in `others`? Coarse moments first: most ways fail there. */
 function free(tr: Track, others: readonly Track[], moments: number): boolean {
   const at = (m: number): boolean => {
     const p = poseAt(tr, m * STEP);
@@ -119,16 +139,12 @@ function free(tr: Track, others: readonly Track[], moments: number): boolean {
   };
   if (lastHit < moments && !at(lastHit)) return false;
   for (let m = 0; m < moments; m += COARSE) if (!at(m)) return false;
-  for (let m = 0; m < moments; m++) if (m % COARSE && !at(m)) return false;
-  return true;
+  fix(tr, moments);
+  return !others.some((o) => lastMeeting(tr, o) >= 0);
 }
-/** Last checked moment at which the two are on top of one another, or -1. */
+/** Last checked moment at (or right after) which the two are on top of one another, or -1. */
 function lastMeeting(a: Track, b: Track): number {
-  const A = a.cells, B = b.cells;
-  for (let c = A.length - 4; c >= 0; c -= 4) {
-    if (A[c] > A[c + 1] || B[c] > B[c + 1]) continue;
-    if (A[c] < B[c + 1] + CLEAR && B[c] < A[c + 1] + CLEAR && A[c + 2] < B[c + 3] + CLEAR && B[c + 2] < A[c + 3] + CLEAR) return c / 4;
-  }
+  for (let c = a.cells.length - 4; c >= 0; c -= 4) if (touch(a.cells, b.cells, c)) return c / 4;
   return -1;
 }
 const meet = (a: Track, b: Track): boolean => lastMeeting(a, b) >= 0;
@@ -268,7 +284,7 @@ export function planMotion(actors: readonly Actor[], gutters: readonly Gutter[])
     hopping.add(got!.stuck[0]);                          // one at a time: with it gone the others may find a way
   }
 
-  /** From when on a place is free of everybody for good. */
+  /** From when on a place is free of everybody for good (the moment after the last touch). */
   const freeFrom = (box: Box, id: string): number => {
     const still = kept(track(id, box.w, box.h, [{ x: box.x, y: box.y, s: 1 }], 0, 0, [[0, 1]]));
     return (Math.max(-1, ...tracks.map((t) => (t.id === id ? -1 : lastMeeting(still, t)))) + 1) * STEP;

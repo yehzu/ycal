@@ -300,7 +300,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
   const WANTED = new Map<string, number>();                               // not on screen yet → since when it should be
   interface Edge { child: string; parent: string; col: string; ghost: boolean; o: number; on: boolean; seen: number; d?: string }
   const EDGES = new Map<string, Edge>();                                  // `child|parent` → the line, with its opacity now
-  let CAM: { from: typeof VP; to: typeof VP } | null = null;              // the viewport moving along with PLAN
+  let CAM: { from: typeof VP; to: typeof VP; t0: number } | null = null;  // the viewport on its way, on a clock of its own
   let autoVP = true;              // the viewport is ours: nobody panned or zoomed since the last Fit
   let GHOSTS = new Map<string, { kind: 'merge' | 'end'; into?: string }>();
   let fitted = false;
@@ -554,7 +554,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (!L) return;
     if (!anim) { settle(); return; }
     // Same tree at the same places (dragging the playhead between two entries): let it run on.
-    if (was && sameTarget(was, L)) { if (!ANIM) settle(); return; }
+    if (was && sameTarget(was, L)) { if (!PLAN) settle(); return; }
     const actors: Actor[] = [];
     const began = ANIM ? FRAME : performance.now();
     // Scrubbing faster than a transition takes: the next one runs as much
@@ -572,23 +572,29 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     // drag that replaces it on every mouse move still gets somewhere.
     if (ANIM) cancelAnimationFrame(ANIM); else FRAME = began;
     CLOCK = FRAME;
-    if (CAM) CAM = { from: { ...VP }, to: CAM.to };
     draw(0, 0);
     ANIM = requestAnimationFrame(step);
   }
   function step(now: number): void {
-    if (!L || !PLAN || destroyed) { ANIM = null; return; }
+    ANIM = null;
+    if (!L || destroyed) return;
     // A frame's own time can lie before the call that asked for it.
-    const at = Math.max(now, FRAME), dt = (at - FRAME) * PACE, t = (at - CLOCK) * PACE;
+    const at = Math.max(now, FRAME), dt = (at - FRAME) * PACE;
     FRAME = at;
-    if (draw(t, dt) || t < PLAN.dur || CAM) ANIM = requestAnimationFrame(step); else { ANIM = null; settle(); }
+    if (CAM) {
+      const k = Math.min(1, (at - CAM.t0) / CAM_MS), u = 1 - (1 - k) * (1 - k), { from, to } = CAM;
+      VP.tx = from.tx + (to.tx - from.tx) * u; VP.ty = from.ty + (to.ty - from.ty) * u; VP.s = from.s + (to.s - from.s) * u;
+      if (k >= 1) CAM = null;
+      applyVP();
+    }
+    if (PLAN) { const t = (at - CLOCK) * PACE; if (!draw(t, dt) && t >= PLAN.dur) settle(); }
+    if (PLAN || CAM) ANIM = requestAnimationFrame(step);
   }
-  /** Everything at its place, at once. */
+  /** Every node at its place, at once. The viewport, if on its way, goes on: it must not jump under the pointer. */
   function settle(): void {
     if (!L) return;
-    if (ANIM) cancelAnimationFrame(ANIM);
-    ANIM = null; PLAN = null;
-    if (CAM) { Object.assign(VP, CAM.to); CAM = null; applyVP(); }
+    if (ANIM && !CAM) { cancelAnimationFrame(ANIM); ANIM = null; }
+    PLAN = null;
     for (const e of leaving.values()) e.remove();
     leaving.clear(); CUR.clear(); EDGES.clear(); WANTED.clear();
     for (const [id, p] of L.pos) CUR.set(id, { x: p.x, y: p.y, w: p.w, h: p.h, s: 1, o: 1 });
@@ -610,12 +616,6 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       e.style.transform = p.s === 1 ? '' : `scale(${p.s})`;
       // Only while it is ours: at rest the classes decide (dim, drag source…).
       e.classList.toggle('tw', p.o < 1); e.style.opacity = p.o < 1 ? String(p.o) : '';
-    }
-    if (CAM) {
-      const k = Math.min(1, t / CAM_MS), u = 1 - (1 - k) * (1 - k), { from, to } = CAM;
-      VP.tx = from.tx + (to.tx - from.tx) * u; VP.ty = from.ty + (to.ty - from.ty) * u; VP.s = from.s + (to.s - from.s) * u;
-      if (k >= 1) CAM = null;
-      applyVP();
     }
     return drawEdges(t, dt);
   }
@@ -701,8 +701,9 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     const a = safeArea(), b = extent(), v = CAM ? CAM.to : VP; if (!a || !b) return;
     if (b.x0 * v.s + v.tx >= a.x0 - 1 && b.x1 * v.s + v.tx <= a.x1 + 1 && b.y0 * v.s + v.ty >= a.y0 - 1 && b.y1 * v.s + v.ty <= a.y1 + 1) return;
     const to = fitVP()!;
-    if (!anim || !ANIM) { CAM = null; Object.assign(VP, to); applyVP(); return; }
-    CAM = { from: { ...VP }, to };
+    if (!anim) { CAM = null; Object.assign(VP, to); applyVP(); return; }
+    if (!ANIM) { FRAME = performance.now(); ANIM = requestAnimationFrame(step); }
+    CAM = { from: { ...VP }, to, t0: FRAME };
   }
   /** The user moved the viewport: from now on it is theirs, until Fit. */
   const takeVP = (): void => { CAM = null; autoVP = false; };
@@ -768,6 +769,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (e.button !== 0) return;
     const tgt = e.target as HTMLElement;
     if (tgt.closest('.zoom,.pop,.forkbar,.legend,.dpanel,.palette')) return;
+    CAM = null;                                  // a hand on the canvas: it stands still from here
     if (DIALOG) closeDialog();
     if (PALETTE) closePalette();
     if (BUBBLE) { cancelMerge(); return; }

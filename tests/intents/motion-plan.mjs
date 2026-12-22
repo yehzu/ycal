@@ -42,7 +42,7 @@ function mutate(tree, n) {
   return t;
 }
 const overlaps = (poses) => {
-  const v = [...poses].filter(([, p]) => p.o > 0.05), out = [];
+  const v = [...poses].filter(([, p]) => p.o > M.SEEN), out = [];
   for (let i = 0; i < v.length; i++) for (let j = i + 1; j < v.length; j++) {
     const a = v[i][1], b = v[j][1];
     if (Math.min(a.x + a.w * a.s, b.x + b.w * b.s) - Math.max(a.x, b.x) > 0.5 && Math.min(a.y + a.h * a.s / 2, b.y + b.h * b.s / 2) - Math.max(a.y - a.h * a.s / 2, b.y - b.h * b.s / 2) > 0.5) out.push(`${v[i][0]}×${v[j][0]}`);
@@ -52,13 +52,13 @@ const overlaps = (poses) => {
 const actors = (cur, pos) => [...new Set([...cur.keys(), ...Object.keys(pos)])].map((id) => ({ id, from: cur.get(id) ?? null, to: pos[id] ?? null }));
 
 const stat = { plans: 0, bad: 0, badCut: 0, off: 0, jump: 0, cross: 0, stay: 0, hops: 0, ms: 0, msMax: 0, dur: 0 };
-const run = (from, to, prev, cutAt) => {
+const run = (from, to, prev, cutAt, every = 2.7) => {
   const cur = from, ids = actors(cur, to.pos);
   const t0 = performance.now(), plan = M.planMotion(ids, [...prev.gutters, ...to.gutters]), ms = performance.now() - t0;
   stat.plans++; stat.ms += ms; stat.msMax = Math.max(stat.msMax, ms); stat.dur = Math.max(stat.dur, plan.dur);
   stat.stay += ids.filter((a) => a.from && a.to).length; stat.cross += plan.crossing.length; stat.hops += plan.hops.length;
   let last = cur, poses = new Map(), hit = 0;
-  for (let t = 0; t <= (cutAt ?? plan.dur + 3); t += 2.7) {      // off the planner's own 4 ms grid
+  for (let t = 0; t <= (cutAt ?? plan.dur + 3); t += every) {      // off the planner's own 4 ms grid
     poses = new Map(ids.map((a) => [a.id, plan.at(a.id, t)]).filter(([, p]) => p && p.o > 0));
     if (overlaps(poses).length) hit++;
     if (last) for (const [id, p] of poses) { const q = last.get(id); if (q && p.o > 0.3 && q.o > 0.3 && Math.hypot(p.x - q.x, p.y - q.y) > 90) stat.jump++; }
@@ -88,6 +88,16 @@ T.check('120 fast scrubs (each plan cut off after 8–100 ms): no overlap either
 T.check('…and the last one still ends exactly right', !stat.off, stat);
 T.check('a plan is cheap (mean under 8 ms)', stat.ms / stat.plans < 8, stat);
 console.log('         ', JSON.stringify(stat));
+{
+  // a very tall tree, nodes sent from one end to the other: hundreds of rows in a few hundred ms, looked at every 0.25 ms
+  let hit = 0; const before = stat.off;
+  for (let k = 0; k < 6; k++) {
+    const a = { root: { parent: null, order: 0, w: 90 } }; for (let j = 0; j < 160; j++) a['r' + j] = { parent: 'root', order: j, w: 80 + (j * 37) % 90 };
+    const b = structuredClone(a); b['r' + (3 + k)].order = 150.5; b['r' + (140 + k)].order = 2.5; delete b['r' + (60 + k)];
+    const la = layout(a), lb = layout(b); hit += run(rest(la), lb, la, undefined, 0.25).hit;
+  }
+  T.check('160 rows, two nodes swapped end to end: nothing slips through between two moments', !hit && stat.off === before, hit);
+}
 {
   // far more intents than anybody has: still no stall, still right
   const before = { ...stat }; let worst = 0;

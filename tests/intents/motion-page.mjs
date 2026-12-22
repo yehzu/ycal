@@ -42,7 +42,7 @@ export async function openCanvas({ port, width = 1160, height = 1080 }) {
 
 /** Runs in the page. */
 function installClock() {
-  const FRAME = 1000 / 60, EARLY = 2, VIS = 0.05;
+  const FRAME = 1000 / 60, EARLY = 2, VIS = 0.04;      // VIS: the planner's own SEEN
   let t = performance.now(), id = 1e6;
   let rafs = new Map(); const timers = new Map();
   performance.now = () => t + EARLY;

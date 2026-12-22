@@ -96,6 +96,16 @@ try {
   // 3. a small window: Now is scaled until it fits
   const q = await open(1000, 760);
   report.small = { covered: await covered(q) };
+  // …and gets there from a past tree fitted at 100 %: the viewport travels, and stops under a mouse button instead of jumping
+  const qms = await q.evaluate(() => window.__imap.markers());
+  const toNow = async (press) => {
+    await q.evaluate(([x, y]) => { window.__clock.play([[['mousedown', x, y], ['mouseup', x, y]], ...Array(48).fill(null)]); document.querySelector('.imap [data-z="fit"]').click(); }, [qms[0].x, qms[0].y]);
+    const box = await q.evaluate(() => { const r = document.querySelector('.imap .cv').getBoundingClientRect(); return [r.right - 30, r.top + 20]; });
+    const f = await q.evaluate((s) => window.__clock.play(s), [['now'], ...still(5), press ? [['mousedown', ...box], ['mouseup', ...box]] : null, ...still(48)]);
+    const y = f.map((x) => x.at.__root[1]), x = f.map((k) => k.at.__root[0]);
+    return { moved: Math.round(Math.abs(y[y.length - 1] - y[0]) + Math.abs(x[x.length - 1] - x[0])), step: Math.max(...y.slice(1).map((v, k) => Math.abs(v - y[k]))), after: Math.abs(y[y.length - 1] - y[7]), covered: await covered(q) };
+  };
+  report.camera = { free: await toNow(false), pressed: await toNow(true) };
 
   const all = [...report.steps, ...report.scrubs], bad = (f) => all.filter(f).map((r) => ({ name: r.name, n: r.overlapMaxAll, pairs: r.pairs.slice(0, 4), crossed: r.crossed, root: r.rootMove, step: [r.maxStepPx, r.maxStepId], swaps: r.swaps, settle: r.settleMs }));
   T.check('no two nodes overlap in any 50 ms sample', !bad((r) => r.overlapMax50).length, bad((r) => r.overlapMax50));
@@ -110,6 +120,9 @@ try {
   T.check('every step is over within 700 ms', report.steps.every((r) => r.settleMs <= 700), bad((r) => r.settleMs > 700));
   T.check('after a drag: exactly the target tree at its places, nothing left over', rests.every((r) => r.off && !r.off.length && r.dom === r.target && !r.pairs), rests);
   T.check('Now: no node under the Gestures box or the History area', !report.now.covered.length, report.now.covered);
+  const cam = report.camera;
+  T.check('back to a Now that does not fit: the viewport travels there, a little each frame', cam.free.moved > 5 && cam.free.step < cam.free.moved / 3 && !cam.free.covered.length, cam);
+  T.check('…and stands still from the moment the mouse is pressed on the canvas', cam.pressed.after < 0.5 && cam.pressed.step < cam.free.moved / 3, cam);
   T.check('Now in a small window: the same', !report.small.covered.length, report.small.covered);
 } finally {
   await close();
