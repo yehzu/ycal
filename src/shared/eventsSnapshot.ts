@@ -86,6 +86,10 @@ export function serializeSnapshot(s: EventsSnapshot, now: number): string {
   return JSON.stringify({ ...s, cals });
 }
 
+/** Comparable whatever order the rows came in: overlapping ranges shuffle what is kept. */
+const inOrder = (events: readonly CalendarEvent[]): string =>
+  JSON.stringify([...events].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
+
 /** One calendar was read in full for [min, max). True when its events differ from what was kept. */
 export function putEvents(
   s: EventsSnapshot, accountId: string, calendarId: string,
@@ -96,7 +100,7 @@ export function putEvents(
   const ids = new Set(events.map((e) => e.id));
   const replaced = c.events.filter((e) => ids.has(e.id) || inRange(e, min, max));
   const gone = new Set(replaced);
-  const changed = JSON.stringify(replaced) !== JSON.stringify(events);
+  const changed = inOrder(replaced) !== inOrder(events);
   c.events = [...c.events.filter((e) => !gone.has(e)), ...events];
   c.spans = [...c.spans.filter((x) => x.min < min || x.max > max), { min, max, at: now }].slice(-MAX_SPANS);
   return changed;

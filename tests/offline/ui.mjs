@@ -175,11 +175,19 @@ try {
     await page.close();
   }
   {
+    // In both December's window and June's, so June has something to show offline.
+    add('april', 'April review', 2027, 4, 6);
     const { page } = await syncedMac();
     G.set('reset');
     await setOnline(page, true);
     await page.waitForSelector('.b-banner', { timeout: 6000 }).catch(() => {});
     await shown('refresh fails while open: events stay', page, [WORK, HOME], 0);
+    await setOnline(page, false);
+    await page6(page, 'Next month');
+    await shown('offline, paged ahead: what is known of that month', page, ['June 2027'], 1000);
+    await sleep(300);
+    await page6(page, 'Previous month');
+    await shown('offline, and back again: December is still there', page, [WORK, HOME], 1000);
     truthy('refresh fails while open: the dot is red', (await page.$eval('.b-sync', (e) => e.dataset.state)) === 'error');
     await page.close();
   }

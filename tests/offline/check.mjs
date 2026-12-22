@@ -71,6 +71,16 @@ for (const [name, how] of [['connection reset', 'reset'], ['timeout', 'hang'], [
   check('launch offline after a narrow query: the whole range is still there', ids(await ask(await launch(mac, bundle), WINDOW)), ALL);
 }
 
+{
+  // … nor cost a write each time: the watcher asks every minute.
+  const { mac, main } = await syncedMac();
+  const file = path.join(mac.userData, 'events-cache.json');
+  const narrow = { timeMin: iso(12, 14), timeMax: iso(12, 19), force: true };
+  const at = fs.statSync(file).mtimeMs;
+  for (const req of [narrow, FORCE, narrow, FORCE]) { await ask(main, req); await settled(); }
+  truthy('nothing changed: the file is not written again', fs.statSync(file).mtimeMs === at);
+}
+
 // ── one account ─────────────────────────────────────────────────────────
 for (const [name, how] of [['reset', 'reset'], ['timeout', 'hang']]) {
   const { mac } = await syncedMac();

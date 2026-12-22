@@ -197,6 +197,9 @@ export function useStore(
       if (known.ok && known.events.length > 0 && !same(fetchedRangeRef.current)) {
         setEvents(known.events);
         setLastSyncAt(known.syncedAt);
+        // The window fetched before is no longer on screen: going back to it
+        // has to paint it again.
+        fetchedRangeRef.current = null;
       }
     }
     // Skip when the renderer knows we're offline — the IPC would just
