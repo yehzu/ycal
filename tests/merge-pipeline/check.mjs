@@ -469,6 +469,17 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   const before = start();
   const dry = await MR.addToMergedNote(ev, path.basename(late), { dryRun: true });
   check('12: a dry run of adding it changes nothing', dry.ok && eq(start(), before));
+  // a retry of the note's own upload is under way: it read the note as it was
+  fs.writeFileSync(`${rec}.upload-pending.json`, JSON.stringify({ eventId: ev, title: 'Club', accountId: 'acct' }));
+  const during = start();
+  let go; globalThis.__ycalOnUpload = () => new Promise((res) => { go = res; });
+  const up = MR.retryPendingUploads();
+  await until(() => !!go);
+  const early = await MR.addToMergedNote(ev, path.basename(late), { dryRun: false });
+  const untouched = eq(start(), during);
+  globalThis.__ycalOnUpload = undefined; go(); await up;
+  check('12: the merged note is on its way to Drive: adding waits its turn, nothing changed', !early.ok && /being uploaded/.test(early.refused) && untouched, JSON.stringify(early));
+  uploads().length = 0;
   const add = await MR.addToMergedNote(ev, path.basename(late), { dryRun: false, wait: true });
   await until(() => info(rec)?.summarized === true);
   const u = uploads();

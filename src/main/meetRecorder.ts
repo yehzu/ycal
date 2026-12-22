@@ -3321,7 +3321,14 @@ export async function addToMergedNote(noteId: string, takeKey: string, opts: { d
   const statuses = [...recordings.values()];
   const busy = [...unmergeBusy(recordingsDir(), noteId, statuses, mergeSummariesInFlight), ...busySelectors([takeKey], recordingsDir(), statuses)];
   if (busy.length > 0) return { ok: false, refused: 'still recording or processing — try again when it is done', frozen: [] };
-  const r = addToMerge(recordingsDir(), noteId, takeKey, { notes: notesPort, dryRun: opts.dryRun });
+  const add = (dryRun: boolean): ReturnType<typeof addToMerge> => addToMerge(recordingsDir(), noteId, takeKey, { notes: notesPort, dryRun });
+  let r = add(true);
+  // An upload of the note under way read it as it was, and could end after the
+  // one with this recording in it.
+  if (r.primary && (uploadsRunning.has(r.primary.eventId) || unmerging.has(r.primary.eventId))) {
+    return { ok: false, refused: 'its note is being uploaded to Drive or unmerged — try again when it is done', frozen: [] };
+  }
+  if (r.ok && !opts.dryRun) r = add(false);
   if (r.ok && !opts.dryRun && r.primary) {
     const p = r.primary;
     rlog(`merge(add) ${takeKey} added to ${p.eventId}`);
