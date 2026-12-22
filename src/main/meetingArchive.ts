@@ -490,13 +490,15 @@ async function archivedCaptureBytes(api: DriveAppDataAPI, eventId: string): Prom
   }
 }
 
-// Was this event's note uploaded after `at`? Drive can't say = no, as above.
-async function archivedAfter(api: DriveAppDataAPI, eventId: string, at: string): Promise<boolean> {
+// Was this event's note uploaded after `at`, other than by an earlier, partly
+// failed try of this same recording? Drive can't say = no, as above.
+async function archivedAfter(api: DriveAppDataAPI, eventId: string, at: string, ownAudioBytes: number | undefined): Promise<boolean> {
   try {
     const metaFile = await api.file(metaNameFor(eventId));
     if (!metaFile) return false;
     const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
-    return typeof meta.uploadedAt === 'string' && meta.uploadedAt > at;
+    const own = meta.hostname === os.hostname() && meta.audioBytes === ownAudioBytes;
+    return !own && typeof meta.uploadedAt === 'string' && meta.uploadedAt > at;
   } catch { return false; }
 }
 
@@ -515,7 +517,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
   try {
     if (input.audioFile && !input.origin) localAudioBytes = fs.statSync(input.audioFile).size;
   } catch { /* missing audio → no guard basis */ }
-  const forced = input.force || (!!input.asked && !(await archivedAfter(api, input.eventId, input.asked)));
+  const forced = input.force || (!!input.asked && !(await archivedAfter(api, input.eventId, input.asked, localAudioBytes)));
   if (!forced && localAudioBytes !== undefined) {
     const archived = await archivedCaptureBytes(api, input.eventId);
     if (archived !== null && archived > localAudioBytes * (input.outranked ? 1 : OVERWRITE_GUARD_RATIO)) {

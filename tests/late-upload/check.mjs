@@ -6,7 +6,8 @@
 // Drive, so every other Mac, shows the other one, because that one's summary
 // or upload was retried later. The size guard lets a take up to 5% smaller
 // through. Runs the REAL meetRecorder.ts and meetingArchive.ts in a
-// throwaway HOME; Drive is a Map, post-meet.sh a stub.
+// throwaway HOME; Drive is a Map, post-meet.sh a stub. Run twice: without the
+// audio on Drive, and with it (argument `audio`), where the guard reads its size.
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -21,7 +22,7 @@ process.env.HOME = HOME;
 process.env.CFFIXED_USER_HOME = HOME;
 process.env.YCAL_RECORDING_DIR = REC;
 fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
-fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: false } }));
+fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: process.argv[2] === 'audio' } }));
 fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
 base="\${1%.m4a}"
 printf 'summary of %s\\n' "$(basename "$base")" > "$base.summary.md"
@@ -52,7 +53,7 @@ const stubs = {
     async file(name) { return d.has(name) ? { id: name, name, size: String(d.get(name).length), modifiedTime: d.at.get(name) } : null; }
     async modifiedTime(id) { return d.at.get(id); }
     async read(id) { return d.get(id); }
-    async upsert(name, body) { if (d.down) throw new Error('offline'); d.put(name, body); return name; }
+    async upsert(name, body) { await d.onUpsert?.(name); if (d.down) throw new Error('offline'); d.put(name, body); return name; }
     async delete(id) { if (d.stuck?.test(id)) throw new Error('503'); d.delete(id); }
   }`,
 };
@@ -86,7 +87,7 @@ const take = (hhmm, size, { transcript = true, summary = true } = {}) => {
 const owed = (b, more = {}) => fs.writeFileSync(`${b}.upload-pending.json`, JSON.stringify({ eventId: EV, title: 'Weekly', accountId: 'acct', ...more }));
 const due = (b) => fs.writeFileSync(`${b}.summary-pending.json`, JSON.stringify({ eventId: EV, title: 'Weekly', accountId: 'acct', attempts: 1, lastAttemptAt: '2026-01-01T00:00:00Z' }));
 const onDrive = () => ['transcript.txt', 'summary.md'].map((k) => /2026-12-18_(\d{4})/.exec(String(drive.get(`meet__${EV}.${k}`) ?? ''))?.[1] ?? null).join();
-const fresh = () => { drive.clear(); for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(REC, f), { recursive: true, force: true }); };
+const fresh = () => { drive.clear(); drive.onUpsert = undefined; for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(REC, f), { recursive: true, force: true }); };
 const sent = async (b) => { owed(b); await MR.retryPendingUploads(); return onDrive(); };
 
 {
@@ -117,6 +118,39 @@ for (const since of [false, true]) {
   await MR.retryPendingUploads();
   check(`the user re-summarizes the smaller one while Drive is away: ${since ? 'the bigger one was uploaded again since, so that one stays' : 'it goes up on a later try'}`,
     waits && onDrive() === (since ? '1000,1000' : '1100,1100') && !fs.existsSync(`${l}.upload-pending.json`), { waits, now: onDrive() });
+}
+{
+  // Drive takes everything but the audio, twice: the note's metadata is this very recording's by then
+  fresh();
+  const a = take('1000', 1000), l = take('1100', 900);
+  await sent(a);
+  drive.onUpsert = (n) => { if (/transcript|summary|audio/.test(n)) throw new Error('503'); };
+  await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct');
+  await MR.retryPendingUploads();
+  const waits = fs.existsSync(`${l}.upload-pending.json`);
+  drive.onUpsert = undefined;
+  await MR.retryPendingUploads();
+  check('…while only part of it gets through, twice: the rest follows', waits && onDrive() === '1100,1100' && [undefined, 900].includes(drive.get(`meet__${EV}.audio.m4a`)?.length), { waits, now: onDrive() });
+}
+{
+  // another Mac's note lands while the upload is still waiting to fail
+  fresh();
+  const l = take('1100', 900), name = (k) => `meet__${EV}.${k}`;
+  let landed = false;
+  drive.onUpsert = async () => {
+    if (!landed) {
+      landed = true;
+      await new Promise((r) => setTimeout(r, 5));
+      put(name('transcript.txt'), '2026-12-18_0900'); put(name('summary.md'), '2026-12-18_0900');
+      put(name('meta.json'), JSON.stringify({ hostname: 'air', audioBytes: 2000, uploadedAt: new Date().toISOString() }));
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error('timeout');
+  };
+  await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct');
+  drive.onUpsert = undefined;
+  await MR.retryPendingUploads();
+  check('…while another Mac\'s bigger note lands during the failing upload: that one stays', landed && onDrive() === '0900,0900', { landed, now: onDrive() });
 }
 {
   fresh();

@@ -4183,8 +4183,8 @@ type UploadArtifactsInput = {
   /// What an unmerge owes Drive (its marker says `force`): still so if it fails
   /// again, but it only replaces what is there while Notes shows this recording.
   owed?: boolean;
-  /// When the user asked for this recording (Reprocess / Re-summarize) and its
-  /// upload failed: the retry still replaces what was on Drive then.
+  /// When the user asked for this recording (Reprocess / Re-summarize): if the
+  /// upload fails, the retry still replaces what was on Drive then.
   asked?: string;
 };
 
@@ -4210,7 +4210,7 @@ const unmerging = new Set<string>();
 const uploadsRunning = new Map<string, number>();
 
 function markUploadPending(input: UploadArtifactsInput, error: string): void {
-  const asked = input.force ? new Date().toISOString() : input.asked ?? readUploadPending(input.audioFile)?.asked;
+  const asked = input.asked ?? readUploadPending(input.audioFile)?.asked;
   try {
     fs.writeFileSync(pendingMarkerPath(input.audioFile), JSON.stringify({
       eventId: input.eventId,
@@ -4259,7 +4259,8 @@ function waitsBesideMerge(audioFile: string): boolean {
 // console-only, and 49 recordings missing from Drive left no trace at all.
 async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audio' | 'transcript' | 'summary'>> {
   uploadsRunning.set(input.eventId, (uploadsRunning.get(input.eventId) ?? 0) + 1);
-  try { return await sendArtifacts(input); }
+  // Before the first request, not when it fails: a note another Mac uploads meanwhile is newer.
+  try { return await sendArtifacts(input.force ? { ...input, asked: new Date().toISOString() } : input); }
   finally {
     const left = (uploadsRunning.get(input.eventId) ?? 1) - 1;
     if (left > 0) uploadsRunning.set(input.eventId, left); else uploadsRunning.delete(input.eventId);
