@@ -93,6 +93,27 @@ try {
     report.scrubs.push(r); rests.push(r.rest);
   }
 
+  // …and the playhead itself, on a day with more entries than there is room for: their markers are
+  // spread to the left of their true time, and between two of them the line once sprang back to it.
+  const heads = async (xs, y0 = y) => {
+    const f = await p.evaluate((s) => window.__clock.play(s), [...drag(y0, xs), ...still(20)]);
+    return { held: f.slice(1, xs.length + 1).map((x, k) => ({ ...x.head, mouse: xs[k] })), rest: f[f.length - 1].head, let_go: f.slice(xs.length + 1).map((x) => x.head.x) };
+  };
+  const away = (h, by = 0) => Math.max(...h.held.map((q) => Math.abs(q.x - (q.mouse - by))));
+  const sorted = (v) => v.every((n, k) => !k || n >= v[k - 1]);
+  const right = await heads(line(a, z, 1.5)), left = await heads(line(z, a, 1.5));
+  const old = ms.filter((m, k) => k && m.x - ms[k - 1].x < 21.5);
+  const between = await heads([ms[4].x, ms[4].x + 6, ms[4].x + 9]);
+  const fromDot = await heads(line(ms[5].x + 5, ms[9].x + 5, 3), ms[5].y);
+  await p.evaluate((s) => window.__clock.play(s), [...click(ms[6].x, ms[6].y), ...still(30)]);
+  const fromLabel = await heads([ms[6].x + 20, ms[6].x + 20, ms[6].x + 22], tl.trackY + 40);
+  report.playhead = {
+    crowded: old.length, away: [right, left].map((h) => Math.round(away(h) * 10) / 10), ordered: [sorted(right.held.map((q) => q.idx)), sorted(left.held.map((q) => -q.idx))],
+    unboxed: [right, left].map((h) => h.held.filter((q) => q.mouse >= old[0].x && q.mouse <= old[old.length - 1].x && q.boxed !== 1).length),
+    between: { rest: between.rest, want: ms[4].x, step: Math.max(...between.let_go.slice(1).map((x, k) => Math.abs(x - between.let_go[k]))) },
+    fromDot: { away: away(fromDot, 5), seq: fromDot.rest.seq, want: ms[9].seq }, fromLabel: { away: away(fromLabel, 20), seq: fromLabel.rest.seq, want: ms[6].seq },
+  };
+
   // 3. a small window: Now is scaled until it fits
   const q = await open(1000, 760);
   report.small = { covered: await covered(q) };
@@ -120,6 +141,14 @@ try {
   T.check('every step is over within 700 ms', report.steps.every((r) => r.settleMs <= 700), bad((r) => r.settleMs > 700));
   T.check('after a drag: exactly the target tree at its places, nothing left over', rests.every((r) => r.off && !r.off.length && r.dom === r.target && !r.pairs), rests);
   T.check('Now: no node under the Gestures box or the History area', !report.now.covered.length, report.now.covered);
+  const ph = report.playhead;
+  T.check('the playhead: there are markers packed side by side to drag it over', ph.crowded >= 8, ph.crowded);
+  T.check('…it stays under the mouse all the way, both ways (≤ 1 px off)', ph.away.every((v) => v <= 1), ph.away);
+  T.check('…the history goes one way when the mouse does', ph.ordered.every(Boolean), ph.ordered);
+  T.check('…and over packed markers one of them is always the chosen one', !ph.unboxed.some(Boolean), ph.unboxed);
+  T.check('let go beside a marker: it glides onto it', Math.abs(ph.between.rest.x - ph.between.want) < 0.5 && ph.between.step < 6, ph.between);
+  T.check('a drag can start on a marker, and does not shift the line to the mouse', ph.fromDot.away <= 1 && ph.fromDot.seq === ph.fromDot.want, ph.fromDot);
+  T.check('pressing the edge of its label changes nothing', ph.fromLabel.away <= 1 && ph.fromLabel.seq === ph.fromLabel.want, ph.fromLabel);
   const cam = report.camera;
   T.check('back to a Now that does not fit: the viewport travels there, a little each frame', cam.free.moved > 5 && cam.free.step < cam.free.moved / 3 && !cam.free.covered.length, cam);
   T.check('…and stands still from the moment the mouse is pressed on the canvas', cam.pressed.after < 0.5 && cam.pressed.step < cam.free.moved / 3, cam);

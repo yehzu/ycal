@@ -94,7 +94,10 @@ function installClock() {
     const ids = ns.map((n) => n.id);
     // how much of the tree of this moment is there to be seen (null: a build without the hook)
     const clear = new Set(ns.filter((n) => n.o >= 0.5).map((n) => n.id));
-    return { pairs, lines, shown: want && want.filter((k) => clear.has(k)).length / want.length, dup: ids.length - new Set(ids).size, at: Object.fromEntries(ns.map((n) => [n.id, [n.x, (n.y + n.b) / 2, n.o]])) };
+    // the playhead's line (its label is centred on it), measured, not asked for
+    const ph = document.querySelector('.imap .tl .ph rect')?.getBoundingClientRect(), info = window.__imap.viewInfo();
+    const head = ph && { x: ph.left + ph.width / 2, idx: info ? info.idx : null, seq: info ? info.seq : null, boxed: document.querySelectorAll('.imap .tl .mk > rect[stroke-width="1.4"]').length };
+    return { head, pairs, lines, shown: want && want.filter((k) => clear.has(k)).length / want.length, dup: ids.length - new Set(ids).size, at: Object.fromEntries(ns.map((n) => [n.id, [n.x, (n.y + n.b) / 2, n.o]])) };
   };
   const mouse = (type, x, y) => {
     const on = type === 'mousedown' ? document.elementFromPoint(x, y) : window;

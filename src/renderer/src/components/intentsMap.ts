@@ -1379,7 +1379,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     }
     if (VIEW) {
       const label = fmtShort(viewOp() ? viewOp()!.t : VIEW.t);
-      s += `<line x1="${playX}" x2="${playX}" y1="${AX + 8}" y2="${TR + 32}" stroke="var(--imap-ink)" stroke-width="1.6"/><g class="ph" style="cursor:ew-resize"><rect x="${playX - 26}" y="${TR + 30}" width="52" height="20" rx="10" fill="var(--imap-ink)"/><text x="${playX}" y="${TR + 44}" font-size="11" fill="var(--imap-on-ink)" text-anchor="middle" font-weight="600">${label}</text></g>`;
+      s += `<g class="head"><line x1="${playX}" x2="${playX}" y1="${AX + 8}" y2="${TR + 32}" stroke="var(--imap-ink)" stroke-width="1.6"/><g class="ph" style="cursor:ew-resize"><rect x="${playX - 26}" y="${TR + 30}" width="52" height="20" rx="10" fill="var(--imap-ink)"/><text x="${playX}" y="${TR + 44}" font-size="11" fill="var(--imap-on-ink)" text-anchor="middle" font-weight="600">${label}</text></g></g>`;
     } else {
       s += `<g class="ph" style="cursor:ew-resize"><rect x="${nowX - 22}" y="${TR + 30}" width="44" height="20" rx="10" fill="var(--imap-node)" stroke="var(--imap-mg)"/><text x="${nowX}" y="${TR + 44}" font-size="11" fill="var(--imap-mg)" text-anchor="middle" font-weight="600">◂ Now</text></g>`;
     }
@@ -1397,32 +1397,45 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       ${VIEW ? `<span class="hnote" title="Meetings older than what the app has loaded are not counted">${esc(HISTORY_NOTICE)}</span>` : ''}
       <span class="hint">${VIEW ? '← → step · N back to now' : 'drag the playhead or click a marker to see that day'} · ${ops.length} recorded change${ops.length === 1 ? '' : 's'}${DRAFT.length ? ` · <span class="dnote">${DRAFT.length} pending, not in history yet</span>` : ''}</span>`;
   }
-  function viewAtX(x: number, snap = true): void {
+  /** The history point under x. The line goes to x itself (`settle` puts it on the chosen marker),
+   *  and the entry comes from the markers as DRAWN: a crowded day spreads them to the left of
+   *  their true time, so between two of them the time at x may belong to neither. */
+  const SNAP = 11;                                         // half the spacing of packed markers: no gap between them
+  function viewAtX(x: number): void {
     if (!TL || !data.sorted.length) return;
-    if (snap) {
-      let best: { d: number; m: { seq: number } } | null = null;
-      for (const m of TL.markers) { const d = Math.abs(m.x - x); if (d <= 8 && (!best || d < best.d)) best = { d, m }; }
-      if (best) { viewAtMarker(best.m.seq); return; }
-    }
     if (x >= TL.nowX - 5) { backToNow(); return; }
-    x = Math.max(TL.X(TL.t0), x);
-    const ops = data.sorted;
+    const ops = data.sorted, ms = TL.markers;
+    x = Math.max(Math.min(TL.X(TL.t0), ms.length ? ms[0].x : Infinity), x);
+    let near: { seq: number; x: number } | null = null;
+    for (const m of ms) if (Math.abs(m.x - x) <= SNAP && (!near || Math.abs(m.x - x) < Math.abs(near.x - x))) near = m;
+    if (near) { setView({ idx: near.seq, x, seq: near.seq, t: ops[near.seq].t }); return; }
     if (x >= TL.X1m) {     // inside the zoomed "Today" strip: after the last marker left of the playhead
-      const left = TL.markers.filter((m) => m.op.t >= TL!.todayStart && m.x <= x).pop();
+      const left = ms.filter((m) => m.op.t >= TL!.todayStart && m.x <= x).pop();
       let idx = left ? left.seq : -1;
       if (idx < 0) ops.forEach((o, i) => { if (o.t < TL!.todayStart) idx = i; });
       setView({ idx, x, seq: null, t: idx >= 0 ? ops[idx].t : TL.todayStart });
       return;
     }
-    const t = TL.Xinv(x); let idx = 0;
-    for (let i = 0; i < ops.length; i++) if (ops[i].t <= t) idx = i;
+    const k = ms.filter((m) => m.x <= x).length, left = ms[k - 1], right = ms[k];
+    const t = Math.min(Math.max(TL.Xinv(x), left ? left.op.t : TL.t0), right ? right.op.t : Infinity);
+    let idx = left ? left.seq : 0;
+    for (let i = idx; i < (right ? right.seq : ops.length); i++) if (ops[i].t <= t) idx = i;
     setView({ idx, x, seq: null, t });
+  }
+  /** Mouse up: the line glides from where it was let go onto the marker it had chosen. */
+  function settleHead(): void {
+    const m = VIEW && VIEW.seq != null ? TL?.markers.find((r) => r.seq === VIEW!.seq) : undefined;
+    if (!VIEW || !m || VIEW.x === m.x) return;
+    const by = VIEW.x - m.x;
+    VIEW = { ...VIEW, x: m.x }; renderTimeline();
+    tlSvg.querySelector('.head')?.animate([{ transform: `translateX(${by}px)` }, { transform: 'none' }], { duration: 120, easing: 'ease-out' });
   }
   function viewAtMarker(seq: number): void {
     const m = TL?.markers.find((r) => r.seq === seq); if (!m) return;
     setView({ idx: seq, x: m.x, seq, t: data.sorted[seq].t });
   }
   function setView(v: { idx: number; x: number; seq: number | null; t: number }): void {
+    if (scrub && VIEW && VIEW.idx === v.idx && VIEW.seq === v.seq && VIEW.t === v.t) { VIEW = v; renderTimeline(); return; }   // same tree: only the line moved
     if (EDIT) cancelEdit(); if (BUBBLE) closeBubble(); closeDialog(); closePalette();
     const was = !!VIEW;
     VIEW = v; VIEW_ST = stateAt(v.idx, v.t); SEL = null; render(true); keepInView(true);
@@ -1436,17 +1449,20 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (k < 0 && VIEW.seq == null) k = dir > 0 ? -1 : ms.length;
     const n = k + dir; if (n >= ms.length) { backToNow(); return; } if (n < 0) return; viewAtMarker(ms[n].seq);
   }
-  let scrub = false;
+  let scrub = false, grab = 0;                             // grab: how far from the line it was taken hold of
   const xOf = (e: MouseEvent) => e.clientX - tlSvg.getBoundingClientRect().left;
   tlSvg.addEventListener('mousedown', (e) => {
     if (EDIT) commitEdit();
     root.focus({ preventScroll: true });
     const mk = (e.target as Element).closest('.mk') as SVGGElement | null;
-    if (mk) { viewAtMarker(Number(mk.dataset.seq)); e.preventDefault(); return; }
-    scrub = true; viewAtX(xOf(e)); e.preventDefault();
+    const onLabel = !!(e.target as Element).closest('.ph');
+    if (mk) viewAtMarker(Number(mk.dataset.seq));
+    grab = (mk || onLabel) && TL ? xOf(e) - (VIEW ? VIEW.x : TL.nowX) : 0;
+    scrub = true; tlSvg.classList.add('scrub'); e.preventDefault();
+    if (!mk && !onLabel) viewAtX(xOf(e));
   });
-  const onScrubMove = (e: MouseEvent) => { if (scrub) viewAtX(xOf(e)); };
-  const onScrubUp = () => { scrub = false; };
+  const onScrubMove = (e: MouseEvent) => { if (scrub) viewAtX(xOf(e) - grab); };
+  const onScrubUp = () => { if (!scrub) return; scrub = false; tlSvg.classList.remove('scrub'); settleHead(); };
   window.addEventListener('mousemove', onScrubMove);
   window.addEventListener('mouseup', onScrubUp);
   tlSvg.addEventListener('mousemove', (e) => {
