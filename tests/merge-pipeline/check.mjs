@@ -42,6 +42,7 @@ const CTL = path.join(HOME, 'post-meet.ctl');
 const RUNS = path.join(HOME, 'post-meet.runs');
 fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
 audio="$1"; base="\${audio%.m4a}"
+echo "room=\${YCAL_ROOM_SPEAKERS:-unset} voices=\${YCAL_VOICEPRINT:-unset}" > '${HOME}/read-room'
 echo "$(basename "$base") summaryOnly=\${YCAL_SUMMARY_ONLY:-0}" >> '${RUNS}'
 if [ "$YCAL_SUMMARY_ONLY" != "1" ]; then
   printf '[00:01] Me: re-transcribed %s\\n' "$(basename "$base")" > "$base.transcript.txt"
@@ -698,6 +699,36 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   await MR.reprocessRecording('cal-15', `${b}.m4a`, 'Solo', 'acct');
   check('15: a Reprocess transcribes again and is not given the old text', !given(), given());
   forget(); fs.rmSync(file, { force: true });
+}
+
+// ── 16. telling the mic's voices apart: asked for by the settings ────────
+{
+  clean();
+  const b = take('2026-12-18_1400__Room__cal-16', 'cal-16', '14:00', '14:20');
+  // A venv that reads as ready: marker, interpreter, the pinned commit.
+  const venv = path.join(YCAL, 'diarize-venv');
+  const info16 = path.join(venv, 'lib/python3.12/site-packages/transformers-5.0.dist-info');
+  fs.mkdirSync(info16, { recursive: true }); fs.mkdirSync(path.join(venv, 'bin'));
+  fs.writeFileSync(path.join(venv, 'bin/python'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(venv, '.ycal-diarize-ready'), '');
+  const pin = /DIARIZE_TRANSFORMERS_COMMIT = '([0-9a-f]{40})'/.exec(fs.readFileSync(path.join(ROOT, 'src/main/recorderSetup.ts'), 'utf8'))[1];
+  fs.writeFileSync(path.join(info16, 'direct_url.json'), JSON.stringify({ vcs_info: { commit_id: pin } }));
+  const settings = path.join(USERDATA, 'settings.json');
+  const was = read(settings);
+  const asked = async (ui, run = 'reprocessRecording') => {
+    fs.writeFileSync(settings, JSON.stringify({ ui: { recordingUploadAudio: false, ...ui } }));
+    await MR[run]('cal-16', `${b}.m4a`, 'Room', 'acct');
+    return read(path.join(HOME, 'read-room')).trim();
+  };
+  const on = { recorderDiarize: { enabled: true, hfToken: null }, recorderVoiceprint: { enabled: true } };
+  const got = {
+    default: await asked(on), off: await asked({ ...on, recorderRoomSpeakers: { enabled: false } }), backOn: await asked({ ...on, recorderRoomSpeakers: { enabled: true } }),
+    noVoices: await asked({ recorderDiarize: on.recorderDiarize }), resummarize: await asked(on, 'resummarizeRecording'),
+  };
+  check('16: on by default with voiceprints on; off when switched off; never without voiceprints, never for a Re-summarize',
+    got.default === 'room=1 voices=1' && got.off === 'room=unset voices=1' && got.backOn === 'room=1 voices=1'
+      && got.noVoices === 'room=unset voices=unset' && got.resummarize.startsWith('room=unset'), JSON.stringify(got));
+  fs.writeFileSync(settings, was);
 }
 
 fs.rmSync(stubDir, { recursive: true, force: true });

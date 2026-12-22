@@ -523,6 +523,26 @@ print(json.dumps(V.owner_spans(me, sys_raw, 0.0, 5.0)))
     && S.listVoicePeople().some((p) => p.owner));
   S.ingestRemoteVoiceprints(beforeDel);
   check('AC6: …and a stale peer cannot bring that person back', !S.listVoicePeople().some((p) => p.name === 'Alice Example'));
+  // One sample of several.
+  {
+    const near = withCos(OWNER, 0.9, 71);
+    writeSidecar({ ...SIDE, speakers: { Me: { v: near, secs: 60 } }, matches: {} });
+    S.ingestVoicesSidecar('good-1', sidecar, T0 + 10);
+    writeSidecar({ ...SIDE, speakers: { Me: { v: withCos(OWNER, 0.95, 72), secs: 50 } }, matches: {} });
+    S.ingestVoicesSidecar('good-2', sidecar, T0 + 11);
+    writeSidecar({ ...SIDE, speakers: { Me: { v: ALICE, secs: 12 } }, matches: {} });
+    S.ingestVoicesSidecar('bad-1', sidecar, T0 + 12);
+    const list = S.listVoiceSamples('me');
+    const by = (id) => list.find((x) => x.meetingId === id);
+    check('samples: each is listed with its meeting, seconds and how much it is like the others — the bad one stands out',
+      by('bad-1').secs === 12 && by('bad-1').likeOthers < 0.3 && by('good-1').likeOthers > 0.6 && by('bad-1').id === 'bad-1:Me', JSON.stringify(list));
+    const peer = read(path.join(userData, 'voiceprints.json'));
+    check('samples: a wrong id or person deletes nothing', !S.deleteVoiceSample('me', 'nope:Me').ok && !S.deleteVoiceSample('Nobody', 'bad-1:Me').ok && S.listVoiceSamples('me').length === list.length);
+    const r = S.deleteVoiceSample('me', 'bad-1:Me');
+    check('samples: one is deleted, the others and the person stay', r.ok && r.left === list.length - 1 && !S.listVoiceSamples('me').some((x) => x.meetingId === 'bad-1') && S.listVoicePeople().some((p) => p.owner));
+    S.ingestRemoteVoiceprints(peer);
+    check('samples: another Mac\'s older copy does not bring it back', !S.listVoiceSamples('me').some((x) => x.meetingId === 'bad-1') && S.listVoiceSamples('me').length === list.length - 1);
+  }
   check('AC6: forget "me" removes the owner print', S.deleteVoicePerson('me').ok && !S.listVoicePeople().some((p) => p.owner));
   fs.rmSync(userData, { recursive: true, force: true });
   fs.rmSync(stubDir, { recursive: true, force: true });
@@ -545,6 +565,8 @@ print(json.dumps(V.owner_spans(me, sys_raw, 0.0, 5.0)))
   const cli = src('src/main/cli.ts');
   check('AC6: CLI `ycal voiceprint clear --yes` and `forget <name>`',
     /if \(action === 'clear'\)[\s\S]{0,200}clearAllVoiceprints\(\)/.test(cli) && /if \(action === 'forget'\)[\s\S]{0,300}deleteVoicePerson\(who\)/.test(cli));
+  check('samples: the CLI deletes one with a word of its own, so an older app refuses instead of forgetting the person',
+    /if \(action === 'forget-sample'\)[\s\S]{0,300}deleteVoiceSample\(who, id\)/.test(cli) && !/flags\.sample/.test(cli));
   const keys = src('src/main/configKeys.ts');
   check('AC5: the setting defaults to off', /key: 'recorderVoiceprint\.enabled',\s*type: 'boolean',\s*default: false,/.test(keys));
   const app = src('src/renderer/src/App.tsx');
@@ -753,6 +775,25 @@ function remoteMeeting(seedShift = 0) {
     };
     const known = run(['--bleed-lag-ms', '5000']);
     check('room: playback is looked up at the bleed lag, not at the transcript\'s own offset', /\] SPK2: played back/.test(known) && /\] Room·1: guest/.test(known), known);
+    // Alone at the mic: only the playback line moves; the user talking over
+    // the others (voice 1 also under system speech) is still the user.
+    const alone = (sysTurns, extra = []) => {
+      const r = spawnSync('python3', [DIARIZE_PY, '--audio', wav, '--mic-audio', wav, '--transcript', f('t.txt', ''), '--out', path.join(dir, 'o.txt'),
+        '--segments', f('s.jsonl', [line(12, 15, 'played back'), line(46, 60, 'owner'), line(66, 67, 'faint')].join('\n')),
+        '--turns', f('sys.json', JSON.stringify(sysTurns)),
+        '--mic-turns', f('mic.json', JSON.stringify([{ Start: 0.5, End: 25, Speaker: 0 }, { Start: 45, End: 65, Speaker: 1 }])),
+        '--voices-out', path.join(dir, 'v.json'), '--voice-library', libFile, '--voice-mode', 'remote', '--bleed-lag-ms', '5000', ...extra],
+      { encoding: 'utf-8', env: { ...process.env, YCAL_VOICEPRINT_FAKE_EMBED: '1' } });
+      return read(path.join(dir, 'o.txt')) + r.stderr;
+    };
+    const sys2 = [{ Start: 5, End: 16, Speaker: 0 }, { Start: 16.5, End: 30, Speaker: 1 }];
+    const solo = alone(sys2, ['--room-speakers']);
+    check('alone: playback goes to the remote speaker, everything else stays Me (no Room, no Unsure)',
+      /\] SPK2: played back/.test(solo) && /\] Me: owner faint/.test(solo) && !/Room·|\] Unsure/.test(solo) && /1 of 3 \[Me\] lines are loudspeaker playback/.test(solo), solo);
+    const over = alone([...sys2, { Start: 49, End: 71, Speaker: 0 }], ['--room-speakers']);
+    check('alone: the user talking over the others all along is never called playback', /\] Me: owner faint/.test(over), over);
+    const off = alone(sys2);
+    check('alone: switched off, the playback line stays Me', /\] Me: played back owner faint/.test(off), off);
     const unknown = run([]);
     check('room: with no known lag, playback names no remote speaker', /\] Other: played back/.test(unknown) && /\] Room·1: guest/.test(unknown), unknown);
   }
@@ -775,11 +816,50 @@ function remoteMeeting(seedShift = 0) {
     check(`room: ${name} — identical to the switch off`, off.code === 0 && !diff.length && JSON.stringify(off.voices) === JSON.stringify(got.voices) && why.test(got.log),
       `differs: ${diff} ${got.transcript}${got.log}`);
   };
-  same('the user alone (with loudspeakers)', meeting({ guest: false }), lib, /nobody else heard in the room/);
-  same('the user split over two voices by the model', meeting({ guest: false, micTurns: [{ Start: 5, End: 30, Speaker: 0 }, { Start: 45, End: 55, Speaker: 1 }, { Start: 55, End: 65, Speaker: 2 }] }), lib, /nobody else heard in the room/);
+  // …except a line that is plainly the loudspeakers, which goes to the remote speaker.
+  const onlyPlayback = (name, m, why) => {
+    const off = runPost({ ...m, env: env(lib, false) });
+    const got = runPost({ ...m, env: env(lib) });
+    const words = (r) => r.transcript.split('\n').flatMap((l) => { const x = l.match(/\] ([^:]+): (.*)/); return x ? x[2].split(' ').map((w) => `${x[1]}:${w}`) : []; }).sort().join();
+    check(`room: ${name} — only the playback line changes`,
+      off.code === 0 && got.code === 0 && labelOf(off, 'misheard playback') === 'Me' && labelOf(got, 'misheard playback') === 'SPK1' && why.test(got.log)
+        && words(got) === words({ transcript: off.transcript.replace('Me: misheard playback words', 'SPK1: misheard playback words') }), got.transcript + off.transcript + got.log);
+  };
+  onlyPlayback('the user alone (with loudspeakers)', meeting({ guest: false }), /nobody else heard in the room/);
+  onlyPlayback('the user split over two voices by the model', meeting({ guest: false, micTurns: [{ Start: 5, End: 30, Speaker: 0 }, { Start: 45, End: 55, Speaker: 1 }, { Start: 55, End: 65, Speaker: 2 }] }), /nobody else heard in the room/);
+  onlyPlayback('a voice in the room but the owner never recognised', meeting({ owner: false }), /the owner's was not recognised/);
   same('no print of the owner yet', meeting(), emptyKeyed(), /no print of the owner/);
-  same('a voice in the room but the owner never recognised', meeting({ owner: false }), lib, /the owner's was not recognised/);
   same('the mic cannot be diarized', meeting({ micTurns: 'not json' }), lib, /failed, nothing changed/);
+
+  // The system kills the process while it reads the mic (memory): the mic
+  // turns are a pipe nobody writes to, so it hangs there until it is killed.
+  {
+    const slow = path.join(dir, 'slow-python');
+    fs.writeFileSync(slow, `#!/bin/bash
+out=""; prev=""; for a in "$@"; do [[ "$prev" == "--out" ]] && out="$a"; prev="$a"; done
+mkfifo "$STUB_DIR/pipe"
+python3 "$@" --turns "$STUB_DIR/turns.json" --mic-turns "$STUB_DIR/pipe" & pid=$!
+for i in $(seq 200); do [[ -s "$out" ]] && break; sleep 0.05; done
+kill -9 $pid; wait $pid
+`, { mode: 0o755 });
+    const m = meeting();
+    const killed = runPost({ ...m, env: { ...env(lib), YCAL_DIARIZE_VENV_PY: slow } });
+    const plain = runPost({ ...m, env: env(lib, false) });
+    check('room: killed while reading the mic — the transcript is the one without this step, remote speakers named',
+      killed.code === 0 && killed.transcript === plain.transcript && /SPK1/.test(killed.transcript) && /cut short \(exit 137\)/.test(killed.log) && /"diarization": "ok"/.test(killed.speakers), killed.transcript + killed.log + killed.stderr.slice(-300));
+  }
+
+  // The owner print: a sample that does not sound like it is not added.
+  {
+    const three = ['a', 'b', 'c'].reduce((l, id) => applyKeyedOps(l, learnOwnerOps(l, `meet-${id}`, teach.voices.speakers.Me, T0), T0), emptyKeyed());
+    const stranger = (library) => { const m = remoteMeeting(); const mic = track(90); voice(mic, 62, 88, { f0: 320, seed: 9 }); noise(mic, 0.0005, 4); return runPost({ ...m, channels: [mic, m.channels[1]], env: env(library, false) }); };
+    const no = stranger(three);
+    check('owner print: a [Me] voice unlike three stored samples is not kept, and the log says so',
+      no.code === 0 && no.voices && !no.voices.speakers.Me && /not kept as a sample of the owner/.test(no.stderr), no.stderr.slice(-500));
+    check('owner print: the transcript is the same either way', no.transcript === stranger(emptyKeyed()).transcript);
+    check('owner print: with fewer than three samples every one is kept (a bad first one must not lock the real voice out)', !!stranger(lib).voices?.speakers.Me);
+    check('owner print: the user\'s own voice is still added', !!runPost({ ...remoteMeeting(), env: env(three, false) }).voices?.speakers.Me);
+  }
 
   // Switch off = the scripts as they were before it existed.
   const old = path.join(dir, 'old');
@@ -799,8 +879,6 @@ function remoteMeeting(seedShift = 0) {
   const CR = await bundle('src/shared/continuousRecording.ts');
   check('room: merged recordings keep each one\'s Room·1 apart', CR.namespaceSpeaker('Room·1: hi', 2) === 'S2·Room·1: hi' && CR.namespaceSpeaker('Me: hi', 2) === 'Me: hi' && CR.namespaceSpeaker('Unsure: hi', 2) === 'Unsure: hi');
   check('room: placeholder names are never learned as people', ['Room 1', 'Room·2', 'Unsure'].every(VP.isDefaultSpeakerName) && !VP.isDefaultSpeakerName('Roomy'));
-  check('room: main asks for it only with voiceprints on, and unless switched off',
-    /YCAL_VOICE_LIBRARY = voiceLibraryFile;\s*if \(getUiSettings\(\)\.recorderRoomSpeakers\?\.enabled !== false\) envExtras\.YCAL_ROOM_SPEAKERS = '1';/.test(src('src/main/meetRecorder.ts')));
   fs.rmSync(dir, { recursive: true, force: true });
 }
 

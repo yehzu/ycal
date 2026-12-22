@@ -114,15 +114,18 @@ meeting is diarized as well (`diarize.py --room-speakers` →
 of its speech lies under system-channel speech at the channel lag), *you*
 (matches the owner print), *somebody in the room* (≤ 30 % under system
 speech, at least a third of it clear of every other voice, ≥ 8 s, and not
-like the owner print), or *unknown*. Lines are relabelled **only when both
-you and somebody else were recognised**; otherwise the transcript is what it
-was without this step — so alone at the mic nothing changes, playback lines
-that reach `Me` included. When it does apply, each whisper segment goes to the
-voice holding ≥ 60 % of the speech under it; with less, or under 0.5 s of
+like the owner print), or *unknown*. A voice like the owner print is never
+playback, however much it overlaps the others. `Room·n` and `Unsure` appear
+**only when both you and somebody else were recognised**. Otherwise the one
+change is a `Me` line held by a playback voice: it goes to the remote speaker
+who said it (needs a measured channel lag); every other line stays `Me`. When
+somebody shares the room, each whisper segment goes to the voice holding ≥ 60 % of the speech under it; with less, or under 0.5 s of
 speech, it is `Unsure`, never `Me`. `<audio>.speakers.log` has a `room
 speakers:` line per voice and the counts. The thresholds live in
-`src/shared/voiceprint.ts`. Known gaps: you said almost nothing (< 8 s) → not
-applied; the channel lag could not be measured (no playback on the mic) → the
+`src/shared/voiceprint.ts`. The labels without this step are written first, so a process
+killed here still leaves them. Known gaps: a playback line repeats what the
+remote speaker's own line says, usually less well; you said almost nothing
+(< 8 s) → nobody in the room is named; the channel lag could not be measured (no playback on the mic) → the
 strictest lag is assumed, which usually means not applied.
 `ycal config set recorderRoomSpeakers.enabled false` switches it off.
 
