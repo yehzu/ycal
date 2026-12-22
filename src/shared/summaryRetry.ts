@@ -29,6 +29,9 @@ export interface SummaryPendingMarker {
   /// one Drive holds for its event is the whole merged meeting's — not shown
   /// for it, and taken off Drive by its next upload.
   unmerged?: boolean;
+  /// …and not before that merge's record (a file stem) is gone: until then the
+  /// transcript here may still be the merged one.
+  after?: string;
 }
 
 /// Attempts in total, the original run included. After the last one the

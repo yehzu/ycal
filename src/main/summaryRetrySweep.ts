@@ -112,6 +112,7 @@ export async function sweepPendingSummaries(deps: SummarySweepDeps): Promise<Sum
   for (const name of names) {
     if (!name.endsWith('.summary-pending.json')) continue;
     const marker = path.join(deps.dir, name);
+    if (!fs.existsSync(marker)) continue;   // called off (an unmerge) while another one ran
     const audioFile = marker.replace(/\.summary-pending\.json$/, '.m4a');
     if (!fs.existsSync(audioFile)) { try { fs.unlinkSync(marker); } catch { /* */ } continue; }
     // Somebody already fixed it (an explicit Re-summarize, a file copied in
@@ -120,6 +121,8 @@ export async function sweepPendingSummaries(deps: SummarySweepDeps): Promise<Sum
     const m = readSummaryPending(marker) ?? {};
     const eventId = (typeof m.eventId === 'string' && m.eventId) || eventIdFromAudioFile(audioFile);
     if (!eventId) continue;
+    // An unmerge cut short: run again, it finishes, and then this is due.
+    if (m.after && fs.existsSync(path.join(deps.dir, `${m.after}.merge.json`))) { report.stillPending++; continue; }
     // Leave it alone while this event is in the pipeline — the same file
     // being processed, or the meeting being recorded again right now.
     if (deps.isBusy(eventId, audioFile)) { report.stillPending++; continue; }

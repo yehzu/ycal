@@ -72,6 +72,7 @@ export async function archiveStateAnywhere() { return globalThis.__miArchive ?? 
 export async function uploadMeetingNoteSidecar() { return null; }
 export async function listMeetingArchive() { return null; }
 export async function removeMeetingNoteSidecar() {}
+export async function removeMeetingSummary() {}
 export async function fetchMeetingArtifact() { throw new Error("none"); }
 export async function listAllMeetingArchives() { return []; }
 export async function deleteMeetingArchive() { return { ok: true }; }

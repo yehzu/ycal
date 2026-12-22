@@ -28,6 +28,7 @@
 // moves, and it has no edits of its own (its event's entry is the merged note's).
 
 import type { NoteAction, NoteOverlay } from './types';
+import { GAP_LINE_RE } from './continuousRecording';
 import { applyActionDone } from './noteActionDone';
 import { htmlToPlainText } from './htmlText';
 import { parseTranscript, segIdOf, segNumber, type RawLine } from './noteTranscript';
@@ -89,7 +90,7 @@ export function firstLines(merged: string, n: number): string {
   let seen = 0;
   for (const line of merged.split(/\r?\n/)) {
     const spoken = /^\[\d+:\d+(?::\d+)?\]\s*[^:]+?:/.test(line);
-    if (seen === n && (spoken || line.startsWith('[gap '))) break;
+    if (seen === n && (spoken || GAP_LINE_RE.test(line))) break;
     if (spoken) seen++;
     out.push(line);
   }

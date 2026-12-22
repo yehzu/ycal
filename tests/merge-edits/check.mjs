@@ -67,7 +67,8 @@ function world() {
   };
   return { dir, take, end: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
-const files = (dir) => Object.fromEntries(fs.readdirSync(dir).sort().map((n) => [n, fs.readFileSync(path.join(dir, n), 'utf8')]));
+// What an unmerge owes Drive is not one of the recordings' files: 8a and 8d look at it.
+const files = (dir) => Object.fromEntries(fs.readdirSync(dir).filter((n) => !n.endsWith('.upload-pending.json')).sort().map((n) => [n, fs.readFileSync(path.join(dir, n), 'utf8')]));
 const merge = (dir, st, eventIds, o = {}) => M.mergeSegmentsFor({ dir, eventIds, gapMinutes: 1e9, overlayNotes: st.notes(), notes: st.port, tzOffsetMin: TZ, ...o });
 // What Notes would show: the merged transcript's lines with the overlay on.
 function shown(base, ov = {}) {
@@ -390,7 +391,9 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
 
 // ── 8a. unmerge cut short at every single write, then run again ──────────
 // The second run must end exactly where an uninterrupted one does, without
-// asking about edits nobody made after the merge.
+// asking about edits nobody made after the merge — also when, in between, yCal
+// did whatever the files said was still to do: the merged summary (its retry
+// marker, or the run it quit in), an upload.
 {
   const WRITES = ['writeFileSync', 'copyFileSync', 'rmSync', 'renameSync', 'linkSync', 'symlinkSync'];
   // Lets `n` writes through, then every later one fails (the app is gone).
@@ -409,6 +412,21 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
     const st = overlayStore({ 'cal-1': { speakerNames: { 'sp-spk1': 'Lena' }, segHtml: { g2: 'MORE' }, summary: ['long, corrected'] } });
     return { ...w, A, B, st, ids: [A, B].map((x) => path.basename(x)) };
   };
+  // yCal is open again for a while before the second run.
+  const reopened = (w, base) => {
+    const json = (f) => { try { return JSON.parse(read(f)); } catch { return null; } };
+    const s = json(`${base}.summary-pending.json`);   // the sweep leaves one that waits for the merge to be gone
+    const due = (s && !s.after) || json(`${base}.post-pending.json`)?.summaryOnly === true;
+    if (due && fs.existsSync(`${base}.m4a`) && fs.existsSync(`${base}.merge.json`)) {
+      S.prepareMergedSummary(base, w.st.port, TZ);
+      fs.writeFileSync(`${base}.summary.md`, 'WHOLE, retried'); fs.writeFileSync(`${base}.note.json`, '{"summary":["WHOLE"],"terms":[{"heard":"nemo"},{"heard":"kwami"}]}');
+      M.markMergeSummarizedIfMerged(base); S.finishMergedSummary(base, w.st.port); S.clearMergedSummaryInput(base);
+      for (const x of ['summary', 'post']) fs.rmSync(`${base}.${x}-pending.json`, { force: true });
+    }
+    // Once the merge is gone Drive is owed a recording's own note (a plain merge); before, nothing goes up in its place.
+    const owed = fs.readdirSync(w.dir).filter((n) => n.endsWith('.upload-pending.json')).map((n) => json(path.join(w.dir, n)));
+    return fs.existsSync(`${base}.merge.json`) ? owed.every((o) => o.after === path.basename(base)) : owed.length === 1 && owed[0].force === true;
+  };
   const bare = () => { const w = bookClub(); for (const x of ['summary.md', 'note.json']) fs.rmSync(`${w.A}.${x}`); return w; };
   const own = () => { const w = bookClub(); w.st.edit('cal-book', { summary: ['the event\'s own'] }); return w; };
   const cases = {
@@ -425,6 +443,9 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
       const w = make();
       const f0 = files(w.dir), n0 = w.st.notes(), o0 = Object.fromEntries(Object.keys(n0).map((k) => [k, w.st.content(k)]));
       const p = merge(w.dir, w.st, w.ids, how);
+      const base = p.primary.base;
+      fs.writeFileSync(`${base}.extra-context.txt`, 'book: Dune');   // the merged run's
+      if (!landed) for (const x of ['summary', 'post']) fs.writeFileSync(`${base}.${x}-pending.json`, JSON.stringify({ eventId: id, attempts: 1, accountId: 'acct', summaryOnly: true }));
       if (landed) {
         fs.writeFileSync(`${p.primary.base}.summary.md`, 'WHOLE'); fs.writeFileSync(`${p.primary.base}.note.json`, '{"summary":["WHOLE"],"terms":[{"heard":"kwami"}]}');
         M.markMergeSummarizedIfMerged(p.primary.base); S.finishMergedSummary(p.primary.base, w.st.port);
@@ -432,6 +453,7 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
       const back = cut(n, w.st);
       let done = null;
       try { done = M.unmergeSegments(w.dir, id, { notes: w.st.port }); } catch { /* quit */ } finally { back(); }
+      const right = done || reopened(w, base) || how.into;
       const again = done ?? M.unmergeSegments(w.dir, id, { notes: w.st.port });
       const left = files(w.dir);
       // Harmless once merge.json is gone or has no audio: nothing reads them (checked below).
@@ -440,9 +462,9 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
       const restored = Object.keys(f0).every((k) => left[k] === f0[k])
         && [...new Set([...Object.keys(o0), id])].every((k) => eq(w.st.content(k), o0[k] ?? {}))
         && M.supersededTakes(w.dir).size === 0 && w.ids.every((k) => M.reprocessBlocked(`${path.join(w.dir, Object.keys(f0).find((x) => x.includes(k) && x.endsWith('.m4a')))}`) === null)
-        && stray.every((k) => (gone ? /\.(segment-(transcript|summary|note)\.\w+|merge-edits\.json|merge\.json|summary-pending\.json)$/ : /\.summary-pending\.json$/).test(k));
+        && stray.every((k) => (gone ? /\.(segment-(transcript|summary|note|extra-context)\.\w+|merge-edits\.json|merge\.json|summary-pending\.json)$/ : /\.summary-pending\.json$/).test(k));
       const remerged = merge(w.dir, w.st, w.ids, how);
-      if ((!again.ok && !gone) || !restored || !remerged.written) bad.push({ landed, n, refused: again.refused, stray, restored, re: remerged.refused });
+      if ((!again.ok && !gone) || !restored || !right || !remerged.written) bad.push({ landed, right, n, refused: again.refused, stray, restored, re: remerged.refused });
       w.end();
       if (done) break;
       points++;
@@ -464,6 +486,41 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
   fs.rmSync(`${B}.summary.md`);
   const v = run();
   check('8b: …without a summary of its own: it is the one summarized', v.resummarize?.key === path.basename(B) && v.reupload === null && fs.existsSync(`${B}.summary-pending.json`) && !fs.existsSync(`${A}.summary-pending.json`));
+  w.end();
+}
+
+// ── 8d. what an unmerge leaves to be done, and calls off ─────────────────
+{
+  const marker = (b, x = 'upload') => { try { return JSON.parse(read(`${b}.${x}-pending.json`)); } catch { return null; } };
+  for (const [what, how] of [['plain', { hideSegments: true }], ['into an event', { into: INTO }]]) {
+    const w = bookClub();
+    fs.writeFileSync(`${w.A}.extra-context.txt`, 'A\'s own');
+    const p = merge(w.dir, w.st, w.ids, how), id = p.primary.eventId, base = p.primary.base;
+    if (!how.into) fs.writeFileSync(`${base}.extra-context.txt`, 'book: Dune');
+    const L = [['1300', 40], ['1400', 60], ['1500', 50]].map(([hm, size]) => w.take(`2026-12-20_${hm}__Club__${id}`, id, '13:00', '13:20', ['[00:02] Me: d1'], { summary: ['LATE'] }, size));
+    if (!how.into) fs.writeFileSync(`${base}.m4a`, 'x'.repeat(100));   // the first one stays the one Notes shows
+    for (const l of L) fs.writeFileSync(`${l}.upload-pending.json`, JSON.stringify({ eventId: id, title: 'Club', accountId: 'acct-9', error: 'held' }));
+    fs.writeFileSync(`${w.B}.upload-pending.json`, '{"eventId":"meet-b","accountId":"b"}');   // its own event's: none of this merge's business
+    const next = how.into ? L[1] : w.A;
+    if (how.into) { fs.rmSync(`${next}.summary.md`); fs.rmSync(`${next}.note.json`); }
+    const u = M.unmergeSegments(w.dir, id, { notes: w.st.port });
+    const m = marker(next);
+    check(`8d: ${what}: Drive is owed the recording Notes shows, in the account one of them knew; the others wait no more, another event's still does`,
+      u.ok && m?.accountId === 'acct-9' && m.eventId === id && m.after === path.basename(base) && (m.force === true) === !how.into && L.every((l) => l === next || !marker(l)) && marker(w.B)?.accountId === 'b', { u, m });
+    check(`8d: ${what}: …and says which stay on this Mac`, u.lines.filter((l) => /stays on this Mac/.test(l)).length === (how.into ? 2 : 3), u.lines);
+    check(`8d: ${what}: the first recording's own extra context is back`, read(`${w.A}.extra-context.txt`) === 'A\'s own' && !fs.existsSync(`${w.A}.segment-extra-context.txt`));
+    if (how.into) check('8d: into an event: the recording taking its place has no summary: the one on Drive is not its own', M.unmergeSegments && marker(next, 'summary')?.unmerged === true && u.own?.key === path.basename(next));
+    w.end();
+  }
+  // a merge by a build that kept no extra context: its file is left alone
+  const w = bookClub();
+  merge(w.dir, w.st, w.ids, { hideSegments: true });
+  const f = `${w.A}.merge.json`, { contextKept: _k, ...old } = JSON.parse(read(f));
+  fs.writeFileSync(f, JSON.stringify(old)); fs.writeFileSync(`${w.A}.extra-context.txt`, 'kept');
+  // …and a Reprocess of its first recording's own audio, waiting since a quit, is still wanted
+  fs.writeFileSync(`${w.A}.post-pending.json`, '{"summaryOnly":false}');
+  M.unmergeSegments(w.dir, 'meet-a', { notes: w.st.port });
+  check('8d: an older merge: the extra context there is left as it is; a full run still waiting too', read(`${w.A}.extra-context.txt`) === 'kept' && !!marker(w.A, 'post'));
   w.end();
 }
 
@@ -527,7 +584,7 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
     const listed = JSON.parse(read(`${base}.merge.json`)).segments.length === 4;
     if (!done && !listed) { const r = M.addToMerge(w.dir, id, key, { notes: w.st.port, tzOffsetMin: TZ }); if (!r.ok) bad.push({ n, r }); }
     const f = files(w.dir);
-    const norm = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !/\.tmp$|merged-into/.test(k)).map(([k, v]) => [k, v.replace(/"(mergedAt|noteAt)": ?\d+/g, '')]));
+    const norm = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !/\.tmp$|merged-into/.test(k)).map(([k, v]) => [k, v.replace(/"(mergedAt|noteAt)": ?\d+/g, '').replace(/"(first|last)\w+At": ?"[^"]*"/g, '')]));
     if (!held || !eq(norm(f), norm(clean))) bad.push({ n, held, off: Object.keys(norm(clean)).filter((k) => norm(f)[k] !== norm(clean)[k]) });
     const u = M.unmergeSegments(w.dir, id, { notes: w.st.port });
     if (!u.ok || M.supersededTakes(w.dir).size) bad.push({ n, u: u.refused });
@@ -536,6 +593,43 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
     points++;
   }
   check(`8c: a quit at any of ${points} writes: adding it again gives the same note once, never twice; unmerge still works`, points >= 6 && bad.length === 0, bad);
+  {
+    // …edited where it already shows, then another one added instead
+    const w = bookClub();
+    const { id, key, base, L } = late(w, { into: INTO });
+    const K = w.take(`2026-12-20_1400__Club__${id}`, id, '14:00', '14:20', ['[00:02] Me: e1 other', '[00:05] SPK1: e2 one'], { summary: ['K'] }, 50);
+    const real = fsd.renameSync; let left = 2;   // "adding", the transcript — not the record
+    fsd.renameSync = (...a) => { if (left-- <= 0) throw new Error('quit'); return real(...a); };
+    let quit = false;
+    try { M.addToMerge(w.dir, id, key, { notes: w.st.port, tzOffsetMin: TZ }); } catch { quit = true; } finally { fsd.renameSync = real; }
+    const n = shown(base).length;
+    w.st.edit(id, { segHtml: { ...w.st.content(id).segHtml, [`g${n}`]: 'd3 FIXED' }, speakerNames: { ...w.st.content(id).speakerNames, 'sp-s4-spk1': 'Dora' } });
+    const r = M.addToMerge(w.dir, id, path.basename(K), { notes: w.st.port, tzOffsetMin: TZ });
+    check('8c: an add cut short, its lines edited: another recording can\'t take their place, nor can it be transcribed again', quit && !r.ok && /add that one first/.test(r.refused) && /being added/.test(M.reprocessBlocked(`${L}.m4a`)) && !M.reprocessBlocked(`${K}.m4a`), r);
+    const a = M.addToMerge(w.dir, id, key, { notes: w.st.port, tzOffsetMin: TZ });
+    const b = M.addToMerge(w.dir, id, path.basename(K), { notes: w.st.port, tzOffsetMin: TZ });
+    check('8c: …added first, the edits are on its lines, and the other one follows', a.ok && b.ok && eq(shown(base, w.st.content(id)).slice(n - 2), ['Dora| d2 kwami', 'sp-s4-other| d3 FIXED', 'sp-s5-me| e1 other', 'sp-s5-spk1| e2 one']) && !('adding' in JSON.parse(read(`${base}.merge.json`))), { a, b, s: shown(base, w.st.content(id)).slice(n - 2) });
+    check('8c: …a summary of it all is due, a quit now included', JSON.parse(read(`${base}.summary-pending.json`)).attempts === 0);
+    w.end();
+  }
+  {
+    const w = bookClub();
+    const { id, key, base, L } = late(w, { into: INTO });
+    const K = w.take(`2026-12-20_1400__Club__${id}`, id, '14:00', '14:20', ['[00:02] Me: e1 other'], null, 50);
+    const f = `${base}.merge.json`; fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(read(f)), adding: key }));
+    fs.rmSync(`${L}.m4a`);
+    check('8c: …the one being added is gone: unmerge first', /unmerge the note first/.test(M.addToMerge(w.dir, id, path.basename(K), { notes: w.st.port }).refused));
+    w.end();
+  }
+  {
+    // the note's last line wraps into words that look like a gap
+    const w = bookClub();
+    fs.appendFileSync(`${w.C}.transcript.txt`, '[gap year] is what she called it\n');
+    const { id, key, base } = late(w, { into: INTO });
+    const r = M.addToMerge(w.dir, id, key, { notes: w.st.port, tzOffsetMin: TZ });
+    check('8c: a wrapped line that starts like a gap is kept', r.ok && read(`${base}.transcript.txt`).includes('[gap year] is what she called it'), r);
+    w.end();
+  }
 
   // what can't be added says so, and nothing changes
   const w = bookClub();
@@ -737,7 +831,7 @@ for (const into of [null, INTO]) {
       transcript: async (_e, id) => { if (fail.transcript) throw new Error('timeout'); return accounts[id].transcript; },
       remove: async (_e, id) => { if (fail.remove === 'error') return { error: 'expired token' }; if (fail.remove !== 'partial') accounts[id] = null; gone.push(id); return {}; } };
   };
-  const run = async (accounts, fail) => { const d = drive(accounts, fail); return { ...(await M.removeMergedArchive('cal-book', d, 'mini', MERGED)), gone: d.gone }; };
+  const run = async (accounts, fail, before = []) => { const d = drive(accounts, fail); return { ...(await M.removeMergedArchive('cal-book', d, 'mini', MERGED, (id) => { if (!d.gone.includes(id)) before.push(id); })), gone: d.gone }; };
   const ours = { transcript: MERGED, hostname: 'mini' };
   check('9b: the merged note is removed, in the account that has it', eq((await run({ a: null, b: ours })).gone, ['b']));
   check('9b: …also when this Mac\'s name changed since', eq((await run({ a: { transcript: MERGED, hostname: 'mini.local' } })).gone, ['a']));
@@ -746,7 +840,9 @@ for (const into of [null, INTO]) {
   check('9b: …nor another Mac\'s merged note', eq((await run({ a: { transcript: MERGED + 'other', hostname: 'air' } })).gone, []));
   check('9b: signed out: can\'t tell, so not ok', !(await run({})).ok);
   for (const [what, fail] of Object.entries({ 'an account can\'t be asked': { archive: 'b' }, 'its transcript can\'t be read': { transcript: true }, 'the delete fails': { remove: 'error' }, 'files are left': { remove: 'partial' } })) {
-    const r = await run({ a: { ...ours }, b: { ...ours } }, fail);
+    const before = [];
+    const r = await run({ a: { ...ours }, b: { ...ours } }, fail, before);
+    check(`9b: ${what}: ${fail.remove ? 'its account was named before the delete, and it says the note goes back up' : 'nothing is owed'}`, eq(before, fail.remove ? ['a'] : []) && /goes back up/.test(r.line) === !!fail.remove, { before, r });
     check(`9b: ${what} → not ok, so nothing is unmerged${fail.remove ? '' : ', nothing deleted'}`, !r.ok && /nothing was unmerged/.test(r.line) && (fail.remove || r.gone.length === 0), r);
   }
 }
