@@ -1436,7 +1436,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('P4 tripwire: postProcess adopts a fresh transcription of a merge record (summary or not), then runs the merged summary',
       /\} finally \{[\s\S]{0,1000}if \(!summaryOnly && scriptStartedAt > 0\) \{\s*try \{\s*const overlayNotes = getNotesOverlayFile\(\)\.notes as unknown as Record<string, Record<string, unknown>>;\s*reprocessedMerge = rebuildMergeAfterReprocess\(audioFile, \{ since: scriptStartedAt, summaryOk: scriptOk, overlayNotes \}\);/.test(SRC)
       && /scriptStartedAt = Date\.now\(\);\s*const stdout = await execScript\([\s\S]{0,250}\);\s*scriptOk = true;/.test(SRC)
-      && /const follow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile, accountId\);\s*if \(follow\.mergedSummary\) \{[\s\S]{0,120}void summarizeMerge\(primary, follow\.mergedAccountId\)/.test(SRC));
+      && /const follow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile, accountId\);\s*if \(follow\.mergedSummary\) \{[\s\S]{0,120}void summarizeMerge\(primary, follow\.mergedAccountId[,)]/.test(SRC));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
@@ -1947,15 +1947,15 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('Rc: not a merge → nothing', M.markMergeSummarizedIfMerged(bB) === false && !fs.existsSync(`${bB}.merge.json`));
     const post = SRC.slice(SRC.indexOf('async function postProcess('), SRC.indexOf('// ── Helpers ──'));
     check('Rc tripwire: the merged summary after a re-process runs from postProcess\'s outer finally (success or failure)',
-      /\} finally \{\s*\/\/[^\n]*\n[\s\S]{0,400}const follow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile, accountId\);\s*if \(follow\.mergedSummary\) \{[\s\S]{0,200}void summarizeMerge\(primary, follow\.mergedAccountId\)/.test(post)
+      /\} finally \{\s*\/\/[^\n]*\n[\s\S]{0,400}const follow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile, accountId\);\s*if \(follow\.mergedSummary\) \{[\s\S]{0,200}void summarizeMerge\(primary, follow\.mergedAccountId, explicit && primary\.audioFile === audioFile\)/.test(post)
       && (post.match(/summarizeMerge\(/g) || []).length === 1, (post.match(/summarizeMerge\(/g) || []).length);
     check('Rc tripwire: a summary-only success marks a merged record summarized',
       /clearSummaryPending\(audioFile\);\s*if \(summaryOnly && markMergeSummarizedIfMerged\(audioFile\.replace\(\/\\\.m4a\$\/, ''\)\)\) finishMergedSummary\(/.test(post));
     check('Rd tripwire: the success path\'s upload is skipped when the merged summary will upload',
       /const nowFollow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\);[\s\S]{0,700}const uploadedKinds = nowFollow\.uploadNow \? await uploadArtifacts\(\{/.test(post));
     check('Rd tripwire: summarizeMerge hands the account to resummarizeRecording (its upload and pending marker carry it)',
-      /async function summarizeMerge\(primary: \{ eventId: string; audioFile: string; title: string; base: string \}, accountId\?: string\)/.test(SRC)
-      && /await resummarizeRecording\(primary\.eventId, primary\.audioFile, primary\.title, accountId, notesPort\.overlay\(primary\.eventId\)\?\.reprocessContext\);/.test(SRC)
+      /async function summarizeMerge\(primary: \{ eventId: string; audioFile: string; title: string; base: string \}, accountId\?: string[,)]/.test(SRC)
+      && /await resummarizeRecording\(primary\.eventId, primary\.audioFile, primary\.title, accountId, notesPort\.overlay\(primary\.eventId\)\?\.reprocessContext, !asked\);/.test(SRC)
       && /accountId: accountId \?\? null, summaryOnly, explicit/.test(SRC));
     check('Rc/Rd tripwire: the success path uploads unless a merged summary will (summary-only runs never rebuild, so they upload)',
       /const nowFollow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile\);[\s\S]{0,700}const uploadedKinds = nowFollow\.uploadNow \? await uploadArtifacts\(\{/.test(post)

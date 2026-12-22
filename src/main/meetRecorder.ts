@@ -1158,6 +1158,7 @@ export async function resummarizeRecording(
   title: string,
   accountId?: string,
   extraContext?: string,
+  mergeRun = false,
 ): Promise<void> {
   if (!fs.existsSync(audioFile)) {
     throw new Error(`audio file missing: ${audioFile}`);
@@ -1192,7 +1193,7 @@ export async function resummarizeRecording(
   };
   recordings.set(eventId, status);
   pushStatus();
-  await postProcess(eventId, safe, title, accountId, true, extraContext, true);
+  await postProcess(eventId, safe, title, accountId, true, extraContext, true, false, mergeRun);
 }
 
 // Intent page "Re-summarize notes" (@shared/resummarizeBatch): summary-only,
@@ -3105,7 +3106,7 @@ function postPendingPath(audioFile: string): string {
   return `${audioFile.replace(/\.m4a$/, '')}.post-pending.json`;
 }
 
-function resumePendingPostProcess(): void {
+export function resumePendingPostProcess(): void {
   let names: string[];
   try { names = fs.readdirSync(recordingsDir()); } catch { return; }
   for (const name of names) {
@@ -3114,7 +3115,7 @@ function resumePendingPostProcess(): void {
     const audioFile = marker.replace(/\.post-pending\.json$/, '.m4a');
     try {
       if (!fs.existsSync(audioFile)) { fs.unlinkSync(marker); continue; }
-      const m = JSON.parse(fs.readFileSync(marker, 'utf8')) as { eventId?: string; title?: string; accountId?: string | null; summaryOnly?: boolean; explicit?: boolean; quit?: boolean };
+      const m = JSON.parse(fs.readFileSync(marker, 'utf8')) as { eventId?: string; title?: string; accountId?: string | null; summaryOnly?: boolean; explicit?: boolean; quit?: boolean; mergeRun?: boolean };
       if (!m.eventId || recordings.has(m.eventId)) continue;
       if (m.quit === true) continue;   // resumeQuitTakes
       rlog(`postProcess(${m.eventId}) was queued or running when yCal last quit — resuming`);
@@ -3126,7 +3127,9 @@ function resumePendingPostProcess(): void {
       let extraContext: string | undefined;
       try { extraContext = fs.readFileSync(`${audioFile.replace(/\.m4a$/, '')}.extra-context.txt`, 'utf8'); } catch { /* none */ }
       void postProcess(m.eventId, audioFile, m.title ?? titleFromAudioFile(audioFile), m.accountId ?? undefined,
-        m.summaryOnly === true, extraContext, m.explicit === true);
+        m.summaryOnly === true, extraContext, m.explicit === true, false,
+        // A marker from before it said so: a missing merged summary is the merge's.
+        m.mergeRun ?? (m.summaryOnly === true && mergedSummaryMissing(audioFile)));
     } catch (e) {
       console.error('[yCal recorder] could not resume post-processing for', name, e);
     }
@@ -3215,7 +3218,7 @@ function autoMergeAfter(eventId: string, audioFile: string): void {
 // While it runs (waiting included) its primary is in mergeSummariesInFlight:
 // an unmerge then would be overwritten by it (recordingMerge.ts#unmergeBusy).
 const mergeSummariesInFlight = new Set<string>();
-async function summarizeMerge(primary: { eventId: string; audioFile: string; title: string; base: string }, accountId?: string): Promise<void> {
+async function summarizeMerge(primary: { eventId: string; audioFile: string; title: string; base: string }, accountId?: string, asked = false): Promise<void> {
   const key = path.basename(primary.base);
   mergeSummariesInFlight.add(key);
   try {
@@ -3227,7 +3230,7 @@ async function summarizeMerge(primary: { eventId: string; audioFile: string; tit
     // accountId: the account a re-process of this primary already knew
     // (reprocessFollowUp) — its upload, and a retry's, go there.
     // The note's own reprocess context goes along, as it does from Notes.
-    await resummarizeRecording(primary.eventId, primary.audioFile, primary.title, accountId, notesPort.overlay(primary.eventId)?.reprocessContext);
+    await resummarizeRecording(primary.eventId, primary.audioFile, primary.title, accountId, notesPort.overlay(primary.eventId)?.reprocessContext, !asked);
     const st = recordings.get(primary.eventId);
     if (st?.state === 'failed') throw new Error(st.error ?? 'summary failed');
     markMergeSummarized(primary.base);
@@ -3480,16 +3483,16 @@ async function postProcess(
   // "transcription failed" five times over for one expired login. It logs,
   // and noteSummaryFailure notifies once if the last attempt fails.
   background = false,
+  // The merged summary a merge asked for (summarizeMerge), not the user: it is
+  // `explicit` too, but nobody asked to replace another Mac's note.
+  mergeRun = false,
 ): Promise<void> {
-  // The merged summary a merge asked for, resumed after a quit included: it
-  // comes as `explicit`, but nobody asked to replace another Mac's note.
-  const mergeRun = mergedSummaryMissing(audioFile);
   // A background summary retry leaves no post-pending marker: its
   // summary-pending marker already guarantees another try, and a resume at
   // the next launch would run it as a foreground job, notifications and all.
   if (!background) {
     try {
-      fs.writeFileSync(postPendingPath(audioFile), JSON.stringify({ eventId, title, accountId: accountId ?? null, summaryOnly, explicit }));
+      fs.writeFileSync(postPendingPath(audioFile), JSON.stringify({ eventId, title, accountId: accountId ?? null, summaryOnly, explicit, mergeRun }));
     } catch (e) {
       console.error('[yCal recorder] failed to write post-pending marker', e);
     }
@@ -3760,7 +3763,7 @@ async function postProcess(
       startedAt: status?.startedAt ?? Date.now(),
       endsAt: status?.endsAt,
       force: explicit,
-      mergeRun: mergeRun || mergedSummaryMissing(audioFile),
+      mergeRun,
     }) : [];
 
     // Quiet-failure guard: if speaker separation was requested but the
@@ -3842,7 +3845,7 @@ async function postProcess(
       startedAt: status?.startedAt ?? resolveOriginalStartedAt(eventId, audioFile),
       endsAt: status?.endsAt,
       force: explicit,
-      mergeRun: mergeRun || mergedSummaryMissing(audioFile),
+      mergeRun,
     });
     if (status) { status.uploadedKinds = uploaded; pushStatus(); }
   } finally {
@@ -3855,7 +3858,7 @@ async function postProcess(
     const follow = reprocessFollowUp(reprocessedMerge as MergePlan | null, audioFile, accountId);
     if (follow.mergedSummary) {
       const primary = follow.mergedSummary;
-      void summarizeMerge(primary, follow.mergedAccountId)
+      void summarizeMerge(primary, follow.mergedAccountId, explicit && primary.audioFile === audioFile)
         .catch((e) => rlog(`postProcess(${eventId}) merged summary of ${primary.eventId} after re-process failed — not marked merged: ${e instanceof Error ? e.message : String(e)}`));
     }
     const runtime = glossaryRuntime as ReturnType<typeof buildRuntimeFiles> | null;

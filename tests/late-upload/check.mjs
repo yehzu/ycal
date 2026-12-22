@@ -268,10 +268,22 @@ for (const size of [5000, 10]) {
   const [a, l] = pair();
   drive.down = true; await merge([a, l]); drive.down = false;
   fs.rmSync(`${a}.upload-pending.json`);
-  const rec = JSON.parse(fs.readFileSync(`${a}.merge.json`)); fs.writeFileSync(`${a}.merge.json`, JSON.stringify({ ...rec, summarized: false }));
+  const unsummarized = () => { const f = `${a}.merge.json`; fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f)), summarized: false })); };
+  const resume = async (more) => {
+    unsummarized();
+    fs.writeFileSync(`${a}.post-pending.json`, JSON.stringify({ eventId: EV, title: 'Weekly', accountId: 'acct', summaryOnly: true, explicit: true, ...more }));
+    MR.forgetRecordingStatus(EV);   // as after a relaunch
+    MR.resumePendingPostProcess();
+    for (let i = 0; i < 400 && MR.isEventInPipeline(EV); i++) await new Promise((r) => setTimeout(r, 25));
+  };
   air();
+  for (const [what, more] of [['', { mergeRun: true }], [' (its marker is from an older yCal)', {}]]) {
+    await resume(more);
+    check(`the merged summary, resumed after yCal quit in the middle of it${what}: the other Mac's note stays`, onDrive() === '0900,0900' && !pendingOf(a), onDrive());
+  }
+  unsummarized();
   await MR.resummarizeRecording(EV, `${a}.m4a`, 'Weekly', 'acct');
-  check('the merged summary, run again after yCal quit in the middle of it: the other Mac\'s note stays', onDrive() === '0900,0900' && !pendingOf(a), onDrive());
+  check('the merged summary had failed, and the user presses Re-summarize: it replaces the other note the first time', mergedUp() && !pendingOf(a), onDrive());
 }
 {
   // The user's own Re-summarize of the merged note, failing first: as asked, on the retry too.
