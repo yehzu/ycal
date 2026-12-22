@@ -253,7 +253,9 @@ export function editedSinceMerge(base: string, notes: NotesPort): { problem: str
 }
 
 // Fields of a merged note's entry that mean nothing on its first recording.
-const MERGED_ONLY = ['summary', 'decisions', 'actions', 'actionDone', 'speakerNames', 'segSpeakers', 'segHtml', 'resolvedTermIds'];
+// Not `actionDone`: a tick goes by the to-do's own words, so one that is not
+// that recording's matches nothing there, and one made before the merge is its own.
+const MERGED_ONLY = ['summary', 'decisions', 'actions', 'speakerNames', 'segSpeakers', 'segHtml', 'resolvedTermIds'];
 
 /**
  * The same question for a merge WITHOUT a record (automatic, or an older
@@ -274,16 +276,26 @@ export function clearLegacyEdits(eventId: string, into: boolean, notes: NotesPor
   putOverlay(notes, eventId, keep);
 }
 
-/** Unmerge: the merged note's overlay entry goes back to what it was. Call before the merge's files are removed. */
+/**
+ * Unmerge: the merged note's overlay entry goes back to what it was. The record
+ * stays until the merge itself is gone (dropMergeEdits): an unmerge cut short
+ * is run again, and without it that run would take the restored edits for ones
+ * made on the merged note.
+ */
 export function undoCarry(base: string, notes: NotesPort): void {
   const f = readMergeEdits(base, notes);
   if (!f) return;
   putOverlay(notes, f.eventId, f.before);
+}
+
+/** After its merge.json is gone nothing reads the record any more. */
+export function dropMergeEdits(base: string): void {
   fs.rmSync(editsPath(base), { force: true });
 }
 
 const contextPath = (base: string): string => `${base}.merge-context.txt`;
 const correctedPath = (base: string): string => `${base}.corrected-transcript.txt`;
+const handLinesPath = (base: string): string => `${base}.corrected-lines.txt`;
 
 /** The flagged terms Notes shows on a merged note: none of its own until the merged summary lands (getNote). */
 function shownTerms(base: string, eventId: string, notes: NotesPort): Array<{ id: string; heard: string }> {
@@ -307,7 +319,7 @@ function confirmedWords(f: MergeEditsFile, terms: ReadonlyArray<{ id: string; he
  * Throws when the edits can't be read: a summary without them would pass for
  * one with them, and the run is retried.
  */
-export function prepareMergedSummary(base: string, notes: NotesPort, tzOffsetMin = -new Date().getTimezoneOffset()): { transcript: string; context: string } | null {
+export function prepareMergedSummary(base: string, notes: NotesPort, tzOffsetMin = -new Date().getTimezoneOffset()): { transcript: string; handLines: string; context: string } | null {
   if (!hasMergeEdits(base)) return null;
   if (!notes.readable()) throw new Error(UNREADABLE);
   const merged = readText(`${base}.transcript.txt`);
@@ -319,13 +331,16 @@ export function prepareMergedSummary(base: string, notes: NotesPort, tzOffsetMin
   const shown = shownTerms(base, f.eventId, notes);
   write(base, { ...f, shown, confirmed: confirmedWords(f, shown, overlay) });
   const hm = (ms: number): string => new Date(ms + tzOffsetMin * 60_000).toISOString().slice(11, 16);
-  fs.writeFileSync(correctedPath(base), correctedTranscript(merged, overlay));
+  const corrected = correctedTranscript(merged, overlay);
+  fs.writeFileSync(correctedPath(base), corrected.text);
+  // The dictionary is applied to the rest of it (post-meet.sh): these lines are the user's words.
+  fs.writeFileSync(handLinesPath(base), corrected.byHand.join('\n'));
   fs.writeFileSync(contextPath(base), mergeContextText({ parts: f.parts, shape: f.shape, overlay, hm }));
-  return { transcript: correctedPath(base), context: contextPath(base) };
+  return { transcript: correctedPath(base), handLines: handLinesPath(base), context: contextPath(base) };
 }
 
 export function clearMergedSummaryInput(base: string): void {
-  for (const p of [contextPath(base), correctedPath(base)]) fs.rmSync(p, { force: true });
+  for (const p of [contextPath(base), correctedPath(base), handLinesPath(base)]) fs.rmSync(p, { force: true });
 }
 
 /** The merged summary landed: its flagged terms are new, so the confirmed ones are matched again by word. */

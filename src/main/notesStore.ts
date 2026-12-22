@@ -62,6 +62,7 @@ import {
   cachedArchivePath,
 } from './meetingArchive';
 import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './meetRecorder';
+import { awaitsOwnSummary } from './summaryRetrySweep';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes } from './recordingMerge';
 import { mergedParts } from './mergeEditsStore';
 import { UNMERGE_LATER } from '@shared/mergeEdits';
@@ -565,9 +566,11 @@ export async function getNote(
   // Until a merge's own summary lands, the summary on disk (or Drive) is one
   // recording's: shown under the joined transcript it would read as the
   // meeting's, and an edit of it would later cover the real one.
-  const unsummarized = !!src?.audioFile && mergedSummaryMissing(src.audioFile);
-  let noteBody = unsummarized ? null : readFileSafe(src?.noteFile ?? null);
-  let summaryMd = unsummarized ? null : readFileSafe(src?.summaryFile ?? null);
+  const mergedMissing = !!src?.audioFile && mergedSummaryMissing(src.audioFile);
+  let noteBody = mergedMissing ? null : readFileSafe(src?.noteFile ?? null);
+  let summaryMd = mergedMissing ? null : readFileSafe(src?.summaryFile ?? null);
+  // The other way round, unmerged and not summarized yet: Drive's is the merge's.
+  const unsummarized = mergedMissing || (!!src?.audioFile && !summaryMd && awaitsOwnSummary(src.audioFile));
 
   if (!transcript && accountId) {
     try { transcript = readFileSafe(await fetchMeetingArtifact(eventId, accountId, 'transcript')); }

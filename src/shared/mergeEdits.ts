@@ -242,14 +242,16 @@ export const lineText = (html: string): string => oneLine(htmlToPlainText(html) 
  * The merged transcript as the user corrected it: each edited line's text and
  * reassigned speaker, labels kept (names go in the context, so the summary
  * still maps labels). Stamps, gaps and the header line stay as they are.
+ * `byHand` = the numbers (from 1) of the text's lines that hold the user's own words.
  */
-export function correctedTranscript(merged: string, overlay: NoteOverlay | undefined): string {
+export function correctedTranscript(merged: string, overlay: NoteOverlay | undefined): { text: string; byHand: number[] } {
   const html = overlay?.segHtml ?? {};
   const who = overlay?.segSpeakers ?? {};
-  if (!Object.keys(html).length && !Object.keys(who).length) return merged;
+  if (!Object.keys(html).length && !Object.keys(who).length) return { text: merged, byHand: [] };
   const { labels } = parseTranscript(merged);
   const labelById = new Map(labels.map((l) => [speakerIdOf(l), l] as const));
   const out: string[] = [];
+  const byHand: number[] = [];
   let n = 0;
   let replaced = false;
   for (const line of merged.split(/\r?\n/)) {
@@ -266,8 +268,9 @@ export function correctedTranscript(merged: string, overlay: NoteOverlay | undef
     replaced = id in html;
     const label = labelById.get(who[id] ?? '') ?? m[2];
     out.push(`${m[1]}${label}${m[3]}${replaced ? lineText(html[id]) : m[4]}`);
+    if (replaced) byHand.push(out.length);
   }
-  return out.join('\n');
+  return { text: out.join('\n'), byHand };
 }
 
 /**

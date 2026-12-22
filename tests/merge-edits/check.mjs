@@ -8,6 +8,7 @@
 // Drives the real recordingMerge.ts / mergeEditsStore.ts on files in a temp
 // dir, with the real overlay merge (@shared/notesOverlayMerge) in memory.
 import * as fs from 'node:fs';
+import fsd from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -387,6 +388,85 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
   w.end();
 }
 
+// ── 8a. unmerge cut short at every single write, then run again ──────────
+// The second run must end exactly where an uninterrupted one does, without
+// asking about edits nobody made after the merge.
+{
+  const WRITES = ['writeFileSync', 'copyFileSync', 'rmSync', 'renameSync', 'linkSync', 'symlinkSync'];
+  // Lets `n` writes through, then every later one fails (the app is gone).
+  const cut = (n, st) => {
+    const real = Object.fromEntries(WRITES.map((k) => [k, fsd[k]])), apply = st.port.apply;
+    let left = n;
+    const gate = (f) => (...a) => { if (left-- <= 0) throw new Error('quit'); return f(...a); };
+    for (const k of WRITES) fsd[k] = gate(real[k]);
+    st.port.apply = gate(apply);
+    return () => { Object.assign(fsd, real); st.port.apply = apply; };
+  };
+  const twoTakes = () => {
+    const w = world();
+    const A = w.take('2026-12-20_1000__Weekly__cal-1', 'cal-1', '10:00', '10:05', ['[00:01] SPK1: short'], { summary: ['short'] }, 5);
+    const B = w.take('2026-12-20_1010__Weekly__cal-1', 'cal-1', '10:10', '11:00', ['[00:01] SPK1: long', '[00:04] SPK1: more'], { summary: ['long'] }, 500);
+    const st = overlayStore({ 'cal-1': { speakerNames: { 'sp-spk1': 'Lena' }, segHtml: { g2: 'MORE' }, summary: ['long, corrected'] } });
+    return { ...w, A, B, st, ids: [A, B].map((x) => path.basename(x)) };
+  };
+  const bare = () => { const w = bookClub(); for (const x of ['summary.md', 'note.json']) fs.rmSync(`${w.A}.${x}`); return w; };
+  const own = () => { const w = bookClub(); w.st.edit('cal-book', { summary: ['the event\'s own'] }); return w; };
+  const cases = {
+    'plain': [bookClub, 'meet-a', { hideSegments: true }],
+    'plain, the first without a summary': [bare, 'meet-a', { hideSegments: true }],
+    'two takes of one event': [twoTakes, 'cal-1', { hideSegments: true }],
+    'into an event': [bookClub, 'cal-book', { into: INTO }],
+    'into an event with edits of its own': [own, 'cal-book', { into: INTO, force: true }],
+  };
+  for (const [what, [make, id, how]] of Object.entries(cases)) {
+    let points = 0;
+    const bad = [];
+    for (const landed of [true, false]) for (let n = 0; ; n++) {
+      const w = make();
+      const f0 = files(w.dir), n0 = w.st.notes(), o0 = Object.fromEntries(Object.keys(n0).map((k) => [k, w.st.content(k)]));
+      const p = merge(w.dir, w.st, w.ids, how);
+      if (landed) {
+        fs.writeFileSync(`${p.primary.base}.summary.md`, 'WHOLE'); fs.writeFileSync(`${p.primary.base}.note.json`, '{"summary":["WHOLE"],"terms":[{"heard":"kwami"}]}');
+        M.markMergeSummarizedIfMerged(p.primary.base); S.finishMergedSummary(p.primary.base, w.st.port);
+      }
+      const back = cut(n, w.st);
+      let done = null;
+      try { done = M.unmergeSegments(w.dir, id, { notes: w.st.port }); } catch { /* quit */ } finally { back(); }
+      const again = done ?? M.unmergeSegments(w.dir, id, { notes: w.st.port });
+      const left = files(w.dir);
+      // Harmless once merge.json is gone or has no audio: nothing reads them (checked below).
+      const stray = Object.keys(left).filter((k) => !(k in f0));
+      const gone = !again.ok && /no merge recorded/.test(again.refused);
+      const restored = Object.keys(f0).every((k) => left[k] === f0[k])
+        && [...new Set([...Object.keys(o0), id])].every((k) => eq(w.st.content(k), o0[k] ?? {}))
+        && M.supersededTakes(w.dir).size === 0 && w.ids.every((k) => M.reprocessBlocked(`${path.join(w.dir, Object.keys(f0).find((x) => x.includes(k) && x.endsWith('.m4a')))}`) === null)
+        && stray.every((k) => (gone ? /\.(segment-(transcript|summary|note)\.\w+|merge-edits\.json|merge\.json|summary-pending\.json)$/ : /\.summary-pending\.json$/).test(k));
+      const remerged = merge(w.dir, w.st, w.ids, how);
+      if ((!again.ok && !gone) || !restored || !remerged.written) bad.push({ landed, n, refused: again.refused, stray, restored, re: remerged.refused });
+      w.end();
+      if (done) break;
+      points++;
+    }
+    check(`8a: ${what}: cut short at any of ${points} writes, running it again finishes it, asking nothing`, points > 8 && bad.length === 0, bad.slice(0, 3));
+  }
+}
+
+// ── 8b. whose note goes to Drive once a merge is undone ───────────────────
+{
+  const w = world();
+  const A = w.take('2026-12-20_1000__Weekly__cal-1', 'cal-1', '10:00', '10:05', ['[00:01] Me: short'], null, 5);
+  const B = w.take('2026-12-20_1010__Weekly__cal-1', 'cal-1', '10:10', '11:00', ['[00:01] Me: long'], null, 500);
+  const st = overlayStore(), ids = [A, B].map((x) => path.basename(x));
+  const run = (o) => { merge(w.dir, st, ids, { hideSegments: true }); return M.unmergeSegments(w.dir, 'cal-1', { notes: st.port, ...o }); };
+  const dry = run({ dryRun: true }), u = M.unmergeSegments(w.dir, 'cal-1', { notes: st.port });
+  check('8b: two takes of one event: the one Notes shows, not the merge\'s first', u.reupload?.key === path.basename(B) && u.resummarize === null, u.reupload?.key);
+  check('8b: …and the dry run says the same', eq(dry.lines, u.lines) && u.lines.some((l) => l.includes(path.basename(B))), dry.lines);
+  fs.rmSync(`${B}.summary.md`);
+  const v = run();
+  check('8b: …without a summary of its own: it is the one summarized', v.resummarize?.key === path.basename(B) && v.reupload === null && fs.existsSync(`${B}.summary-pending.json`) && !fs.existsSync(`${A}.summary-pending.json`));
+  w.end();
+}
+
 // ── 9. the app's dialog: what can be merged ──────────────────────────────
 {
   const w = bookClub();
@@ -430,7 +510,7 @@ const INTO = { eventId: 'cal-book', title: 'Reading group' };
 for (const into of [null, INTO]) {
   // a merge with no record of edits (automatic, or an older build's)
   const w = bookClub();
-  const st = overlayStore();
+  const st = overlayStore(into ? {} : { 'meet-a': { actionDone: { 'a todo#0': true } } });
   M.mergeSegmentsFor({ dir: w.dir, eventIds: w.ids, gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ, ...(into ? { into } : {}) });
   const id = into ? 'cal-book' : 'meet-a', what = into ? '--into' : 'plain';
   check(`9a: a merge without a record (${what}), untouched: unmerges without asking`, M.unmergeSegments(w.dir, id, { notes: st.port, dryRun: true }).ok);
@@ -440,7 +520,7 @@ for (const into of [null, INTO]) {
   check(`9a: …edited: refused, nothing changed (${what})`, !no.ok && no.edited.includes('segHtml') && eq(files(w.dir), f) && eq(st.notes(), n), no);
   const u = M.unmergeSegments(w.dir, id, { notes: st.port, force: true });
   const copy = Object.entries(files(w.dir)).find(([k]) => /unmerged-edits/.test(k))?.[1] ?? '';
-  check(`9a: …forced: a copy is kept, and none of it is left on one recording's note (${what})`, u.ok && copy.includes('WHOLE') && copy.includes('Bella') && eq(st.content(id), into ? {} : { title: 'Club' }), st.content(id));
+  check(`9a: …forced: a copy is kept, and none of it is left on one recording's note (${what})`, u.ok && copy.includes('WHOLE') && copy.includes('Bella') && eq(st.content(id), into ? {} : { title: 'Club', actionDone: { 'a todo#0': true } }), st.content(id));
   w.end();
 }
 {
@@ -468,6 +548,10 @@ for (const into of [null, INTO]) {
   merge(v.dir, v.st, v.ids, { into: INTO });
   fs.rmSync(`${v.A}.m4a`);
   check('9a: …while an --into note keeps its own link to that audio, and keeps hiding its recordings', M.supersededTakes(v.dir).size === 3);
+  // where hard links don't work it is a symlink, and that one is dead now
+  const link = path.join(v.dir, fs.readdirSync(v.dir).find((n) => n.endsWith('__cal-book.m4a')));
+  fs.rmSync(link); fs.symlinkSync(`${path.basename(v.A)}.m4a`, link);
+  check('9a: …unless that link is a symlink to audio that is gone: the recordings show again', M.supersededTakes(v.dir).size === 0 && M.hiddenEventIds(v.dir).size === 0);
   v.end();
 }
 {
@@ -504,7 +588,9 @@ for (const into of [null, INTO]) {
     fs.writeFileSync(`${w.A}.summary.md`, 'WHOLE MEETING'); fs.writeFileSync(`${w.A}.note.json`, '{"summary":["WHOLE"]}');
     M.markMergeSummarized(w.A);
     const u = M.unmergeSegments(w.dir, 'meet-a', { notes: w.st.port });
-    check(`9a: the merged summary does not stay on a first recording that had ${had.length ? 'only a markdown one' : 'none'}`, u.ok && eq(files(w.dir), f0) && !!u.resummarize === !had.length, Object.keys(files(w.dir)));
+    check(`9a: the merged summary does not stay on a first recording that had ${had.length ? 'only a markdown one' : 'none'}`, u.ok && !!u.resummarize === !had.length
+      && (had.length ? !fs.existsSync(`${w.A}.summary-pending.json`) : JSON.parse(read(`${w.A}.summary-pending.json`)).unmerged === true)
+      && (fs.rmSync(`${w.A}.summary-pending.json`, { force: true }), eq(files(w.dir), f0)), Object.keys(files(w.dir)));
     w.end();
   }
 }
@@ -573,6 +659,12 @@ for (const into of [null, INTO]) {
   check('10: post-meet.sh: the prompt holds the corrected transcript, the parts\' notes, then the user\'s own context',
     kept.includes('S1·SPK1: Kwame') && !kept.includes('kwami') && kept.indexOf('PARTS NOTES') > 0 && kept.indexOf('PARTS NOTES') < kept.indexOf('about Dune') && kept.includes('the labels are per segment'), kept);
   check('10: …transcript.txt is left alone, and without the new variables the prompt reads it', read(path.join(dir, 'a.transcript.txt')).includes('kwami') && plain.includes('kwami') && !plain.includes('PARTS NOTES'), plain);
+  // a word added to the dictionary since: in the rest of the transcript, never in a line the user wrote
+  const rules = put('f', '{"from":"kwami","to":"Kwame"}\n{"from":"nemo","to":"Nemo"}\n');
+  const dict = prompt({ YCAL_TRANSCRIPT_FILTER: rules, YCAL_MERGE_CONTEXT: put('c', 'x\n'), YCAL_SUMMARY_HAND_LINES: put('h', '3'),
+    YCAL_SUMMARY_TRANSCRIPT: put('t', '[merged transcript of 2 segments — x]\n[00:01] S1·SPK1: kwami said\n[00:02] S1·SPK1: my nemo, my kwami\n[00:03] S2·SPK1: nemo too\n') });
+  check('10: a new dictionary word reaches the merged summary the first time, the user\'s own lines stay as written',
+    dict.includes('S1·SPK1: Kwame said\n[00:02] S1·SPK1: my nemo, my kwami\n[00:03] S2·SPK1: Nemo too') && read(path.join(dir, 'a.transcript.txt')).includes('Kwame'), dict.slice(0, 1500));
   fs.rmSync(dir, { recursive: true, force: true });
 }
 

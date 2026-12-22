@@ -465,8 +465,11 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && fs.readFileSync(`${base['meet-1']}.m4a`, 'utf8') === 'audio of meet-1' && snap() === s0, snap());
   const plain = M.mergeSegmentsFor({ dir, eventIds: ids, gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
   const un2 = M.unmergeSegments(dir, 'meet-1');
+  // Noted on disk as well: a quit before that summary still gets it made.
+  const noted = JSON.parse(fs.readFileSync(`${base['meet-1']}.summary-pending.json`, 'utf8'));
+  fs.rmSync(`${base['meet-1']}.summary-pending.json`);
   check('E unmerge of a plain merge: own transcript back, re-summarize requested',
-    plain.written && un2.ok && un2.resummarize?.eventId === 'meet-1' && fs.readFileSync(`${base['meet-1']}.transcript.txt`, 'utf8') === '[00:01] Me: in meet-1\n' && snap() === s0, snap());
+    plain.written && un2.ok && un2.resummarize?.eventId === 'meet-1' && noted.unmerged === true && noted.attempts === 0 && fs.readFileSync(`${base['meet-1']}.transcript.txt`, 'utf8') === '[00:01] Me: in meet-1\n' && snap() === s0, snap());
   fs.rmSync(dir, { recursive: true, force: true });
   check('E tripwire: Notes list hides merged-into segments (local + Drive rows)',
     /if \(hidden\.has\(r\.baseName\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')) && /if \(hiddenMerged\.has\(a\.eventId\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));

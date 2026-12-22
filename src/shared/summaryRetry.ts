@@ -25,6 +25,10 @@ export interface SummaryPendingMarker {
   error: string;
   /// Set once the attempts are used up, so the sweep says so only once.
   gaveUp?: boolean;
+  /// Left by an unmerge: this recording has no summary of its own yet, and the
+  /// one Drive holds for its event is the whole merged meeting's — not shown
+  /// for it, and taken off Drive by its next upload.
+  unmerged?: boolean;
 }
 
 /// Attempts in total, the original run included. After the last one the
@@ -97,6 +101,7 @@ export function nextSummaryPending(
     firstFailedAt: firstOk ? (prev?.firstFailedAt as string) : now,
     lastAttemptAt: now,
     error: failure.error.slice(-600),
+    ...(prev?.unmerged === true ? { unmerged: true } : {}),
   };
 }
 

@@ -54,6 +54,12 @@ export function readSummaryPending(marker: string): Partial<SummaryPendingMarker
   } catch { return null; }
 }
 
+/// Unmerged and still without a summary of its own (SummaryPendingMarker.unmerged):
+/// a summary Drive holds for its event is the merged meeting's.
+export function awaitsOwnSummary(audioFile: string): boolean {
+  return readSummaryPending(summaryPendingPath(audioFile))?.unmerged === true;
+}
+
 function eventIdFromAudioFile(audioFile: string): string | null {
   const base = path.basename(audioFile, '.m4a');
   const sep = base.lastIndexOf('__');
