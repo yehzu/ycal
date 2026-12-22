@@ -605,9 +605,12 @@ def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, sa
         for hit, (s, e) in zip(found, lines):
             if hit is None or e - s < LINE_VOICE_MIN_S:
                 continue
-            v = embed(audio[int(s * SR):int(min(e, s + UNIT_S) * SR)])
-            if v:
-                hit["like"] = max(cosine(v, p) for p in prints)
+            # All of it, a unit at a time: whisper runs lines on over a
+            # pause, with the loudspeakers first and the user after.
+            starts = [s + i * UNIT_S for i in range(int((e - s) // UNIT_S) + 1)]
+            heard = [embed(audio[int(b * SR):int(min(e, b + UNIT_S) * SR)]) for b in starts if e - b >= LINE_VOICE_MIN_S]
+            if any(heard):
+                hit["like"] = max(cosine(v, p) for v in heard if v for p in prints)
                 hit["keep"] = "own" if hit["like"] >= library["thresholds"]["candidate"] else None
         if not any(found):
             say("nothing changed")
