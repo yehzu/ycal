@@ -36,14 +36,6 @@ import { isNumberedSpeaker } from './continuousRecording';
 import { speakerIdOf } from './voiceprint';
 import { addedLabel, addedSpeakers, addedSpeakersText, isAddedSpeaker } from './addedSpeaker';
 
-/**
- * Splitting a merged note from the app: off until its known gaps are closed
- * (`ycal recordings unmerge --yes` is there meanwhile). Off = no button, and
- * main refuses the call. Everything unmerge needs is still written by a merge.
- */
-export const APP_UNMERGE: boolean = false;
-export const UNMERGE_LATER = 'Splitting a merged note back into its recordings comes in the next version.';
-
 /** What a merge knows about one part's transcript, kept in merge.json. */
 export interface PartShape {
   /** The take's file stem. */

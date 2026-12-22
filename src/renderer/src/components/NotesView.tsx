@@ -25,7 +25,6 @@ import type { NotesStore } from '../notes';
 import { useGlossary, type GlossaryStore } from '../glossary';
 import { mdInline } from '../mdInline';
 import { MergeDialog } from './MergeDialog';
-import { APP_UNMERGE, UNMERGE_LATER } from '@shared/mergeEdits';
 import { OutsideBadge } from './OutsideBadge';
 import { applyActionDone, toggleActionDone } from '@shared/noteActionDone';
 import { addedSpeakers, speakerForName } from '@shared/addedSpeaker';
@@ -1126,7 +1125,7 @@ function NoteDoc({
           <span className={'nt-saved' + (showSaved ? ' show' : '')}><span className="pulse" />Saved</span>
           <div className="nt-status-actions">
             {base.merged
-              ? APP_UNMERGE && <button className="nt-btn" disabled={busy || unmerging} title="Split this note back into its recordings"
+              ? <button className="nt-btn" disabled={busy || unmerging} title="Split this note back into its recordings"
                   onClick={() => void unmerge()}>{unmerging ? 'Unmerging…' : 'Unmerge'}</button>
               : base.audioFile && !fromMeet && <button className="nt-btn" disabled={busy} title="Join recordings of the same meeting into one note"
                   onClick={() => setMergeOpen(true)}>Merge with…</button>}
@@ -1145,7 +1144,6 @@ function NoteDoc({
           </p>
         ))}
         {base.merged && <MergedParts parts={base.merged} />}
-        {base.merged && !APP_UNMERGE && <p className="nt-merged-later">{UNMERGE_LATER} The recordings and your edits from before the merge are kept.</p>}
         {mergeOpen && <MergeDialog eventId={base.id} eventsBetween={eventsBetween} onClose={() => setMergeOpen(false)}
           onMerged={(id, gone) => { setMergeOpen(false); onMerged(id, gone); }} />}
 
