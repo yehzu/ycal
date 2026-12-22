@@ -54,6 +54,20 @@ export function readSummaryPending(marker: string): Partial<SummaryPendingMarker
   } catch { return null; }
 }
 
+/// A marker an unmerge left (`after` = the merge's file stem) waits until that
+/// merge is gone. One without its audio is: an --into record loses the audio
+/// just before merge.json, and a quit between the two leaves nothing that can
+/// be unmerged again.
+export function waitsForUnmerge(dir: string, after: string | undefined): boolean {
+  return !!after && ['merge.json', 'm4a'].every((x) => fs.existsSync(path.join(dir, `${after}.${x}`)));
+}
+
+/// Unmerged and still without a summary of its own (SummaryPendingMarker.unmerged):
+/// a summary Drive holds for its event is the merged meeting's.
+export function awaitsOwnSummary(audioFile: string): boolean {
+  return readSummaryPending(summaryPendingPath(audioFile))?.unmerged === true;
+}
+
 function eventIdFromAudioFile(audioFile: string): string | null {
   const base = path.basename(audioFile, '.m4a');
   const sep = base.lastIndexOf('__');
@@ -106,6 +120,7 @@ export async function sweepPendingSummaries(deps: SummarySweepDeps): Promise<Sum
   for (const name of names) {
     if (!name.endsWith('.summary-pending.json')) continue;
     const marker = path.join(deps.dir, name);
+    if (!fs.existsSync(marker)) continue;   // called off (an unmerge) while another one ran
     const audioFile = marker.replace(/\.summary-pending\.json$/, '.m4a');
     if (!fs.existsSync(audioFile)) { try { fs.unlinkSync(marker); } catch { /* */ } continue; }
     // Somebody already fixed it (an explicit Re-summarize, a file copied in
@@ -114,6 +129,8 @@ export async function sweepPendingSummaries(deps: SummarySweepDeps): Promise<Sum
     const m = readSummaryPending(marker) ?? {};
     const eventId = (typeof m.eventId === 'string' && m.eventId) || eventIdFromAudioFile(audioFile);
     if (!eventId) continue;
+    // An unmerge cut short: run again, it finishes, and then this is due.
+    if (waitsForUnmerge(deps.dir, m.after)) { report.stillPending++; continue; }
     // Leave it alone while this event is in the pipeline — the same file
     // being processed, or the meeting being recorded again right now.
     if (deps.isBusy(eventId, audioFile)) { report.stillPending++; continue; }

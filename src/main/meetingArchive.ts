@@ -977,6 +977,15 @@ export async function removeMeetingNoteSidecar(eventId: string, accountId: strin
   fs.rmSync(cacheNotePath(eventId), { force: true });
 }
 
+/** The archived summary (and its structured note) is not this recording's and nothing replaces it yet. Throws when Drive can't be asked. */
+export async function removeMeetingSummary(eventId: string, accountId: string): Promise<void> {
+  const api = await apiFor(accountId);
+  const remote = await api.file(nameFor(eventId, 'summary'));
+  if (remote?.id) await api.delete(remote.id);
+  fs.rmSync(cachePath(eventId, 'summary'), { force: true });
+  await removeMeetingNoteSidecar(eventId, accountId);
+}
+
 // Return the parsed note.json body (string), preferring the local cache
 // when it's at least as fresh as Drive's copy. Null when neither has one.
 export async function fetchMeetingNoteSidecar(

@@ -41,7 +41,7 @@ import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalen
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady } from './recorderSetup';
-import { archiveStateAnywhere, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, removeMeetingNoteSidecar, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { archiveStateAnywhere, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { isMeetImportTake } from './meetImport';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 import { listAccounts } from './tokenStore';
@@ -71,7 +71,7 @@ import {
 } from '@shared/activeMeetPresence';
 import { isSummaryPending, judgeSummaryRetry, nextSummaryPending } from '@shared/summaryRetry';
 import {
-  type SummarySweepReport, beginAutomaticRetry, readSummaryPending, summaryPendingPath,
+  type SummarySweepReport, awaitsOwnSummary, beginAutomaticRetry, readSummaryPending, summaryPendingPath, waitsForUnmerge,
   sweepPendingSummaries,
 } from './summaryRetrySweep';
 import {
@@ -98,8 +98,8 @@ import { isAdHocId,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { type ArchiveDrive, busySelectors, heldByMerge, ownTakesOf, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, writeSegmentInfo } from './recordingMerge';
-import type { MergeCandidate } from '@shared/types';
+import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
+import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareMergedSummary } from './mergeEditsStore';
 
 // Re-export for index.ts → IPC plumbing. Keeps meetRecorder.ts as the
@@ -3313,12 +3313,38 @@ export async function mergeRecordingsCli(
 }
 
 /**
+ * Put a later recording of a merged note's event into the note (the app's
+ * "Add to this note", `ycal recordings add`). Returns once the files are
+ * written; the merged summary runs on, unless `wait`.
+ */
+export async function addToMergedNote(noteId: string, takeKey: string, opts: { dryRun: boolean; wait?: boolean }): Promise<{ ok: boolean; refused: string | null; frozen: string[] }> {
+  const statuses = [...recordings.values()];
+  const busy = [...unmergeBusy(recordingsDir(), noteId, statuses, mergeSummariesInFlight), ...busySelectors([takeKey], recordingsDir(), statuses)];
+  if (busy.length > 0) return { ok: false, refused: 'still recording or processing — try again when it is done', frozen: [] };
+  const add = (dryRun: boolean): ReturnType<typeof addToMerge> => addToMerge(recordingsDir(), noteId, takeKey, { notes: notesPort, dryRun });
+  let r = add(true);
+  // An upload of the note under way read it as it was, and could end after the
+  // one with this recording in it.
+  if (r.primary && (uploadsRunning.has(r.primary.eventId) || unmerging.has(r.primary.eventId))) {
+    return { ok: false, refused: 'its note is being uploaded to Drive or unmerged — try again when it is done', frozen: [] };
+  }
+  if (r.ok && !opts.dryRun) r = add(false);
+  if (r.ok && !opts.dryRun && r.primary) {
+    const p = r.primary;
+    rlog(`merge(add) ${takeKey} added to ${p.eventId}`);
+    const summary = summarizeMerge(p).catch((e) => rlog(`merge(add) summary of ${p.eventId} failed — retried later: ${e instanceof Error ? e.message : String(e)}`));
+    if (opts.wait) await summary;
+  } else if (!r.ok) rlog(`merge(add) ${takeKey} not added to ${noteId} — ${r.refused}`);
+  return { ok: r.ok, refused: r.refused, frozen: r.frozen };
+}
+
+/**
  * `ycal recordings unmerge <primary-id> [--dry-run] [--force]` (cli.ts), and
  * the app's Unmerge. `edited` = refused because the merged note was edited
  * since the merge; `force` goes ahead and keeps a copy of those edits.
  */
 export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boolean; force?: boolean }): Promise<{ text: string; ok: boolean; edited?: string[]; unmerged?: boolean; notes?: string[] }> {
-  // Not while a take of it is in the pipeline or its merged summary runs.
+  // Not while a take of it is in the pipeline or its merged summary runs, nor (onItsWay) while its note is on its way up.
   const isBusy = (): string[] => unmergeBusy(recordingsDir(), primaryId, [...recordings.values()], mergeSummariesInFlight);
   const refuse = (busy: string[]): { ok: false; text: string } => ({ ok: false, text: `still recording / processing: ${busy.join(', ')} — try again when it is done\n` });
   if (!opts.dryRun && isBusy().length > 0) return refuse(isBusy());
@@ -3332,52 +3358,58 @@ export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boo
   const notes: string[] = [];
   if (!plan.ok) return { ok: false, text: `${text}REFUSED: ${plan.refused}\n`, ...(plan.edited ? { edited: plan.edited } : {}) };
   if (opts.dryRun) return { ok: true, text: text + plan.lines.join('\n') + '\n' };
-  if (plan.dropArchive) {
-    const drive = await removeMergedArchive(plan.dropArchive, intoDrive, os.hostname(), plan.mergedTranscript ?? null);
-    rlog(`unmerge(cli) ${primaryId}: ${drive.line}`);
-    if (!drive.ok) return { ok: false, text: `REFUSED: ${drive.line}\n` };
-    text += `${drive.line}\n`;
-    if (drive.kept) notes.push('Drive holds another note for this event (not the merged one). It was left as it is.');
-  } else if (plan.primary) {
-    notes.push('The merged note stays on Drive, so it is still listed. Delete it there if you no longer want it.');
-  }
-  const { dropArchive, primary } = plan;
-  // Something changed while Drive was asked: still merged, so its note goes back up.
-  const stop = <T,>(r: T): T => {
-    if (dropArchive && primary) markUploadPending(artifactsInputFor(primary.audioFile, { eventId: primary.eventId, title: primary.title }), 'unmerge stopped after its Drive note was removed');
-    return r;
-  };
-  if (dropArchive && isBusy().length > 0) return stop(refuse(isBusy()));
-  plan = undo(false);
-  if (!plan.ok) return stop({ ok: false, text: `${text}REFUSED: ${plan.refused}\n`, ...(plan.edited ? { edited: plan.edited } : {}) });
-  text += plan.lines.join('\n') + '\n';
-  rlog(`unmerge(cli) ${primaryId}: ${plan.lines.length} step(s)`);
-  if (dropArchive) {
-    // The event was recorded here since: that recording's note takes the
-    // merged one's place on Drive (kept pending when it can't go up now).
-    const size = (f: string): number => { try { return fs.statSync(f).size; } catch { return 0; } };
-    const own = ownTakesOf(recordingsDir(), dropArchive).sort((a, b) => size(b.audioFile) - size(a.audioFile))[0];
-    if (own) await uploadArtifacts(artifactsInputFor(own.audioFile, { eventId: own.eventId, title: own.title }));
-  }
+  const { dropArchive, into } = plan;
+  const primary = plan.primary!;
+  const onItsWay = (): boolean => (uploadsRunning.get(primary.eventId) ?? 0) > 0;
+  const uploading = { ok: false, text: 'its note is being uploaded to Drive — try again when it is done\n' };
+  if (onItsWay()) return uploading;
+  if (unmerging.has(primary.eventId)) return { ok: false, text: 'it is being unmerged already\n' };
+  unmerging.add(primary.eventId);   // the retry of pending uploads leaves this event alone meanwhile
+  try {
+    if (dropArchive) {
+      // Still merged here until the files below change: a note taken off Drive
+      // (all of it, or part) is owed again until then, and goes back up by
+      // itself if this stops. Not when Drive holds another recording's.
+      const drive = await removeMergedArchive(dropArchive, intoDrive, os.hostname(), plan.mergedTranscript ?? null, (accountId) => {
+        markUploadPending(artifactsInputFor(primary.audioFile, { eventId: primary.eventId, title: primary.title, accountId }), 'an unmerge began removing its Drive note');
+      });
+      rlog(`unmerge(cli) ${primaryId}: ${drive.line}`);
+      if (!drive.ok) return { ok: false, text: `REFUSED: ${drive.line}\n` };
+      text += `${drive.line}\n`;
+      if (drive.kept) notes.push('Drive holds another note for this event (not the merged one). It was left as it is.');
+      if (isBusy().length > 0) return refuse(isBusy());
+      if (onItsWay()) return uploading;
+    }
+    plan = undo(false);
+    if (!plan.ok) return { ok: false, text: `${text}REFUSED: ${plan.refused}\n`, ...(plan.edited ? { edited: plan.edited } : {}) };
+    text += plan.lines.join('\n') + '\n';
+    rlog(`unmerge(cli) ${primaryId}: ${plan.lines.length} step(s)`);
+    // An --into merge, and the event was recorded here too: that recording's
+    // note takes the merged one's place on Drive (kept pending when it can't
+    // go up now; not forced, so a longer one there stays).
+    const took = plan.own ? await uploadPending(plan.own.audioFile) : [];
+    if (into && !dropArchive && !took.length) {
+      notes.push('The merged note stays on Drive, so it is still listed. Delete it there if you no longer want it.');
+    }
+  } finally { unmerging.delete(primary.eventId); }
   if (plan.resummarize) {
     try {
-      await resummarizeRecording(plan.resummarize.eventId, plan.resummarize.audioFile, plan.resummarize.title);
+      await resummarizeRecording(plan.resummarize.eventId, plan.resummarize.audioFile, plan.resummarize.title, readUploadPending(plan.resummarize.audioFile)?.accountId ?? undefined, notesPort.overlay(plan.resummarize.eventId)?.reprocessContext);
       const st = recordings.get(plan.resummarize.eventId);
       if (st?.state === 'failed') throw new Error(st.error ?? 'summary failed');
-      text += 'summary of the restored segment done\n';
+      text += 'summary of the restored recording done\n';
     } catch (e) {
       text += `re-summarize failed: ${e instanceof Error ? e.message : String(e)}\n`;
-      notes.push('The first recording has no summary of its own yet; making one failed and is tried again later. Until then Drive still shows the merged summary for it.');
+      notes.push('One recording has no summary of its own yet: making it failed and is tried again later.');
       return { ok: false, text, unmerged: true, notes };
     }
   }
   if (plan.reupload) {
-    // Its own note came back from the kept copy (no claude run): it replaces
-    // the merged one on Drive, as the re-summarize upload did.
-    const r = plan.reupload;
-    const kinds = await uploadArtifacts({ ...artifactsInputFor(r.audioFile, { eventId: r.eventId, title: r.title }), force: true });
+    // The recording this event's note is about again (no claude run): it
+    // replaces the merged one on Drive, as the re-summarize upload did.
+    const kinds = await uploadPending(plan.reupload.audioFile);
     text += kinds.length > 0 ? `restored note uploaded (${kinds.join(', ')})\n` : 'restored note not uploaded yet — kept pending, retried later (see recorder.log)\n';
-    if (kinds.length === 0) notes.push('The first recording\'s own note could not be uploaded yet. Until it is, other Macs still see the merged one.');
+    if (kinds.length === 0) notes.push('The recording\'s own note could not be uploaded yet. Until it is, other Macs still see the merged one.');
   }
   return { ok: true, text, unmerged: true, notes };
 }
@@ -3555,6 +3587,7 @@ async function postProcess(
         const mergeInput = mergedRecord ? prepareMergedSummary(audioFile.replace(/\.m4a$/, ''), notesPort) : null;
         if (mergeInput) {
           envExtras.YCAL_SUMMARY_TRANSCRIPT = mergeInput.transcript;
+          envExtras.YCAL_SUMMARY_HAND_LINES = mergeInput.handLines;
           envExtras.YCAL_MERGE_CONTEXT = mergeInput.context;
         }
         if (mergedRecord) rlog(`postProcess(${eventId}) merged transcript — voiceprint names left out of the summary prompt`);
@@ -3699,8 +3732,13 @@ async function postProcess(
     // summary run must not trigger another merge.
     // Opt-in (recorderContinuous.autoMerge, default off).
     if (!summaryOnly && !explicit && !background) gateAutoMerge(getUiSettings().recorderContinuous, () => autoMergeAfter(eventId, audioFile));
+    const beside = !background && !summaryOnly ? takeBesideMerge(audioFile) : null;
     if (!background) {
-      const n = new Notification({
+      const n = new Notification(beside ? {
+        title: beside.blocked ? 'yCal · recorded, kept beside the merged note' : 'yCal · recorded, not in the merged note yet',
+        body: beside.blocked ? `${title || 'Meeting'} — it can’t be added to the note (${beside.blocked}). It stays on this Mac.`
+          : `${title || 'Meeting'} — open its note and choose “Add to this note”.`,
+      } : {
         title: 'yCal · meeting notes ready',
         body: title,
       });
@@ -4104,15 +4142,29 @@ type UploadArtifactsInput = {
   startedAt: number;
   endsAt: number | undefined;
   force?: boolean;
+  /// What an unmerge owes Drive (its marker says `force`): still so if it fails
+  /// again, but it only replaces what is there while Notes shows this recording.
+  owed?: boolean;
 };
 
 // `<base>.upload-pending.json` beside the audio marks a recording whose
 // Drive upload hasn't succeeded yet. It carries what a retry needs (the
 // in-memory status is gone by then). Written on any failure, removed on
 // success or on a deliberate guard skip; retryPendingUploads() sweeps them.
-function pendingMarkerPath(audioFile: string): string {
-  return audioFile.replace(/\.m4a$/, '.upload-pending.json');
+// An unmerge writes one too (recordingMerge.ts#settleUnmerge): `force` = it
+// replaces the merged note whatever its size (unless the event was recorded
+// again since, longer: carriesEventNote), `after` = not before that
+// merge's record is gone (the unmerge was cut short: run again, it finishes).
+const pendingMarkerPath = uploadPendingPath;
+interface UploadPendingMarker { eventId?: string; title?: string; accountId?: string | null; startedAt?: number; endsAt?: number | null; force?: boolean; after?: string }
+function readUploadPending(audioFile: string): UploadPendingMarker | null {
+  try { return JSON.parse(fs.readFileSync(pendingMarkerPath(audioFile), 'utf-8')) as UploadPendingMarker; } catch { return null; }
 }
+
+/// Events whose merge is being undone, and uploads under way per event: an
+/// unmerge and an upload of the same note never cross.
+const unmerging = new Set<string>();
+const uploadsRunning = new Map<string, number>();
 
 function markUploadPending(input: UploadArtifactsInput, error: string): void {
   try {
@@ -4122,6 +4174,7 @@ function markUploadPending(input: UploadArtifactsInput, error: string): void {
       accountId: input.accountId ?? null,
       startedAt: input.startedAt,
       endsAt: input.endsAt ?? null,
+      ...(input.owed ? { force: true } : {}),
       error,
       failedAt: new Date().toISOString(),
     }, null, 2));
@@ -4134,13 +4187,47 @@ function clearUploadPending(audioFile: string): void {
   try { fs.unlinkSync(pendingMarkerPath(audioFile)); } catch { /* none */ }
 }
 
+function takeBesideMerge(audioFile: string): OutsideTake | null {
+  try { return outsideTake(audioFile); } catch { return null; }
+}
+
+// In doubt the ordinary size guard decides.
+function stillCarriesNote(audioFile: string): boolean {
+  try { return carriesEventNote(audioFile); } catch { return false; }
+}
+
+// In doubt it is uploaded, as every recording always was.
+function waitsBesideMerge(audioFile: string): boolean {
+  try { return besideMerge(audioFile); }
+  catch (e) {
+    rlog(`upload: could not tell whether ${path.basename(audioFile)} belongs beside a merged note — uploading it:`, e);
+    return false;
+  }
+}
+
 // Every outcome goes to recorder.log: until 2026-10-22 these were
 // console-only, and 49 recordings missing from Drive left no trace at all.
 async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audio' | 'transcript' | 'summary'>> {
+  uploadsRunning.set(input.eventId, (uploadsRunning.get(input.eventId) ?? 0) + 1);
+  try { return await sendArtifacts(input); }
+  finally {
+    const left = (uploadsRunning.get(input.eventId) ?? 1) - 1;
+    if (left > 0) uploadsRunning.set(input.eventId, left); else uploadsRunning.delete(input.eventId);
+  }
+}
+
+async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio' | 'transcript' | 'summary'>> {
   // Drive keeps one note per event, and this event's is the merged one.
   if (heldByMerge(input.audioFile)) {
     rlog(`upload(${input.eventId}) skipped — part of this event's merged note, which stays on Drive`);
     clearUploadPending(input.audioFile);
+    return [];
+  }
+  // Recorded beside that merged note: it would replace it. Kept pending, so
+  // it goes up by itself once the note is unmerged or gone.
+  if (waitsBesideMerge(input.audioFile)) {
+    if (!fs.existsSync(pendingMarkerPath(input.audioFile))) rlog(`upload(${input.eventId}) held — this event has a merged note on Drive that this recording is not part of`);
+    markUploadPending(input, 'held: not part of this event\'s merged note');
     return [];
   }
   // Resolve which account's appdata to push to: the event's own account.
@@ -4217,7 +4304,7 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
       transcriptFile: input.transcriptFile,
       summaryFile: input.summaryFile,
       uploadAudio,
-      force: input.force,
+      force: input.force || (input.owed && stillCarriesNote(input.audioFile)),
       ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
     if (res.skipped) {
@@ -4234,6 +4321,9 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
       await uploadMeetingNoteSidecar(input.eventId, accountId, fs.readFileSync(noteFile, 'utf-8'));
     } else if (res.uploaded.summary) {
       await removeMeetingNoteSidecar(input.eventId, accountId);   // throws → pending, tried again
+    } else if (!input.summaryFile && awaitsOwnSummary(input.audioFile)) {
+      // Unmerged, no summary of its own yet: the one there is the whole meeting's.
+      await removeMeetingSummary(input.eventId, accountId);       // likewise
     }
     const uploaded = Object.keys(res.uploaded) as Array<'audio' | 'transcript' | 'summary'>;
     if (Object.keys(res.errors).length > 0) {
@@ -4253,6 +4343,23 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
   }
 }
 
+// Upload what a pending marker asks for, with whatever artifacts are on disk now.
+async function uploadPending(audioFile: string): Promise<Array<'audio' | 'transcript' | 'summary'>> {
+  const m = readUploadPending(audioFile) ?? {};
+  const eventId = m.eventId ?? eventIdFromAudioFile(audioFile);
+  if (!eventId) return [];
+  return uploadArtifacts({
+    ...artifactsInputFor(audioFile, {
+      eventId,
+      title: m.title ?? titleFromAudioFile(audioFile),
+      accountId: m.accountId ?? undefined,
+      startedAt: m.startedAt,
+      endsAt: m.endsAt ?? undefined,
+    }),
+    ...(m.force === true ? { owed: true } : {}),
+  });
+}
+
 // Sweep the pending markers and upload each recording again with whatever
 // artifacts are on disk now. Serial: one recording's upload at a time.
 export async function retryPendingUploads(): Promise<{ retried: number; stillPending: number }> {
@@ -4269,18 +4376,13 @@ export async function retryPendingUploads(): Promise<{ retried: number; stillPen
     const busy = [...recordings.values()].some((r) => r.audioFile === audioFile
       && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading'));
     if (busy) continue;
-    let m: { eventId?: string; title?: string; accountId?: string | null; startedAt?: number; endsAt?: number | null };
-    try { m = JSON.parse(fs.readFileSync(marker, 'utf-8')); } catch { m = {}; }
-    const eventId = m.eventId ?? eventIdFromAudioFile(audioFile);
+    if (!fs.existsSync(marker)) continue;   // called off while another one was going up
+    const m = readUploadPending(audioFile);
+    const eventId = m?.eventId ?? eventIdFromAudioFile(audioFile);
     if (!eventId) continue;
+    if (unmerging.has(eventId) || waitsForUnmerge(recordingsDir(), m?.after)) { stillPending++; continue; }
     retried++;
-    await uploadArtifacts(artifactsInputFor(audioFile, {
-      eventId,
-      title: m.title ?? titleFromAudioFile(audioFile),
-      accountId: m.accountId ?? undefined,
-      startedAt: m.startedAt,
-      endsAt: m.endsAt ?? undefined,
-    }));
+    await uploadPending(audioFile);
     if (fs.existsSync(marker)) stillPending++;
   }
   if (retried > 0) rlog(`retryPendingUploads retried=${retried} stillPending=${stillPending}`);

@@ -14,6 +14,7 @@
 //     or fails the summary step when told to (a control file).
 // Nothing here touches the real userData, ~/.ycal or ~/Recordings.
 import * as fs from 'node:fs';
+import fsd from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,15 +83,17 @@ const read = (f) => { try { return f ? (await_fs().readFileSync(f, 'utf8')) : nu
 import * as fsMod from 'node:fs';
 function await_fs() { return fsMod; }
 export async function uploadMeetingArtifacts(i) {
+  await globalThis.__ycalOnUpload?.(i);
   uploads.push({ eventId: i.eventId, accountId: i.accountId, transcript: read(i.transcriptFile), summary: read(i.summaryFile), force: i.force });
-  return { uploaded: { transcript: 'id-t', summary: 'id-s' }, errors: {} };
+  return { uploaded: { transcript: 'id-t', ...(i.summaryFile ? { summary: 'id-s' } : {}) }, errors: {} };
 }
 export async function uploadMeetingNoteSidecar() { return null; }
 export async function removeMeetingNoteSidecar(id) { (globalThis.__ycalSidecars ||= []).push(id); }
+export async function removeMeetingSummary(id) { (globalThis.__ycalNoSummary ||= []).push(id); if (globalThis.__ycalDrive?.failRemove) throw new Error('offline'); }
 export async function listMeetingArchive(id, acct) { const d = globalThis.__ycalDrive; if (!d) return null; if (d.offline) throw new Error('offline'); return d.archive ? { has: { transcript: true, summary: true }, meta: { hostname: d.archive.hostname } } : null; }
-export async function fetchMeetingArtifact() { const f = '${HOME}/archived-transcript'; fsMod.writeFileSync(f, globalThis.__ycalDrive.archive.transcript); return f; }
+export async function fetchMeetingArtifact() { globalThis.__ycalDrive.whileAsked?.(); const f = '${HOME}/archived-transcript'; fsMod.writeFileSync(f, globalThis.__ycalDrive.archive.transcript); return f; }
 export async function listAllMeetingArchives() { return []; }
-export async function deleteMeetingArchive() { if (globalThis.__ycalDrive) globalThis.__ycalDrive.archive = null; return { driveDeleted: 1 }; }
+export async function deleteMeetingArchive() { if (globalThis.__ycalDrive) { globalThis.__ycalDrive.archive = null; globalThis.__ycalDrive.onDeleted?.(); } return { driveDeleted: 1 }; }
 export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `);
 
@@ -362,9 +365,16 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   await until(() => !fs.existsSync(`${b}.summary-pending.json`));
   await new Promise((r) => setTimeout(r, 300));
   check('9: the second take\'s own late summary never replaces the merged note on Drive', /summary of/.test(read(`${b}.summary.md`)) && uploads().length === 0, JSON.stringify(uploads()));
+  // The one Notes shows: the larger, else the first.
+  const NOTE9 = fs.statSync(`${b}.m4a`).size > fs.statSync(`${a}.m4a`).size ? b : a;
+  (globalThis.__ycalNoSummary ||= []).length = 0;
   fs.writeFileSync(CTL, 'fail-summary');
   const u = await MR.unmergeRecordingCli(keys[0], { dryRun: false });
-  check('9: unmerged, its own summary fails: said so, and the merged one is not left as its own', u.unmerged === true && u.notes.length === 1 && /tried again later/.test(u.notes[0]) && !fs.existsSync(`${a}.summary.md`) && fs.existsSync(`${a}.summary-pending.json`), JSON.stringify(u));
+  check('9: unmerged, its own summary fails: said so, and the merged one is not left as its own', u.unmerged === true && u.notes.length === 1 && /tried again later/.test(u.notes[0]) && !fs.existsSync(`${a}.summary.md`) && fs.existsSync(`${NOTE9}.summary-pending.json`), JSON.stringify(u));
+  // Drive still held the merged summary for this event.
+  const last = uploads().at(-1);
+  check('9: …the recording Notes shows is what went to Drive, and the merged summary was taken off it', last?.eventId === 'meet-9' && last.transcript === read(`${NOTE9}.transcript.txt`) && last.summary === null && eq(globalThis.__ycalNoSummary, ['meet-9']), JSON.stringify({ last, gone: globalThis.__ycalNoSummary }));
+  check('9: …the retry knows it is the first of its own', JSON.parse(read(`${NOTE9}.summary-pending.json`)).unmerged === true && JSON.parse(read(`${NOTE9}.summary-pending.json`)).attempts === 1);
   fs.rmSync(CTL, { force: true });
 }
 
@@ -396,6 +406,243 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   uploads().length = 0;
   await MR.retryPendingUploads();
   check('20: a merged note 0.8.69 left pending without an account goes up by itself', uploads().length === 1 && uploads()[0].accountId === 'acct' && !fs.existsSync(`${rec}.upload-pending.json`), JSON.stringify(uploads()));
+}
+
+// ── 10. two takes of one event, unmerged: Drive gets the one Notes shows ──
+{
+  reset(); clean();
+  globalThis.__ycalDrive = { archive: null, offline: false };
+  const a = take('2026-12-18_2200__Weekly__meet-10', 'meet-10', '22:00', '22:05');
+  const b = take('2026-12-18_2210__Weekly__meet-10', 'meet-10', '22:10', '22:50');
+  fs.writeFileSync(`${b}.m4a`, 'x'.repeat(5000));
+  await MR.mergeRecordingsCli([a, b].map((x) => path.basename(x)), { dryRun: false, force: false, hideSegments: true });
+  uploads().length = 0; fs.rmSync(RUNS, { force: true });
+  const u = await MR.unmergeRecordingCli('meet-10', { dryRun: false });
+  check('10: unmerged, the longer take\'s own note replaces the merged one on Drive, not the first take\'s, with no summary run',
+    u.ok && uploads().length === 1 && uploads()[0].force === true && uploads()[0].transcript === read(`${b}.transcript.txt`) && uploads()[0].summary === read(`${b}.summary.md`) && runs().length === 0, JSON.stringify({ t: u.text, u: uploads() }));
+}
+
+// ── 11. an unmerge stopped after Drive was asked: what it must not send there ─
+{
+  for (const removed of [false, true]) {
+    reset(); clean();
+    const ev = `meet-11${removed}`;
+    take('2026-12-18_2300__Weekly__meet-11a', 'meet-11a', '23:00', '23:20');
+    take('2026-12-18_2325__Weekly__meet-11b', 'meet-11b', '23:25', '23:50');
+    const drive = globalThis.__ycalDrive = { archive: null, offline: false };
+    await MR.mergeRecordingsCli(['meet-11a', 'meet-11b'], { dryRun: false, force: false, into: ev, title: 'Club', accountId: 'acct', hideSegments: true });
+    const rec = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${ev}.m4a`)).replace('.m4a', ''));
+    // Another Mac's recording of the event is there now — or still our merged note.
+    drive.archive = removed ? { transcript: read(`${rec}.transcript.txt`), hostname: os.hostname() } : { transcript: '[00:01] Me: the other Mac\n', hostname: 'air' };
+    const f = path.join(USERDATA, 'meeting-notes.json');
+    drive.whileAsked = () => {   // an edit from another Mac syncs in meanwhile
+      const o = fs.existsSync(f) ? JSON.parse(read(f)) : { version: 1, notes: {} };
+      o.updatedAt = Date.now() + 5; o.notes[ev] = { ...o.notes[ev], title: 'Renamed', clocks: { ...o.notes[ev]?.clocks, title: Date.now() + 5 } };
+      fs.writeFileSync(f, JSON.stringify(o));
+    };
+    const r = await MR.unmergeRecordingCli(ev, { dryRun: false });
+    drive.whileAsked = undefined;
+    check(removed ? '11: …had it been taken off Drive, it is queued to go back' : '11: edits arrive while Drive is asked: refused, and the merged note is not queued over the other Mac\'s recording',
+      !r.ok && eq(r.edited, ['title']) && fs.existsSync(`${rec}.merge.json`) && fs.existsSync(`${rec}.upload-pending.json`) === removed, JSON.stringify({ r, files: fs.readdirSync(REC) }));
+  }
+}
+
+// ── 12. the event recorded again after the merge ─────────────────────────
+{
+  reset(); clean();
+  fs.rmSync(path.join(USERDATA, 'meeting-notes.json'), { force: true });
+  const ev = 'meet-12', drive = globalThis.__ycalDrive = { archive: null, offline: false };
+  const start = () => Object.fromEntries(fs.readdirSync(REC).sort().map((n) => [n, read(path.join(REC, n))]));
+  take('2026-12-18_0900__Weekly__meet-12a', 'meet-12a', '09:00', '09:20');
+  take('2026-12-18_0925__Weekly__meet-12b', 'meet-12b', '09:25', '09:50');
+  await MR.mergeRecordingsCli(['meet-12a', 'meet-12b'], { dryRun: false, force: false, into: ev, title: 'Club', accountId: 'acct', hideSegments: true });
+  const rec = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${ev}.m4a`)).replace('.m4a', ''));
+  drive.archive = { transcript: read(`${rec}.transcript.txt`), hostname: os.hostname() };
+  uploads().length = 0; notes().length = 0;
+  const late = take('2026-12-18_1000__Club__meet-12', ev, '10:00', '10:30');
+  // Its pipeline, as after a stop (the full run, then the upload).
+  await MR.reprocessRecording(ev, `${late}.m4a`, 'Club', 'acct');
+  check('12: recorded after the merge: transcribed, kept off Drive (even forced), waiting, and the user told where it is',
+    read(`${late}.transcript.txt`).includes('re-transcribed') && uploads().length === 0 && fs.existsSync(`${late}.upload-pending.json`) && notes().some((n) => /not in the merged note yet/.test(n.title) && /Add to this note/.test(n.body)), JSON.stringify({ u: uploads(), n: notes() }));
+  await MR.retryPendingUploads();
+  check('12: …the retry of pending uploads leaves it waiting', uploads().length === 0 && fs.existsSync(`${late}.upload-pending.json`));
+  const before = start();
+  const dry = await MR.addToMergedNote(ev, path.basename(late), { dryRun: true });
+  check('12: a dry run of adding it changes nothing', dry.ok && eq(start(), before));
+  // a retry of the note's own upload is under way: it read the note as it was
+  fs.writeFileSync(`${rec}.upload-pending.json`, JSON.stringify({ eventId: ev, title: 'Club', accountId: 'acct' }));
+  const during = start();
+  let go; globalThis.__ycalOnUpload = () => new Promise((res) => { go = res; });
+  const up = MR.retryPendingUploads();
+  await until(() => !!go);
+  const early = await MR.addToMergedNote(ev, path.basename(late), { dryRun: false });
+  const untouched = eq(start(), during);
+  globalThis.__ycalOnUpload = undefined; go(); await up;
+  check('12: the merged note is on its way to Drive: adding waits its turn, nothing changed', !early.ok && /being uploaded/.test(early.refused) && untouched, JSON.stringify(early));
+  uploads().length = 0;
+  const add = await MR.addToMergedNote(ev, path.basename(late), { dryRun: false, wait: true });
+  await until(() => info(rec)?.summarized === true);
+  const u = uploads();
+  check('12: added: one summary of the longer transcript, and that is what goes to Drive',
+    add.ok && u.length === 1 && u[0].eventId === ev && u[0].transcript.startsWith('[merged transcript of 3 ') && u[0].transcript.includes('S3·Me: re-transcribed') && /merged transcript of 3 /.test(u[0].summary), JSON.stringify(u));
+  await MR.retryPendingUploads();
+  check('12: …the recording itself never does', uploads().length === 1 && !fs.existsSync(`${late}.upload-pending.json`));
+  drive.archive = { transcript: read(`${rec}.transcript.txt`), hostname: os.hostname() };
+  uploads().length = 0;
+  const un = await MR.unmergeRecordingCli(ev, { dryRun: false });
+  check('12: unmerged: the merged note leaves Drive and the recording takes its place', un.ok && drive.archive === null && uploads().length === 1 && uploads()[0].transcript === read(`${late}.transcript.txt`) && !fs.existsSync(`${rec}.m4a`), JSON.stringify({ un, u: uploads() }));
+
+  // The merged note's files deleted by hand while one is waiting: it goes up by itself.
+  await MR.mergeRecordingsCli(['meet-12a', 'meet-12b'], { dryRun: false, force: true, into: 'meet-12z', title: 'Club', accountId: 'acct', hideSegments: true });
+  const z = take('2026-12-18_1100__Club__meet-12z', 'meet-12z', '11:00', '11:30');
+  await MR.reprocessRecording('meet-12z', `${z}.m4a`, 'Club', 'acct');
+  uploads().length = 0;
+  for (const n of fs.readdirSync(REC)) if (n.endsWith('.m4a') && n.includes('__meet-12z') && !n.startsWith('2026-12-18_1100')) fs.rmSync(path.join(REC, n));
+  await MR.retryPendingUploads();
+  check('12: the merged note gone: what waited beside it is uploaded by the next retry', uploads().filter((x) => x.eventId === 'meet-12z').length === 1 && !fs.existsSync(`${z}.upload-pending.json`), JSON.stringify(uploads()));
+}
+
+// ── 13. a recording that has nothing to do with a merge uploads as it always did ─
+{
+  const one = async () => {
+    uploads().length = 0; notes().length = 0;
+    const b = take('2026-12-18_1300__Standup__cal-13', 'cal-13', '13:00', '13:20');
+    await MR.reprocessRecording('cal-13', `${b}.m4a`, 'Standup', 'acct');
+    return JSON.stringify([uploads(), notes(), fs.readdirSync(REC).filter((n) => n.includes('cal-13')).sort()]);
+  };
+  reset(); clean();
+  const alone = await one();
+  clean();
+  take('2026-12-18_0900__Weekly__meet-13a', 'meet-13a', '09:00', '09:20'); take('2026-12-18_0925__Weekly__meet-13b', 'meet-13b', '09:25', '09:50');
+  await MR.mergeRecordingsCli(['meet-13a', 'meet-13b'], { dryRun: false, force: false, into: 'meet-13', title: 'Club', accountId: 'acct', hideSegments: true });
+  check('13: the same upload, notice and files with and without a merge on this Mac', (await one()) === alone && JSON.parse(alone)[0].length === 1, alone);
+  // The question itself breaks: uploaded, not lost.
+  const real = fsd.readdirSync;
+  fsd.readdirSync = (d, ...a) => { const r = real(d, ...a); if (path.resolve(String(d)) !== REC) return r; return Object.assign([...r], { some: () => true, [Symbol.iterator]: () => { throw new Error('disk trouble'); } }); };
+  uploads().length = 0;
+  let threw = null;
+  const b = path.join(REC, '2026-12-18_1300__Standup__cal-13');
+  try { M.besideMerge(`${b}.m4a`); } catch (e) { threw = e.message; }
+  await MR.resummarizeRecording('cal-13', `${b}.m4a`, 'Standup', 'acct').finally(() => { fsd.readdirSync = real; });
+  check('13: whether it must wait can\'t be told → it is uploaded as always', threw === 'disk trouble' && uploads().length === 1 && uploads()[0].eventId === 'cal-13', JSON.stringify({ threw, u: uploads() }));
+}
+
+// ── 14. an unmerge that yCal, or the network, does not see through ───────
+{
+  const pendings = () => fs.readdirSync(REC).filter((n) => /(upload|post)-pending/.test(n));
+  const settled = () => until(() => MR.listRecordings().every((x) => x.state === 'done' || x.state === 'failed'));
+  const two = (ev, late) => {
+    reset(); clean(); globalThis.__ycalDrive = { archive: null, offline: false }; globalThis.__ycalOwner = 'acct';
+    const a = take(`2026-12-18_1000__W__${ev}`, ev, '10:00', '10:30'), b = take(`2026-12-18_1040__W__meet-${ev}`, `meet-${ev}`, '10:40', '10:50');
+    fs.writeFileSync(`${a}.m4a`, 'x'.repeat(1000));
+    return { a, b, ids: [a, b].map((x) => path.basename(x)) };
+  };
+
+  // a recording held beside the note, nearly as long as the one Notes shows
+  let { a, ids } = two('cal-14a');
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, hideSegments: true });
+  const l = take('2026-12-18_1100__W__cal-14a', 'cal-14a', '11:00', '11:29'); fs.writeFileSync(`${l}.m4a`, 'x'.repeat(970));
+  await MR.reprocessRecording('cal-14a', `${l}.m4a`, 'W', 'acct-known');
+  uploads().length = 0; globalThis.__ycalAsked.length = 0;
+  const held = await MR.unmergeRecordingCli('cal-14a', { dryRun: false });
+  await MR.retryPendingUploads();
+  check('14: unmerged with another recording waiting: only the one Notes shows goes up, in the account that one knew', held.ok && uploads().length === 1 && uploads()[0].transcript === read(`${a}.transcript.txt`) && uploads()[0].accountId === 'acct-known' && uploads()[0].force === true && globalThis.__ycalAsked.length === 0 && pendings().length === 0, JSON.stringify({ u: uploads(), p: pendings() }));
+
+  // yCal quits while the restored note is on its way
+  ({ a, ids } = two('cal-14b'));
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, hideSegments: true });
+  uploads().length = 0;
+  globalThis.__ycalOnUpload = () => { throw new Error('offline'); };
+  await MR.unmergeRecordingCli('cal-14b', { dryRun: false });
+  await MR.retryPendingUploads();
+  const stillForced = JSON.parse(read(`${a}.upload-pending.json`)).force;
+  globalThis.__ycalOnUpload = undefined;
+  await MR.retryPendingUploads();
+  check('14: the restored note can\'t go up, twice: the next retry still puts it over the merged one', stillForced === true && uploads().length === 1 && uploads()[0].force === true && uploads()[0].transcript === read(`${a}.transcript.txt`) && pendings().length === 0, JSON.stringify(uploads()));
+
+  // …and by the time it can, the event was recorded again: longer (Notes shows that one), or shorter
+  for (const [ev, size, forced] of [['cal-14h', 5000, false], ['cal-14i', 200, true]]) {
+    ({ a, ids } = two(ev));
+    await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, hideSegments: true });
+    globalThis.__ycalOnUpload = () => { throw new Error('offline'); };
+    await MR.unmergeRecordingCli(ev, { dryRun: false });
+    const l2 = take(`2026-12-18_1100__W__${ev}`, ev, '11:00', '12:29'); fs.writeFileSync(`${l2}.m4a`, 'x'.repeat(size));
+    await MR.retryPendingUploads();   // fails once more with the other one there: what it is owed is not forgotten
+    const kept = JSON.parse(read(`${a}.upload-pending.json`)).force === true;
+    globalThis.__ycalOnUpload = undefined; uploads().length = 0;
+    await MR.retryPendingUploads();
+    check(`14: recorded again, ${forced ? 'shorter' : 'longer'}, before the restored note could go up: it ${forced ? 'still replaces what is on Drive' : 'no longer replaces a longer recording there'}`,
+      kept && uploads().length === 1 && uploads()[0].transcript === read(`${a}.transcript.txt`) && !!uploads()[0].force === forced && pendings().length === 0, JSON.stringify({ kept, u: uploads(), p: pendings() }));
+  }
+
+  // cut short before the merge was gone: nothing goes up until it is finished
+  ({ a, ids } = two('cal-14c'));
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, hideSegments: true });
+  uploads().length = 0;
+  const rm = fsd.rmSync;
+  fsd.rmSync = (f, ...o) => { if (String(f) === `${a}.merge.json`) throw new Error('quit'); return rm(f, ...o); };
+  let quit = false; try { await MR.unmergeRecordingCli('cal-14c', { dryRun: false }); } catch { quit = true; } finally { fsd.rmSync = rm; }
+  const r1 = await MR.retryPendingUploads(), none = uploads().length;
+  const again = await MR.unmergeRecordingCli('cal-14c', { dryRun: false });
+  check('14: cut short just before the merge record went: nothing goes up until unmerge is run again, then once', quit && r1.retried === 0 && r1.stillPending === 1 && none === 0 && again.ok && uploads().length === 1 && pendings().length === 0, JSON.stringify({ quit, r1, none, u: uploads() }));
+
+  // the note's upload is on its way while unmerge is asked for
+  ({ a, ids } = two('cal-14d'));
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, hideSegments: true });
+  fs.writeFileSync(`${a}.upload-pending.json`, JSON.stringify({ eventId: 'cal-14d', title: 'W', accountId: 'acct' }));
+  let go; globalThis.__ycalOnUpload = () => new Promise((res) => { go = res; });
+  const up = MR.retryPendingUploads();
+  await until(() => !!go);
+  const no = await MR.unmergeRecordingCli('cal-14d', { dryRun: false });
+  globalThis.__ycalOnUpload = undefined; go(); await up;
+  check('14: the merged note is on its way to Drive: unmerge waits its turn, nothing undone', !no.ok && /being uploaded/.test(no.text) && !!info(a));
+
+  // the network goes right after the merged note was deleted
+  ({ a, ids } = two('cal-14e'));
+  const ev = 'cal-14z', drive = globalThis.__ycalDrive;
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, into: ev, title: 'Club', accountId: 'acct', hideSegments: true });
+  const rec = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${ev}.m4a`)).replace('.m4a', ''));
+  drive.archive = { transcript: read(`${rec}.transcript.txt`), hostname: os.hostname() };
+  drive.onDeleted = () => { drive.offline = true; };
+  uploads().length = 0;
+  const cut = await MR.unmergeRecordingCli(ev, { dryRun: false });
+  drive.offline = false; drive.onDeleted = undefined;
+  const was = !!info(rec);
+  await MR.retryPendingUploads();
+  check('14: Drive goes away after the delete: still merged, said so, and the merged note goes back up', !cut.ok && /goes back up/.test(cut.text) && was && uploads().length === 1 && uploads()[0].transcript.startsWith('[merged transcript of 2 ') && pendings().length === 0, JSON.stringify({ cut, u: uploads() }));
+
+  // …and an event recorded here too, that recording without a summary
+  const own = take(`2026-12-18_1200__Club__${ev}`, ev, '12:00', '12:30'); fs.rmSync(`${own}.summary.md`);
+  drive.archive = null; uploads().length = 0; (globalThis.__ycalNoSummary ||= []).length = 0;
+  const un = await MR.unmergeRecordingCli(ev, { dryRun: false });
+  check('14: the recording taking the merged note\'s place has no summary: the merged one is taken off Drive, its own is due', un.ok && uploads().length === 1 && uploads()[0].summary === null && eq(globalThis.__ycalNoSummary, [ev]) && JSON.parse(read(`${own}.summary-pending.json`)).unmerged === true, JSON.stringify({ un, u: uploads() }));
+
+  // the same, cut short between the merged note's audio and its record: nothing is left to unmerge again
+  ({ a, ids } = two('cal-14g'));
+  const evg = 'cal-14y';
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, into: evg, title: 'Club', accountId: 'acct', hideSegments: true });
+  const recg = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${evg}.m4a`)).replace('.m4a', ''));
+  const og = take(`2026-12-18_1200__Club__${evg}`, evg, '12:00', '12:30'); fs.rmSync(`${og}.summary.md`);
+  uploads().length = 0;
+  const rm2 = fsd.rmSync;
+  fsd.rmSync = (f, ...o) => { if (String(f) === `${recg}.merge.json`) throw new Error('quit'); return rm2(f, ...o); };
+  let quit2 = false; try { await MR.unmergeRecordingCli(evg, { dryRun: false }); } catch { quit2 = true; } finally { fsd.rmSync = rm2; }
+  const stuck = fs.existsSync(`${recg}.merge.json`) && !fs.existsSync(`${recg}.m4a`) && fs.existsSync(`${og}.upload-pending.json`);
+  await MR.retryPendingUploads();
+  const went = uploads()[0]?.transcript === read(`${og}.transcript.txt`) && !fs.existsSync(`${og}.upload-pending.json`);
+  const sp = `${og}.summary-pending.json`; fs.writeFileSync(sp, JSON.stringify({ ...JSON.parse(read(sp)), lastAttemptAt: '2026-01-01T00:00:00Z' }));
+  const sr = await MR.retryPendingSummaries();
+  check('14: cut short with only the merge record left: the recording taking its place still goes up, and gets its summary', quit2 && stuck && went && sr.retried === 1 && fs.existsSync(`${og}.summary.md`) && !fs.existsSync(sp), JSON.stringify({ quit2, stuck, went, sr, u: uploads() }));
+
+  // started by hand beside a merged note: it can't be added, so the notice does not say to
+  ({ a, ids } = two('cal-14f'));
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, hideSegments: true });
+  const h = take('2026-12-18_1100__W__cal-14f', 'cal-14f', '11:00', '11:29');
+  M.writeSegmentInfo(`${h}.m4a`, { eventId: 'cal-14f', title: 'W', meetCode: null, startedAt: at('11:00'), endedAt: at('11:29'), reason: 'x', manual: true });
+  notes().length = 0;
+  await MR.reprocessRecording('cal-14f', `${h}.m4a`, 'W', 'acct');
+  check('14: started by hand beside the note: the notice says why it stays apart, not to add it', notes().some((n) => /kept beside/.test(n.title) && /by hand/.test(n.body)) && !notes().some((n) => /Add to this note/.test(n.body)), JSON.stringify(notes()));
+  await settled();
 }
 
 fs.rmSync(stubDir, { recursive: true, force: true });
