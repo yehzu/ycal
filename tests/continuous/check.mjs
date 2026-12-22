@@ -268,6 +268,15 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('C: room session → stops as before (own debounce)', L({ facts: { manual: false, room: 'tab' } }) === 'stop');
   check('C tripwire: holdForGrace decides through lostSignalAction with the recording\'s facts', /lostSignalAction\(\{ facts: sessionFacts\(s, null\)/.test(SRC)
     && /if \(action === 'hold'\) return true;/.test(SRC) && /if \(action === 'ignore'\) return true;/.test(SRC));
+  // The grace ran out: is the call itself still on?
+  const on = (o) => C.callStillOn({ micHeld: null, sysDb: null, thresholdDb: -45, lostSince: 0, startedAt: 0, now: 3 * 60_000, maxMs: 4 * 3600_000, ...o });
+  check('C: the browser holds the mic → the call is on, however quiet or long', on({ micHeld: true }) === 'mic' && on({ micHeld: true, now: 3.9 * 3600_000 }) === 'mic');
+  check('C: …but not past the total cap', on({ micHeld: true, now: 4 * 3600_000 }) === null);
+  check('C: the mic released → over, whatever is playing', on({ micHeld: false, sysDb: -10 }) === null);
+  check('C: the mic unknown → sound counts, for half an hour', on({ sysDb: -45 }) === 'sound' && on({ sysDb: -10, now: C.SOUND_ONLY_MAX_MS - 1 }) === 'sound' && on({ sysDb: -10, now: C.SOUND_ONLY_MAX_MS }) === null);
+  check('C: the mic unknown, silent or not measured → over', on({ sysDb: -46 }) === null && on({}) === null);
+  check('C tripwire: both lost-signal stops ask whether the call is on first',
+    ['inMeet-false-targetedProbe-confirmed-gone', 'inMeet-false-no-calendar-window'].every((r) => new RegExp(`if \\(await callIsOn\\(s, now\\)\\) continue;\\s+if \\(holdForGrace\\(s, signal, '${r}'`).test(handler)));
   check('C tripwire: recovery logged with the signal fields and cleared', /grace\(\$\{id\}\) recovered after[\s\S]{0,120}signalFields\(signal\)[\s\S]{0,40}signalLostSince\.clear\(\)/.test(SRC));
   check('C tripwire: enter / expire log inMeet, micInCall, source, title, code, tab probe',
     /inMeet=\$\{signal\.inMeet\} micInCall=[^`]*source=[^`]*title=[^`]*code=[^`]*tabProbe=/.test(SRC) && /grace\(\$\{id\}\) enter/.test(SRC) && /grace\(\$\{id\}\) expired/.test(SRC));

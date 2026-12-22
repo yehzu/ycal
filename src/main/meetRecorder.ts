@@ -92,7 +92,7 @@ import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import { createStartFailureBook, pruneFailedRow } from './startFailureBook';
 import { isAdHocId,
   bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, untrackedStartFailure, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
-  resolveHandOffCode, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys, gateGraceSplit,
+  resolveHandOffCode, callStillOn, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys, gateGraceSplit,
   failureKey, failureKeyCapped, graceFactsFor, recordingKeysForMeta, recordingKeysFromMeta, startHeldByFailures, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
@@ -328,8 +328,10 @@ let activeMeetLatched = false;
 // C. Grace on a lost Meet signal (@shared/continuousRecording#judgeSignalLoss).
 // eventId → when an auto recording's Meet signal was first seen lost, and
 // what the stop would have been. A signal back inside the grace continues the
-// same file: no stop, no cooldown, no new segment.
-const signalLostSince = new Map<string, { since: number; reason: string }>();
+// same file: no stop, no cooldown, no new segment. `aliveAt` = when the call
+// was last found still on without the signal (callIsOn): the grace counts from
+// there.
+const signalLostSince = new Map<string, { since: number; reason: string; aliveAt?: number }>();
 function signalFields(signal: MeetSignal, extra = ''): string {
   const tabs = signal.roomTab
     ? `roomTabs=${signal.roomTab.codes.join(',') || 'none'} selected=${signal.roomTab.activeCodes.join(',') || 'none'}`
@@ -344,7 +346,7 @@ function holdForGrace(s: RecordingStatus, signal: MeetSignal, reason: string, no
   const id = s.eventId;
   const graceMs = resolveContinuous(getUiSettings().recorderContinuous).graceMinutes * 60_000;
   const lost = signalLostSince.get(id) ?? null;
-  const action = lostSignalAction({ facts: sessionFacts(s, null), lostSince: lost?.since ?? null, now, graceMs });
+  const action = lostSignalAction({ facts: sessionFacts(s, null), lostSince: lost?.aliveAt ?? lost?.since ?? null, now, graceMs });
   if (action === 'ignore') return true;
   if (action === 'enter') {
     signalLostSince.set(id, { since: now, reason });
@@ -357,6 +359,32 @@ function holdForGrace(s: RecordingStatus, signal: MeetSignal, reason: string, no
   }
   signalLostSince.delete(id);
   return false;
+}
+/**
+ * Asked before holdForGrace, which would stop now: is the call still on, with
+ * the Meet tab merely out of sight (@shared/continuousRecording#callStillOn)?
+ * true = keep recording and ask again after another grace.
+ */
+async function callIsOn(s: RecordingStatus, now: number): Promise<boolean> {
+  const id = s.eventId;
+  const cfg = resolveContinuous(getUiSettings().recorderContinuous);
+  const lost = signalLostSince.get(id) ?? null;
+  const facts = sessionFacts(s, null);
+  if (facts.room !== undefined) return false;
+  if (lostSignalAction({ facts, lostSince: lost?.aliveAt ?? lost?.since ?? null, now, graceMs: cfg.graceMinutes * 60_000 }) !== 'stop') return false;
+  const micHeld = await probeBrowserMic();
+  const { sysDb } = micHeld === null && s.audioFile ? await measureTailLevels(s.audioFile) : { sysDb: null };
+  // The signal came back, or the recording ended, while asking.
+  if (s.state !== 'recording' || getMeetSignal().inMeet) return true;
+  const since = lost?.since ?? now;
+  const why = callStillOn({ micHeld, sysDb, thresholdDb: cfg.silenceDb, lostSince: since, startedAt: s.startedAt, now, maxMs: ACTIVE_MEET_MAX_SECS * 1000 });
+  if (!why) {
+    rlog(`grace(${id}) the call is not on any more — mic=${micHeld ?? 'unknown'} sysDb=${sysDb ?? 'n/a'}`);
+    return false;
+  }
+  signalLostSince.set(id, { since, reason: lost?.reason ?? '', aliveAt: now });
+  rlog(`grace(${id}) extended — no Meet tab in sight for ${Math.round((now - since) / 1000)}s, but ${why === 'mic' ? 'the browser holds the mic' : `system audio is at ${sysDb} dB (mic unknown)`}`);
+  return true;
 }
 // Reason the presence gate last skipped an activeMeet auto-start, so the
 // skip is logged once per stretch rather than on every detector tick.
@@ -1912,6 +1940,7 @@ async function handleMeetSignal(
           continue;
         }
         if (stillOpen === false) {
+          if (await callIsOn(s, now)) continue;
           if (holdForGrace(s, signal, 'inMeet-false-targetedProbe-confirmed-gone', now, 'gone')) continue;
           console.log(`[yCal recorder] meet code ${s.meetCode} confirmed gone — stopping ${id}`);
           void stopRecording(id, 'inMeet-false-targetedProbe-confirmed-gone');
@@ -1932,6 +1961,7 @@ async function handleMeetSignal(
         console.log(`[yCal recorder] inMeet=false ignored for ${id} — calendar event still active (ends in ${Math.round((s.endsAt! - now) / 1000)}s)`);
         continue;
       }
+      if (await callIsOn(s, now)) continue;
       if (holdForGrace(s, signal, 'inMeet-false-no-calendar-window', now, s.meetCode ? 'inconclusive' : 'no-code')) continue;
       void stopRecording(id, 'inMeet-false-no-calendar-window');
       stoppedAny = true;

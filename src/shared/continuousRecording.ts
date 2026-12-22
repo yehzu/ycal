@@ -405,6 +405,38 @@ export function lostSignalAction(input: {
   return v === 'wait' ? 'hold' : v;
 }
 
+/**
+ * The grace ran out and nothing has shown the Meet since. That is not yet
+ * "the call is over": in a browser that can't be asked for its tabs (Zen,
+ * Firefox) the window title is the only trace of a Meet, and it is gone as
+ * soon as another tab is in front. So the call itself is asked:
+ *   'mic'   — a browser on this Mac still holds the mic. Leaving a call
+ *             releases it, muting does not. Good for as long as it holds, up
+ *             to the cap an overrunning meeting already has (`maxMs` from the
+ *             start), on the same evidence.
+ *   'sound' — the mic could not be asked (null), and the last minute of system
+ *             audio is not silent. Weak: a video played after the call sounds
+ *             the same. Good for SOUND_ONLY_MAX_MS after the signal was lost.
+ *   null    — neither: stop. A mic that answers "not held" is never overruled
+ *             by sound.
+ */
+export const SOUND_ONLY_MAX_MS = 30 * 60_000;
+export function callStillOn(input: {
+  micHeld: boolean | null;
+  /** Mean level of the last minute of system audio; null = not measured. */
+  sysDb: number | null;
+  thresholdDb: number;
+  lostSince: number;
+  startedAt: number;
+  now: number;
+  maxMs: number;
+}): 'mic' | 'sound' | null {
+  if (input.now - input.startedAt >= input.maxMs || input.micHeld === false) return null;
+  if (input.micHeld) return 'mic';
+  const loud = input.sysDb !== null && input.sysDb >= input.thresholdDb;
+  return loud && input.now - input.lostSince < SOUND_ONLY_MAX_MS ? 'sound' : null;
+}
+
 // ── D. Merging the segments of one Meet ────────────────────────────────
 
 export interface SegmentInfo {
