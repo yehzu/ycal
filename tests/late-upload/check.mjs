@@ -29,7 +29,10 @@ echo "$base.summary.md"
 `, { mode: 0o755 });
 fs.writeFileSync(path.join(YCAL, 'record-meet.sh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 
-const drive = globalThis.__ycalLate = new Map();
+const drive = globalThis.__ycalLate = new Map();   // name → body; `at` = Drive's times, `stuck` = what it won't delete
+Object.assign(drive, { at: new Map(), stuck: null });
+const put = (name, body) => { drive.set(name, Buffer.from(body)); drive.at.set(name, new Date(Math.max(Date.now(), ...[...drive.at.values()].map((t) => Date.parse(t) + 1))).toISOString()); };
+drive.put = put;
 const stubs = {
   electron: `const noop = () => {};
     export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
@@ -45,11 +48,12 @@ const stubs = {
   './auth': 'export const authClientForAccount = () => ({});',
   './tokenStore': `const a = { id: 'acct', email: 'a@example.com' }; export const listAccounts = () => [a]; export const getAccount = () => a;`,
   './driveAppData': `const d = globalThis.__ycalLate; export class DriveAppDataAPI {
-    async list() { return [...d].map(([name, b]) => ({ id: name, name, size: String(b.length), modifiedTime: new Date().toISOString() })); }
-    async file(name) { return d.has(name) ? { id: name, name, size: String(d.get(name).length), modifiedTime: new Date().toISOString() } : null; }
+    async list() { return [...d].map(([name, b]) => ({ id: name, name, size: String(b.length), modifiedTime: d.at.get(name) })); }
+    async file(name) { return d.has(name) ? { id: name, name, size: String(d.get(name).length), modifiedTime: d.at.get(name) } : null; }
+    async modifiedTime(id) { return d.at.get(id); }
     async read(id) { return d.get(id); }
-    async upsert(name, body) { d.set(name, Buffer.from(body)); return name; }
-    async delete(id) { d.delete(id); }
+    async upsert(name, body) { d.put(name, body); return name; }
+    async delete(id) { if (d.stuck?.test(id)) throw new Error('503'); d.delete(id); }
   }`,
 };
 const built = await esbuild.build({
@@ -125,6 +129,24 @@ const sent = async (b) => { owed(b); await MR.retryPendingUploads(); return onDr
   fs.rmSync(`${a}.transcript.txt`);
   const l = take('1100', 970);
   check('the bigger one has no transcript: it does not hold the other back', (await sent(l)) === '1100,1100', onDrive());
+}
+{
+  // Unmerge: Drive deleted half of the merged note, then another Mac put a summary there and never its metadata
+  fresh();
+  const ids = [take('1000', 1000), take('1100', 970)].map((b) => path.basename(b)), into = 'cal-club';
+  await MR.mergeRecordingsCli(ids, { dryRun: false, force: false, into, title: 'Club', accountId: 'acct', hideSegments: true });
+  const rec = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${into}.m4a`)));
+  const there = () => [...drive.keys()].filter((k) => k.includes(into) && /transcript|summary/.test(k)).length;
+  const up = there();
+  drive.stuck = /summary|meta/;
+  const first = await MR.unmergeRecordingCli(into, { dryRun: false }); drive.stuck = null;
+  put(`meet__${into}.summary.md`, 'air');
+  const second = await MR.unmergeRecordingCli(into, { dryRun: false });
+  const said = !first.ok && !second.ok && /which Mac/.test(second.text) && /half an hour/.test(second.text) && String(drive.get(`meet__${into}.summary.md`)) === 'air';
+  await MR.retryPendingUploads();
+  const third = await MR.unmergeRecordingCli(into, { dryRun: false });
+  check('unmerge refused because nobody says whose the files are: not for good. The merged note goes back up, and then it works',
+    up === 2 && said && third.ok && there() === 0 && !fs.existsSync(rec), { up, first, second, third, left: there() });
 }
 
 fs.rmSync(HOME, { recursive: true, force: true });

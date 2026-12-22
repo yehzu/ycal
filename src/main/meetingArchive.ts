@@ -698,6 +698,19 @@ export async function listMeetingArchive(
   return { eventId, accountId, meta, has, modifiedAt };
 }
 
+/// Has any of the files listMeetingArchive reads been written since `at` (its
+/// modifiedAt)? Each file is asked, not the listing. Throws when one can't be.
+export async function archiveWrittenSince(eventId: string, accountId: string, at: string): Promise<boolean> {
+  const api = await apiFor(accountId);
+  const safe = safeEventId(eventId);
+  for (const f of await api.list()) {
+    if (parseName(f.name)?.eventIdSafe !== safe) continue;
+    const now = await api.modifiedTime(f.id);
+    if (!now || now > at) return true;
+  }
+  return false;
+}
+
 // How many meta sidecars we pull from one account at a time. The meta
 // bodies are the only part of a listing that can't be answered from file
 // names + list metadata, so they're the whole network cost of the
@@ -1057,7 +1070,7 @@ export async function fetchArchiveMeta(eventId: string, accountId: string): Prom
 export async function deleteMeetingArchive(
   eventId: string,
   accountId?: string | null,
-): Promise<{ driveDeleted: number; error?: string }> {
+): Promise<{ driveDeleted: number; failed?: number; error?: string }> {
   try { fs.rmSync(cacheDir(eventId), { recursive: true, force: true }); } catch { /* best-effort */ }
 
   let acct = accountId ?? null;
@@ -1072,12 +1085,13 @@ export async function deleteMeetingArchive(
     const api = await apiFor(acct);
     const files = await api.list();
     let driveDeleted = 0;
+    let failed = 0;
     for (const f of files) {
       if (!f.id) continue;
       if (!f.name.startsWith(prefix)) continue;
-      try { await api.delete(f.id); driveDeleted += 1; } catch { /* skip one, keep going */ }
+      try { await api.delete(f.id); driveDeleted += 1; } catch { failed += 1; /* skip one, keep going */ }
     }
-    return { driveDeleted };
+    return { driveDeleted, ...(failed ? { failed } : {}) };
   } catch (e) {
     return { driveDeleted: 0, error: e instanceof Error ? e.message : String(e) };
   }

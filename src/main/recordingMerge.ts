@@ -44,7 +44,7 @@ import {
   type IntentEntry, type IntoRemote, type TargetSeries, segKey, type SegmentInfo, MERGED_SPEAKER_NOTE, describeGroup, describeIntentCarry, gapLine, isAdHocId, transcriptPart, judgeIntoRemote, localDay, sameMeet, planIntentCarry, mergeTranscripts, overlayHasEdits, planMergeGroup,
 } from '@shared/continuousRecording';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
-import { UNMERGE_LATER, additionProblem, firstLines } from '@shared/mergeEdits';
+import { additionProblem, firstLines } from '@shared/mergeEdits';
 import type { SummaryPendingMarker } from '@shared/summaryRetry';
 import { isMeetImportTake } from './meetImport';
 import { summaryPendingPath } from './summaryRetrySweep';
@@ -410,6 +410,7 @@ export function addToMerge(dir: string, noteId: string, takeKey: string, opts: {
   if (primaries.length !== 1) return no(`no merged note for ${noteId}`);
   const primary = primaries[0];
   const info = readJson(`${primary.base}.merge.json`)!;
+  if (info.unmerging === true) return no(UNMERGE_CUT_SHORT);
   const take = everything.find((s) => s.key === takeKey);
   const outside = takesOutside(primary.audioFile).find((x) => x.key === takeKey);
   if (!take || !outside) return no(`${takeKey} is not a recording of this event outside its merged note`);
@@ -467,15 +468,46 @@ export function addToMerge(dir: string, noteId: string, takeKey: string, opts: {
   return plan;
 }
 
+const UNMERGE_CUT_SHORT = 'unmerging this note was cut short — unmerge it again to finish first';
+
+/** Write fields into a merge's record, whole or not at all. */
+function stampMerge(base: string, fields: Record<string, unknown>): void {
+  const file = `${base}.merge.json`;
+  const info = readJson(file);
+  if (!info) return;
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...info, ...fields }, null, 2));
+  fs.renameSync(`${file}.tmp`, file);
+}
+
+/**
+ * Is this recording a merged note yCal quit in the middle of unmerging? Its
+ * edits may be the first recording's again: a new merged summary, or one more
+ * recording, would change them, and the next unmerge would take that for the
+ * user's own work. Why it can't be done now, null = it can.
+ */
+export function unmergeCutShort(audioFile: string): string | null {
+  return readJson(`${audioFile.replace(/\.m4a$/, '')}.merge.json`)?.unmerging === true ? UNMERGE_CUT_SHORT : null;
+}
+
+/** The accounts whose archive an unmerge began to empty, each with the time Drive had for its newest file then (noteRemoving, before each delete). */
+export function removingFrom(base: string): Record<string, string> {
+  const x = readJson(`${base}.merge.json`)?.removing;
+  return x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, string> : {};
+}
+export function noteRemoving(base: string, accountId: string, modifiedAt: string): void {
+  stampMerge(base, { removing: { ...removingFrom(base), [accountId]: modifiedAt } });
+}
+
 /** Why a take can't be transcribed again, null = it can (reprocessRecording asks first). */
 export function reprocessBlocked(audioFile: string): string | null {
+  if (unmergeCutShort(audioFile)) return UNMERGE_CUT_SHORT;
   const everything = loadSegments(path.dirname(audioFile));
   const self = everything.find((x) => path.resolve(x.audioFile) === path.resolve(audioFile));
   if (self && everything.some((x) => x.eventId === self.eventId && readJson(`${x.base}.merge.json`)?.adding === self.key)) {
     return 'this recording was being added to the merged note when yCal quit — choose “Add to this note” again first';
   }
   return self && lockedMergeOf(self, everything)
-    ? `this recording is part of a merged note that keeps your edits, so it can't be reprocessed. ${UNMERGE_LATER}`
+    ? `this recording is part of a merged note that keeps your edits, so it can't be reprocessed. Unmerge that note first.`
     : null;
 }
 
@@ -982,8 +1014,8 @@ const largest = (takes: SegmentFile[]): SegmentFile | null => {
 export const uploadPendingPath = (audioFile: string): string => audioFile.replace(/\.m4a$/, '.upload-pending.json');
 
 /**
- * The first thing an unmerge writes. The merge's own work still to do is
- * called off: a summary retry or a run resumed at launch would write the
+ * The first thing an unmerge writes, after its mark that it began
+ * (unmergeCutShort). The merge's own work still to do is called off: a summary retry or a run resumed at launch would write the
  * merged meeting's summary over the one just restored, or change the entry a
  * second run compares. Then `next`, the recording whose note is the event's
  * from here on, is what Drive is owed (its marker waits for merge.json to be
@@ -992,6 +1024,7 @@ export const uploadPendingPath = (audioFile: string): string => audioFile.replac
  * transcript) there is nothing to protect: what waited still goes up.
  */
 function settleUnmerge(primary: SegmentFile, into: boolean, next: SegmentFile | null, summarized: boolean, all: SegmentFile[]): void {
+  stampMerge(primary.base, { unmerging: true });
   const takes = all.filter((s) => s.eventId === primary.eventId);
   // The account one of them already knew: a cancelled event has none to be found by.
   const known = [...(next ? [next] : []), ...takes].flatMap((s) => [uploadPendingPath(s.audioFile), summaryPendingPath(s.audioFile)])
@@ -1255,6 +1288,8 @@ export interface IntoDrive {
   archive(eventId: string, accountId: string): Promise<{
     has: { transcript: boolean; summary: boolean };
     meta: { hostname?: string; uploadedAt?: string } | null;
+    /** Drive's own time (ISO) for the newest of its files. */
+    modifiedAt?: string | null;
   } | null>;
 }
 
@@ -1325,6 +1360,8 @@ export async function mergeForCli(
 export interface ArchiveDrive extends IntoDrive {
   /** The archived transcript, null = none. Throws when Drive can't be asked. */
   transcript(eventId: string, accountId: string): Promise<string | null>;
+  /** Was any of its files written after `at`? Asked right before the delete: `archive` may lag. */
+  writtenSince(eventId: string, accountId: string, at: string): Promise<boolean>;
   remove(eventId: string, accountId: string): Promise<{ error?: string }>;
 }
 
@@ -1336,25 +1373,43 @@ export interface ArchiveDrive extends IntoDrive {
  * there: the caller undoes nothing, so it can be tried again. Every account
  * is judged before the first delete; `beforeRemoving` runs before each, so
  * that a delete cut short is made good (the note is still merged here).
+ * `begun` = the accounts an earlier try began to delete in, with Drive's time
+ * for the newest file then: what is left there and not written since is the
+ * rest of that same note. Written since, the metadata may still be the old
+ * note's (it goes up last), so this Mac's name in it proves nothing: not ok.
  */
 export async function removeMergedArchive(
-  eventId: string, drive: ArchiveDrive, localHostname: string, own: string | null, beforeRemoving?: (accountId: string) => void,
+  eventId: string, drive: ArchiveDrive, localHostname: string, own: string | null, beforeRemoving?: (accountId: string, modifiedAt: string) => void, begun: Readonly<Record<string, string>> = {},
 ): Promise<{ ok: boolean; removed: number; kept: number; line: string }> {
   let started = false;
+  let advice = 'try again when online';
+  const unsure = (what: string): Error => {
+    advice = 'if another Mac recorded this event too, open yCal there and let it finish uploading, then unmerge again; if not, unmerge again in half an hour, when yCal has put the merged note back on Drive';
+    return new Error(what);
+  };
   try {
-    const ours: string[] = [];
+    const ours: Array<{ id: string; modifiedAt: string }> = [];
     let kept = 0;
     const ids = drive.accountIds();
     if (ids.length === 0) throw new Error('no Google account signed in');
     for (const id of ids) {
       const arch = await drive.archive(eventId, id);
-      if (!arch || !(arch.has.transcript || arch.has.summary)) continue;
+      const holds = !!arch && (arch.has.transcript || arch.has.summary);
+      const tried = begun[id] !== undefined;
+      if (!arch || (!holds && !tried)) continue;
+      const at = arch.modifiedAt ?? '';
       const text = arch.has.transcript ? await drive.transcript(eventId, id) : null;
-      const ourMerge = !!text?.startsWith('[merged transcript of ') && (text === own || arch.meta?.hostname === localHostname);
-      if (ourMerge) ours.push(id); else kept++;
+      const merged = !!text?.startsWith('[merged transcript of ');
+      const host = arch.meta?.hostname;
+      const rest = tried && at !== '' && at <= begun[id];
+      if (tried && !rest && !(merged && text === own) && (merged || !text) && (!host || host === localHostname)) {
+        throw unsure('its files changed since the last try, and nothing on Drive says which Mac they are from');
+      }
+      if (rest || (merged && (text === own || host === localHostname))) ours.push({ id, modifiedAt: at }); else if (holds) kept++;
     }
-    for (const id of ours) {
-      beforeRemoving?.(id);
+    for (const { id, modifiedAt } of ours) {
+      if (modifiedAt && await drive.writtenSince(eventId, id, modifiedAt)) throw unsure('its files changed just now');
+      beforeRemoving?.(id, modifiedAt);
       started = true;
       const r = await drive.remove(eventId, id);
       if (r.error) throw new Error(r.error);
@@ -1366,7 +1421,7 @@ export async function removeMergedArchive(
       ...(kept ? ['the note Drive holds for this event is not the merged one — left as it is'] : []),
     ].join('; ') };
   } catch (e) {
-    return { ok: false, removed: 0, kept: 0, line: `the merged note on Drive could not be checked or removed (${e instanceof Error ? e.message : String(e)}) — nothing was unmerged on this Mac${started ? ', and the merged note goes back up to Drive if part of it is gone' : ''}; try again when online` };
+    return { ok: false, removed: 0, kept: 0, line: `the merged note on Drive could not be checked or removed (${e instanceof Error ? e.message : String(e)}) — nothing was unmerged on this Mac${started ? ', and the merged note goes back up to Drive if part of it is gone' : ''}; ${advice}` };
   }
 }
 

@@ -41,7 +41,7 @@ import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalen
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady } from './recorderSetup';
-import { archiveStateAnywhere, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { isMeetImportTake } from './meetImport';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 import { listAccounts } from './tokenStore';
@@ -98,7 +98,7 @@ import { isAdHocId,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, reprocessFollowUp, unmergeBusy, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
+import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareMergedSummary } from './mergeEditsStore';
 
@@ -1170,6 +1170,8 @@ export async function resummarizeRecording(
   if (!fs.existsSync(transcript)) {
     throw new Error('no transcript on disk — use Re-process instead');
   }
+  const cutShort = unmergeCutShort(safe);
+  if (cutShort) throw new Error(cutShort);
   // One post-meet.sh per recording at a time. A run already in flight — a
   // background summary retry, an earlier click, the resume after a restart
   // — writes the same <base>.summary.raw and transcript; a second one
@@ -3241,10 +3243,14 @@ const intoDrive: ArchiveDrive = {
   accountIds: () => listAccounts().map((a) => a.id),
   archive: async (eventId, accountId) => {
     const arch = await listMeetingArchive(eventId, accountId);
-    return arch ? { has: arch.has, meta: arch.meta ? { hostname: arch.meta.hostname, uploadedAt: arch.meta.uploadedAt } : null } : null;
+    return arch ? { has: arch.has, meta: arch.meta ? { hostname: arch.meta.hostname, uploadedAt: arch.meta.uploadedAt } : null, modifiedAt: arch.modifiedAt } : null;
   },
   transcript: async (eventId, accountId) => fs.readFileSync(await fetchMeetingArtifact(eventId, accountId, 'transcript'), 'utf8'),
-  remove: (eventId, accountId) => deleteMeetingArchive(eventId, accountId),
+  writtenSince: archiveWrittenSince,
+  remove: async (eventId, accountId) => {
+    const { error, failed } = await deleteMeetingArchive(eventId, accountId);
+    return error ? { error } : failed ? { error: `${failed} of its files could not be deleted` } : {};
+  },
 };
 
 // --into carries an ad-hoc Meet's intent (`e|meet-…`) to the calendar event
@@ -3400,9 +3406,10 @@ export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boo
       // Still merged here until the files below change: a note taken off Drive
       // (all of it, or part) is owed again until then, and goes back up by
       // itself if this stops. Not when Drive holds another recording's.
-      const drive = await removeMergedArchive(dropArchive, intoDrive, os.hostname(), plan.mergedTranscript ?? null, (accountId) => {
+      const drive = await removeMergedArchive(dropArchive, intoDrive, os.hostname(), plan.mergedTranscript ?? null, (accountId, modifiedAt) => {
+        noteRemoving(primary.base, accountId, modifiedAt);
         markUploadPending(artifactsInputFor(primary.audioFile, { eventId: primary.eventId, title: primary.title, accountId }), 'an unmerge began removing its Drive note');
-      });
+      }, removingFrom(primary.base));
       rlog(`unmerge(cli) ${primaryId}: ${drive.line}`);
       if (!drive.ok) return { ok: false, text: `REFUSED: ${drive.line}\n` };
       text += `${drive.line}\n`;
