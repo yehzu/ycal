@@ -1011,6 +1011,7 @@ export const IPC = {
   RecordingsMergeCandidates: 'ycal:recordingsMergeCandidates',
   RecordingsMerge: 'ycal:recordingsMerge',
   RecordingsUnmerge: 'ycal:recordingsUnmerge',
+  RecordingsAddToMerge: 'ycal:recordingsAddToMerge',
   // People directory — plaintext (email | name | title per line) the
   // recorder consults to add job titles to the summary prompt context.
   RecorderGetPeople: 'ycal:recorderGetPeople',
@@ -1267,6 +1268,9 @@ export interface MeetingNoteSummary {
   // event (nobody recorded it with yCal) — @shared/meetImport. Absent for
   // every note yCal recorded itself.
   origin?: 'meet-recording';
+  // A merged note: how many recordings of its event are not in it (recorded
+  // after the merge, or left out). They are on this Mac only. Absent = none.
+  outsideCount?: number;
 }
 
 // The full structured note for one meeting (base, pre-overlay).
@@ -1287,6 +1291,15 @@ export interface MeetingNote extends MeetingNoteSummary {
   source: 'note-json' | 'parsed-markdown' | 'transcript-only';
   peaks: number[];              // 0..1 pseudo-waveform for the scrubber
   merged?: MergedPart[];        // a merged note: the recordings behind it, in time order
+  outside?: OutsideTake[];      // …and the recordings of its event that are not in it
+}
+
+// A recording of a merged note's event that is not in the note.
+export interface OutsideTake {
+  key: string;                  // the take's file stem
+  startedAt: number;
+  endedAt: number;
+  blocked: string | null;       // why it can't be added; null = it can
 }
 
 // One recording behind a merged note: its own note as the user left it.
@@ -1326,6 +1339,10 @@ export type MergeResult =
 // `edited` = refused only because the merged note was edited since the merge
 // (overlay fields); asked again with force, unmerge keeps a copy of those edits.
 // `notes` = unmerged, but the user should know this (Drive, a summary still missing).
+// Adding a recording to a merged note. `frozen` = lists the user edited on the
+// note: they stay as they are, so the new summary's version of them won't show
+// (asked first: `ask` = nothing was done yet).
+export type AddToMergeResult = { ok: true } | { ok: false; error: string; ask?: string[] };
 export type UnmergeResult = { ok: true; notes?: string[] } | { ok: false; error: string; edited?: string[] };
 
 // Per-note correction overlay. Mirrors the design's localStorage

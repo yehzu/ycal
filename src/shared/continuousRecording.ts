@@ -405,6 +405,38 @@ export function lostSignalAction(input: {
   return v === 'wait' ? 'hold' : v;
 }
 
+/**
+ * The grace ran out and nothing has shown the Meet since. That is not yet
+ * "the call is over": in a browser that can't be asked for its tabs (Zen,
+ * Firefox) the window title is the only trace of a Meet, and it is gone as
+ * soon as another tab is in front. So the call itself is asked:
+ *   'mic'   — a browser on this Mac still holds the mic. Leaving a call
+ *             releases it, muting does not. Good for as long as it holds, up
+ *             to the cap an overrunning meeting already has (`maxMs` from the
+ *             start), on the same evidence.
+ *   'sound' — the mic could not be asked (null), and the last minute of system
+ *             audio is not silent. Weak: a video played after the call sounds
+ *             the same. Good for SOUND_ONLY_MAX_MS after the signal was lost.
+ *   null    — neither: stop. A mic that answers "not held" is never overruled
+ *             by sound.
+ */
+export const SOUND_ONLY_MAX_MS = 30 * 60_000;
+export function callStillOn(input: {
+  micHeld: boolean | null;
+  /** Mean level of the last minute of system audio; null = not measured. */
+  sysDb: number | null;
+  thresholdDb: number;
+  lostSince: number;
+  startedAt: number;
+  now: number;
+  maxMs: number;
+}): 'mic' | 'sound' | null {
+  if (input.now - input.startedAt >= input.maxMs || input.micHeld === false) return null;
+  if (input.micHeld) return 'mic';
+  const loud = input.sysDb !== null && input.sysDb >= input.thresholdDb;
+  return loud && input.now - input.lostSince < SOUND_ONLY_MAX_MS ? 'sound' : null;
+}
+
 // ── D. Merging the segments of one Meet ────────────────────────────────
 
 export interface SegmentInfo {
@@ -603,6 +635,28 @@ export const MERGED_SPEAKER_NOTE = (n: number): string =>
 export const GAP_LINE_RE = /^\[gap \d{2}:\d{2}[–-]\d{2}:\d{2}\]/;
 
 /**
+ * One segment's lines as a merged transcript holds them: stamps shifted by
+ * `offsetSec`, labels through `relabel` (the text after the stamp), its own
+ * `[gap …]` / header lines left out.
+ */
+export function transcriptPart(text: string, offsetSec: number, long: boolean, relabel: (rest: string) => string): string[] {
+  const out: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    if (!line) continue;
+    if (GAP_LINE_RE.test(line) || line.startsWith('[merged transcript of ')) continue;   // a re-merge never nests old markers
+    const m = LINE_RE.exec(line);
+    if (!m) { out.push(line); continue; }
+    const sec = m[3] ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
+    out.push(`[${stamp(sec + offsetSec, long)}] ${relabel(m[4])}`);
+  }
+  return out;
+}
+
+/** The `[gap HH:MM–HH:MM]` line between two segments (local clock). */
+export const gapLine = (from: number, to: number, tzOffsetMin: number): string => `[gap ${clock(from, tzOffsetMin)}–${clock(to, tzOffsetMin)}]`;
+
+/**
  * One transcript for the whole Meet: every `[MM:SS]` / `[H:MM:SS]` stamp is
  * shifted by its segment's start relative to the first segment, and a
  * `[gap HH:MM–HH:MM]` line (local clock: previous end – next start) sits
@@ -624,18 +678,9 @@ export function mergeTranscripts(
   sorted.forEach((p, k) => {
     if (k > 0) {
       const prev = sorted[k - 1].segment;
-      out.push(`[gap ${clock(prev.endedAt, tzOffsetMin)}–${clock(p.segment.startedAt, tzOffsetMin)}]`);
+      out.push(gapLine(prev.endedAt, p.segment.startedAt, tzOffsetMin));
     }
-    const offset = (p.segment.startedAt - t0) / 1000;
-    for (const raw of p.text.split(/\r?\n/)) {
-      const line = raw.trimEnd();
-      if (!line) continue;
-      if (GAP_LINE_RE.test(line) || line.startsWith('[merged transcript of ')) continue;   // a re-merge never nests old markers
-      const m = LINE_RE.exec(line);
-      if (!m) { out.push(line); continue; }
-      const sec = m[3] ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
-      out.push(`[${stamp(sec + offset, long)}] ${many ? namespaceSpeaker(m[4], k + 1, split) : m[4]}`);
-    }
+    out.push(...transcriptPart(p.text, (p.segment.startedAt - t0) / 1000, long, (rest) => (many ? namespaceSpeaker(rest, k + 1, split) : rest)));
   });
   return out.join('\n') + '\n';
 }

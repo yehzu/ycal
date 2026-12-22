@@ -1,6 +1,6 @@
 {
   "name": "ycal",
-  "version": "0.8.70",
+  "version": "0.8.71",
   "description": "An editorial-styled macOS calendar with multi-Google-account support and per-event colors.",
   "main": "out/main/index.js",
   "author": "yCal",
@@ -36,6 +36,7 @@
     "test:merge-edits": "node tests/merge-edits/check.mjs",
     "test:grace-relaunch": "node tests/grace-relaunch/check.mjs",
     "test:quit-resume": "node tests/quit-resume/check.mjs",
+    "test:stop-in-call": "node tests/stop-in-call/check.mjs",
     "test:meet-import": "node tests/meet-import/check.mjs && node tests/meet-import/pipeline.mjs",
     "test:launch": "node tests/launch/check.mjs",
     "test:voiceprint": "node tests/voiceprint/check.mjs",

@@ -268,6 +268,15 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('C: room session → stops as before (own debounce)', L({ facts: { manual: false, room: 'tab' } }) === 'stop');
   check('C tripwire: holdForGrace decides through lostSignalAction with the recording\'s facts', /lostSignalAction\(\{ facts: sessionFacts\(s, null\)/.test(SRC)
     && /if \(action === 'hold'\) return true;/.test(SRC) && /if \(action === 'ignore'\) return true;/.test(SRC));
+  // The grace ran out: is the call itself still on?
+  const on = (o) => C.callStillOn({ micHeld: null, sysDb: null, thresholdDb: -45, lostSince: 0, startedAt: 0, now: 3 * 60_000, maxMs: 4 * 3600_000, ...o });
+  check('C: the browser holds the mic → the call is on, however quiet or long', on({ micHeld: true }) === 'mic' && on({ micHeld: true, now: 3.9 * 3600_000 }) === 'mic');
+  check('C: …but not past the total cap', on({ micHeld: true, now: 4 * 3600_000 }) === null);
+  check('C: the mic released → over, whatever is playing', on({ micHeld: false, sysDb: -10 }) === null);
+  check('C: the mic unknown → sound counts, for half an hour', on({ sysDb: -45 }) === 'sound' && on({ sysDb: -10, now: C.SOUND_ONLY_MAX_MS - 1 }) === 'sound' && on({ sysDb: -10, now: C.SOUND_ONLY_MAX_MS }) === null);
+  check('C: the mic unknown, silent or not measured → over', on({ sysDb: -46 }) === null && on({}) === null);
+  check('C tripwire: both lost-signal stops ask whether the call is on first',
+    ['inMeet-false-targetedProbe-confirmed-gone', 'inMeet-false-no-calendar-window'].every((r) => new RegExp(`if \\(await callIsOn\\(s, now\\)\\) continue;\\s+if \\(holdForGrace\\(s, signal, '${r}'`).test(handler)));
   check('C tripwire: recovery logged with the signal fields and cleared', /grace\(\$\{id\}\) recovered after[\s\S]{0,120}signalFields\(signal\)[\s\S]{0,40}signalLostSince\.clear\(\)/.test(SRC));
   check('C tripwire: enter / expire log inMeet, micInCall, source, title, code, tab probe',
     /inMeet=\$\{signal\.inMeet\} micInCall=[^`]*source=[^`]*title=[^`]*code=[^`]*tabProbe=/.test(SRC) && /grace\(\$\{id\}\) enter/.test(SRC) && /grace\(\$\{id\}\) expired/.test(SRC));
@@ -465,8 +474,13 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     && fs.readFileSync(`${base['meet-1']}.m4a`, 'utf8') === 'audio of meet-1' && snap() === s0, snap());
   const plain = M.mergeSegmentsFor({ dir, eventIds: ids, gapMinutes: 1e9, overlayNotes: {}, tzOffsetMin: TZ });
   const un2 = M.unmergeSegments(dir, 'meet-1');
+  // Noted on disk as well: a quit before that summary still gets it made.
+  const noted = JSON.parse(fs.readFileSync(`${base['meet-1']}.summary-pending.json`, 'utf8'));
+  fs.rmSync(`${base['meet-1']}.summary-pending.json`);
+  const owed = JSON.parse(fs.readFileSync(`${base['meet-1']}.upload-pending.json`, 'utf8'));
+  fs.rmSync(`${base['meet-1']}.upload-pending.json`);
   check('E unmerge of a plain merge: own transcript back, re-summarize requested',
-    plain.written && un2.ok && un2.resummarize?.eventId === 'meet-1' && fs.readFileSync(`${base['meet-1']}.transcript.txt`, 'utf8') === '[00:01] Me: in meet-1\n' && snap() === s0, snap());
+    plain.written && un2.ok && un2.resummarize?.eventId === 'meet-1' && noted.unmerged === true && noted.attempts === 0 && owed.force === true && fs.readFileSync(`${base['meet-1']}.transcript.txt`, 'utf8') === '[00:01] Me: in meet-1\n' && snap() === s0, snap());
   fs.rmSync(dir, { recursive: true, force: true });
   check('E tripwire: Notes list hides merged-into segments (local + Drive rows)',
     /if \(hidden\.has\(r\.baseName\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')) && /if \(hiddenMerged\.has\(a\.eventId\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
@@ -1460,7 +1474,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     fs.writeFileSync(`${rA}.transcript.txt`, '[00:01] Me: in meet-a\n');
     auto(dir2, 'meet-a');
     check('P6 tripwire: the unmerge CLI uploads a restored note (no re-summarize)',
-      /if \(plan\.reupload\) \{[\s\S]{0,300}await uploadArtifacts\(\{ \.\.\.artifactsInputFor\(r\.audioFile, \{ eventId: r\.eventId, title: r\.title \}\), force: true \}\)/.test(SRC));
+      /if \(plan\.reupload\) \{[\s\S]{0,300}await uploadPending\(plan\.reupload\.audioFile\)/.test(SRC));
     check('P6 retire: the earlier primary gets its own summary back', read(`${rB}.summary.md`) === ownB && !fs.existsSync(`${rB}.segment-summary.md`));
     fs.rmSync(dir2, { recursive: true, force: true });
   }
@@ -1967,7 +1981,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('Re: the merged summary in flight → busy', M.unmergeBusy(dir, 'meet-a', [], new Set([path.basename(bA)])).some((x) => /merged summary/.test(x)));
     check('Re: no such merge → not busy here (unmerge refuses it itself)', eq(M.unmergeBusy(dir, 'meet-q', [{ eventId: 'meet-q', state: 'processing' }], none), []));
     check('Re tripwire: unmergeRecordingCli asks unmergeBusy (statuses + merged summaries in flight) before it undoes anything',
-      /export async function unmergeRecordingCli[\s\S]{0,300}const isBusy = \(\): string\[\] => unmergeBusy\(recordingsDir\(\), primaryId, \[\.\.\.recordings\.values\(\)\], mergeSummariesInFlight\);[\s\S]{0,300}if \(!opts\.dryRun && isBusy\(\)\.length > 0\) return refuse\(isBusy\(\)\);\s*const undo = [\s\S]{0,900}await removeMergedArchive\([\s\S]{0,1500}if \(dropArchive && isBusy\(\)\.length > 0\) return stop\(refuse\(isBusy\(\)\)\);\s*plan = undo\(false\);/.test(SRC));
+      /export async function unmergeRecordingCli[\s\S]{0,300}const isBusy = \(\): string\[\] => unmergeBusy\(recordingsDir\(\), primaryId, \[\.\.\.recordings\.values\(\)\], mergeSummariesInFlight\);[\s\S]{0,300}if \(!opts\.dryRun && isBusy\(\)\.length > 0\) return refuse\(isBusy\(\)\);\s*const undo = [\s\S]{0,2200}await removeMergedArchive\([\s\S]{0,1800}if \(isBusy\(\)\.length > 0\) return refuse\(isBusy\(\)\);[\s\S]{0,400}plan = undo\(false\);/.test(SRC));
     check('Re tripwire: summarizeMerge holds its primary in mergeSummariesInFlight until it ends',
       /async function summarizeMerge\([^)]*\): Promise<void> \{\s*const key = path\.basename\(primary\.base\);\s*mergeSummariesInFlight\.add\(key\);\s*try \{[\s\S]{0,900}\} finally \{\s*mergeSummariesInFlight\.delete\(key\);\s*\}/.test(SRC));
     fs.rmSync(dir, { recursive: true, force: true });

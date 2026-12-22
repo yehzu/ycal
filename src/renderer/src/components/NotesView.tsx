@@ -26,6 +26,7 @@ import { useGlossary, type GlossaryStore } from '../glossary';
 import { mdInline } from '../mdInline';
 import { MergeDialog } from './MergeDialog';
 import { APP_UNMERGE, UNMERGE_LATER } from '@shared/mergeEdits';
+import { OutsideBadge } from './OutsideBadge';
 import { applyActionDone, toggleActionDone } from '@shared/noteActionDone';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
@@ -543,6 +544,7 @@ function NoteCard({
         <span className="nt-card-cal" title={note.origin === 'meet-recording' ? 'Made from the Google Meet recording' : undefined}>
           <span className="sw" />{note.origin === 'meet-recording' ? 'Meet recording' : note.hasAudio ? 'Recording' : 'Drive'}
         </span>
+        <OutsideBadge count={note.outsideCount} />
       </div>
       <div className="nt-card-ttl">{ov?.title ?? note.title}</div>
       <div className="nt-card-meta">
@@ -873,6 +875,19 @@ function NoteDoc({
     else if (r.notes?.length) window.alert('Unmerged.\n\n' + r.notes.join('\n\n'));
     onUnmerged();
   };
+  const [adding, setAdding] = useState<string | null>(null);
+  const addOutside = async (key: string): Promise<void> => {
+    setAdding(key);
+    let r = await window.ycal.recordingsAddToMerge(base.id, key);
+    if (!r.ok && r.ask) {
+      if (!window.confirm(`You edited the ${r.ask.map((x) => (x === 'actions' ? 'to-do list' : x)).join(' and ')} of this note.\n\n`
+        + 'Your version stays, so what the added recording brings to it will not show there. Its transcript is added either way. Add it?')) { setAdding(null); return; }
+      r = await window.ycal.recordingsAddToMerge(base.id, key, true);
+    }
+    setAdding(null);
+    if (!r.ok) window.alert('Could not add the recording: ' + r.error);
+    onMerged(base.id, []);
+  };
   const doApplyDictionary = (): void => applyFixes(dictResolvableFixes());
 
   // ── highlight selection toolbar ──
@@ -1110,6 +1125,12 @@ function NoteDoc({
           </div>
         </div>
 
+        {base.outside?.map((o) => (
+          <p key={o.key} className="nt-outside">
+            <span>Another recording of this event, {formatTime(new Date(o.startedAt))} – {formatTime(new Date(o.endedAt))}, isn’t in this note.{o.blocked && ` It can’t be added: ${o.blocked}.`}</span>
+            {!o.blocked && <button className="nt-btn" disabled={busy || unmerging || adding !== null} onClick={() => void addOutside(o.key)}>{adding === o.key ? 'Adding…' : 'Add to this note'}</button>}
+          </p>
+        ))}
         {base.merged && <MergedParts parts={base.merged} />}
         {base.merged && !APP_UNMERGE && <p className="nt-merged-later">{UNMERGE_LATER} The recordings and your edits from before the merge are kept.</p>}
         {mergeOpen && <MergeDialog eventId={base.id} eventsBetween={eventsBetween} onClose={() => setMergeOpen(false)}
