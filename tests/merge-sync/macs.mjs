@@ -26,12 +26,15 @@ const realNow = Date.now.bind(Date); export const time = { off: 0 }; Date.now = 
 const RD = Date; globalThis.Date = class extends RD { constructor(...a) { a.length ? super(...a) : super(RD.now()); } static now() { return RD.now(); } };
 // macs
 const ids = { A: '1', B: '2', C: '3', D: '4' }; let cur = null;
-os.hostname = () => `mac-${cur}`; syncBuiltinESMExports();
+export const names = {}; os.hostname = () => names[cur] ?? `mac-${cur}`; syncBuiltinESMExports();
 const uuid = (c) => `${c.repeat(8)}-${c.repeat(4)}-4${c.repeat(3)}-8${c.repeat(3)}-${c.repeat(12)}`;
 const put1 = (m) => { for (const [d, n] of [[REC, 'rec'], [USERDATA, 'ud']]) { const p = path.join(HOME, `${m}-${n}`); if (!fs.existsSync(p)) fs.mkdirSync(p); fs.renameSync(p, d); } if (!fs.existsSync(path.join(USERDATA, 'device.json'))) { fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local', deviceId: uuid(ids[m]) })); fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: false } })); } cur = m; };
 export const on = (m) => { if (cur === m) return; if (cur) { fs.renameSync(REC, path.join(HOME, `${cur}-rec`)); fs.renameSync(USERDATA, path.join(HOME, `${cur}-ud`)); } put1(m); };
 on('A');
-export const drive = globalThis.__ycalMacs = new Map(); drive.calls = [];
+// Which accounts a Mac is signed in to (all: just `acct`). Another account's files are kept as `<account>|<name>`.
+export const signed = {};
+export const drive = globalThis.__ycalMacs = new Map();
+Object.assign(drive, { calls: [], away: new Set(), signedIn: () => signed[cur] ?? ['acct'], key: (n, a) => (a === 'acct' ? n : `${a}|${n}`) });
 let clk = 0;
 drive.put = (n, b) => { const old = drive.get(n); clk = Math.max(clk + 1, Date.now()); drive.set(n, { body: Buffer.from(b), at: new Date(clk).toISOString(), born: old?.born ?? new Date(clk).toISOString() }); };
 const stubs = {
@@ -46,18 +49,21 @@ const stubs = {
     export const ipcMain = { handle: noop, on: noop }; export const net = {}; export const nativeTheme = { on: noop };
     export const dialog = {}; export const globalShortcut = { register: noop }; export const protocol = {}; export const systemPreferences = {};
     export default { app, Notification, powerSaveBlocker, powerMonitor, shell, BrowserWindow, safeStorage, ipcMain };`,
-  './auth': 'export const authClientForAccount = () => ({});',
-  './tokenStore': `const a = { id: 'acct', email: 'a@example.com' }; export const listAccounts = () => [a]; export const getAccount = () => a; export const accountsFileReadable = () => true;`,
-  './driveAppData': `const d = globalThis.__ycalMacs; const f = (n) => ({ id: n, name: n, size: String(d.get(n).body.length), modifiedTime: d.get(n).at, createdTime: d.get(n).born });
+  './auth': 'export const authClientForAccount = (a) => a;',
+  './tokenStore': `const d = globalThis.__ycalMacs; const mk = (id) => ({ id, email: id + '@example.com' }); export const listAccounts = () => d.signedIn().map(mk); export const getAccount = (id) => (d.signedIn().includes(id) ? mk(id) : null); export const accountsFileReadable = () => true;`,
+  './driveAppData': `const d = globalThis.__ycalMacs; const f = (k) => ({ id: k, name: k.split('|').at(-1), size: String(d.get(k).body.length), modifiedTime: d.get(k).at, createdTime: d.get(k).born });
     const h = async (op, n) => { d.calls.push(op + ' ' + n); if (d.down) throw new Error('offline'); await d.hook?.(op, n); };
     export class DriveAppDataAPI {
-      async list() { await h('list', ''); return d.listing ? d.listing([...d.keys()].map(f)) : [...d.keys()].map(f); }
-      async file(n) { await h('file', n); return d.has(n) ? f(n) : null; }
-      async modifiedTime(n) { await h('mtime', n); return d.get(n).at; }
-      async read(n) { await h('read', n); return d.get(n).body; }
+      constructor(account) { this.a = account.id; }
+      k(n) { return d.key(n, this.a); }
+      async h(op, n) { if (d.away.has(this.a)) throw new Error('signed out'); await h(op, n); }
+      async list() { await this.h('list', ''); const l = [...d.keys()].filter((k) => (k.includes('|') ? k.split('|')[0] : 'acct') === this.a).map(f); return d.listing ? d.listing(l, this.a) : l; }
+      async file(n) { await this.h('file', n); return d.has(this.k(n)) ? f(this.k(n)) : null; }
+      async modifiedTime(k) { await this.h('mtime', k); return d.get(k).at; }
+      async read(k) { await this.h('read', k); return d.get(k).body; }
       async upsert(n, b) { return (await this.write(n, b)).id; }
-      async write(n, b) { await h('upsert', n); d.put(n, b); const at = d.untimed ? null : d.get(n).at; await d.after?.(n); return { id: n, modifiedTime: at }; }
-      async delete(n) { await h('delete', n); d.delete(n); }
+      async write(n, b) { await this.h('upsert', n); const k = this.k(n); d.put(k, b); const at = d.untimed ? null : d.get(k).at; await d.after?.(n); return { id: k, modifiedTime: at }; }
+      async delete(k) { await this.h('delete', k); d.delete(k); }
     }`,
 };
 const built = await esbuild.build({
@@ -73,24 +79,24 @@ const bundle = path.join(HOME, 'bundle.mjs'); fs.writeFileSync(bundle, built.out
 export const { MR, M, N, AR } = await import(bundle);
 if (os.homedir() !== HOME || MR.recordingsDir() !== REC) { console.error('STOP: HOME not switched'); process.exit(2); }
 export const at = (hm) => RD.parse(`2026-12-20T${hm}:00+08:00`);
-export const take = (hhmm, eventId, { size, summary = true, note, pending = true } = {}) => {
+export const take = (hhmm, eventId, { size, summary = true, note, pending = true, acct = 'acct' } = {}) => {
   const stem = `2026-12-20_${hhmm}__Club__${eventId}`, b = path.join(REC, stem), hm = `${hhmm.slice(0, 2)}:${hhmm.slice(2)}`;
   fs.writeFileSync(`${b}.m4a`, size ? 'x'.repeat(size) : `audio ${stem}`);
   fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: mac-${cur} in ${stem}\n`);
   if (summary) fs.writeFileSync(`${b}.summary.md`, `## TL;DR\nmac-${cur} summary of ${stem}\n`);
   if (note) fs.writeFileSync(`${b}.note.json`, JSON.stringify({ summary: [`note by mac-${cur}`] }));
   M.writeSegmentInfo(`${b}.m4a`, { eventId, title: 'Club', meetCode: null, startedAt: at(hm) + 26_812, endedAt: at(hm) + 20 * 60_000, reason: 'x' });
-  if (pending) fs.writeFileSync(`${b}.upload-pending.json`, JSON.stringify({ eventId, title: 'Club', accountId: 'acct', startedAt: at(hm) }));
+  if (pending) fs.writeFileSync(`${b}.upload-pending.json`, JSON.stringify({ eventId, title: 'Club', accountId: acct, startedAt: at(hm) }));
   return stem;
 };
 export const retry = () => MR.retryPendingUploads();
-export const mergeInto = (stems, into) => MR.mergeRecordingsCli(stems, { dryRun: false, force: false, into, title: 'Club', accountId: 'acct', hideSegments: true });
-export const mergePlain = (stems) => MR.mergeRecordingsCli(stems, { dryRun: false, force: false, accountId: 'acct', hideSegments: true });
+export const mergeInto = (stems, into, accountId = 'acct') => MR.mergeRecordingsCli(stems, { dryRun: false, force: false, into, title: 'Club', accountId, hideSegments: true });
+export const mergePlain = (stems, accountId = 'acct') => MR.mergeRecordingsCli(stems, { dryRun: false, force: false, accountId, hideSegments: true });
 export const sync = async () => { if (!MR.syncMergeMarks) return; await MR.syncMergeMarks(); await MR.syncMergeMarks(); };
 export const own = () => { for (const n of fs.readdirSync(REC)) if (n.endsWith('.upload-pending.json')) { const f = path.join(REC, n), m = JSON.parse(fs.readFileSync(f, 'utf8')); fs.writeFileSync(f, JSON.stringify({ ...m, accountId: m.accountId ?? 'acct' })); } };
 export const rows = async () => (await N.listNotesWithRemote()).notes;
 export const rowIds = async () => (await rows()).map((n) => n.eventId).sort().join();
 export const body = (n) => String(drive.get(n)?.body ?? '(none)');
 export const pendings = () => fs.readdirSync(REC).filter((n) => n.endsWith('.upload-pending.json')).map((n) => n.slice(16, -20));
-export const reset = () => { drive.clear(); drive.hook = drive.listing = drive.after = null; drive.untimed = false; drive.told = []; drive.down = false; drive.calls.length = 0; time.off = 0; for (const m of ['A', 'B', 'C', 'D']) { on(m); for (const n of fs.readdirSync(REC)) fs.rmSync(path.join(REC, n), { force: true, recursive: true }); fs.rmSync(path.join(USERDATA, 'meeting-cache'), { recursive: true, force: true }); } on('A'); };
+export const reset = () => { drive.clear(); drive.hook = drive.listing = drive.after = null; drive.untimed = false; drive.told = []; drive.away.clear(); for (const m of Object.keys(signed)) delete signed[m]; for (const m of Object.keys(names)) delete names[m]; drive.down = false; drive.calls.length = 0; time.off = 0; for (const m of ['A', 'B', 'C', 'D']) { on(m); for (const n of fs.readdirSync(REC)) fs.rmSync(path.join(REC, n), { force: true, recursive: true }); fs.rmSync(path.join(USERDATA, 'meeting-cache'), { recursive: true, force: true }); } on('A'); };
 export const cleanup = () => fs.rmSync(HOME, { recursive: true, force: true });

@@ -404,7 +404,7 @@ if (AUDIO) {
 {
   fresh();
   const [a, l] = [take('1000', 900), take('1100', 5000)]; await sent(l);
-  const m = JSON.parse(String(drive.get(name('meta.json')))); m.hostname = 'mac.lan'; put(name('meta.json'), JSON.stringify(m));
+  const m = JSON.parse(String(drive.get(name('meta.json')))); m.hostname = 'mac.lan'; delete m.deviceId; put(name('meta.json'), JSON.stringify(m));
   const r = await merge([a, l]);
   check('this Mac had another name when it uploaded the other of the two recordings: still its own, the merge goes up', r.ok && mergedUp() && !pendingOf(a), { r, now: onDrive() });
 }

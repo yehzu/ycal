@@ -46,6 +46,7 @@ import {
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { additionProblem, firstLines } from '@shared/mergeEdits';
 import { mergeIdOf } from '@shared/noteMerge';
+import { textHash } from './textHash';
 import type { SummaryPendingMarker } from '@shared/summaryRetry';
 import { isMeetImportTake } from './meetImport';
 import { summaryPendingPath } from './summaryRetrySweep';
@@ -497,8 +498,11 @@ export function removingFrom(base: string): Record<string, string> {
 }
 /** The merged note is whole on Drive (again): what it was to replace is replaced. */
 export function mergedNoteIsUp(base: string): void {
-  const info = readJson(`${base}.merge.json`);
-  if (info?.removing || info?.replaces) stampMerge(base, { removing: undefined, replaces: undefined });
+  stampMerge(base, { removing: undefined, replaces: undefined, upAt: Date.now() });
+}
+/** The account a merged note goes to. */
+export function noteMergeAccount(base: string, accountId: string): void {
+  if (readJson(`${base}.merge.json`)?.account !== accountId) stampMerge(base, { account: accountId });
 }
 export function noteRemoving(base: string, accountId: string, modifiedAt: string): void {
   stampMerge(base, { removing: { ...removingFrom(base), [accountId]: modifiedAt } });
@@ -880,15 +884,21 @@ export function betterNoteTake(a: { audioFile: string; sizeBytes: number }, b: {
 export interface LocalMerge {
   eventId: string;
   mergeId: string;
+  /** Where its note goes, null = not known yet (a merge of an earlier version says so by its note being there). */
+  accountId: string | null;
   /** Its summary is still to be made, or something of it to go to Drive. */
   owes: boolean;
   /** Being unmerged, or stopped half-way at it: nothing is hidden for it. */
   ending: boolean;
-  /** The merged transcript as it is here, null = can't be read. */
-  transcript(): string | null;
-  /** The hidden recordings with a note of their own, at the time their archive carries (the file name's minute). */
-  hides: Array<{ eventId: string; startedAt: number }>;
+  /** Uploaded just now: Drive may not list it yet. */
+  fresh: boolean;
+  /** The merged transcript as it is here (hash), null = can't be read. */
+  hash(): string | null;
+  /** The hidden recordings with an event of their own, and the transcripts (hashes) that are theirs. */
+  parts: Array<{ eventId: string; hashes(): string[] }>;
 }
+
+const FRESH_MS = 10 * 60_000;
 
 /** Every merge on this Mac, those of earlier versions too. One being undone is still one. */
 export function localMerges(dir: string): LocalMerge[] {
@@ -898,13 +908,14 @@ export function localMerges(dir: string): LocalMerge[] {
   for (const p of all) {
     const info = readJson(`${p.base}.merge.json`);
     if (!info || typeof info.mergedAt !== 'number') continue;
-    const members = new Set(previousMemberKeys(info));
-    const hides = all.filter((s) => s !== p && members.has(s.key) && hidden.has(s.key) && s.eventId !== p.eventId)
-      .map((s) => ({ eventId: s.eventId, startedAt: Math.floor(s.startedAt / 60_000) * 60_000 }));
+    const members = new Set(previousMemberKeys(info)), pending = readJson(uploadPendingPath(p.audioFile));
+    const account = [info.account, pending?.accountId].find((x): x is string => typeof x === 'string' && x !== '');
     out.push({
-      eventId: p.eventId, mergeId: mergeIdOf(p.key, info.mergedAt), hides,
+      eventId: p.eventId, mergeId: mergeIdOf(p.key, info.mergedAt), accountId: account ?? null,
       owes: info.summarized !== true || fs.existsSync(uploadPendingPath(p.audioFile)), ending: info.unmerging === true || !!info.removing,
-      transcript: () => { try { return fs.readFileSync(`${p.base}.transcript.txt`, 'utf8'); } catch { return null; } },
+      fresh: typeof info.upAt === 'number' && Math.abs(Date.now() - info.upAt) < FRESH_MS,
+      hash: () => { try { return textHash(fs.readFileSync(`${p.base}.transcript.txt`, 'utf8')); } catch { return null; } },
+      parts: all.filter((s) => s !== p && members.has(s.key) && hidden.has(s.key) && s.eventId !== p.eventId).map((s) => ({ eventId: s.eventId, hashes: () => hashesOf(s.base) })),
     });
   }
   return out;
@@ -1616,16 +1627,40 @@ export function keepsOffOthers(audioFile: string): boolean {
   return info !== null && info.replaces !== true;
 }
 
-/** Every transcript this Mac may have uploaded for its event: each of its recordings', as it is now and from before a merge. */
+/** The merge asked with `--force` to replace the note Drive had, and hasn't yet. */
+export function replacesOthers(audioFile: string): boolean {
+  return readJson(`${audioFile.replace(/\.m4a$/, '')}.merge.json`)?.replaces === true;
+}
+
+// `<base>.sent.json`: which transcripts were sent to Drive for a recording,
+// written before each upload. What is there after one that got only partly
+// through is this Mac's then, though the text here has changed since.
+const SENT_KEPT = 20;
+function sentHashes(base: string): string[] {
+  const x = readJson(`${base}.sent.json`)?.transcripts;
+  return Array.isArray(x) ? x.filter((h): h is string => typeof h === 'string') : [];
+}
+export function rememberSent(audioFile: string, transcript: string): void {
+  const base = audioFile.replace(/\.m4a$/, ''), hash = textHash(transcript), known = sentHashes(base);
+  if (known.at(-1) === hash) return;
+  fs.writeFileSync(`${base}.sent.json`, JSON.stringify({ transcripts: [...known.filter((h) => h !== hash), hash].slice(-SENT_KEPT) }));
+}
+/** The transcripts one recording has or had: as it is now, its own from before a merge, and what was sent. */
+function hashesOf(base: string): string[] {
+  const here = [`${base}.transcript.txt`, `${base}.segment-transcript.txt`].flatMap((f) => {
+    try { return [textHash(fs.readFileSync(f, 'utf8'))]; } catch { return []; }
+  });
+  return [...here, ...sentHashes(base)];
+}
+
+/** Every transcript this Mac may have uploaded for its event, any recording's (hashes). */
 export function ownTranscripts(audioFile: string): string[] {
   const bases = new Set([audioFile.replace(/\.m4a$/, '')]);
   try {
     const all = loadSegments(path.dirname(audioFile)), ev = all.find((x) => path.resolve(x.audioFile) === path.resolve(audioFile))?.eventId;
     for (const x of all) if (ev && x.eventId === ev) bases.add(x.base);
   } catch { /* this one's own, then */ }
-  return [...bases].flatMap((b) => [`${b}.transcript.txt`, `${b}.segment-transcript.txt`]).flatMap((f) => {
-    try { return [fs.readFileSync(f, 'utf8')]; } catch { return []; }
-  });
+  return [...bases].flatMap(hashesOf);
 }
 
 /** Does this recording hold a merge result (plain primary or --into record)? */

@@ -515,12 +515,16 @@ kept in a file on that Mac.
 - The others hide recordings only behind the very merged note they are in. When
   another note takes its place on Drive, they are listed again.
 - When another Mac has its own recording of a merged event, that recording
-  stays there, with a notice, and goes to Drive by itself after the unmerge.
+  stays there, with a notice, and goes to Drive by itself after the unmerge. If
+  the merged note never reaches Drive (its Mac is off), it waits a day at most.
+- A recording of the same event made on another Mac is never hidden: only the
+  very recordings that are in the merged note are.
 - Every Mac needs this version. An older yCal still lists every recording
   beside the merged note, and does not wait with its upload.
 - If the Mac that made a merge is gone for good, its merged note stays marked
   "Unmerging" on the others after you unmerge it there. Nothing is lost: the
-  recordings' own notes are on Drive.
+  recordings' own notes are on Drive. Delete the merged note on any Mac to be
+  rid of it.
 
 ### Exit codes
 

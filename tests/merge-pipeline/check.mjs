@@ -101,7 +101,10 @@ export const archivedTranscriptName = (id) => 'meet__' + id + '.transcript.txt';
 export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `);
 
-fs.writeFileSync(path.join(stubDir, 'mergeSyncDrive.mjs'), 'export const syncDrive = { accountIds: () => [] };\n');
+fs.writeFileSync(path.join(stubDir, 'mergeSyncDrive.mjs'), `const d = new Map(), at = new Date().toISOString();
+export const syncDrive = { accountIds: () => ['acct'], list: async () => [...d.keys()].map((n) => ({ id: n, name: n, createdTime: at, modifiedTime: at })),
+  read: async (_a, n) => d.get(n), put: async (_a, n, b) => { d.set(n, b); }, remove: async (_a, n) => { d.delete(n); } };
+`);
 fs.writeFileSync(path.join(stubDir, 'calendar.mjs'), `
 export async function findEventAccount(id) { (globalThis.__ycalAsked ||= []).push(id); return globalThis.__ycalOwner ?? null; }
 export * from ${JSON.stringify(path.join(ROOT, 'src/main/calendar.ts'))};
@@ -111,7 +114,7 @@ const archiveStub = {
   name: 'stubs',
   setup(b) {
     b.onResolve({ filter: /^\.\/meetingArchive$/ }, () => ({ path: path.join(stubDir, 'meetingArchive.mjs') }));
-    // What the other Macs hear of a merge: tests/merge-sync. No account here, so nothing is asked.
+    // What the other Macs hear of a merge: tests/merge-sync. Here nobody else is on that Drive.
     b.onResolve({ filter: /^\.\/mergeSyncDrive$/ }, () => ({ path: path.join(stubDir, 'mergeSyncDrive.mjs') }));
     // Whose event it is: answered here, the rest of the calendar as it is (asked for nothing below).
     b.onResolve({ filter: /^\.\/calendar$/ }, (a) => (a.importer.endsWith('meetRecorder.ts') ? { path: path.join(stubDir, 'calendar.mjs') } : undefined));

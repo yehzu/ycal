@@ -52,6 +52,8 @@ import { getAccount, listAccounts } from './tokenStore';
 import { DriveAppDataAPI, type AppDataFile } from './driveAppData';
 import { type MergeFiles, readMergeFiles } from './mergeSync';
 import { rlog } from './recorderLog';
+import { getDeviceId, peekDeviceId } from './device';
+import { textHash } from './textHash';
 import { isDiarizationSkipped, parseSpeakerSidecar } from '@shared/diarizationStatus';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 
@@ -99,6 +101,9 @@ export interface ArchiveMeta {
   // Mac made this take?" when two of them could have. Absent on archives
   // written before it existed.
   hostname?: string;
+  // The same Mac by its install id: two can share a name, and one can change
+  // it with the network. Absent on archives written before it existed.
+  deviceId?: string;
   // Whether speaker separation ran: "ok" | "disabled" | "skipped:<reason>"
   // (see @shared/diarizationStatus). Absent on recordings processed before
   // post-meet.sh reported it.
@@ -145,6 +150,7 @@ export interface ArchivedRecording {
   // ordering "recent recordings" lists.
   modifiedAt: string | null;
   // Drive's time (ISO) for the transcript: which note this is (@shared/noteMerge).
+  // null = none, or two files of that name (which one opens can't be told).
   transcriptAt?: string | null;
 }
 
@@ -468,7 +474,7 @@ export interface UploadInput {
   // Forced because an unmerge left it owing: over the merged note, whatever the
   // size, but another Mac's note there is not that one (the size decides).
   owed?: boolean;
-  // The transcripts this Mac may have uploaded for the event: they tell its own
+  // The transcripts this Mac may have uploaded for the event (textHash): they tell its own
   // files there from another Mac's when the metadata does not.
   ownTranscripts?: string[];
   // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
@@ -499,11 +505,12 @@ export interface OtherMacsNote {
   // 2026-12-04) is as clear as it gets: true.
   known: boolean;
 }
+const fromThisMac = (meta: Partial<ArchiveMeta>): boolean => (meta.deviceId ? meta.deviceId === peekDeviceId() : meta.hostname === os.hostname());
 export class NobodysNote extends Error { constructor() { super('Drive holds files for this event that do not say which Mac they are from'); } }
 
 /**
- * The note Drive holds for this event, unless it is this Mac's. Ours = our
- * name in its metadata, the size of this very recording, or a transcript this
+ * The note Drive holds for this event, unless it is this Mac's. Ours = this
+ * Mac in its metadata, the size of this very recording, or a transcript this
  * Mac has (its name changes with the network) — and no newer transcript of
  * somebody else's beside it. A note made from the event's Meet recording is
  * nobody's: any real recording replaces it, as ever. One that can't be placed
@@ -519,11 +526,11 @@ export async function otherMacsNote(
   if (!transcript && !(await api.file(nameFor(eventId, 'summary')))) return null;
   const meta = metaFile ? JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta> : null;
   if (meta?.origin === MEET_IMPORT_ORIGIN) return null;
-  const mineByMeta = meta !== null && (meta.hostname === os.hostname() || (own.audioBytes !== undefined && meta.audioBytes === own.audioBytes));
+  const mineByMeta = meta !== null && (fromThisMac(meta) || (own.audioBytes !== undefined && meta.audioBytes === own.audioBytes));
   // A whole upload writes the metadata last.
   const since = !!(transcript?.modifiedTime && metaFile?.modifiedTime && transcript.modifiedTime > metaFile.modifiedTime);
   if (mineByMeta && !since) return null;
-  if (transcript && own.transcripts?.includes((await api.read(transcript.id)).toString('utf-8'))) return null;
+  if (transcript && own.transcripts?.includes(textHash((await api.read(transcript.id)).toString('utf-8')))) return null;
   if (!meta || mineByMeta) return { hostname: null, uploadedAt: null, known: false };
   return { hostname: meta.hostname ?? null, uploadedAt: meta.hostname ? meta.uploadedAt ?? null : null, known: true };
 }
@@ -560,14 +567,14 @@ async function archivedAfter(api: DriveAppDataAPI, eventId: string, at: string, 
     const metaFile = await api.file(metaNameFor(eventId));
     if (metaFile) {
       const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
-      const own = meta.hostname === os.hostname() && meta.audioBytes === ownAudioBytes;
+      const own = fromThisMac(meta) && meta.audioBytes === ownAudioBytes;
       if (!own && typeof meta.uploadedAt === 'string' && meta.uploadedAt > at) return true;
     }
     const audio = await api.file(nameFor(eventId, 'audio'));
     if (audio?.modifiedTime && audio.modifiedTime > at && ownAudioBytes !== undefined && Number(audio.size) !== ownAudioBytes) return true;
     const transcript = await api.file(nameFor(eventId, 'transcript'));
     return !!transcript?.modifiedTime && transcript.modifiedTime > at && ownTranscripts.length > 0
-      && !ownTranscripts.includes((await api.read(transcript.id)).toString('utf-8'));
+      && !ownTranscripts.includes(textHash((await api.read(transcript.id)).toString('utf-8')));
   } catch { return false; }
 }
 
@@ -600,9 +607,10 @@ class OneWriter {
   async put(name: string, body: Buffer | string): Promise<string> {
     if (!(await this.unchanged())) throw new OtherWriter();
     const { id, modifiedTime: at } = await this.api.write(name, body);
-    if (at) OneWriter.wrote.set(id, (OneWriter.wrote.get(id) ?? new Set()).add(at)); else this.untimed.add(id);
+    if (at) OneWriter.ours(id, at); else this.untimed.add(id);
     return id;
   }
+  static ours(id: string, at: string): void { OneWriter.wrote.set(id, (OneWriter.wrote.get(id) ?? new Set()).add(at)); }
 }
 class OtherWriter extends Error { constructor() { super('another upload of this note is under way'); } }
 
@@ -672,6 +680,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
       sizes: {},
       audioBytes: localAudioBytes,
       hostname: os.hostname(),
+      deviceId: getDeviceId(),
       diarization: speakers.diarization,
       speakerMode: speakers.speakerMode,
       ...(input.origin ? { origin: input.origin } : {}),
@@ -909,7 +918,7 @@ async function readMergeFile(api: DriveAppDataAPI, f: AppDataFile): Promise<stri
 // `onMergeFiles` hears what other Macs merged (@shared/noteMerge), read off
 // the very listing the rows come from.
 export async function listAllMeetingArchives(
-  opts?: { onAccountError?: (accountId: string) => void; onMergeFiles?: (files: MergeFiles) => void },
+  opts?: { onAccountError?: (accountId: string) => void; onMergeFiles?: (files: MergeFiles, accountId: string) => void },
 ): Promise<ArchivedRecording[]> {
   const out: ArchivedRecording[] = [];
   const accounts = listAccounts();
@@ -921,7 +930,7 @@ export async function listAllMeetingArchives(
       const files = await api.list();
       if (opts?.onMergeFiles) {
         const byId = new Map(files.map((f) => [f.id, f]));
-        opts.onMergeFiles(await readMergeFiles(files, (id) => readMergeFile(api, byId.get(id)!)));
+        opts.onMergeFiles(await readMergeFiles(files, (id) => readMergeFile(api, byId.get(id)!)), acct.id);
       }
       const byEvent = new Map<string, AppDataFile[]>();
       for (const f of files) {
@@ -957,7 +966,7 @@ export async function listAllMeetingArchives(
           audio: false, transcript: false, summary: false,
         };
         let modifiedAt: string | null = null;
-        let transcriptAt: string | null = null;
+        let transcriptAt: string | null = null, transcripts = 0;
         const metaFiles: Array<{ id: string; modifiedTime: string | null }> = [];
         for (const f of group) {
           const parsed = parseName(f.name);
@@ -966,7 +975,7 @@ export async function listAllMeetingArchives(
             if (f.id) metaFiles.push({ id: f.id, modifiedTime: f.modifiedTime ?? null });
           } else {
             has[parsed.kind] = true;
-            if (parsed.kind === 'transcript') transcriptAt = f.modifiedTime ?? null;
+            if (parsed.kind === 'transcript') transcriptAt = transcripts++ === 0 ? f.modifiedTime ?? null : null;
           }
           if (f.modifiedTime && (!modifiedAt || f.modifiedTime > modifiedAt)) {
             modifiedAt = f.modifiedTime;
@@ -1137,7 +1146,8 @@ export async function uploadMeetingNoteSidecar(
 ): Promise<void> {
   try {
     const api = await apiFor(accountId);
-    await api.upsert(noteNameFor(eventId), body);
+    const { id, modifiedTime } = await api.write(noteNameFor(eventId), body);
+    if (modifiedTime) OneWriter.ours(id, modifiedTime);
     try {
       fs.mkdirSync(cacheDir(eventId), { recursive: true });
       fs.writeFileSync(cacheNotePath(eventId), body);

@@ -12,7 +12,6 @@ function api(accountId: string): DriveAppDataAPI {
 
 export const syncDrive: SyncDrive = {
   accountIds: () => listAccounts().map((a) => a.id),
-  accountName: (accountId) => getAccount(accountId)?.email ?? accountId,
   list: (accountId) => api(accountId).list(),
   read: async (accountId, fileId) => (await api(accountId).read(fileId)).toString('utf-8'),
   put: async (accountId, name, body) => { await api(accountId).upsert(name, body); },

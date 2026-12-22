@@ -817,12 +817,12 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
   // "Drive has nothing" (signed out entirely is a real empty list).
   let remoteComplete = accountsFileReadable();
   let archives: Awaited<ReturnType<typeof listAllMeetingArchives>> = [];
-  const marks: MergeMark[] = [], asks: UnmergeAsk[] = [];
+  const marks: Array<{ accountId: string; mark: MergeMark }> = [], asks: UnmergeAsk[] = [];
   let unreadAsk = false;
   try {
     archives = await listAllMeetingArchives({
       onAccountError: () => { remoteComplete = false; },
-      onMergeFiles: (f) => { marks.push(...f.marks.map((x) => x.mark)); asks.push(...f.asks.map((x) => x.ask)); unreadAsk ||= f.unreadAsk; },
+      onMergeFiles: (f, accountId) => { marks.push(...f.marks.map((x) => ({ accountId, mark: x.mark }))); asks.push(...f.asks.map((x) => x.ask)); unreadAsk ||= f.unreadAsk; },
     });
   } catch { remoteComplete = false; }
   const glossaryEntries = getGlossary().entries;
@@ -830,7 +830,7 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
   // What another Mac merged. A request to unmerge that could not be read may
   // be for any of them: nothing is hidden then.
   const seen = mergesSeen(
-    archives.map((a) => ({ eventId: a.eventId, startedAt: a.meta?.startedAt ?? null, hasTranscript: a.has.transcript, hasSummary: a.has.summary, transcriptAt: a.transcriptAt ?? null })),
+    archives.map((a) => ({ eventId: a.eventId, accountId: a.accountId, hasTranscript: a.has.transcript, hasSummary: a.has.summary, transcriptAt: a.transcriptAt ?? null })),
     unreadAsk ? [] : marks, asks, new Set([...byEvent.keys(), ...hiddenMerged]), peekDeviceId(),
   );
   for (const a of archives) {

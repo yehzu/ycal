@@ -8,7 +8,7 @@
 // only looks. Files on Drive say which Mac wrote them (`mac-A`).
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { MR, REC, USERDATA, body, cleanup, drive, mergeInto, mergePlain, on, own, pendings, reset, retry, rowIds, rows, sync, take, time } from './macs.mjs';
+import { MR, N, REC, USERDATA, body, cleanup, drive, mergeInto, mergePlain, names, on, own, pendings, reset, retry, rowIds, rows, signed, sync, take, time } from './macs.mjs';
 
 let pass = 0, fail = 0;
 const check = (name, ok, got) => { if (ok) { pass++; console.log(`ok       ${name}`); } else { fail++; console.error(`FAIL     ${name}\n  got ${JSON.stringify(got)}`); } };
@@ -160,6 +160,108 @@ for (const [what, o, when] of [['with a structured note', { note: true }, /trans
       await MR.resummarizeRecording('cal', path.join(REC, `${s}.m4a`), 'Club', 'acct'); },
   })) { reset(); on('A'); await f(); drive.listing = null; out[what] = [whole(), pendings().length]; }
   check('no other Mac: done at the first try, though Drive is slow to say what it has', Object.values(out).every(([w, p]) => w === 'mac-A' && p === 0), out);
+}
+
+// ── more than one Google account ─────────────────────────────────────────
+const W = 'work';
+{
+  // The event is in both calendars: A's merged note goes to one, B's recording to the other. C sees both.
+  reset(); signed.B = [W]; signed.C = ['acct', W];
+  on('A'); const s = [take('1000', 'cal', { size: 5000 }), take('1100', 'meet-a')]; await retry(); await mergePlain(s); await sync();
+  const before = await seenByC();
+  on('B'); take('1001', 'cal', { size: 3000, acct: W }); await retry(); const waited = pendings().length;
+  on('C'); const l = await rows(), cal = l.find((n) => n.eventId === 'cal');
+  check('the event has another Mac\'s note in another account, and that one is shown: the merged recordings are listed, no badge, and nobody waited for a note that is elsewhere',
+    before === 'cal' && !waited && cal.accountId === W && !cal.mergedOn && l.some((n) => n.eventId === 'meet-a'), { before, waited, l: l.map((n) => [n.eventId, n.accountId, n.mergedOn]) });
+}
+{
+  // both merged, each in its own account
+  reset(); signed.B = [W]; signed.C = ['acct', W];
+  on('A'); const s = [take('1000', 'cal'), take('1100', 'meet-a')]; await retry(); await mergePlain(s); await sync();
+  on('B'); const t = [take('1001', 'cal', { acct: W }), take('1101', 'meet-b', { acct: W })]; await retry(); await mergePlain(t, W); await sync();
+  on('C'); const shown = (await rows()).find((n) => n.eventId === 'cal'), is = /mac-[AB]/.exec(body(drive.key('meet__cal.transcript.txt', shown.accountId)))[0];
+  const ask = await MR.askOtherMacToUnmerge('cal', shown.mergedOn?.mergeId);
+  on('A'); await sync(); on('B'); await sync();
+  const undone = [on('A'), fs.existsSync(path.join(REC, `${s[0]}.merge.json`)), on('B'), fs.existsSync(path.join(REC, `${t[0]}.merge.json`))];
+  check('merged on two Macs into two accounts: the badge and the request go by the note that is shown', shown.mergedOn?.hostname === is && ask.on === is && undone[1] === (is !== 'mac-A') && undone[3] === (is !== 'mac-B'), { is, shown: shown.mergedOn, ask, undone });
+}
+{
+  reset(); signed.A = ['acct', W]; on('A'); drive.away.add(W);
+  const s = [take('1000', 'cal'), take('1100', 'meet-a')]; await retry(); await mergePlain(s); await sync();
+  check('another account of this Mac is signed out: the merged note goes up all the same, and is told', body('meet__cal.transcript.txt').startsWith('[merged') && !pendings().length && (await seenByC()) === 'cal', { pend: pendings(), ids: await seenByC() });
+}
+
+// ── whose recording is it ────────────────────────────────────────────────
+{
+  // Both Macs recorded cal2 from the same minute; B's is the longer, so the note there is B's. A merges its own into cal.
+  reset(); on('A'); const s = [take('1100', 'cal2', { size: 1000 }), take('1150', 'meet-a', { size: 5000 })]; await retry();
+  on('B'); take('1100', 'cal2', { size: 90000 }); await retry();
+  on('A'); const r = await mergeInto(s, 'cal'); await sync();
+  check('a merged recording\'s event has another Mac\'s longer recording on Drive: that one stays listed', r.ok && /mac-B/.test(body('meet__cal2.transcript.txt')) && (await seenByC()) === 'cal,cal2', { r: r.refused, ids: await seenByC() });
+}
+{
+  // one failed request (the metadata), then a change before the retry: what is there is this Mac's own, of an hour ago
+  reset(); on('A'); const s = [take('1000', 'cal', { size: 5000 }), take('1100', 'meet-a')]; await retry(); const add = take('1200', 'cal', { size: 700, pending: false });
+  let n = 0; drive.hook = (op, f) => { if (op === 'upsert' && /cal\.meta/.test(f) && n++ === 0) throw new Error('503'); };
+  await mergePlain(s); drive.hook = null; const waits = pendings().length === 1;
+  await MR.addToMergedNote('cal', add, { dryRun: false, wait: true }); own(); await retry(); await sync();
+  check('one Mac: the metadata of its merged note failed once, and a recording was added since: the note on Drive has it', waits && body('meet__cal.transcript.txt').includes('_1200__') && !pendings().length && !drive.told.some((t) => /kept/.test(t)), { waits, told: drive.told, pend: pendings() });
+}
+{
+  // two Macs of one name
+  reset(); names.A = names.B = 'MacBook-Pro.local';
+  on('A'); take('1000', 'cal', { size: 90000 }); await retry();
+  on('B'); const r = await mergePlain([take('1001', 'cal', { size: 1000, pending: false }), take('1101', 'meet-b')]);
+  check('another Mac with the same name: its note is still another Mac\'s', !r.ok && /another Mac/.test(r.refused) && /mac-A/.test(body('meet__cal.transcript.txt')), r);
+}
+
+// ── a mark must not outlive its note ─────────────────────────────────────
+{
+  reset(); on('A'); const s = [take('1000', 'cal', { size: 5000 }), take('1100', 'meet-a')]; await retry(); await mergePlain(s); await sync();
+  on('C'); await N.deleteNote('cal', 'acct'); const listed = await rowIds();
+  on('B'); take('1001', 'cal', { size: 900 }); await retry(); const at = [whole(), pendings().length];
+  on('A'); time.off += 11 * MIN; await sync();
+  check('the merged note is deleted from another Mac: its recordings are listed, and a third Mac\'s recording goes up at once', listed === 'meet-a' && at.join() === 'mac-B,0' && !marks().length && (await seenByC()) === 'cal,meet-a', { listed, at, marks: marks() });
+}
+{
+  // A merged and was switched off before its note was up
+  reset(); on('A'); const s = [take('1000', 'cal', { size: 1000 }), take('1100', 'meet-a')]; await retry(); for (const n of [...drive.keys()]) if (n.includes('cal')) drive.delete(n);
+  drive.hook = (op, n) => { if (op === 'upsert' && n.startsWith('meet__')) throw new Error('503'); }; await mergePlain(s); await sync(); drive.hook = null;
+  on('B'); take('1001', 'cal', { size: 900 }); await retry(); const first = [whole(), pendings().length];
+  time.off += 25 * 60 * MIN; await retry(); const then = [whole(), pendings().length];
+  on('A'); await retry(); await sync();
+  check('a merged note that never arrives holds another Mac\'s recording off for a day, not for good; and does not replace it when it comes', first.join() === ',1' && then.join() === 'mac-B,0' && whole() === 'mac-B' && !pendings().length, { first, then, end: whole(), pend: pendings() });
+}
+{
+  // two files of one name (two uploads created them at once)
+  reset(); on('A'); const s = [take('1000', 'cal'), take('1100', 'meet-a')]; await retry(); await mergePlain(s); await sync();
+  drive.listing = (l) => l.flatMap((f) => (f.name === 'meet__cal.transcript.txt' ? [{ ...f, id: 'meet__cal.meta.json', modifiedTime: '2026-12-20T00:00:00.000Z' }, f] : [f]));
+  const ids = await seenByC(); drive.listing = null;
+  check('Drive has two transcripts for the merged event, and which one opens can\'t be told: every recording is listed', ids === 'cal,meet-a', ids);
+}
+{
+  // --force says it replaces the note there: also when that is another Mac's merge
+  reset(); on('A'); const s = [take('1000', 'meet-a'), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal'); await sync();
+  on('B'); const t = [take('1001', 'meet-c'), take('1101', 'meet-d')]; await retry();
+  const r = await MR.mergeRecordingsCli(t, { dryRun: false, force: true, into: 'cal', title: 'Club', accountId: 'acct', hideSegments: true }); await sync();
+  const ids = await seenByC(); on('A'); await sync();
+  check('merged with --force over another Mac\'s merge: replaced as it says, and that Mac\'s recordings are listed again at once', r.ok && whole() === 'mac-B' && ids === 'cal,meet-a,meet-b' && marks().length === 1 && !(await missing()).length, { ids, marks: marks() });
+}
+{
+  // offline now and then while nobody can tell whose the files are
+  reset(); on('A'); const s = [take('1000', 'cal'), take('1100', 'meet-a')]; drive.down = true; await mergePlain(s); drive.down = false;
+  drive.put('meet__cal.transcript.txt', 'mac-D'); drive.put('meet__cal.summary.md', 'mac-D'); drive.told = [];
+  let hours = 0; for (; pendings().length && hours < 100; hours += 4) { drive.down = hours % 20 === 0; await retry(); time.off += 4 * 60 * MIN; }
+  drive.down = false;
+  check('files that never say whose they are, and a network that comes and goes: given up after about a day, told once', hours <= 36 && drive.told.filter((t) => /kept/.test(t)).length === 1, { hours, told: drive.told });
+}
+{
+  // Drive is slow to list a structured note that was just written
+  reset(); on('A'); const s = take('1000', 'cal', { note: true }); await retry(); const old = new Map([...drive].map(([n, f]) => [n, f.at]));
+  await MR.resummarizeRecording('cal', path.join(REC, `${s}.m4a`), 'Club', 'acct');
+  let calls = 0; drive.listing = (l) => { calls++; return l.map((f) => (calls <= 2 && old.has(f.name) ? { ...f, modifiedTime: old.get(f.name) } : f)); };
+  await MR.resummarizeRecording('cal', path.join(REC, `${s}.m4a`), 'Club', 'acct'); drive.listing = null;
+  check('…nor is this Mac\'s own structured note taken for another Mac\'s when Drive lists it late', !pendings().length, pendings());
 }
 
 cleanup();

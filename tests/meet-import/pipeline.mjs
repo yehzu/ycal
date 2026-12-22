@@ -61,6 +61,7 @@ export const ipcMain = { handle: noop, on: noop };
 export const dialog = {}; export const globalShortcut = { register: noop }; export const protocol = {};
 export default { app, Notification, powerSaveBlocker, powerMonitor, shell, BrowserWindow, safeStorage, ipcMain };
 `);
+fs.writeFileSync(path.join(stubDir, 'mergeSyncDrive.mjs'), "export const syncDrive = { accountIds: () => [], list: async () => [], read: async () => '', put: async () => {}, remove: async () => {} };");   // no other Mac
 fs.writeFileSync(path.join(stubDir, 'meetingArchive.mjs'), `
 const uploads = (globalThis.__miUploads ||= []);
 export async function uploadMeetingArtifacts(i) {
@@ -85,7 +86,7 @@ const built = await esbuild.build({
   entryPoints: [path.join(ROOT, 'src/main/meetRecorder.ts')],
   bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent',
   alias: { '@shared': path.join(ROOT, 'src/shared'), electron: path.join(stubDir, 'electron.mjs') },
-  plugins: [{ name: 'stubs', setup(b) { b.onResolve({ filter: /^\.\/meetingArchive$/ }, () => ({ path: path.join(stubDir, 'meetingArchive.mjs') })); } }],
+  plugins: [{ name: 'stubs', setup(b) { b.onResolve({ filter: /^\.\/(meetingArchive|mergeSyncDrive)$/ }, (x) => ({ path: path.join(stubDir, `${x.path.slice(2)}.mjs`) })); } }],
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
 });
 const bundleFile = path.join(stubDir, 'meetRecorder.bundle.mjs');
