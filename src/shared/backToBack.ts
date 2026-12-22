@@ -219,6 +219,23 @@ export function mayStartAfterPick(
   return recordings.some((r) => blocksNewRecording(r.state)) ? 'another-recording' : 'ok';
 }
 
+/**
+ * yCal quit (an update, ⌘Q) in the middle of recording this event. After the
+ * relaunch, may that recording be processed now? A take in the pipeline keeps
+ * its event from being recorded (mayStartAfterPick), so not while the meeting
+ * could still start again here: before its end (one started by hand has none
+ * that means anything), or while a Meet is open and nothing is capturing it
+ * yet. Nor beside another take of the event — they share a status row.
+ */
+export function mayResumeQuitTake(input: {
+  recordings: ReadonlyArray<{ eventId: string; state: RecordingStatus['state'] }>;
+  eventId: string; manual: boolean; endsAt: number | null; now: number; inMeet: boolean;
+}): boolean {
+  if (mayStartAfterPick(input.recordings, input.eventId) === 'same-event-busy') return false;
+  if (!input.manual && input.endsAt !== null && input.now < input.endsAt) return false;
+  return !input.inMeet || input.recordings.some((r) => blocksNewRecording(r.state));
+}
+
 // The bounded wait a hand-over uses lives with the room-mode rules, which
 // need it too.
 export { settleWithin } from './roomMode';

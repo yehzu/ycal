@@ -31,7 +31,7 @@ const built = await esbuild.build({
 const {
   blocksNewRecording, takeStillInPipeline, sessionRoomCodes, judgeMeetSwitch,
   switchWorthProbing, judgeMicOverrun, judgeCodeAdoption, pickSelectedRoomCode,
-  mayStartAfterPick, settleWithin, pickEventForRoom, createSerialQueue,
+  mayResumeQuitTake, mayStartAfterPick, settleWithin, pickEventForRoom, createSerialQueue,
   MEET_SWITCH_DEBOUNCE_MS, MEET_SWITCH_BACK_TTL_MS,
 } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64')
@@ -98,6 +98,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The wiring, read from source (see tests/presence for why).
 const REC = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
+const quitTake = (o) => mayResumeQuitTake({ recordings: [], eventId: 'ev', manual: false, endsAt: 100, now: 100, inMeet: false, ...o });
 const bodyOf = (signature) => {
   const at = REC.indexOf(signature);
   return at < 0 ? '' : REC.slice(at, REC.indexOf('\n}\n', at));
@@ -270,6 +271,16 @@ const CASES = [
   ['a finished or failed earlier take of this event does not hold it back',
     () => ['done', 'failed'].map((state) => mayStartAfterPick([{ eventId: 'ev', state }], 'ev')), ['ok', 'ok']],
 
+  // ── yCal quit in the middle of a recording: when it may be processed (tests/quit-resume runs it) ─
+  ['its meeting is over and nothing else is going on → now',
+    () => quitTake({}), true],
+  ['before the meeting\'s end it could be recorded again → wait; one started by hand has no such end',
+    () => [quitTake({ now: 99 }), quitTake({ now: 99, manual: true }), quitTake({ endsAt: null })], [false, true, true]],
+  ['a Meet is open and nothing captures it yet → wait; captured as another event → now',
+    () => [quitTake({ inMeet: true }), quitTake({ inMeet: true, recordings: [{ eventId: 'other', state: 'recording' }] })], [false, true]],
+  ['another take of the event capturing or in the pipeline → wait; finished or failed → now',
+    () => ['recording', 'processing', 'uploading', 'done', 'failed'].map((state) => quitTake({ recordings: [{ eventId: 'ev', state }] })), [false, false, false, true, true]],
+
   // ── R10: a hand-over does not wait for ever ───────────────────────────
   ['a stop script that finishes in time gives its output',
     async () => settleWithin(sleep(5).then(() => 'file.m4a'), 200), { timedOut: false, value: 'file.m4a' }],
@@ -386,6 +397,13 @@ const CASES = [
     () => before(POST, 'fs.writeFileSync(postPendingPath(audioFile)', 'await postProcessQueue.run(')
       && before(bodyOf('export function startMeetRecorder('), 'recoverInFlightRecordings();', 'resumePendingPostProcess();'),
     true],
+  ['a recording cut off by quitting: noted before the stop script, asked about every minute, left alone by the ordinary resume',
+    () => [
+      before(bodyOf('function stopActiveRecordingsSync('), 'noteQuitMidRecording(s);', 'spawnSync('),
+      before(bodyOf('export function startMeetRecorder('), 'recoverInFlightRecordings();', 'scheduleQuitResume();'),
+      /resumeQuitTakes\(\)\.then\(\(waiting\) => \{ if \(waiting > 0 && pollTimer\) scheduleQuitResume\(\); \}\)/.test(bodyOf('function scheduleQuitResume(')),
+      /if \(m\.quit === true\) continue;/.test(bodyOf('function resumePendingPostProcess(')),
+    ], [true, true, true, true]],
   ['both callers of the switch rules go through evaluateMeetSwitch — the signal and the scheduled end',
     () => [
       REC.split('judgeMeetSwitch(').length - 1,                       // one call site
@@ -401,7 +419,8 @@ const CASES = [
         before(HAND, "await stopRecording(s.eventId, 'meet-room-changed', { handOver: true });", 'lastActiveMeetStopAt = 0;'),
         /\} finally \{[^}]*recordingStartInFlight = false;/.test(HAND),
         STOP.includes('await settleWithin(stopScript, HAND_OVER_STOP_TIMEOUT_MS)'),
-        STOP.includes('opts.handOver ? await meanVolumeDbAsync(audioFile) : meanVolumeDb(audioFile)'),
+        STOP.includes('await nothingRecorded(status, audioFile, elapsedMs, opts.handOver === true)')
+          && bodyOf('async function nothingRecorded(').includes('offThread ? await meanVolumeDbAsync(audioFile) : meanVolumeDb(audioFile)'),
         before(STOP, 'if (!opts.handOver) {', 'void (lateStop ?? Promise.resolve()).then(finish)'),
       ];
     }, [true, true, true, true, true]],

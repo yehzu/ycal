@@ -83,7 +83,7 @@ import {
   stopLeaves, trackTabAbsence, unknownProbeLeftToTick, ROOM_AUTO_START_MAX,
 } from '@shared/roomMode';
 import {
-  blocksNewRecording, createSerialQueue, judgeCodeAdoption, judgeMeetSwitch,
+  blocksNewRecording, createSerialQueue, judgeCodeAdoption, judgeMeetSwitch, mayResumeQuitTake,
   judgeMicOverrun, mayStartAfterPick, pickEventForRoom, sessionRoomCodes,
   settleWithin, switchWorthProbing, takeStillInPipeline,
   leftRecently,
@@ -315,6 +315,7 @@ const UPLOAD_RETRY_MS = 30 * 60_000;
 // reads marker files, and the per-marker backoff (@shared/summaryRetry)
 // decides whether anything actually runs.
 let summaryRetryTimer: NodeJS.Timeout | null = null;
+let quitResumeTimer: NodeJS.Timeout | null = null;
 const SUMMARY_RETRY_SWEEP_MS = 10 * 60_000;
 let mainWindowRef: BrowserWindow | null = null;
 let detectorUnsub: (() => void) | null = null;
@@ -685,6 +686,7 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
   recoverInFlightRecordings();
   // A minute in, so launch isn't spent transcribing.
   setTimeout(() => { resumePendingPostProcess(); }, 60_000);
+  scheduleQuitResume();                  // recordings the last quit cut off
   pruneRecorderState();                  // clear stale per-recording logs (>14d)
   pollTimer = setInterval(() => { void tick(); }, POLL_MS);
   // Re-try uploads that failed earlier (marker files next to the audio).
@@ -722,6 +724,7 @@ export function stopMeetRecorder(): void {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   if (uploadRetryTimer) { clearInterval(uploadRetryTimer); uploadRetryTimer = null; }
   if (summaryRetryTimer) { clearInterval(summaryRetryTimer); summaryRetryTimer = null; }
+  if (quitResumeTimer) { clearTimeout(quitResumeTimer); quitResumeTimer = null; }
   // Synchronously stop any in-flight recordings before we exit. We used
   // to leave ffmpeg + coreaudio-tap running ("the user may be mid-meeting,
   // they'll self-terminate at their -t boundary") — but that orphans a
@@ -2761,17 +2764,45 @@ async function startRecording(
   }
 }
 
+interface QuitTake { eventId?: string; title?: string; accountId?: string | null; quit?: boolean; startedAt?: number; endsAt?: number | null; stoppedAt?: number; manual?: boolean }
+
+// The post-pending marker of a recording yCal quits in the middle of. `quit`
+// tells it from a run that was queued: this one has not been through the
+// checks of a normal stop, and its meeting may still be going on.
+function noteQuitMidRecording(s: RecordingStatus): void {
+  try {
+    let audioFile = s.audioFile;
+    if (!audioFile) {
+      try { audioFile = fs.readFileSync(path.join(STATE_DIR, `${s.eventId}.file`), 'utf8').trim(); } catch { /* not started yet */ }
+    }
+    if (!audioFile) return;
+    const stoppedAt = Date.now();
+    const marker: QuitTake & { summaryOnly: boolean; explicit: boolean } = {
+      eventId: s.eventId, title: s.title, accountId: s.accountId ?? null, summaryOnly: false, explicit: false,
+      quit: true, startedAt: s.startedAt, endsAt: s.endsAt ?? null, stoppedAt, manual: s.manual === true,
+    };
+    fs.writeFileSync(postPendingPath(audioFile), JSON.stringify(marker));
+    writeSegmentInfo(audioFile, {
+      eventId: s.eventId, title: s.title, meetCode: s.meetCode ?? null, startedAt: s.startedAt, endedAt: stoppedAt,
+      manual: s.manual === true, reason: 'app-quit',
+    });
+  } catch (e) {
+    rlog(`stopActiveRecordingsSync(${s.eventId}) could not note that it is still to be processed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 // Synchronous tap-killer for app shutdown. Runs `record-meet.sh stop`
 // for every in-flight recording and BLOCKS until each finishes, so the
 // coreaudio-tap (and its ScreenCaptureKit session) is gone before the
-// process exits. No post-processing — the finalized .m4a stays on disk
-// for the user to reprocess from the Notes view later.
+// process exits. No post-processing here: what is left on disk says it is
+// still to come, and resumeQuitTakes() does it after the next launch.
 function stopActiveRecordingsSync(): void {
   const active = [...recordings.values()].filter((s) => s.state === 'recording');
   if (active.length === 0) return;
   const env = buildScriptEnv();
   for (const s of active) {
     rlog(`stopActiveRecordingsSync(${s.eventId}) — app quitting, killing tap`);
+    noteQuitMidRecording(s);   // first: macOS may not let the rest finish
     try {
       // 8s is generous: stop() gives ffmpeg a 5s SIGINT→SIGTERM budget to
       // flush, then SIGTERMs the tap. We don't want to hang quit forever
@@ -2783,6 +2814,93 @@ function stopActiveRecordingsSync(): void {
       console.error('[yCal recorder] sync stop on quit failed', s.eventId, e);
     }
   }
+}
+
+// Nothing worth transcribing in a finished recording: an empty file is
+// deleted, a silent one kept, and the row says why. `elapsedMs` = how long it
+// ran (0 skips the silence gates).
+async function nothingRecorded(status: RecordingStatus, audioFile: string, elapsedMs: number, offThread: boolean): Promise<boolean> {
+  const { eventId } = status;
+  // Reject obviously-empty recordings before running them through
+  // whisper. This protects against the "stale Meet tab kicked the
+  // detector while I was at lunch" pattern: the file is ~10KB of
+  // silence, transcription would produce empty text and a hallucinated
+  // summary. Delete instead of keeping noise around.
+  try {
+    const st = fs.statSync(audioFile);
+    if (st.size < MIN_AUDIO_BYTES) {
+      console.log(`[yCal recorder] discarding empty recording (${st.size}B) ${audioFile}`);
+      try { fs.unlinkSync(audioFile); } catch { /* */ }
+      // Its segment.json goes with it — no orphan sidecar for a file that is gone.
+      try { fs.unlinkSync(audioFile.replace(/\.m4a$/, '.segment.json')); } catch { /* */ }
+      // Surface this as a visible failure instead of silently dropping
+      // the row. Empty recordings used to vanish from the popover with
+      // no explanation — the user just saw "yCal was recording" with no
+      // file to show for it. Keep the entry around so the auto-prune
+      // (30 min) sweeps it eventually but the user can see what happened.
+      status.state = 'failed';
+      status.error = `Recording produced no audio (${st.size}B). Check Screen Recording / Microphone permissions, or the event may already be over.`;
+      status.audioFile = undefined;
+      pushStatus();
+      return true;
+    }
+    // Silence gate: catch the case where MIN_AUDIO_BYTES passed (file is
+    // multi-MB) but the recording is mostly silent — both inputs delivered
+    // zeros across the meeting. AAC at 192 kbps with real speech averages
+    // ~24 kB/s; pure silence drops to ~700 B/s (verified against the
+    // 2026-05-26 Builder Leveling case: 1.8 MB / 44 min ≈ 720 B/s). Don't
+    // burn 5 min of whisper + a Claude call on what we already know is
+    // hallucination-bait. We KEEP the file on disk so the user can
+    // manually salvage if needed — just don't auto-process or upload.
+    if (elapsedMs > 60_000) {
+      const avgBps = st.size / (elapsedMs / 1000);
+      if (avgBps < SILENT_BPS_THRESHOLD) {
+        // Distinguish "tap helper exhausted retries" from a generic
+        // silent recording. record-meet.sh's watcher writes the marker
+        // file when it SIGINTs ffmpeg after `restart 10/10` + sustained
+        // dead-audio events — gives the user a concrete cause instead
+        // of just "your file is silent".
+        const tapMarker = path.join(STATE_DIR, `${eventId}.tap-exhausted`);
+        const tapExhausted = fs.existsSync(tapMarker);
+        try { fs.unlinkSync(tapMarker); } catch { /* */ }
+        rlog(`silenceGate(${eventId}) avgBytesPerSec=${Math.round(avgBps)} sizeBytes=${st.size} elapsedSec=${Math.round(elapsedMs / 1000)} tapExhausted=${tapExhausted} → marking failed`);
+        status.state = 'failed';
+        status.error = tapExhausted
+          ? `Recording stopped early — coreaudio-tap helper exhausted its 10 retries and the system audio stream never recovered. File kept at ${audioFile}; check Screen Recording permission and Mac power state.`
+          : `Recording produced only silence (${Math.round(avgBps)} B/s over ${Math.round(elapsedMs / 60_000)} min). Mac was likely in Low Power Mode or App Nap. Audio file kept at ${audioFile}.`;
+        pushStatus();
+        notify(
+          tapExhausted ? 'yCal · system audio tap died' : 'yCal · recording was silent',
+          `${status.title || 'meeting'} — file kept locally, not uploaded.${tapExhausted ? '' : ' Disable Low Power Mode for in-room recordings.'}`,
+        );
+        return true;
+      }
+    }
+    // dB-level silence gate. Byte-rate passed (file is large) but the
+    // audio may still be only low-level hiss — whisper would hallucinate
+    // a repeated phrase across the whole transcript. Measure mean
+    // loudness and bail before burning whisper + Claude on noise. Skip
+    // for very short clips where volumedetect is unreliable; fail-open
+    // when ffmpeg can't give us a reading.
+    if (elapsedMs > 60_000) {
+      // Two full-file ffmpeg passes: off the main thread when the next
+      // recording is starting beside this.
+      const meanDb = offThread ? await meanVolumeDbAsync(audioFile) : meanVolumeDb(audioFile);
+      if (meanDb !== null && meanDb < SILENT_MEAN_DB_THRESHOLD) {
+        rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb} threshold=${SILENT_MEAN_DB_THRESHOLD} → marking failed`);
+        status.state = 'failed';
+        status.error = `Recording captured only low-level noise (mean ${meanDb} dB, floor ${SILENT_MEAN_DB_THRESHOLD} dB) — yCal received almost no audio even though the room sounded fine. Likely the system-audio tap or the selected mic input didn't engage. Audio file kept at ${audioFile}.`;
+        pushStatus();
+        notify(
+          'yCal · recording was silent',
+          `${status.title || 'meeting'} — yCal captured no usable audio (mean ${meanDb} dB). File kept locally, not transcribed.`,
+        );
+        return true;
+      }
+      rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb === null ? 'unknown' : meanDb} → passing through`);
+    }
+  } catch { /* stat failed — fall through and let postProcess decide */ }
+  return false;
 }
 
 async function stopRecording(
@@ -2897,91 +3015,13 @@ async function stopRecording(
       return;
     }
 
-    // Reject obviously-empty recordings before running them through
-    // whisper. This protects against the "stale Meet tab kicked the
-    // detector while I was at lunch" pattern: the file is ~10KB of
-    // silence, transcription would produce empty text and a hallucinated
-    // summary. Delete instead of keeping noise around.
-    try {
-      const st = fs.statSync(audioFile);
-      if (st.size < MIN_AUDIO_BYTES) {
-        console.log(`[yCal recorder] discarding empty recording (${st.size}B) ${audioFile}`);
-        try { fs.unlinkSync(audioFile); } catch { /* */ }
-        // Its segment.json goes with it — no orphan sidecar for a file that is gone.
-        try { fs.unlinkSync(audioFile.replace(/\.m4a$/, '.segment.json')); } catch { /* */ }
-        // Surface this as a visible failure instead of silently dropping
-        // the row. Empty recordings used to vanish from the popover with
-        // no explanation — the user just saw "yCal was recording" with no
-        // file to show for it. Keep the entry around so the auto-prune
-        // (30 min) sweeps it eventually but the user can see what happened.
-        status.state = 'failed';
-        status.error = `Recording produced no audio (${st.size}B). Check Screen Recording / Microphone permissions, or the event may already be over.`;
-        status.audioFile = undefined;
-        pushStatus();
-        return;
-      }
-      // Silence gate: catch the case where MIN_AUDIO_BYTES passed (file is
-      // multi-MB) but the recording is mostly silent — both inputs delivered
-      // zeros across the meeting. AAC at 192 kbps with real speech averages
-      // ~24 kB/s; pure silence drops to ~700 B/s (verified against the
-      // 2026-05-26 Builder Leveling case: 1.8 MB / 44 min ≈ 720 B/s). Don't
-      // burn 5 min of whisper + a Claude call on what we already know is
-      // hallucination-bait. We KEEP the file on disk so the user can
-      // manually salvage if needed — just don't auto-process or upload.
-      // A recording stopped by silence ends with ≥ silenceMinutes of nothing:
-      // its whole-file average says nothing about whether audio was captured,
-      // and the level monitor already heard it (skipSilenceGates).
-      const skipGates = reason === 'silence-timeout' && skipSilenceGates(heard);
-      if (skipGates) rlog(`silenceGate(${eventId}) skipped — silence-timeout after ${heard} minute(s) with sound`);
-      const elapsedMs = skipGates ? 0 : Math.max(0, Date.now() - status.startedAt);
-      if (elapsedMs > 60_000) {
-        const avgBps = st.size / (elapsedMs / 1000);
-        if (avgBps < SILENT_BPS_THRESHOLD) {
-          // Distinguish "tap helper exhausted retries" from a generic
-          // silent recording. record-meet.sh's watcher writes the marker
-          // file when it SIGINTs ffmpeg after `restart 10/10` + sustained
-          // dead-audio events — gives the user a concrete cause instead
-          // of just "your file is silent".
-          const tapMarker = path.join(STATE_DIR, `${eventId}.tap-exhausted`);
-          const tapExhausted = fs.existsSync(tapMarker);
-          try { fs.unlinkSync(tapMarker); } catch { /* */ }
-          rlog(`silenceGate(${eventId}) avgBytesPerSec=${Math.round(avgBps)} sizeBytes=${st.size} elapsedSec=${Math.round(elapsedMs / 1000)} tapExhausted=${tapExhausted} → marking failed`);
-          status.state = 'failed';
-          status.error = tapExhausted
-            ? `Recording stopped early — coreaudio-tap helper exhausted its 10 retries and the system audio stream never recovered. File kept at ${audioFile}; check Screen Recording permission and Mac power state.`
-            : `Recording produced only silence (${Math.round(avgBps)} B/s over ${Math.round(elapsedMs / 60_000)} min). Mac was likely in Low Power Mode or App Nap. Audio file kept at ${audioFile}.`;
-          pushStatus();
-          notify(
-            tapExhausted ? 'yCal · system audio tap died' : 'yCal · recording was silent',
-            `${status.title || 'meeting'} — file kept locally, not uploaded.${tapExhausted ? '' : ' Disable Low Power Mode for in-room recordings.'}`,
-          );
-          return;
-        }
-      }
-      // dB-level silence gate. Byte-rate passed (file is large) but the
-      // audio may still be only low-level hiss — whisper would hallucinate
-      // a repeated phrase across the whole transcript. Measure mean
-      // loudness and bail before burning whisper + Claude on noise. Skip
-      // for very short clips where volumedetect is unreliable; fail-open
-      // when ffmpeg can't give us a reading.
-      if (elapsedMs > 60_000) {
-        // Two full-file ffmpeg passes: off the main thread when the next
-        // recording is starting beside this.
-        const meanDb = opts.handOver ? await meanVolumeDbAsync(audioFile) : meanVolumeDb(audioFile);
-        if (meanDb !== null && meanDb < SILENT_MEAN_DB_THRESHOLD) {
-          rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb} threshold=${SILENT_MEAN_DB_THRESHOLD} → marking failed`);
-          status.state = 'failed';
-          status.error = `Recording captured only low-level noise (mean ${meanDb} dB, floor ${SILENT_MEAN_DB_THRESHOLD} dB) — yCal received almost no audio even though the room sounded fine. Likely the system-audio tap or the selected mic input didn't engage. Audio file kept at ${audioFile}.`;
-          pushStatus();
-          notify(
-            'yCal · recording was silent',
-            `${status.title || 'meeting'} — yCal captured no usable audio (mean ${meanDb} dB). File kept locally, not transcribed.`,
-          );
-          return;
-        }
-        rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb === null ? 'unknown' : meanDb} → passing through`);
-      }
-    } catch { /* stat failed — fall through and let postProcess decide */ }
+    // A recording stopped by silence ends with ≥ silenceMinutes of nothing:
+    // its whole-file average says nothing about whether audio was captured,
+    // and the level monitor already heard it (skipSilenceGates).
+    const skipGates = reason === 'silence-timeout' && skipSilenceGates(heard);
+    if (skipGates) rlog(`silenceGate(${eventId}) skipped — silence-timeout after ${heard} minute(s) with sound`);
+    const elapsedMs = skipGates ? 0 : Math.max(0, Date.now() - status.startedAt);
+    if (await nothingRecorded(status, audioFile, elapsedMs, opts.handOver === true)) return;
 
     void postProcess(eventId, audioFile, status.title, status.accountId);
   };
@@ -3042,8 +3082,9 @@ function resumePendingPostProcess(): void {
     const audioFile = marker.replace(/\.post-pending\.json$/, '.m4a');
     try {
       if (!fs.existsSync(audioFile)) { fs.unlinkSync(marker); continue; }
-      const m = JSON.parse(fs.readFileSync(marker, 'utf8')) as { eventId?: string; title?: string; accountId?: string | null; summaryOnly?: boolean; explicit?: boolean };
+      const m = JSON.parse(fs.readFileSync(marker, 'utf8')) as { eventId?: string; title?: string; accountId?: string | null; summaryOnly?: boolean; explicit?: boolean; quit?: boolean };
       if (!m.eventId || recordings.has(m.eventId)) continue;
+      if (m.quit === true) continue;   // resumeQuitTakes
       rlog(`postProcess(${m.eventId}) was queued or running when yCal last quit — resuming`);
       recordings.set(m.eventId, {
         eventId: m.eventId, title: m.title ?? titleFromAudioFile(audioFile), state: 'processing',
@@ -3059,6 +3100,51 @@ function resumePendingPostProcess(): void {
     }
   }
   pushStatus();
+}
+
+// The recordings yCal quit in the middle of (noteQuitMidRecording), each once
+// its meeting can't be recorded again meanwhile (mayResumeQuitTake) and with
+// the checks of a normal stop first. Asked every minute until none is left:
+// after an update mid-meeting the same event is being recorded again by the
+// time this first looks. Resolves with how many still wait.
+export async function resumeQuitTakes(now = Date.now()): Promise<number> {
+  let names: string[];
+  try { names = fs.readdirSync(recordingsDir()); } catch { return 0; }
+  let waiting = 0;
+  for (const name of names) {
+    if (!name.endsWith('.post-pending.json')) continue;
+    const marker = path.join(recordingsDir(), name);
+    const audioFile = marker.replace(/\.post-pending\.json$/, '.m4a');
+    try {
+      const m = JSON.parse(fs.readFileSync(marker, 'utf8')) as QuitTake;
+      if (m.quit !== true || !m.eventId) continue;
+      if (!fs.existsSync(audioFile)) { fs.unlinkSync(marker); continue; }
+      if (!mayResumeQuitTake({ recordings: [...recordings.values()], eventId: m.eventId, manual: m.manual === true, endsAt: m.endsAt ?? null, now, inMeet: getMeetSignal().inMeet })) { waiting++; continue; }
+      rlog(`postProcess(${m.eventId}) yCal quit in the middle of ${path.basename(audioFile)} — processing it now`);
+      const startedAt = m.startedAt ?? resolveOriginalStartedAt(m.eventId, audioFile);
+      const status: RecordingStatus = {
+        eventId: m.eventId, title: m.title ?? titleFromAudioFile(audioFile), state: 'processing',
+        startedAt, endsAt: m.endsAt ?? undefined, audioFile, accountId: m.accountId ?? undefined, manual: m.manual || undefined,
+      };
+      recordings.set(m.eventId, status);
+      pushStatus();
+      if (await nothingRecorded(status, audioFile, Math.max(0, (m.stoppedAt ?? startedAt) - startedAt), true)) {
+        fs.rmSync(marker, { force: true });
+        continue;
+      }
+      void postProcess(m.eventId, audioFile, status.title, status.accountId);
+    } catch (e) {
+      rlog(`could not process ${name} after yCal quit in the middle of it: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return waiting;
+}
+
+function scheduleQuitResume(): void {
+  quitResumeTimer = setTimeout(() => {
+    quitResumeTimer = null;
+    void resumeQuitTakes().then((waiting) => { if (waiting > 0 && pollTimer) scheduleQuitResume(); });
+  }, 60_000);
 }
 
 // D. Merge the segments of one Meet (recordingMerge.ts). Auto mode plans the
