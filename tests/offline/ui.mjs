@@ -156,6 +156,24 @@ try {
     await shot(page, '7-a-few-days-known-week');
     await page.close();
   }
+  for (const [name, rule, want] of [
+    ['one calendar was never read here', (q) => (q.calendarId === 'family' ? 503 : 'ok'), /Offline · events from [^·]+ · Family never synced/],
+    ['one account was never reached here', (q) => (q.accountId === 'home-acct' ? 'reset' : 'ok'), /Offline · events from [^·]+ · home@example\.com never synced/],
+  ]) {
+    G.set(rule);
+    const mac = newMac(G.base);
+    const first = await open(mac);
+    await first.waitForSelector('.b-banner', { timeout: 6000 }).catch(() => {});
+    await settled();
+    await first.close();
+    G.set('reset');
+    const page = await open(mac, { online: false });
+    await shown(`opened offline, ${name}: the others show`, page, [WORK]);
+    await sleep(1000);
+    truthy('… and it is named as missing, without shading the days', want.test(await text(page)) && (await unread(page))[0] === 0, (await text(page)).match(/Offline.*/)?.[0]);
+    if (name.includes('calendar')) await shot(page, '8-one-calendar-never-read');
+    await page.close();
+  }
   {
     const { mac, page: first } = await syncedMac();
     await first.close();

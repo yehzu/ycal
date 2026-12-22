@@ -22,6 +22,7 @@ interface Props {
   loading: boolean;
   online: boolean;
   covered: Coverage;       // of the days on screen
+  neverSynced: string;     // calendars missing altogether, '' = none
   // Why the last sync failed (fetch error or per-calendar failures); null
   // when it succeeded. Drives the red dot + tooltip reason.
   syncError: string | null;
@@ -42,7 +43,7 @@ const VIEW_KEY: Record<ViewMode, string> = {
 };
 
 export function TopBar({
-  view, setView, anchor, setAnchor, goToToday, loading, online, covered, syncError,
+  view, setView, anchor, setAnchor, goToToday, loading, online, covered, neverSynced, syncError,
   accounts, accountsActive, onPickerOpen, onOpenSettings, onOpenSearch, showIntents = false,
 }: Props) {
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
@@ -130,7 +131,7 @@ export function TopBar({
         <div className="b-sp" />
         {!online && (
           <span className="b-offline">
-            {['Offline', syncedText(covered)].filter(Boolean).join(' · ')}
+            {['Offline', syncedText(covered), neverSynced].filter(Boolean).join(' · ')}
           </span>
         )}
         <span

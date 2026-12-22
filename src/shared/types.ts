@@ -135,6 +135,9 @@ export interface CalendarFetchFailure {
   // True when the failure is `invalid_grant` style — user needs to
   // remove + re-add the account in Settings before more retries make sense.
   needsReauth: boolean;
+  // True when Google answered that it won't give this one out (404, no
+  // access any more): it will say the same next time.
+  gone: boolean;
 }
 
 // Wire shape returned by ListEvents IPC. Failures live alongside events
@@ -153,7 +156,8 @@ export interface ListEventsResult {
 
 /** A time range read in full, and when. Epoch ms, [min, max). */
 export interface ReadSpan { min: number; max: number; at: number }
-/** The ranges read of one calendar: in order, not overlapping; none = never read. */
+/** The ranges read of one calendar: in order, not overlapping; none = never read.
+ * calendarId '' = an account whose calendars were never even listed. */
 export interface CalendarRead { accountId: string; calendarId: string; spans: ReadSpan[] }
 
 export interface WeatherDay {

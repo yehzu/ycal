@@ -7,7 +7,7 @@ import {
   DEFAULT_LOAD_BANDS, DEFAULT_LOAD_WINDOW, DEFAULT_MERGE_CRITERIA,
 } from '@shared/types';
 import { addDays, addMonths, startOfMonth, startOfWeek } from './dates';
-import { UnreadCtx, syncedText, unreadDays } from './unread';
+import { UnreadCtx, neverText, syncedText, unreadDays } from './unread';
 import { useStore } from './store';
 import { useTasks } from './tasks';
 import type { CalRole, CalRoles } from './calRoles';
@@ -807,6 +807,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           loading={store.loading}
           online={store.online}
           covered={covered}
+          neverSynced={neverText(covered, store.calendars, store.accounts)}
           syncError={store.error
             ?? (store.eventFailures.length > 0
               ? `${store.eventFailures[0].accountEmail}${store.eventFailures[0].calendarName ? ' · ' + store.eventFailures[0].calendarName : ''}: ${store.eventFailures[0].message}`

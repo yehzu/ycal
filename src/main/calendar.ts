@@ -36,6 +36,7 @@ const SAVE_UNCHANGED_MS = 10 * 60 * 1000;
 let snapshot: EventsSnapshot | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let savedAt = 0;
+let saving: Promise<void> = Promise.resolve();
 
 function diskCachePath(): string {
   return path.join(app.getPath('userData'), DISK_CACHE_FILENAME);
@@ -57,7 +58,9 @@ function saveLastKnown(changed: boolean): void {
     saveTimer = null;
     savedAt = Date.now();
     const tmp = `${diskCachePath()}.tmp`;
-    fsp.writeFile(tmp, serializeSnapshot(lastKnown(), Date.now()), { encoding: 'utf-8', mode: 0o600 })
+    // One write at a time: they share the temp file.
+    saving = saving
+      .then(() => fsp.writeFile(tmp, serializeSnapshot(lastKnown(), Date.now()), { encoding: 'utf-8', mode: 0o600 }))
       .then(() => fsp.rename(tmp, diskCachePath()))
       .catch((e) => { console.error('[yCal] events disk cache write failed:', e); });
   }, SAVE_DELAY_MS);
@@ -143,6 +146,18 @@ function classifyTransient(err: unknown): boolean {
   }
   const code = typeof e?.code === 'string' ? e.code : '';
   return /^(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EPIPE|ECONNREFUSED|ECONNABORTED|EHOSTUNREACH|EHOSTDOWN|ENETDOWN|EADDRNOTAVAIL|ERR_STREAM_PREMATURE_CLOSE)$/.test(code);
+}
+
+// Google answered, and the answer is no: deleted, or not shared any more.
+// Never a rate limit (also 403), a timeout or a lost sign-in.
+function isGone(err: unknown): boolean {
+  const e = err as {
+    response?: { status?: number; data?: { error?: { errors?: Array<{ reason?: string }> } } };
+  } | null;
+  const status = e?.response?.status;
+  if (status === 404 || status === 410) return true;
+  const reasons = (e?.response?.data?.error?.errors ?? []).map((x) => x.reason ?? '');
+  return status === 403 && !reasons.some((r) => /limit|quota/i.test(r));
 }
 
 function isNeedsReauth(err: unknown): boolean {
@@ -303,9 +318,10 @@ export interface ReadOptions {
   keep?: 'calendars' | 'events';
 }
 
-/** Whether every account's calendars could be listed the last time (an expired sign-in aside). */
+/** Whether every account's calendars could be listed the last time (aside from
+ * accounts for which asking again changes nothing). */
 export function calendarListsComplete(): boolean {
-  return ![...(calendarCache?.data.unanswered.values() ?? [])].some((why) => !isNeedsReauth(why));
+  return ![...(calendarCache?.data.unanswered.values() ?? [])].some((why) => !isNeedsReauth(why) && !isGone(why));
 }
 
 export async function listAllCalendars(opts: ReadOptions = {}): Promise<CalendarSummary[]> {
@@ -533,6 +549,10 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
     const never = Object.values(lists).flat()
       .filter((c) => !Object.values(cals).some((k) => k.accountId === c.accountId && k.calendarId === c.id))
       .map((c) => ({ accountId: c.accountId, calendarId: c.id }));
+    // An account of which not even the calendars are known.
+    for (const id of known) {
+      if (!lists[id] && !Object.values(cals).some((k) => k.accountId === id)) never.push({ accountId: id, calendarId: '' });
+    }
     const kept = [...Object.values(cals), ...never]
       .filter((c) => known.has(c.accountId) && (!filterIds || filterIds.has(c.calendarId)))
       .map((c) => keptEvents(lastKnown(), c.accountId, c.calendarId, min, max));
@@ -563,7 +583,8 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
     }
   }
 
-  const colors = await fetchColors();
+  // Nobody left to ask: don't wait for the palette either.
+  const colors = targets.some((t) => !lists.unanswered.has(t.accountId)) ? await fetchColors() : { event: {}, calendar: {} };
   const accounts = listAccounts();
 
   // Group targets by account so we can isolate auth refresh from per-cal
@@ -576,6 +597,9 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
   // look like "lost half a day of events" to the user.
   const targetsByAccount = new Map<string, typeof targets>();
   for (const t of targets) {
+    // Its calendars could not even be listed just now: waiting for a timeout
+    // on each of them too would hold up whoever asks, a recording included.
+    if (lists.unanswered.has(t.accountId)) continue;
     const list = targetsByAccount.get(t.accountId);
     if (list) list.push(t);
     else targetsByAccount.set(t.accountId, [t]);
@@ -587,17 +611,26 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
   const read: CalendarRead[] = [];
   let changed = false;
 
-  // An account that could not even list its calendars, and of which none are
-  // known or wanted: nothing below asks for it, so say here that it is missing.
+  const keepOld = (c: { accountId: string; id: string }): void => {
+    // Not read is not empty: what is shown keeps what it had.
+    if (opts.keep !== 'events') return;
+    const kept = keptEvents(lastKnown(), c.accountId, c.id, min, max);
+    out.push(...kept.events);
+    read.push(kept.read);
+  };
+
+  // Accounts that could not list their calendars: nothing below asks for them.
   for (const [accountId, why] of lists.unanswered) {
     const needsReauth = isNeedsReauth(why);
     const acc = accounts.find((a) => a.id === accountId);
-    if (!acc || calendars.some((c) => c.accountId === accountId) || (needsReauth && opts.keep !== 'events')) continue;
+    if (!acc || (needsReauth && opts.keep !== 'events')) continue;
+    targets.filter((c) => c.accountId === accountId).forEach(keepOld);
     failures.push({
       accountId, calendarId: null, accountEmail: acc.email, calendarName: null,
       message: friendlyAuthError(acc.email, why).message,
       transient: !needsReauth && classifyTransient(why),
       needsReauth,
+      gone: isGone(why),
     });
   }
 
@@ -681,12 +714,7 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
           read.push(readAt(cal, Date.now()));
           if (putEvents(lastKnown(), accountId, cal.id, min, max, r.value, Date.now())) changed = true;
         } else {
-          // Not read is not empty: what is shown keeps what it had.
-          if (opts.keep === 'events') {
-            const kept = keptEvents(lastKnown(), accountId, cal.id, min, max);
-            out.push(...kept.events);
-            read.push(kept.read);
-          }
+          keepOld(cal);
           const needsReauth = isNeedsReauth(r.reason);
           // An invalid_grant surfacing on a per-calendar fetch means the
           // token died mid-fan-out — record once at account scope, then
@@ -705,6 +733,7 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
             message: friendly.message,
             transient,
             needsReauth,
+            gone: isGone(r.reason),
           });
           console.error('[yCal] events list failed for', acc.email, '/', cal.name, '—', friendly.message);
         }

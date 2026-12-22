@@ -2382,7 +2382,7 @@ async function pickEventForActiveMeet(
 ): Promise<CalendarEvent> {
   if (roomCode) {
     try {
-      const byRoom = pickEventForRoom(await fetchCandidates(ui), roomCode, Date.now());
+      const byRoom = pickEventForRoom(await fetchCandidates(ui, true), roomCode, Date.now());
       if (byRoom) return byRoom;
     } catch (e) {
       console.error('[yCal recorder] candidate fetch for the next Meet failed', e);
@@ -2396,7 +2396,7 @@ async function pickEventForActiveMeet(
   // one the user is "in", even if it's delayed by 10 min or running
   // 20 min over.
   try {
-    const candidates = await fetchCandidates(ui);
+    const candidates = await fetchCandidates(ui, true);
     const now = Date.now();
     let best: CalendarEvent | null = null;
     let bestDist = Infinity;
@@ -2543,10 +2543,15 @@ function askToStart(
   }
 }
 
-async function fetchCandidates(ui: UiSettings): Promise<CalendarEvent[]> {
+// `lastKnown`: also the events a calendar had before it could not be read any
+// more. Only for naming a Meet that is already under way (title, event id) on
+// a bad network — never for deciding to start or ask, since such an event may
+// have been cancelled since.
+async function fetchCandidates(ui: UiSettings, lastKnown = false): Promise<CalendarEvent[]> {
+  const keep = lastKnown ? { keep: 'events' as const } : {};
   const accounts = listAccountSummaries();
   if (accounts.length === 0) return [];
-  const allCals = await listAllCalendars();
+  const allCals = await listAllCalendars(keep);
   const targets = allCals.filter((c) => {
     if (ui.accountsActive[c.accountId] === false) return false;
     const k = `${c.accountId}|${c.id}`;
@@ -2564,7 +2569,7 @@ async function fetchCandidates(ui: UiSettings): Promise<CalendarEvent[]> {
     timeMin: new Date(now - LOOK_BEHIND_MS).toISOString(),
     timeMax: new Date(now + LOOK_AHEAD_MS).toISOString(),
     calendarIds,
-  });
+  }, keep);
   let filtered = events.filter((ev) => pairKeys.has(`${ev.accountId}|${ev.calendarId}`));
   filtered = dedupEvents(filtered, allCals, ui.mergeCriteria ?? DEFAULT_MERGE_CRITERIA);
   return filtered;

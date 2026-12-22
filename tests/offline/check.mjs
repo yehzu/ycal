@@ -7,7 +7,7 @@
 // Google (backend.mjs); ui.mjs does the same through the real window.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ACCOUNTS, buildMain, clock, launch, newMac, settled, startGoogle } from './backend.mjs';
+import { ACCOUNTS, TIMEOUT_MS, buildMain, clock, launch, newMac, settled, startGoogle } from './backend.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -118,6 +118,17 @@ for (const [name, how] of [['reset', 'reset'], ['timeout', 'hang']]) {
   const r = await ask(await launch(newMac(G.base), bundle), WINDOW);
   check('never synced, one account unreachable: the other one shows', ids(r), of('work', 'oneone'));
   truthy('never synced, one account unreachable: said so', r.failures.some((f) => f.accountId === 'home-acct' && f.calendarId === null));
+}
+
+{
+  // A recording waits for this answer: one timeout, not one per question.
+  const { mac } = await syncedMac();
+  G.set('hang');
+  const main = await launch(mac, bundle);
+  const t = performance.now();
+  const r = await ask(main, WINDOW);
+  const ms = Math.round(performance.now() - t);
+  truthy('a dead network costs one timeout, then the last known events', ms < 2 * TIMEOUT_MS && r.events.length === ALL.length, `${ms} ms, ${r.events.length} events`);
 }
 
 // ── one calendar ────────────────────────────────────────────────────────

@@ -165,17 +165,20 @@ export interface Coverage {
   syncedAt: number | null;
   /** The parts at least one calendar was not read for, in order. */
   missing: Array<{ min: number; max: number }>;
+  /** Calendars this Mac never read anything of. */
+  never: CalendarRead[];
 }
 
 /**
  * How far the events on screen can be trusted, for the time range on screen.
  * A calendar never read at all would leave every day open for as long as it
- * keeps failing; the failure banner names it, so it only counts when there is
- * nothing else.
+ * keeps failing; it is named instead (`never`, and the failure banner), and
+ * only counts when there is nothing else.
  */
 export function coverageOf(read: readonly CalendarRead[], min: number, max: number): Coverage {
   const known = read.filter((r) => r.spans.length > 0);
-  if (known.length === 0) return { syncedAt: null, missing: [{ min, max }] };
+  const never = read.filter((r) => r.spans.length === 0);
+  if (known.length === 0) return { syncedAt: null, missing: [{ min, max }], never };
   let syncedAt: number | null = null;
   const gaps: Coverage['missing'] = [];
   for (const r of known) {
@@ -195,5 +198,5 @@ export function coverageOf(read: readonly CalendarRead[], min: number, max: numb
     if (last && g.min <= last.max) last.max = Math.max(last.max, g.max);
     else missing.push({ ...g });
   }
-  return { syncedAt, missing };
+  return { syncedAt, missing, never };
 }

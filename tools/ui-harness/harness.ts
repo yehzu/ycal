@@ -192,7 +192,7 @@ async function boot(): Promise<void> {
         ? [{
           accountId: data.accounts[0]?.id ?? 'a', calendarId: data.calendars[0]?.id ?? null,
           accountEmail: data.accounts[0]?.email ?? 'account', calendarName: data.calendars[0]?.name ?? null,
-          message: 'HTTP 503 Service Unavailable', transient: false, needsReauth: false,
+          message: 'HTTP 503 Service Unavailable', transient: false, needsReauth: false, gone: false,
         }]
         : [];
       const spans = [{ min: 0, max: Infinity, at: Date.now() }];

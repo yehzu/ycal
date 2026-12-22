@@ -47,7 +47,7 @@ export async function startGoogle() {
   const data = seedGoogle();
   const requests = [];
   // rule({ kind: 'token' | 'list' | 'colors' | 'events', accountId, calendarId })
-  //   → 'ok' | 'reset' | 'hang' | 'invalid_grant' | <http status> | { delay: ms }
+  //   → 'ok' | 'reset' | 'hang' | 'invalid_grant' | <http status> | { status, reason } | { delay: ms }
   let rule = () => 'ok';
   const held = new Set();
   const server = http.createServer((req, res) => {
@@ -67,6 +67,7 @@ export async function startGoogle() {
       if (what === 'hang') { held.add(req.socket); return; }
       if (what === 'invalid_grant') { send(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }); return; }
       if (typeof what === 'number') { send(what, { error: { code: what, message: `HTTP ${what}` } }); return; }
+      if (what.status) { send(what.status, { error: { code: what.status, message: what.reason, errors: [{ reason: what.reason }] } }); return; }
       if (what.delay) await new Promise((r) => setTimeout(r, what.delay));
       if (kind === 'token') { send(200, { access_token: `access-${token}`, token_type: 'Bearer', expires_in: 3600 }); return; }
       if (kind === 'colors') { send(200, { event: {}, calendar: {} }); return; }

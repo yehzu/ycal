@@ -421,9 +421,10 @@ export function useStore(
   }, [events, accountsActive, calVisible, calendars, mergeCriteria]);
 
   const coverage = useCallback((min: number, max: number): Coverage => {
-    const on = read.filter((r) => accountsActive[r.accountId] && calVisible[calKey(r.accountId, r.calendarId)]);
+    const on = read.filter((r) => accountsActive[r.accountId]
+      && (r.calendarId === '' || calVisible[calKey(r.accountId, r.calendarId)]));
     // Every calendar switched off: empty is what was asked for.
-    if (on.length === 0 && read.length > 0) return { syncedAt: null, missing: [] };
+    if (on.length === 0 && read.length > 0) return { syncedAt: null, missing: [], never: [] };
     return coverageOf(on, min, max);
   }, [read, accountsActive, calVisible]);
 

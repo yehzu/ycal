@@ -75,6 +75,48 @@ for (const [name, rule] of [
   }
   await w.stop();
 }
+for (const [name, rule, want] of [
+  ['answers 404', 404, true],
+  ['is not shared any more (403)', 403, true],
+  ['is rate-limited (403 too)', { status: 403, reason: 'rateLimitExceeded' }, false],
+]) {
+  G.data.events = [...EVENTS];
+  G.set((q) => (q.calendarId === 'oneone' ? rule : 'ok'));
+  const w = await start(newMac(G.base));
+  await until(() => w.seen.length > 0);
+  await sleep(700);
+  const named = w.kinds('watch-error').filter((e) => /not watched, .*1:1s/.test(e.detail));
+  truthy(`first start while one calendar ${name}: ${want ? 'armed without it, and it is named once' : 'waits for it'}`,
+    want ? w.kinds('watch-armed')[0]?.tracked === EVENTS.length && named.length === 1 && quiet(w)
+      : w.kinds('watch-armed').length === 0 && named.length === 0, summary(w));
+  if (want) {
+    G.data.events = [...EVENTS, invite('really-new', 'family', 6)];
+    w.main.invalidateEventsCache();
+    await until(() => w.kinds('new-invite').length > 0);
+    truthy('… and it does watch the others', w.kinds('new-invite').map((e) => e.id).join() === 'really-new', summary(w));
+  }
+  await w.stop();
+}
+for (const [name, rule] of [['one account is unreachable', (q) => (q.accountId === 'home-acct' ? 'reset' : 'ok')], ['everything is', () => 'reset']]) {
+  // The day of the update: armed before, and the cache file is the old one,
+  // which knows no calendar lists.
+  G.data.events = [...EVENTS];
+  G.set('ok');
+  const mac = newMac(G.base);
+  const w = await start(mac);
+  await until(() => w.kinds('watch-armed').length > 0);
+  await sleep(300);
+  await w.stop();
+  fs.writeFileSync(path.join(mac.userData, 'events-cache.json'), JSON.stringify({ cachedAt: Date.now(), timeMin: at(-1, 0).dateTime, timeMax: at(14, 0).dateTime, events: [] }));
+  G.set(rule);
+  const again = await start(mac);
+  await until(() => again.kinds('watch-error').length > 1);
+  G.set('ok');
+  again.main.invalidateCalendarCache();
+  await sleep(1200);
+  truthy(`first poll after an update while ${name}: nothing comes back as new`, quiet(again) && again.kinds('watch-error').length > 1, summary(again));
+  await again.stop();
+}
 {
   // The window has an old copy of a meeting that was moved since.
   G.data.events = [...EVENTS];
