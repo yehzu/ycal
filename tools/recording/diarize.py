@@ -236,10 +236,12 @@ def run_model(audio_path: str) -> list[dict] | int:
     return raw
 
 
-def split_room(args, segments: list[dict], sys_raw: list[dict]) -> dict:
+def split_room(args, segments: list[dict], sys_raw: list[dict]) -> tuple[dict, list | None]:
     """Other people in the user's room (voiceprint.py#split_mic): relabels
-    the [Me] entries of `segments` in place and returns their vectors. Any
-    failure leaves every line as it was."""
+    the [Me] entries of `segments` in place. Returns their vectors and when
+    anybody was speaking on the mic (None: not known). Any failure leaves
+    every line as it was."""
+    speech: list[tuple[float, float]] | None = None
     def say(msg: str) -> None:
         print(f"[diarize] room: {msg}", file=sys.stderr, flush=True)
         if args.speakers_log:
@@ -249,18 +251,19 @@ def split_room(args, segments: list[dict], sys_raw: list[dict]) -> dict:
     try:
         mine = [d for d in segments if d["label"] == "Me" and d.get("dur")]
         if not mine:
-            return {}
+            return {}, speech
         if args.mic_turns:
             raw = json.loads(Path(args.mic_turns).read_text(encoding="utf-8"))
         else:
             raw = run_model(args.mic_audio)
             if isinstance(raw, int):
                 say(f"the mic could not be diarized (exit {raw}) — nothing changed")
-                return {}
+                return {}, speech
         turns: dict[int, list[tuple[float, float]]] = defaultdict(list)
         for s in raw:
             if s["End"] > s["Start"]:
                 turns[s["Speaker"]].append((float(s["Start"]), float(s["End"])))
+        speech = [t for spans in turns.values() for t in spans]
         lag_ms = args.bleed_lag_ms if args.bleed_lag_ms is not None else (args.sys_offset_ms or None)
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import voiceprint
@@ -271,7 +274,7 @@ def split_room(args, segments: list[dict], sys_raw: list[dict]) -> dict:
             lag_s=None if lag_ms is None else lag_ms / 1000.0,
             library_path=args.voice_library, say=say)
         if got is None:
-            return {}
+            return {}, speech
         for d, lab in zip(mine, got["labels"]):
             if lab is None:
                 continue
@@ -281,13 +284,13 @@ def split_room(args, segments: list[dict], sys_raw: list[dict]) -> dict:
                 # not be the offset the transcript was aligned by. No known
                 # lag: nobody can be looked up, the line stays [Other].
                 d["at"] = None if lag_ms is None else (d["off"] + lag_ms - max(0, args.sys_offset_ms)) / 1000.0
-        return got["vectors"]
+        return got["vectors"], speech
     except Exception as e:  # noqa: BLE001 — the transcript without this step is what it always was
         say(f"failed, nothing changed: {e}")
-        return {}
+        return {}, speech
 
 
-def write_voices(args, raw, keep, intervals, segments, room_vectors) -> None:
+def write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech) -> None:
     """Voiceprints for this meeting (voiceprint.py). Never fatal: the
     transcript is already written, and a failure here only means this
     meeting teaches and recognises nobody."""
@@ -321,6 +324,7 @@ def write_voices(args, raw, keep, intervals, segments, room_vectors) -> None:
             sys_offset_s=max(0, args.sys_offset_ms) / 1000.0,
             lag_s=(args.bleed_lag_ms / 1000.0) if args.bleed_lag_ms is not None else None,
             room_vectors=room_vectors,
+            mic_speech=mic_speech,
         )
         print(f"[diarize] voiceprints written to {args.voices_out}", file=sys.stderr, flush=True)
     except Exception as e:  # noqa: BLE001 — any failure only costs the voiceprints
@@ -416,6 +420,7 @@ def main() -> int:
     seg_path = Path(args.segments) if args.segments else None
     segments: list[dict] = []
     room_vectors: dict = {}
+    mic_speech = None
     if seg_path is not None and seg_path.is_file() and seg_path.stat().st_size > 0:
         segments = read_segments(seg_path)
     else:
@@ -451,10 +456,10 @@ def main() -> int:
     # there (memory), post-meet.sh still has the remote speakers' labels.
     upgraded, unmatched, written = write_out()
     if args.room_speakers and args.mic_audio and args.voice_library and args.voice_mode != "room":
-        room_vectors = split_room(args, segments, raw)
+        room_vectors, mic_speech = split_room(args, segments, raw)
         upgraded, unmatched, written = write_out()
     if args.voices_out and args.voice_library:
-        write_voices(args, raw, keep, intervals, segments, room_vectors)
+        write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech)
     print(
         f"[diarize] upgraded {upgraded} [Other] segments, "
         f"{unmatched} unmatched (kept as [Other]); {written} lines written",

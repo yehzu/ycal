@@ -377,7 +377,7 @@ def speaker_vector(audio, spans, embed):
 
 def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
             mic_audio=None, me_segments=None, sys_turns_raw=None,
-            sys_offset_s=0.0, lag_s=None, room_vectors=None):
+            sys_offset_s=0.0, lag_s=None, room_vectors=None, mic_speech=None):
     """Vectors + matches for one meeting → out_path. Raises on failure;
     diarize.py catches, logs, and leaves the transcript untouched."""
     library = json.loads(Path(library_path).read_text(encoding="utf-8"))
@@ -399,12 +399,18 @@ def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
             log(f"{lab}: vector from {secs:.1f} s of clean speech")
     if mode != "room" and mic_audio and me_segments:
         spans = owner_spans(me_segments, sys_turns_raw or [], sys_offset_s, lag_s or 0.0)
+        if mic_speech is not None:
+            # Whisper's lines run on over pauses: on real recordings 7–88 % of
+            # a [Me] line's time was nobody speaking, and a sample made of that
+            # is a print of the room's hum.
+            hush = subtract_spans(spans, mic_speech)
+            spans = [(s, e) for s, e in subtract_spans(spans, hush) if e - s >= MIN_PIECE_S]
         total = sum(e - s for s, e in spans)
         if total >= min_speech:
             v, secs = speaker_vector(read_mono(mic_audio), spans, embed)
             # A stored sample shapes every later match, so once the print stands
             # on a few, one that does not sound like it is not added: playback,
-            # or somebody else at the user's mic.
+            # hum, or somebody else at the user's mic.
             own = next((p for p in library.get("people") or [] if p.get("owner") and p.get("centroid")), None)
             like = cosine(v, own["centroid"]) if v and own else None
             if v and like is not None and own.get("n", 0) >= OWNER_SETTLED_SAMPLES and like < th["candidate"]:

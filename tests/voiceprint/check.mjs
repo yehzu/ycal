@@ -801,6 +801,11 @@ function remoteMeeting(seedShift = 0) {
     const own = alone(sys2, ['--room-speakers', '--mic-audio', mixedWav]);
     check('alone: a line under a playback voice that itself sounds like the user stays Me',
       /\] Me: played back/.test(own) && /1 lines under a playback voice sound like the owner/.test(own), own);
+    // One line that runs on 25 s after the user stopped: the sample is the speech.
+    const long = f('long.jsonl', line(46, 90, 'a line that runs on'));
+    const secs = (extra) => { alone(sys2, ['--segments', long, ...extra]); return JSON.parse(read(path.join(dir, 'v.json'))).speakers.Me?.secs; };
+    const [tight, loose] = [secs(['--room-speakers']), secs([])];
+    check('owner print: the sample is made of speech, not of the silence whisper\'s lines run over', tight > 17 && tight <= 19.1 && loose > 40, `${tight} / ${loose}`);
     const off = alone(sys2);
     check('alone: switched off, the playback line stays Me', /\] Me: played back owner faint/.test(off), off);
     const unknown = run([]);
