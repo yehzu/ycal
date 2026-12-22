@@ -13,8 +13,9 @@
 //             fit it if need be), and enters at its new row
 //   new       fades in at its place, once that place is free for good
 //
-// A crossing node with no free way (rare) fades out and in again at its new
-// place ("hop") rather than run over the others.
+// If its place is still taken it waits in the gap. One with no free way at all
+// (very rare) fades out and in again at its new place ("hop") rather than run
+// over the others.
 //
 // A plan starts from what is on screen now, half-way states included, so a
 // transition can be replaced at any moment: since every moment is free of
@@ -47,8 +48,8 @@ const STEP = 4;         // ms between the moments checked
 const COARSE = 8;       // …and a way is tried at every 8th of them first
 const MS_PER_PX = 0.6;  // a crossing node's pace
 const DETOUR = 1.5, SHRINK = 150;   // …what a px of going round, and shrinking, count against that
-const STUCK = 1e5, GOOD = 220;     // …having no way at all; and how far from its best way each may be to stop looking
-const TRIES = 1200, TRIES_ALL = 6000;   // ways tried per attempt / per plan before settling for less
+const WAIT = 350, STUCK = 1e5, GOOD = 220;     // …having to wait in a gap, or no way at all; and how far from its best way each may be to stop looking
+const TRIES = 1200, TRIES_ALL = 8000;   // ways tried per attempt / per round before settling for less
 const CLEAR = 3;        // px kept between two boxes
 const LANE_PAD = 5;     // px kept between a gap's edge and a node travelling in it
 
@@ -59,6 +60,8 @@ interface Track {
   /** Opacity ramps: [t, o] in order, linear between. */
   o: Array<[number, number]>;
   hop?: number;         // the moment a hop changes place
+  /** Stops at point `k` of the way from `there` until `on`. */
+  hold?: { k: number; there: number; on: number };
   cells: Float32Array;  // x0, x1, y0, y1 per moment (x1 < x0: not visible)
 }
 
@@ -78,9 +81,11 @@ function poseAt(tr: Track, t: number): Pose {
   const o = opacityAt(tr.o, t), last = tr.pts[tr.pts.length - 1];
   if (tr.hop !== undefined) return { w: tr.w, h: tr.h, o, ...(t < tr.hop ? tr.pts[0] : last) };
   const total = tr.len[tr.len.length - 1];
-  const k = tr.t1 > tr.t0 ? Math.min(1, Math.max(0, (t - tr.t0) / (tr.t1 - tr.t0))) : (t >= tr.t1 ? 1 : 0);
+  const part = (a: number, b: number): number => (b > a ? Math.min(1, Math.max(0, (t - a) / (b - a))) : t >= b ? 1 : 0);
+  const k = part(tr.t0, tr.t1);
   if (k >= 1 || !total) return { w: tr.w, h: tr.h, o, ...(k > 0 || !total ? last : tr.pts[0]) };
-  const d = ease(k) * total;
+  const h = tr.hold, stop = h ? tr.len[h.k] : 0;
+  const d = !h ? ease(k) * total : t < h.on ? ease(part(tr.t0, h.there)) * stop : stop + ease(part(h.on, tr.t1)) * (total - stop);
   let i = 1; while (i < tr.len.length - 1 && tr.len[i] < d) i++;
   const a = tr.pts[i - 1], b = tr.pts[i], span = tr.len[i] - tr.len[i - 1], u = span ? (d - tr.len[i - 1]) / span : 1;
   return { w: tr.w, h: tr.h, o, x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, s: a.s + (b.s - a.s) * u };
@@ -172,6 +177,13 @@ export function planMotion(actors: readonly Actor[], gutters: readonly Gutter[])
 
   const lo = Math.min(0, ...actors.flatMap((a) => [a.from?.y ?? 0, a.to?.y ?? 0])) - 40;
   const hi = Math.max(0, ...actors.flatMap((a) => [a.from?.y ?? 0, a.to?.y ?? 0])) + 40;
+  /** The last resort before a hop: step out into a gap, wait there for the place to come free, step in. */
+  const waits = (a: Actor): Track[] => waysOf.get(a.id)!.filter((w) => w.start === 0 && w.pts.length === 4).slice(0, 10).flatMap(({ pts }) => [0, 120, 240].flatMap((start) => [280, 400, 520].flatMap((on) => {
+    const there = start + 220; if (there > on) return [];
+    const tr = track(a.id, a.to!.w, a.to!.h, pts, start, on + 160, rise(a.from!));
+    tr.hold = { k: 2, there, on };
+    return [tr];
+  })));
   /** The ways a crossing node may take and when it may set out, the best looking first: a short wait beats a long way round. */
   const ways = (a: Actor): Array<{ start: number; pts: P[]; cost: number }> => {
     const f = a.from!, e = end(a), w = a.to!.w, out: P[][] = [[f, e]];
@@ -227,6 +239,7 @@ export function planMotion(actors: readonly Actor[], gutters: readonly Gutter[])
         tr.t1 += pts.length > 2 ? Math.min(LONG_MS, Math.max(MOVE_MS, tr.len[tr.len.length - 1] * MS_PER_PX)) : MOVE_MS;
         if (free(tr, tracks, moments)) { best = kept(tr); total += cost; break; }
       }
+      if (!best) for (const tr of waits(a)) if (free(tr, tracks, moments)) { best = kept(tr); total += WAIT; break; }
       if (best) tracks.push(best); else stuck.push(a.id);
     }
     return { tracks, stuck, cost: total + stuck.length * STUCK };
@@ -236,12 +249,20 @@ export function planMotion(actors: readonly Actor[], gutters: readonly Gutter[])
   for (;;) {
     const down = cross.filter((a) => !hopping.has(a.id)).sort((a, b) => a.from!.y - b.from!.y), up = [...down].reverse();
     let got: ReturnType<typeof attempt> | null = null;
+    all = 0;
     // All of them, for the best looking: the first that merely works may send somebody round the whole tree.
     const ideal = down.reduce((n, a) => n + waysOf.get(a.id)![0].cost + GOOD, 0);
-    search: for (const wait of down.length ? [0, 100, 200] : [0]) for (const best1st of down.length ? [true, false] : [true]) for (const order of down.length > 1 ? [down, up] : [down]) {
-      const r = attempt(wait, order, best1st, got ? got.cost : Infinity);
-      if (!got || r.cost < got.cost) got = r;
-      if (got.cost <= ideal) break search;
+    search: for (const wait of down.length ? [0, 100, 200] : [0]) for (const best1st of down.length ? [true, false] : [true]) {
+      let order = down;
+      for (let turn = 0; turn < (down.length > 1 ? 4 : 1); turn++) {
+        const r = attempt(wait, order, best1st, got ? got.cost : Infinity);
+        if (!got || r.cost < got.cost) got = r;
+        if (got.cost <= ideal || all > budget) break search;
+        // Whoever found no way chooses first next time.
+        const last = new Set(r.stuck);
+        order = last.size ? [...order.filter((a) => last.has(a.id)), ...order.filter((a) => !last.has(a.id))] : up;
+        if (!last.size && turn) break;
+      }
     }
     if (!got!.stuck.length) { tracks = got!.tracks; break; }
     hopping.add(got!.stuck[0]);                          // one at a time: with it gone the others may find a way
