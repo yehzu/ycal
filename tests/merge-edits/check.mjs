@@ -20,12 +20,12 @@ const bundled = await esbuild.build({
   stdin: {
     contents: `export * as M from './src/main/recordingMerge.ts'; export * as S from './src/main/mergeEditsStore.ts';
       export * as E from './src/shared/mergeEdits.ts'; export * as T from './src/shared/noteTranscript.ts';
-      export * as O from './src/shared/notesOverlayMerge.ts';`,
+      export * as O from './src/shared/notesOverlayMerge.ts'; export * as N from './src/shared/addedSpeaker.ts';`,
     resolveDir: ROOT, loader: 'ts',
   },
   bundle: true, format: 'esm', platform: 'node', write: false, alias: { '@shared': path.join(ROOT, 'src/shared') },
 });
-const { M, S, E, T, O } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+const { M, S, E, T, O, N } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 
 let pass = 0, fail = 0;
 function check(name, ok, detail = '') {
@@ -910,6 +910,64 @@ for (const into of [null, INTO]) {
   check('10: a new dictionary word reaches the merged summary the first time, the user\'s own lines stay as written',
     dict.includes('S1·SPK1: Kwame said\n[00:02] S1·SPK1: my nemo, my kwami\n[00:03] S2·SPK1: Nemo too') && read(path.join(dir, 'a.transcript.txt')).includes('Kwame'), dict.slice(0, 1500));
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ── a speaker the user adds: somebody the transcript has no label for ────
+{
+  const shownNow = [{ id: 'sp-me', name: 'Yuki', label: 'Me' }, { id: 'sp-spk1', name: 'Kim', label: 'SPK1' }];
+  const gina = N.speakerForName('  Gina  Lee ', shownNow);
+  check('added: a new name makes a speaker with the name as typed, tidied', gina.isNew && gina.name === 'Gina Lee' && N.isAddedSpeaker(gina.id), gina);
+  check('added: the same person added on another Mac is the same speaker', N.speakerForName('gina lee', []).id === gina.id);
+  check('added: two different names never share an id, Chinese ones included',
+    new Set(['Gina', 'Gino', '小明', '小美', '王', '黃'].map((x) => N.speakerForName(x, []).id)).size === 6);
+  check('added: a name (or label) the note already shows is that speaker, not a new one',
+    eq(N.speakerForName('kim', shownNow), { id: 'sp-spk1', name: 'Kim', isNew: false }) && N.speakerForName('Me', shownNow).id === 'sp-me');
+  check('added: an empty name adds nobody', N.speakerForName('   ', shownNow) === null);
+  const other = N.speakerForName('Gina Lee', shownNow, { [gina.id]: 'Regina' });
+  check('added: a name whose speaker was renamed since makes another speaker, not a line for the renamed one', other.isNew && other.id !== gina.id, other);
+
+  const ov = { segSpeakers: { g2: gina.id, g4: gina.id }, speakerNames: { [gina.id]: 'Gina Lee', 'sp-spk1': 'Kim', 'sp-new-00000000': 'Nobody now' } };
+  check('added: shown once, with the name, only while a line is theirs', eq(N.addedSpeakers(ov, ['g1', 'g2', 'g3', 'g4']).map((x) => [x.id, x.name]), [[gina.id, 'Gina Lee']]));
+
+  // Two Macs, one line each: both stay.
+  let a = O.applyNoteOverlayOps({ version: 1, notes: {}, updatedAt: 0 }, 'e', O.diffNoteOverlay({}, { segSpeakers: { g2: gina.id }, speakerNames: { [gina.id]: 'Gina Lee' } }), 10);
+  let b = O.applyNoteOverlayOps({ version: 1, notes: {}, updatedAt: 0 }, 'e', O.diffNoteOverlay({}, { segSpeakers: { g4: gina.id }, speakerNames: { [gina.id]: 'Gina Lee' } }), 11);
+  const both = O.mergeNotesOverlay(a, b).notes.e;
+  check('added: lines given on two Macs merge into one speaker', eq(both.segSpeakers, { g2: gina.id, g4: gina.id }) && eq(both.speakerNames, { [gina.id]: 'Gina Lee' }), both);
+
+  // The summary of an ordinary note.
+  const text = '[00:01] SPK1: one\n[00:05] Me: two\n  wrapped\n[00:09] Me: three\n[00:12] Me: four\n';
+  const inp = E.editedSummaryInput(text, { ...ov, segHtml: { g3: 'three <b>fixed</b>' } });
+  check('added: the summary reads those lines under the person\'s name, the others as they were',
+    inp.text === '[00:01] SPK1: one\n[00:05] Gina Lee: two\n  wrapped\n[00:09] Me: three fixed\n[00:12] Gina Lee: four\n' && eq(inp.byHand, [4]), inp);
+  check('added: …and is told the name is fixed', /FIXED[^\n]*\n- \[Gina Lee\]$/.test(inp.context), inp.context);
+  check('added: a note without added speakers is summarized from transcript.txt, as before', E.editedSummaryInput(text, { segSpeakers: { g2: 'sp-spk1' }, segHtml: { g1: 'x' } }) === null);
+  const odd = N.speakerForName('R&D: [Bo]', []);
+  check('added: punctuation in a name cannot break the transcript line',
+    T.parseTranscript(E.editedSummaryInput(text, { segSpeakers: { g2: odd.id }, speakerNames: { [odd.id]: odd.name } }).text).lines[1].label === 'R&D Bo');
+  check('added: lines called Unsure are credited to nobody',
+    /\[Unsure\] — the user could not tell/.test(E.editedSummaryInput(text, { segSpeakers: { g2: 'sp-new-1' }, speakerNames: { 'sp-new-1': 'Unsure' } }).context));
+
+  // Files: written for the run, cleared after it; an unreadable edits file changes nothing.
+  const w = bookClub();
+  w.st.edit('meet-b', { segSpeakers: { g2: 'sp-me', g3: gina.id }, speakerNames: { 'sp-spk1': 'Bella', 'sp-other': 'Olive', [gina.id]: 'Gina Lee' } });
+  const one = S.prepareEditedSummary(w.B, 'meet-b', w.st.port);
+  check('added: Re-summarize gets the corrected text beside the untouched transcript',
+    read(one.transcript).includes('[00:08] Gina Lee: b3 ok') && read(`${w.B}.transcript.txt`).includes('[00:08] Me: b3 ok') && S.prepareEditedSummary(w.C, 'meet-c', w.st.port) === null);
+  S.clearMergedSummaryInput(w.B);
+  check('added: …and its files are cleared afterwards', !fs.existsSync(one.transcript) && !fs.existsSync(one.context));
+  check('added: an edits file that cannot be read is not summarized around', S.prepareEditedSummary(w.B, 'meet-b', { ...w.st.port, readable: () => false }) === null);
+
+  // A merge carries them.
+  w.st.edit('meet-a', { segSpeakers: { g2: gina.id }, speakerNames: { 'sp-spk1': 'Kim', [gina.id]: 'Gina L.' } });
+  const dry = merge(w.dir, w.st, w.ids, { into: INTO, dryRun: true });
+  check('added: the merge preview counts them and drops nothing', /meet-a: 1 speaker name, 1 edited line, 1 reassigned line/.test(M.formatMergePlan(dry, { tzOffsetMin: TZ })) && !/not kept/.test(M.formatMergePlan(dry, { tzOffsetMin: TZ })), M.formatMergePlan(dry, { tzOffsetMin: TZ }));
+  const p = merge(w.dir, w.st, w.ids, { into: INTO });
+  const lines = shown(p.primary.base, w.st.content('cal-book'));
+  check('added: in the merged note each line keeps its person, and two names stay two people', p.written && lines[1] === 'Gina L.| a2 fine' && lines[5] === 'Gina Lee| b3 ok', lines);
+  const m = S.prepareMergedSummary(p.primary.base, w.st.port, TZ);
+  check('added: the merged summary reads them under their names', read(m.transcript).includes('Gina L.: a2 fine') && read(m.transcript).includes('Gina Lee: b3 ok') && /- \[Gina L\.\]\n- \[Gina Lee\]/.test(read(m.context)), read(m.context));
+  w.end();
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

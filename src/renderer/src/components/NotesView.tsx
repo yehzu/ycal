@@ -28,6 +28,7 @@ import { MergeDialog } from './MergeDialog';
 import { APP_UNMERGE, UNMERGE_LATER } from '@shared/mergeEdits';
 import { OutsideBadge } from './OutsideBadge';
 import { applyActionDone, toggleActionDone } from '@shared/noteActionDone';
+import { addedSpeakers, speakerForName } from '@shared/addedSpeaker';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
 const NT_STATUS: Record<NoteStatus, { label: string; dot: string }> = {
@@ -194,10 +195,13 @@ function pickArr<T>(over: T[] | undefined, base: T[]): T[] {
 export function effectiveNote(base: MeetingNote, ov: NoteOverlay | undefined): EffNote {
   const e = ov ?? {};
   const names = e.speakerNames ?? {};
-  const speakers = base.speakers.map((s) => {
+  const speakers: NoteSpeaker[] = base.speakers.map((s) => {
     const nm = names[s.id];
     return nm ? { ...s, name: nm, initials: initialsOf(nm) } : s;
   });
+  for (const a of addedSpeakers(e, base.segments.map((g) => g.id))) {
+    speakers.push({ ...a, label: a.name, initials: initialsOf(a.name), role: null });
+  }
   const segSp = e.segSpeakers ?? {};
   const segHtml = e.segHtml ?? {};
   const segments: EffSegment[] = base.segments.map((g) => ({
@@ -654,6 +658,15 @@ function NoteDoc({
     }));
   const setSegSpeaker = (segId: string, spId: string): void =>
     P((c) => ({ ...c, segSpeakers: { ...(c.segSpeakers || {}), [segId]: spId } }));
+  // Somebody the transcript has no label for: a new speaker with this one line.
+  const giveSegTo = (segId: string, typed: string): void => {
+    const who = speakerForName(typed, note.speakers, overlay?.speakerNames);
+    if (!who) return;
+    P((c) => ({
+      ...c, segSpeakers: { ...(c.segSpeakers || {}), [segId]: who.id },
+      ...(who.isNew ? { speakerNames: { ...(c.speakerNames || {}), [who.id]: who.name } } : {}),
+    }));
+  };
   const renameSpeaker = (spId: string, name: string): void =>
     P((c) => ({ ...c, speakerNames: { ...(c.speakerNames || {}), [spId]: name } }));
 
@@ -1344,6 +1357,7 @@ function NoteDoc({
       {spkPop && (
         <SpeakerPopover note={note} pop={spkPop} onClose={() => setSpkPop(null)}
           onReassign={(spId) => { setSegSpeaker(spkPop.segId, spId); setSpkPop(null); }}
+          onAdd={(name) => giveSegTo(spkPop.segId, name)}
           onRename={(spId, name) => { renameSpeaker(spId, name); }} />
       )}
 
@@ -1716,14 +1730,16 @@ function Scrubber({
 
 // ── speaker relabel popover ─────────────────────────────────────────────────
 function SpeakerPopover({
-  note, pop, onClose, onReassign, onRename,
+  note, pop, onClose, onReassign, onAdd, onRename,
 }: {
   note: EffNote; pop: { segId: string; spId: string; x: number; y: number };
-  onClose: () => void; onReassign: (spId: string) => void; onRename: (spId: string, name: string) => void;
+  onClose: () => void; onReassign: (spId: string) => void;
+  onAdd: (name: string) => void; onRename: (spId: string, name: string) => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const cur = note.speakers.find((s) => s.id === pop.spId);
   const [name, setName] = useState(cur ? cur.name : '');
+  const [someone, setSomeone] = useState('');
   useEffect(() => {
     const onDown = (e: MouseEvent): void => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
     const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose(); };
@@ -1731,7 +1747,7 @@ function SpeakerPopover({
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
   }, [onClose]);
   const left = Math.min(pop.x, window.innerWidth - 248);
-  const top = Math.min(pop.y, window.innerHeight - 280);
+  const top = Math.min(pop.y, window.innerHeight - 320);
   return (
     <div className="nt-spk-pop" ref={ref} style={{ left, top }}>
       <div className="nt-spk-pop-h">Assign this line to</div>
@@ -1741,6 +1757,10 @@ function SpeakerPopover({
           {s.role && <span className="role">{s.role}</span>}
         </button>
       ))}
+      <form className="nt-spk-rename" onSubmit={(e) => { e.preventDefault(); if (someone.trim()) { onAdd(someone); onClose(); } }}>
+        <input value={someone} onChange={(e) => setSomeone(e.target.value)} placeholder="Someone else…" aria-label="Assign this line to someone else" />
+        <button type="submit" disabled={!someone.trim()}>Assign</button>
+      </form>
       <div className="nt-spk-note">Rename {cur ? cur.name : 'speaker'} everywhere:</div>
       <form className="nt-spk-rename" onSubmit={(e) => {
         e.preventDefault();
