@@ -1130,12 +1130,13 @@ function NoteDoc({
           <span className="nt-status-badge" style={{ ['--st' as never]: st.dot }}>
             <span className="d" />{st.label}
           </span>
-          {note.status === 'corrected' && note.correctedBy
+          {mergedOn?.unmerging
+            ? <span className="nt-status-sub">Unmerging — finishes when {mergedOn.hostname || 'the other Mac'} is online</span>
+            : note.status === 'corrected' && note.correctedBy
             ? <span className="nt-status-sub">Reviewed by {note.correctedBy}</span>
             : <span className="nt-status-sub">{pendTerms.length > 0
               ? pendTerms.length + ' term' + (pendTerms.length === 1 ? '' : 's') + ' to confirm'
               : 'Auto-transcribed'}</span>}
-          {mergedOn?.unmerging && <span className="nt-status-sub">Unmerging — finishes when {mergedOn.hostname || 'the other Mac'} is online</span>}
           <span className={'nt-saved' + (showSaved ? ' show' : '')}><span className="pulse" />Saved</span>
           <div className="nt-status-actions">
             {base.merged
