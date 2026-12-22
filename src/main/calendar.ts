@@ -3,11 +3,15 @@ import { demoAccounts, demoCalendars, demoEvents, isDemoMode } from './demoData'
 import * as path from 'node:path';
 import { promises as fsp, readFileSync } from 'node:fs';
 import { google, calendar_v3 } from 'googleapis';
-import { authClientForAccount } from './auth';
+import { authClientForAccount, renewAuthClient } from './auth';
 import { listAccounts, getAccount } from './tokenStore';
 import { NETWORK_TIMEOUT_MS, withNetworkTimeout } from './networkTimeout';
 import { findMeetRecordings, type MeetRecordingRef } from '@shared/meetImport';
 import { resolveEventAccount } from '@shared/eventAccount';
+import {
+  forgetAccount, keptEvents, parseSnapshot, putCalendars, putEvents, serializeSnapshot,
+  type EventsSnapshot,
+} from '@shared/eventsSnapshot';
 import type {
   CalendarSummary,
   CalendarEvent,
@@ -19,40 +23,49 @@ import type {
   AccountSummary,
 } from '@shared/types';
 
-// Persistent on-disk fallback for events. The in-memory eventsCache below
-// dies on app restart; this file survives so a cold boot without network
-// shows yesterday's calendar instead of a blank grid. Per-device (lives in
-// userData) — there's no benefit to cloud-routing it.
+// The last known events and calendars (@shared/eventsSnapshot), in memory and
+// on disk, so neither a failed fetch nor a launch without network blanks the
+// calendar. Per-device (lives in userData) — there's no benefit to
+// cloud-routing it.
 const DISK_CACHE_FILENAME = 'events-cache.json';
+const SAVE_DELAY_MS = 1000;
+// With no event changed, only the times of the last sync are out of date.
+const SAVE_UNCHANGED_MS = 10 * 60 * 1000;
 
-interface EventsDiskCache {
-  cachedAt: number;
-  timeMin: string;
-  timeMax: string;
-  events: CalendarEvent[];
-}
+let snapshot: EventsSnapshot | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let savedAt = 0;
 
 function diskCachePath(): string {
   return path.join(app.getPath('userData'), DISK_CACHE_FILENAME);
 }
 
-function readEventsDiskCache(): EventsDiskCache | null {
-  try {
-    const raw = readFileSync(diskCachePath(), 'utf-8');
-    const parsed = JSON.parse(raw) as EventsDiskCache;
-    if (!parsed || !Array.isArray(parsed.events)) return null;
-    return parsed;
-  } catch {
-    return null;
+function lastKnown(): EventsSnapshot {
+  if (!snapshot) {
+    let raw = '';
+    try { raw = readFileSync(diskCachePath(), 'utf-8'); } catch { /* first run */ }
+    snapshot = parseSnapshot(raw);
   }
+  return snapshot;
 }
 
-function writeEventsDiskCache(timeMin: string, timeMax: string, events: CalendarEvent[]): void {
-  const body = JSON.stringify({ cachedAt: Date.now(), timeMin, timeMax, events });
-  // Fire-and-forget — disk-cache write failures aren't worth blocking IPC.
-  fsp.writeFile(diskCachePath(), body, 'utf-8').catch((e) => {
-    console.error('[yCal] events disk cache write failed:', e);
-  });
+function saveLastKnown(changed: boolean): void {
+  if (saveTimer || (!changed && Date.now() - savedAt < SAVE_UNCHANGED_MS)) return;
+  // A failed write isn't worth blocking anything for.
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    savedAt = Date.now();
+    const tmp = `${diskCachePath()}.tmp`;
+    fsp.writeFile(tmp, serializeSnapshot(lastKnown(), Date.now()), { encoding: 'utf-8', mode: 0o600 })
+      .then(() => fsp.rename(tmp, diskCachePath()))
+      .catch((e) => { console.error('[yCal] events disk cache write failed:', e); });
+  }, SAVE_DELAY_MS);
+}
+
+/** A removed account's events are not kept, in memory or on disk. */
+export function forgetAccountEvents(accountId: string): void {
+  forgetAccount(lastKnown(), accountId);
+  saveLastKnown(true);
 }
 
 // Cache the color palette for the lifetime of the process. It rarely changes,
@@ -64,7 +77,15 @@ let colorsCache: GoogleColors | null = null;
 // server lives inside the GUI process so the cache persists across CLI
 // invocations within the same yCal session.
 const CALENDAR_CACHE_TTL_MS = 5 * 60 * 1000;
-let calendarCache: { at: number; data: CalendarSummary[] } | null = null;
+// An account that did not answer is asked again sooner.
+const CALENDAR_RETRY_MS = 30 * 1000;
+interface CalendarLists {
+  /** Calendars of the accounts that answered. */
+  rows: CalendarSummary[];
+  /** Account id → why it did not. */
+  unanswered: Map<string, unknown>;
+}
+let calendarCache: { at: number; data: CalendarLists } | null = null;
 
 export function invalidateCalendarCache(): void {
   calendarCache = null;
@@ -120,7 +141,7 @@ function classifyTransient(err: unknown): boolean {
     return false;
   }
   const code = typeof e?.code === 'string' ? e.code : '';
-  return /^(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EPIPE|ECONNREFUSED)$/.test(code);
+  return /^(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EPIPE|ECONNREFUSED|ECONNABORTED|EHOSTUNREACH|EHOSTDOWN|ENETDOWN|EADDRNOTAVAIL|ERR_STREAM_PREMATURE_CLOSE)$/.test(code);
 }
 
 function isNeedsReauth(err: unknown): boolean {
@@ -171,7 +192,9 @@ export async function findEventAccount(eventId: string): Promise<string | null> 
   const accounts = listAccounts();
   return resolveEventAccount({
     accounts,
-    calendars: listAllCalendars,
+    // Only what the accounts answer now: whose note it is must not rest on
+    // an old list.
+    calendars: async () => answeredRows(await readCalendarLists()),
     get: async (accountId, calendarId) => {
       const email = accounts.find((a) => a.id === accountId)?.email ?? accountId;
       try {
@@ -223,15 +246,16 @@ export async function fetchColors(): Promise<GoogleColors> {
         calendar[k] = { background: v.background ?? '#888', foreground: v.foreground ?? '#fff' };
       }
       colorsCache = { event, calendar };
+      lastKnown().colors = colorsCache;
       return colorsCache;
     } catch (err) {
       console.error('[yCal] colors fetch failed for', acc.email, '—', err instanceof Error ? err.message : err);
     }
   }
-  // No account could deliver the palette. Return an empty one — callers
-  // already fall back to per-calendar defaults when an event colorId
-  // doesn't resolve.
-  return { event: {}, calendar: {} };
+  // No account could deliver the palette: the last known one, else an empty
+  // one — callers already fall back to per-calendar defaults when an event
+  // colorId doesn't resolve.
+  return lastKnown().colors ?? { event: {}, calendar: {} };
 }
 
 export function listAccountSummaries(): AccountSummary[] {
@@ -245,11 +269,55 @@ export function listAccountSummaries(): AccountSummary[] {
   }));
 }
 
-export async function listAllCalendars(): Promise<CalendarSummary[]> {
+// Run one Google call for an account under the wall-clock timeout, on a new
+// auth client the next time if this one timed out (see renewAuthClient).
+async function askGoogle<T>(
+  acc: { id: string; email: string },
+  label: string,
+  fn: (c: calendar_v3.Calendar) => Promise<T>,
+): Promise<T> {
+  try {
+    return await withNetworkTimeout(`${acc.email}/${label}`, () => fn(cal(acc.id)));
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code === 'ETIMEDOUT') renewAuthClient(acc.id);
+    throw e;
+  }
+}
+
+export interface ReadOptions {
+  // Also the last known calendars and events of an account whose sign-in has
+  // expired, with a failure that says so. Only the window asks for this: the
+  // user sees the banner there. For the others an expired account is simply
+  // not there — a failure that lasts until somebody signs in again would keep
+  // the Apple mirror and `ycal watch` stopped for all accounts.
+  keepExpired?: boolean;
+}
+
+/** Every calendar; an account that can't be reached has the ones it had last time. */
+export async function listAllCalendars(opts: ReadOptions = {}): Promise<CalendarSummary[]> {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
   if (isDemoMode()) return demoCalendars();
+  return calendarRows(await readCalendarLists(), opts);
+}
+
+function calendarRows(lists: CalendarLists, opts: ReadOptions): CalendarSummary[] {
+  const kept = [...lists.unanswered]
+    .filter(([, why]) => opts.keepExpired || !isNeedsReauth(why))
+    .flatMap(([accountId]) => lastKnown().lists[accountId] ?? []);
+  return kept.length > 0 ? [...lists.rows, ...kept] : answeredRows(lists);
+}
+
+function answeredRows(lists: CalendarLists): CalendarSummary[] {
+  if (lists.rows.length === 0 && lists.unanswered.size > 0 && lists.unanswered.size === listAccounts().length) {
+    // Every account failed — surface a combined, actionable message.
+    throw new Error([...lists.unanswered].map(([id, why]) => friendlyAuthError(getAccount(id)?.email ?? id, why).message).join('\n'));
+  }
+  return lists.rows;
+}
+
+async function readCalendarLists(): Promise<CalendarLists> {
   const cached = calendarCache;
-  if (cached && Date.now() - cached.at < CALENDAR_CACHE_TTL_MS) {
+  if (cached && Date.now() - cached.at < (cached.data.unanswered.size > 0 ? CALENDAR_RETRY_MS : CALENDAR_CACHE_TTL_MS)) {
     return cached.data;
   }
   const accounts = listAccounts();
@@ -260,10 +328,9 @@ export async function listAllCalendars(): Promise<CalendarSummary[]> {
   const settled = await Promise.allSettled(
     accounts.map(async (acc) => {
       const rows: CalendarSummary[] = [];
-      const c = google.calendar({ version: 'v3', auth: authClientForAccount(acc) });
       let pageToken: string | undefined;
       do {
-        const res = await withNetworkTimeout(`${acc.email}/calendarList`, () =>
+        const res = await askGoogle(acc, 'calendarList', (c) =>
           c.calendarList.list({ pageToken, maxResults: 250 }, { timeout: NETWORK_TIMEOUT_MS }),
         );
         for (const item of res.data.items ?? []) {
@@ -287,25 +354,24 @@ export async function listAllCalendars(): Promise<CalendarSummary[]> {
       return rows;
     }),
   );
-  const out: CalendarSummary[] = [];
-  const failures: Error[] = [];
+  const data: CalendarLists = { rows: [], unanswered: new Map() };
+  const still = new Set(listAccounts().map((a) => a.id));
+  let changed = false;
   for (let i = 0; i < accounts.length; i++) {
     const acc = accounts[i];
+    if (!still.has(acc.id)) continue;      // removed meanwhile
     const result = settled[i];
     if (result.status === 'fulfilled') {
-      out.push(...result.value);
+      data.rows.push(...result.value);
+      if (putCalendars(lastKnown(), acc.id, result.value)) changed = true;
     } else {
-      const friendly = friendlyAuthError(acc.email, result.reason);
-      failures.push(friendly);
-      console.error('[yCal] calendar list failed for', acc.email, '—', friendly.message);
+      data.unanswered.set(acc.id, result.reason);
+      console.error('[yCal] calendar list failed for', acc.email, '—', friendlyAuthError(acc.email, result.reason).message);
     }
   }
-  if (out.length === 0 && accounts.length > 0 && failures.length === accounts.length) {
-    // Every account failed — surface a combined, actionable message.
-    throw new Error(failures.map((e) => e.message).join('\n'));
-  }
-  calendarCache = { at: Date.now(), data: out };
-  return out;
+  if (changed) saveLastKnown(true);
+  calendarCache = { at: Date.now(), data };
+  return data;
 }
 
 interface FlatEventRow extends CalendarEvent {}
@@ -434,14 +500,24 @@ function isoFromGoogleDate(g: calendar_v3.Schema$EventDateTime | undefined): {
   return { iso: g.dateTime ?? new Date(0).toISOString(), allDay: false };
 }
 
-export async function listEvents(req: ListEventsRequest): Promise<ListEventsResult> {
+export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {}): Promise<ListEventsResult> {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
-  if (isDemoMode()) return { events: demoEvents(req), failures: [] };
-  // Build the set of (accountId, calendarId) we need to query.
-  const calendars = await listAllCalendars();
+  if (isDemoMode()) return { events: demoEvents(req), failures: [], syncedAt: Date.now() };
   const filterIds = req.calendarIds && req.calendarIds.length > 0
     ? new Set(req.calendarIds)
     : null;
+  const min = Date.parse(req.timeMin);
+  const max = Date.parse(req.timeMax);
+  if (req.cachedOnly) {
+    const known = new Set(listAccounts().map((a) => a.id));
+    const kept = Object.values(lastKnown().cals)
+      .filter((c) => known.has(c.accountId) && (!filterIds || filterIds.has(c.calendarId)))
+      .map((c) => keptEvents(lastKnown(), c.accountId, c.calendarId, min, max));
+    return { events: kept.flatMap((k) => k.events), failures: [], syncedAt: oldest(kept) };
+  }
+  // Build the set of (accountId, calendarId) we need to query.
+  const lists = await readCalendarLists();
+  const calendars = calendarRows(lists, opts);
 
   const targets = calendars.filter((c) => {
     if (filterIds && !filterIds.has(c.id)) return false;
@@ -458,7 +534,7 @@ export async function listEvents(req: ListEventsRequest): Promise<ListEventsResu
   if (!req.force) {
     const cached = eventsCache.get(cacheKey);
     if (cached && Date.now() - cached.at < EVENTS_CACHE_TTL_MS) {
-      return { events: cached.data, failures: [] };
+      return { events: cached.data, failures: [], syncedAt: cached.at };
     }
   }
 
@@ -483,12 +559,27 @@ export async function listEvents(req: ListEventsRequest): Promise<ListEventsResu
 
   const out: FlatEventRow[] = [];
   const failures: CalendarFetchFailure[] = [];
+  const stale: Array<{ syncedAt: number | null }> = [];
+  let changed = false;
+
+  // An account that could not even list its calendars, and of which none are
+  // known: nothing below asks for it, so say here that it is missing.
+  for (const [accountId, why] of lists.unanswered) {
+    const needsReauth = isNeedsReauth(why);
+    const acc = accounts.find((a) => a.id === accountId);
+    if (!acc || lastKnown().lists[accountId]?.length || (needsReauth && !opts.keepExpired)) continue;
+    failures.push({
+      accountId, calendarId: null, accountEmail: acc.email, calendarName: null,
+      message: friendlyAuthError(acc.email, why).message,
+      transient: !needsReauth && classifyTransient(why),
+      needsReauth,
+    });
+  }
 
   await Promise.all(
     accountIds.map(async (accountId) => {
       const acc = accounts.find((a) => a.id === accountId);
       if (!acc) return;
-      const client = google.calendar({ version: 'v3', auth: authClientForAccount(acc) });
       const calList = targetsByAccount.get(accountId)!;
       // Fan out per calendar within the account; per-calendar isolation
       // via allSettled.
@@ -499,7 +590,7 @@ export async function listEvents(req: ListEventsRequest): Promise<ListEventsResu
           do {
             const pt = pageToken;
             const res = await withTransientRetry(`${acc.email}/${cal.name}`, () =>
-              withNetworkTimeout(`${acc.email}/${cal.name}/events`, () =>
+              askGoogle(acc, `${cal.name}/events`, (client) =>
                 client.events.list(
                   {
                     calendarId: cal.id,
@@ -556,12 +647,18 @@ export async function listEvents(req: ListEventsRequest): Promise<ListEventsResu
         }),
       );
 
+      if (!getAccount(accountId)) return;      // removed meanwhile
       for (let i = 0; i < calList.length; i++) {
         const cal = calList[i];
         const r = perCal[i];
         if (r.status === 'fulfilled') {
           out.push(...r.value);
+          if (putEvents(lastKnown(), accountId, cal.id, min, max, r.value, Date.now())) changed = true;
         } else {
+          // Not read is not empty: it keeps what it had. The failure says so.
+          const kept = keptEvents(lastKnown(), accountId, cal.id, min, max);
+          out.push(...kept.events);
+          stale.push(kept);
           const needsReauth = isNeedsReauth(r.reason);
           // An invalid_grant surfacing on a per-calendar fetch means the
           // token died mid-fan-out — record once at account scope, then
@@ -587,47 +684,22 @@ export async function listEvents(req: ListEventsRequest): Promise<ListEventsResu
     }),
   );
 
+  if (accountIds.length > 0 && (changed || stale.length === 0)) saveLastKnown(changed);
+
   // Only cache when fully successful. A partial-failure result needs to
   // retry on the next refresh — caching it would mean the user clicks
   // "Retry" and instantly gets back the same gap.
   if (failures.length === 0) {
     eventsCache.set(cacheKey, { at: Date.now(), data: out });
-    writeEventsDiskCache(req.timeMin, req.timeMax, out);
+    return { events: out, failures, syncedAt: Date.now() };
   }
+  return { events: out, failures, syncedAt: oldest(stale) ?? (stale.length < targets.length ? Date.now() : null) };
+}
 
-  // Keep the last fully successful in-memory snapshot when a forced refresh
-  // fails. `force: true` deliberately bypasses the normal TTL cache above,
-  // but a timeout must not turn a previously populated calendar into a blank
-  // one. Returning the stale snapshot together with failures lets the
-  // renderer keep showing events while still surfacing the Retry banner.
-  if (failures.length > 0) {
-    const lastGood = eventsCache.get(cacheKey);
-    if (lastGood) {
-      console.warn(
-        `[yCal] events fetch failed — serving ${lastGood.data.length} events from in-memory cache`,
-      );
-      return { events: lastGood.data, failures };
-    }
-  }
-
-  // Network-degraded fallback: every calendar failed transiently (typically
-  // offline / DNS hang). If the on-disk cache covers the requested window,
-  // serve it so the calendar isn't blank. Failures are still returned so
-  // the renderer surfaces the degraded state.
-  if (failures.length > 0 && failures.every((f) => f.transient)) {
-    const disk = readEventsDiskCache();
-    if (disk && disk.timeMin <= req.timeMin && disk.timeMax >= req.timeMax) {
-      const filtered = disk.events.filter(
-        (e) => e.start >= req.timeMin && e.start <= req.timeMax,
-      );
-      console.warn(
-        `[yCal] events fetch failed transiently — serving ${filtered.length} events from disk cache (cached ${new Date(disk.cachedAt).toISOString()})`,
-      );
-      return { events: filtered, failures };
-    }
-  }
-
-  return { events: out, failures };
+/** The oldest of what is shown; a calendar never read has nothing to show. */
+function oldest(kept: ReadonlyArray<{ syncedAt: number | null }>): number | null {
+  const at = kept.flatMap((k) => (k.syncedAt === null ? [] : [k.syncedAt]));
+  return at.length > 0 ? Math.min(...at) : null;
 }
 
 // ── Meet recordings attached to events (src/main/meetImportRunner.ts) ────

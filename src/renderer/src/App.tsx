@@ -6,7 +6,7 @@ import type {
 import {
   DEFAULT_LOAD_BANDS, DEFAULT_LOAD_WINDOW, DEFAULT_MERGE_CRITERIA,
 } from '@shared/types';
-import { addDays, addMonths, startOfMonth, startOfWeek } from './dates';
+import { addDays, addMonths, formatSyncedAt, startOfMonth, startOfWeek } from './dates';
 import { useStore } from './store';
 import { useTasks } from './tasks';
 import type { CalRole, CalRoles } from './calRoles';
@@ -216,8 +216,6 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   const notesStore = useMeetingNotes();
   // The event whose notes the left column shows (set by clicking an event).
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
-  // Last completed sync, for the toolbar's sync-dot tooltip.
-  const [lastSyncAt, setLastSyncAt] = useState<Date | null>(null);
   // Notes view — which meeting's minutes are open.
   const [notesNoteId, setNotesNoteId] = useState<string | null>(null);
   // Intent page: replaces the main area; `back` is the view to return to
@@ -244,11 +242,6 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   useEffect(() => { setIntentPage(null); }, [view]);
   const [mapVisited, setMapVisited] = useState(false);
   useEffect(() => { if (view === 'intents') setMapVisited(true); }, [view]);
-  const wasLoading = useRef(false);
-  useEffect(() => {
-    if (wasLoading.current && !store.loading) setLastSyncAt(new Date());
-    wasLoading.current = store.loading;
-  }, [store.loading]);
 
   // ── Day rhythm + cloud storage state ──────────────────────────────
   const [rhythmData, setRhythmData] = useState<RhythmData | null>(null);
@@ -790,7 +783,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           goToToday={goToToday}
           loading={store.loading}
           online={store.online}
-          lastSyncAt={lastSyncAt}
+          lastSyncAt={store.lastSyncAt}
           syncError={store.error
             ?? (store.eventFailures.length > 0
               ? `${store.eventFailures[0].accountEmail}${store.eventFailures[0].calendarName ? ' · ' + store.eventFailures[0].calendarName : ''}: ${store.eventFailures[0].message}`
@@ -820,6 +813,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
         {store.eventFailures.length > 0 && (
           <SyncFailureBanner
             failures={store.eventFailures}
+            lastSyncAt={store.lastSyncAt}
             onRetry={() => { void store.refreshEvents(); }}
             busy={store.loading}
           />
@@ -1076,10 +1070,12 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
 /// replaces eventFailures wholesale on every fetch).
 function SyncFailureBanner({
   failures,
+  lastSyncAt,
   onRetry,
   busy,
 }: {
   failures: CalendarFetchFailure[];
+  lastSyncAt: number | null;
   onRetry: () => void;
   busy: boolean;
 }) {
@@ -1108,7 +1104,10 @@ function SyncFailureBanner({
       : `${target} couldn't sync.`;
   return (
     <div className={'b-banner' + (needsReauth ? ' warn' : ' err')} role="alert">
-      <span style={{ flex: 1 }}>{summary}</span>
+      <span style={{ flex: 1 }}>
+        {summary}
+        {lastSyncAt !== null && ` Showing events from ${formatSyncedAt(lastSyncAt)}.`}
+      </span>
       <button
         type="button"
         className="b-banner-btn"

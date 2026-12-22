@@ -47,6 +47,14 @@ export const formatTime = (date: Date): string => {
   return m === 0 ? `${hr12}${ap}` : `${hr12}:${pad2(m)}${ap}`;
 };
 
+/** When events were last synced: "2:05p", with the date unless it was today. */
+export const formatSyncedAt = (ms: number, now: Date = new Date()): string => {
+  const d = new Date(ms);
+  return fmtDate(d) === fmtDate(now)
+    ? formatTime(d)
+    : `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}, ${formatTime(d)}`;
+};
+
 export const formatTimeFull = (date: Date): string => {
   const h = date.getHours();
   const m = date.getMinutes();

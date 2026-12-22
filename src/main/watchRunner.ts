@@ -167,8 +167,14 @@ async function fetchSnapshot(opts: WatchRunnerOptions): Promise<Fetched> {
   // NOTE: declined events are deliberately NOT filtered out here, unlike the
   // events commands. Declining an invite would otherwise look exactly like the
   // event being deleted.
+  //
+  // A calendar that could not be read hands over the events it had last time
+  // (ListEventsResult). They prove nothing here — an old start time would read
+  // as a change — so it contributes none, and `partial` withholds judgement.
+  const unread = new Set(res.failures.map((f) => calKey(f.accountId, f.calendarId ?? '*')));
   const events = res.events
     .filter((ev) => targets.pairKeys.has(calKey(ev.accountId, ev.calendarId)))
+    .filter((ev) => !unread.has(calKey(ev.accountId, ev.calendarId)) && !unread.has(calKey(ev.accountId, '*')))
     .map((ev) => toWatchInput(ev, byId.get(ev.calendarId)?.name ?? ev.calendarId));
 
   return {

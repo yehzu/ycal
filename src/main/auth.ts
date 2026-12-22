@@ -214,6 +214,14 @@ export function forgetAuthClient(accountId: string): void {
   scopeCache.delete(accountId);
 }
 
+// Start over with a new client on the next call. The library shares one token
+// refresh between all callers and has no timeout on it, so a refresh stuck on
+// a dead connection would fail every later call too, long after the network
+// is back. Callers already holding the old client keep it.
+export function renewAuthClient(accountId: string): void {
+  clientCache.delete(accountId);
+}
+
 export function authClientForAccount(account: StoredAccount): OAuth2Client {
   const cfg = loadOAuthConfig();
   if (!cfg) throw new Error('OAuth client credentials not configured.');

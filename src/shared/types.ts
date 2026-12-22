@@ -109,6 +109,10 @@ export interface ListEventsRequest {
   // Skip the in-memory events cache. Used by the renderer's focus/poll
   // refresh so a Google-side edit shows up without a full app restart.
   force?: boolean;
+  // Answer at once with the last known events, without asking Google. The
+  // window paints these first, so a slow or missing network never leaves it
+  // blank.
+  cachedOnly?: boolean;
 }
 
 // Per-calendar (or per-account) fetch failure surfaced to the renderer so
@@ -135,10 +139,15 @@ export interface CalendarFetchFailure {
 
 // Wire shape returned by ListEvents IPC. Failures live alongside events
 // so a partial fetch still renders what we have AND surfaces the missing
-// calendars.
+// calendars. A calendar in `failures` contributes the events it had the last
+// time it could be read: its rows are real but may be out of date, so nothing
+// that acts on an ABSENT or CHANGED event may trust them.
 export interface ListEventsResult {
   events: CalendarEvent[];
   failures: CalendarFetchFailure[];
+  // Epoch ms: every calendar shown is at least this fresh. Null = nothing
+  // was ever read.
+  syncedAt: number | null;
 }
 
 export interface WeatherDay {

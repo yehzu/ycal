@@ -21,6 +21,7 @@ import type {
   GlossaryFile,
   GoogleColors,
   ListEventsRequest,
+  ListEventsResult,
   MeetingArchiveSummary,
   MeetingArtifactKind,
   MeetingNote,
@@ -66,7 +67,7 @@ const api = {
   listAccounts: (): Promise<AccountSummary[]> => ipcRenderer.invoke(IPC.ListAccounts),
   listCalendars: (): Promise<Result<{ calendars: CalendarSummary[] }>> =>
     ipcRenderer.invoke(IPC.ListCalendars),
-  listEvents: (req: ListEventsRequest): Promise<Result<{ events: CalendarEvent[]; failures: CalendarFetchFailure[] }>> =>
+  listEvents: (req: ListEventsRequest): Promise<Result<ListEventsResult>> =>
     ipcRenderer.invoke(IPC.ListEvents, req),
   getColors: (): Promise<Result<{ colors: GoogleColors }>> =>
     ipcRenderer.invoke(IPC.GetColors),

@@ -14,7 +14,7 @@ import { forgetAuthClient, startAddAccount } from './auth';
 import { meetImportRequest, meetImportScanNow, meetImportStatus, startMeetImport, stopMeetImport } from './meetImportRunner';
 import { removeAccount } from './tokenStore';
 import {
-  fetchColors, listAccountSummaries, listAllCalendars, listEvents,
+  fetchColors, forgetAccountEvents, listAccountSummaries, listAllCalendars, listEvents,
   invalidateCalendarCache, invalidateEventsCache,
 } from './calendar';
 import {
@@ -350,6 +350,7 @@ function registerIpc() {
     forgetAuthClient(id);
     invalidateCalendarCache();
     invalidateEventsCache();
+    forgetAccountEvents(id);
     refreshTraySoon();
     scheduleAppleCalendarAutoSync();
     return { ok: true as const };
@@ -359,7 +360,7 @@ function registerIpc() {
 
   ipcMain.handle(IPC.ListCalendars, async () => {
     try {
-      return { ok: true as const, calendars: await listAllCalendars() };
+      return { ok: true as const, calendars: await listAllCalendars({ keepExpired: true }) };
     } catch (e) {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
@@ -367,8 +368,7 @@ function registerIpc() {
 
   ipcMain.handle(IPC.ListEvents, async (_e, req) => {
     try {
-      const { events, failures } = await listEvents(req);
-      return { ok: true as const, events, failures };
+      return { ok: true as const, ...(await listEvents(req, { keepExpired: true })) };
     } catch (e) {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }

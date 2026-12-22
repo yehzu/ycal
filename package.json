@@ -40,6 +40,8 @@
     "test:quit-resume": "node tests/quit-resume/check.mjs",
     "test:stop-in-call": "node tests/stop-in-call/check.mjs",
     "test:meet-import": "node tests/meet-import/check.mjs && node tests/meet-import/pipeline.mjs",
+    "test:offline": "node tests/offline/check.mjs",
+    "test:offline-ui": "node tests/offline/ui.mjs",
     "test:launch": "node tests/launch/check.mjs",
     "test:voiceprint": "node tests/voiceprint/check.mjs",
     "test:notes-list": "node tests/notes-list/check.mjs",

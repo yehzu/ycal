@@ -114,6 +114,7 @@ button { font-family: inherit; }
 .b-seg button.on { background: #fff; color: var(--ink); box-shadow: 0 0 0 1px var(--b-line); }
 .b-seg button:not(.on):hover { color: var(--ink); }
 .b-sync { width: 7px; height: 7px; border-radius: 50%; background: var(--b-sync); margin: 0 8px; cursor: default; }
+.b-offline { font: 400 12px/1 var(--b-font); color: var(--ink-mute); white-space: nowrap; }
 .b-sync.syncing { animation: b-pulse 1.2s ease-in-out infinite; }
 .b-sync.offline { background: var(--ink-faint); }
 @keyframes b-pulse { 50% { opacity: .35; } }
