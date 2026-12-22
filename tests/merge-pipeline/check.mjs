@@ -691,8 +691,8 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   check('15: without an added speaker the summary reads transcript.txt, as before', !given(), given());
   note({ segSpeakers: { g1: 'sp-new-0000000a' }, speakerNames: { 'sp-new-0000000a': 'Gina' } });
   await MR.resummarizeRecording('cal-15', `${b}.m4a`, 'Solo', 'acct');
-  check('15: with one, it reads that line under the name; transcript.txt is untouched and nothing is left behind',
-    /^\[00:01\] Gina: in /.test(given()) && /- \[Gina\]/.test(read(path.join(HOME, 'read-context'))) && /^\[00:01\] Me: in /.test(read(`${b}.transcript.txt`))
+  check('15: with one, it reads that line under the name, the words corrected earlier included; transcript.txt is untouched and nothing is left behind',
+    given() === '[00:01] Gina: fixed words\n' && /- \[Gina\]/.test(read(path.join(HOME, 'read-context'))) && /^\[00:01\] Me: in /.test(read(`${b}.transcript.txt`))
       && !fs.existsSync(`${b}.corrected-transcript.txt`), given());
   forget();
   await MR.reprocessRecording('cal-15', `${b}.m4a`, 'Solo', 'acct');
