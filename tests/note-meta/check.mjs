@@ -63,7 +63,7 @@ function stub(o = {}) {
     isDemoMode: () => false, demoNote: () => null, demoNotes: () => [],
     listRecentRecordings: () => o.recents ?? [], recordingsDir: () => tmp,
     supersededTakes: () => new Set(), hasMergeRecords: () => false, betterNoteTake: () => false,
-    hiddenEventIds: () => new Set(), mergeAwareDuration: () => null,
+    hiddenEventIds: () => new Set(), mergeAwareDuration: () => null, isMergedRecord: () => false, mergedParts: () => null,
     findAccountForArchive: async () => 'acct',
     fetchMeetingArtifact: async (_e, _a, kind) => { if (kind !== 'transcript') throw new Error('none'); const p = path.join(tmp, 't.txt'); fs.writeFileSync(p, '[00:05] SPK1: hello'); return p; },
     fetchMeetingNoteSidecar: async () => JSON.stringify({ summary: ['s'], decisions: [], actions: [] }),

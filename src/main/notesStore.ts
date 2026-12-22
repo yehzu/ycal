@@ -62,8 +62,9 @@ import {
   cachedArchivePath,
 } from './meetingArchive';
 import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './meetRecorder';
-import { betterNoteTake, hasMergeRecords, hiddenEventIds, mergeAwareDuration, supersededTakes } from './recordingMerge';
-import { GAP_LINE_RE } from '@shared/continuousRecording';
+import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, supersededTakes } from './recordingMerge';
+import { mergedParts } from './mergeEditsStore';
+import { deriveTermsFromGlossary, escapeHtml, escapeRegex, parseTranscript, segIdOf, termsFromNoteJson, type RawLine } from '@shared/noteTranscript';
 
 
 // Speaker accent hues — shared lightness/chroma in the CSS, only hue
@@ -72,18 +73,6 @@ import { GAP_LINE_RE } from '@shared/continuousRecording';
 const SPEAKER_HUES = [248, 150, 44, 312, 86, 200, 24, 170, 270, 110];
 
 // ── small text helpers ─────────────────────────────────────────────────
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 function initialsOf(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -97,6 +86,9 @@ function prettyLabel(label: string, meName: string | null): string {
   const l = label.trim();
   if (/^me$/i.test(l)) return meName || 'Me';
   if (/^other$/i.test(l)) return 'Other speaker';
+  // Me / Other of one recording in a merged note (@shared/mergeEdits).
+  const part = l.match(/^S(\d+)·(Me|Other)$/);
+  if (part) return `${prettyLabel(part[2], meName)} (part ${part[1]})`;
   const spk = l.match(/^spk\s*(\d+)$/i);
   if (spk) return `Speaker ${spk[1]}`;
   return l;
@@ -147,36 +139,6 @@ function stableHue(eventId: string): number {
 
 // ── transcript parsing ──────────────────────────────────────────────────
 
-interface RawLine { t: number; label: string; text: string; }
-
-function parseTranscript(text: string): { lines: RawLine[]; labels: string[] } {
-  const lines: RawLine[] = [];
-  const labels: string[] = [];
-  const re = /^\[(\d+):(\d+)(?::(\d+))?\]\s*([^:]+?):\s*(.*)$/;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trimEnd();
-    if (!line) continue;
-    // A merged transcript's `[gap HH:MM–HH:MM]` marker (recordingMerge.ts):
-    // not speech, and not a continuation of the line above it.
-    if (GAP_LINE_RE.test(line) || line.startsWith('[merged transcript of ')) continue;
-    const m = line.match(re);
-    if (!m) {
-      // Continuation of the previous speaker's turn (wrapped line).
-      if (lines.length) lines[lines.length - 1].text += ' ' + line.trim();
-      continue;
-    }
-    const h = m[3] ? +m[1] : 0;
-    const mm = m[3] ? +m[2] : +m[1];
-    const ss = m[3] ? +m[3] : +m[2];
-    const t = h * 3600 + mm * 60 + ss;
-    const label = m[4].trim();
-    const body = m[5].trim();
-    if (!labels.includes(label)) labels.push(label);
-    lines.push({ t, label, text: body });
-  }
-  return { lines, labels };
-}
-
 function buildSpeakers(
   labels: string[],
   speakerMap: Record<string, string>,
@@ -216,34 +178,6 @@ function glossaryLookup(entries: GlossaryEntry[], heard: string): string | null 
     if (e.aliases.some((a) => a.toLowerCase() === h)) return e.canonical;
   }
   return null;
-}
-
-// Markdown-fallback path: a flagged term is any glossary alias still
-// present verbatim in the transcript (a known mis-hearing that the
-// substitution pass didn't catch, or that predates the glossary entry).
-function deriveTermsFromGlossary(
-  transcript: string, entries: GlossaryEntry[],
-): NoteTerm[] {
-  const lc = transcript.toLowerCase();
-  const out: NoteTerm[] = [];
-  const seen = new Set<string>();
-  for (const e of entries) {
-    for (const alias of e.aliases) {
-      const a = alias.trim();
-      if (!a || seen.has(a.toLowerCase())) continue;
-      const ascii = /^[\x00-\x7F]+$/.test(a);
-      const re = new RegExp(ascii ? `\\b${escapeRegex(a.toLowerCase())}\\b` : escapeRegex(a.toLowerCase()));
-      if (!re.test(lc)) continue;
-      seen.add(a.toLowerCase());
-      out.push({
-        id: 't-' + out.length,
-        heard: a,
-        suggestion: e.canonical,
-        type: e.category === 'person' ? 'name' : e.category === 'company' ? 'org' : e.category,
-      });
-    }
-  }
-  return out;
 }
 
 // Wrap every flagged `heard` occurrence in a low-confidence span so the
@@ -569,6 +503,12 @@ export { applyOverlayOps, getNotesOverlayFile, setNoteOverlay } from './notesOve
 export async function deleteNote(
   eventId: string, accountId?: string | null,
 ): Promise<{ ok: boolean; removed: number; driveDeleted: number; error?: string }> {
+  // Deleting a merged note would leave the recordings behind it hidden with
+  // nothing left to unmerge.
+  const audio = localSourcesFor(eventId)?.audioFile;
+  if (audio && isMergedRecord(audio)) {
+    return { ok: false, removed: 0, driveDeleted: 0, error: 'This note joins several recordings. Unmerge it first, then delete the recordings you don’t want.' };
+  }
   const local = deleteLocalRecording(eventId);
   if (!local.ok) {
     return { ok: false, removed: 0, driveDeleted: 0, error: local.error };
@@ -667,15 +607,7 @@ export async function getNote(
     openQuestions = (noteJson.openQuestions || []).filter(Boolean);
     followups = (noteJson.followups || []).filter(Boolean);
     speakerMap = noteJson.speakerMap || {};
-    terms = (noteJson.terms || [])
-      .map((t, i) => ({
-        id: 't-' + i,
-        heard: (t.heard || '').trim(),
-        suggestion: (t.suggestion && t.suggestion.trim())
-          || glossaryLookup(entries, t.heard || ''),
-        type: t.type || 'term',
-      }))
-      .filter((t) => t.heard);
+    terms = termsFromNoteJson(noteJson.terms, (heard) => glossaryLookup(entries, heard));
     source = 'note-json';
   } else if (summaryMd) {
     const parsed = parseSummaryMarkdown(summaryMd);
@@ -698,7 +630,7 @@ export async function getNote(
   }));
 
   const segments: NoteSegment[] = lines.map((ln, i) => ({
-    id: 'g' + (i + 1),
+    id: segIdOf(i + 1),
     speakerId: labelId(ln.label),
     t: ln.t,
     html: wrapTerms(escapeHtml(ln.text), terms),
@@ -716,6 +648,7 @@ export async function getNote(
   );
   const title = (meta?.title || src?.titleFromName || 'Untitled meeting').trim();
   const pendingTermCount = terms.length;
+  const merged = src?.audioFile ? mergedParts(src.audioFile.replace(/\.m4a$/, '')) : null;
   const hasTranscript = !!(src?.hasTranscript || transcript);
   const hasSummary = !!(src?.hasSummary || summaryMd || noteJson);
 
@@ -750,6 +683,7 @@ export async function getNote(
     correctedBy: null,
     source,
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
+    ...(merged ? { merged } : {}),
     ...(noteJson && parseIntentGuesses(noteJson.intents).length
       ? { intentGuesses: parseIntentGuesses(noteJson.intents) } : {}),
     ...(summary[0] ? { summaryHead: summary[0] } : {}),

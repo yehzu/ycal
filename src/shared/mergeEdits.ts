@@ -1,0 +1,353 @@
+// Carrying hand edits through a merge of recordings (recordingMerge.ts). Pure.
+//
+// Notes keeps every correction in the overlay (meeting-notes.json), keyed by
+// things that only mean something inside ONE recording's note:
+//   segHtml / segSpeakers  the nth spoken line of its transcript ("g12")
+//   speakerNames           a speaker label of its transcript ("sp-spk1")
+//   resolvedTermIds        a position in its note.json's term list ("t-3")
+//   summary / decisions /  replace that note's own list
+//   actions
+// A merged note has one transcript (the parts' lines in order, SPKn labels
+// prefixed with their part) and one new summary, so each kind moves its own way:
+//   lines     → shifted by the spoken lines of the parts before it. Checked
+//               line by line against the real merged transcript
+//               (`alignmentProblem`); a mismatch refuses the merge.
+//   names     → the part's label in the merged transcript (S2·SPK1). `Me` /
+//               `Other` are shared by every part, so a name given in one part
+//               would leak into the others: such a label is prefixed too
+//               unless every part that has it agrees (`labelsToSplit`).
+//   terms     → by the word heard, matched again against the new summary's
+//               terms once it exists (`resolvedIdsFor`).
+//   the note  → never laid over the new summary (it would hide it): handed to
+//               the summary as the user's corrected notes (`mergeContextText`)
+//               and kept with the merge, readable in the merged note.
+//
+// A merge can be rebuilt (a part added or re-processed) after the user edited
+// the merged note: `splitMergedOverlay` takes its corrections apart per part,
+// and the same `composeOverlay` puts them back around the new line counts.
+
+import type { NoteAction, NoteOverlay } from './types';
+import { applyActionDone } from './noteActionDone';
+import { htmlToPlainText } from './htmlText';
+import { parseTranscript, segIdOf, segNumber, type RawLine } from './noteTranscript';
+import { speakerIdOf } from './voiceprint';
+
+/** What a merge knows about one part's transcript, kept in merge.json. */
+export interface PartShape {
+  /** The take's file stem. */
+  key: string;
+  /** Spoken lines in its own transcript. */
+  lines: number;
+  /** Speaker labels in its own transcript (Me / Other / SPK1 …). */
+  labels: string[];
+}
+
+/** How a merged transcript was put together: enough to take its overlay apart. */
+export interface MergeShape {
+  parts: PartShape[];
+  /** Labels other than SPKn that got a part prefix. */
+  split: string[];
+}
+
+/** One part's corrections, free of any numbering but its own. */
+export interface PartEdits {
+  names: Record<string, string>;                              // label → name
+  html: Record<number, string>;                               // line → html
+  speakers: Record<number, { key: string; label: string }>;   // line → whose label
+}
+
+const emptyEdits = (): PartEdits => ({ names: {}, html: {}, speakers: {} });
+const isSpk = (label: string): boolean => /^SPK\d+$/.test(label);
+
+export function shapeOf(key: string, transcript: string): PartShape {
+  const { lines, labels } = parseTranscript(transcript);
+  return { key, lines: lines.length, labels };
+}
+
+/** A part's label as the merged transcript writes it (k is 1-based). */
+export function mergedLabel(label: string, k: number, split: ReadonlySet<string>): string {
+  return isSpk(label) || split.has(label) ? `S${k}·${label}` : label;
+}
+
+/** The corrections of a note that is not a merge. `dropped` = keys that match nothing in its transcript. */
+export function editsFromOverlay(overlay: NoteOverlay | undefined, shape: PartShape): { edits: PartEdits; dropped: string[] } {
+  const edits = emptyEdits();
+  const dropped: string[] = [];
+  const labelFor = (id: string): string | undefined => shape.labels.find((l) => speakerIdOf(l) === id);
+  const lineOf = (id: string): number | null => {
+    const n = segNumber(id);
+    return n !== null && n <= shape.lines ? n : null;
+  };
+  for (const [id, name] of Object.entries(overlay?.speakerNames ?? {})) {
+    const label = labelFor(id);
+    if (label === undefined) dropped.push(`speakerNames.${id}`); else edits.names[label] = name;
+  }
+  for (const [id, html] of Object.entries(overlay?.segHtml ?? {})) {
+    const n = lineOf(id);
+    if (n === null) dropped.push(`segHtml.${id}`); else edits.html[n] = html;
+  }
+  for (const [id, spk] of Object.entries(overlay?.segSpeakers ?? {})) {
+    const n = lineOf(id);
+    const label = labelFor(spk);
+    if (n === null || label === undefined) dropped.push(`segSpeakers.${id}`);
+    else edits.speakers[n] = { key: shape.key, label };
+  }
+  return { edits, dropped };
+}
+
+/** A merged note's corrections, taken apart per part (by take key). */
+export function splitMergedOverlay(overlay: NoteOverlay | undefined, shape: MergeShape): { edits: Map<string, PartEdits>; dropped: string[] } {
+  const edits = new Map(shape.parts.map((p) => [p.key, emptyEdits()] as const));
+  const dropped: string[] = [];
+  const split = new Set(shape.split);
+  // merged speaker id → every part's label behind it (a shared `Me` has several)
+  const owners = new Map<string, Array<{ key: string; label: string }>>();
+  shape.parts.forEach((p, i) => {
+    for (const label of p.labels) {
+      const id = speakerIdOf(mergedLabel(label, i + 1, split));
+      owners.set(id, [...(owners.get(id) ?? []), { key: p.key, label }]);
+    }
+  });
+  const at = (id: string): { key: string; line: number } | null => {
+    let n = segNumber(id);
+    if (n === null) return null;
+    for (const p of shape.parts) {
+      if (n <= p.lines) return { key: p.key, line: n };
+      n -= p.lines;
+    }
+    return null;
+  };
+  for (const [id, name] of Object.entries(overlay?.speakerNames ?? {})) {
+    const own = owners.get(id);
+    if (!own) { dropped.push(`speakerNames.${id}`); continue; }
+    for (const o of own) edits.get(o.key)!.names[o.label] = name;
+  }
+  for (const [id, html] of Object.entries(overlay?.segHtml ?? {})) {
+    const p = at(id);
+    if (!p) dropped.push(`segHtml.${id}`); else edits.get(p.key)!.html[p.line] = html;
+  }
+  for (const [id, spk] of Object.entries(overlay?.segSpeakers ?? {})) {
+    const p = at(id);
+    const own = owners.get(spk);
+    if (!p || !own) { dropped.push(`segSpeakers.${id}`); continue; }
+    // A label the parts share: the line's own part, when it has that label.
+    edits.get(p.key)!.speakers[p.line] = own.find((o) => o.key === p.key) ?? own[0];
+  }
+  return { edits, dropped };
+}
+
+/**
+ * The shared labels (Me / Other / Me?) that need a part prefix: two or more
+ * parts have the label and they do not all give it the same name (no name at
+ * all included). Agreeing parts keep one shared label and one name.
+ */
+export function labelsToSplit(parts: ReadonlyArray<{ shape: PartShape; edits: PartEdits }>): string[] {
+  const names = new Map<string, Array<string | null>>();
+  for (const p of parts) {
+    for (const label of p.shape.labels) {
+      if (!isSpk(label)) names.set(label, [...(names.get(label) ?? []), p.edits.names[label] ?? null]);
+    }
+  }
+  return [...names].filter(([, v]) => v.length > 1 && v.some((x) => x !== v[0])).map(([label]) => label);
+}
+
+/** The parts' corrections as the merged note's overlay fields. */
+export function composeOverlay(
+  parts: ReadonlyArray<{ shape: PartShape; edits: PartEdits }>, split: ReadonlySet<string>,
+): { fields: Pick<NoteOverlay, 'speakerNames' | 'segSpeakers' | 'segHtml'>; dropped: string[] } {
+  const speakerNames: Record<string, string> = {};
+  const segSpeakers: Record<string, string> = {};
+  const segHtml: Record<string, string> = {};
+  const dropped: string[] = [];
+  const indexOf = new Map(parts.map((p, i) => [p.shape.key, i + 1] as const));
+  let offset = 0;
+  parts.forEach((p, i) => {
+    for (const [label, name] of Object.entries(p.edits.names)) {
+      if (!p.shape.labels.includes(label)) { dropped.push(`${p.shape.key}: name of ${label}`); continue; }
+      speakerNames[speakerIdOf(mergedLabel(label, i + 1, split))] = name;
+    }
+    // A line past the part's end would land in the next part: never.
+    for (const [n, html] of Object.entries(p.edits.html)) {
+      if (+n > p.shape.lines) dropped.push(`${p.shape.key}: line ${n}`); else segHtml[segIdOf(offset + +n)] = html;
+    }
+    for (const [n, who] of Object.entries(p.edits.speakers)) {
+      const k = indexOf.get(who.key);
+      const known = k !== undefined && parts[k - 1].shape.labels.includes(who.label);
+      if (+n > p.shape.lines || !known) dropped.push(`${p.shape.key}: speaker of line ${n}`);
+      else segSpeakers[segIdOf(offset + +n)] = speakerIdOf(mergedLabel(who.label, k, split));
+    }
+    offset += p.shape.lines;
+  });
+  const some = <T extends object>(m: T): T | undefined => (Object.keys(m).length ? m : undefined);
+  return { fields: { speakerNames: some(speakerNames), segSpeakers: some(segSpeakers), segHtml: some(segHtml) }, dropped };
+}
+
+/**
+ * Do the merged transcript's lines really sit where `composeOverlay` puts
+ * them? Compares every line's words and label with the part it came from.
+ * null = yes; otherwise what is off (the merge is refused, never guessed).
+ */
+export function alignmentProblem(merged: string, parts: ReadonlyArray<{ key: string; text: string }>, split: ReadonlySet<string>): string | null {
+  const all = parseTranscript(merged).lines;
+  let at = 0;
+  for (const [i, p] of parts.entries()) {
+    const own = parseTranscript(p.text).lines;
+    for (const [j, line] of own.entries()) {
+      const m: RawLine | undefined = all[at + j];
+      // A next part that opens with an unstamped line is read as the
+      // continuation of this part's last line — same line, longer text.
+      const same = m && (m.text === line.text || (j === own.length - 1 && m.text.startsWith(line.text)));
+      if (!same || m.label !== mergedLabel(line.label, i + 1, split)) return `line ${j + 1} of ${p.key} is not line ${at + j + 1} of the merged transcript`;
+    }
+    at += own.length;
+  }
+  return at === all.length ? null : `the merged transcript has ${all.length} lines, its parts ${at}`;
+}
+
+// ── flagged terms ────────────────────────────────────────────────────────
+
+const normHeard = (s: string): string => s.trim().toLowerCase();
+
+/** The words a note's resolvedTermIds stand for, and the flagged ones still open. */
+export function termsByState(terms: ReadonlyArray<{ id: string; heard: string }>, resolvedIds: readonly string[] | undefined): { resolved: string[]; open: string[] } {
+  const ids = new Set(resolvedIds ?? []);
+  const pick = (want: boolean): string[] => [...new Set(terms.filter((t) => ids.has(t.id) === want).map((t) => normHeard(t.heard)))];
+  return { resolved: pick(true), open: pick(false) };
+}
+
+/** Words settled in the merged note: resolved in a part, and open in none. */
+export function settledWords(parts: ReadonlyArray<{ resolved: readonly string[]; open: readonly string[] }>): string[] {
+  const open = new Set(parts.flatMap((p) => p.open));
+  return [...new Set(parts.flatMap((p) => p.resolved))].filter((w) => !open.has(w));
+}
+
+/** resolvedTermIds for a new summary's terms, given the settled words. */
+export function resolvedIdsFor(terms: ReadonlyArray<{ id: string; heard: string }>, settled: readonly string[]): string[] {
+  const words = new Set(settled);
+  return terms.filter((t) => words.has(normHeard(t.heard))).map((t) => t.id);
+}
+
+// ── what the merged summary reads ────────────────────────────────────────
+
+/** One part's note as the user left it (its own edits over its own summary). */
+export interface PartNote {
+  /** The take's file stem; '' = the note of an earlier merge of these takes. */
+  key: string;
+  title: string;
+  startedAt: number;
+  endedAt: number;
+  /** Fields the user edited by hand (overlayHasEdits). */
+  edited: string[];
+  summary: string[];
+  decisions: string[];
+  actions: Array<{ text: string; owner: string | null; done: boolean }>;
+  /** summary.md, for a part with no structured note. */
+  markdown?: string;
+  /** Names its own note gave its speakers (by its own label): guesses, not confirmed. */
+  guesses?: Record<string, string>;
+}
+
+interface BaseNote {
+  summary?: string[];
+  decisions?: string[];
+  actions?: Array<{ text?: string; owner?: string | null }>;
+}
+
+/** The lists Notes shows for a note: the overlay's, else (empty = no edit) the base's. */
+export function effectiveLists(base: BaseNote | null, overlay: NoteOverlay | undefined): Pick<PartNote, 'summary' | 'decisions' | 'actions'> {
+  const pick = (over: string[] | undefined, own: string[] | undefined): string[] => (over?.length ? over : own ?? []).filter(Boolean);
+  const own: NoteAction[] = (base?.actions ?? [])
+    .map((a, i) => ({ id: 'a-' + i, text: (a.text ?? '').trim(), owner: a.owner || null, done: false }))
+    .filter((a) => a.text);
+  const actions = overlay?.actions?.length ? overlay.actions : applyActionDone(own, overlay?.actionDone);
+  return {
+    summary: pick(overlay?.summary, base?.summary),
+    decisions: pick(overlay?.decisions, base?.decisions),
+    actions: actions.map((a) => ({ text: a.text, owner: a.owner ?? null, done: a.done === true })),
+  };
+}
+
+const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
+/** A corrected line's HTML back to the plain words the summary should read. */
+export const lineText = (html: string): string => oneLine(htmlToPlainText(html) ?? '');
+
+/**
+ * The merged transcript as the user corrected it: each edited line's text and
+ * reassigned speaker, labels kept (names go in the context, so the summary
+ * still maps labels). Stamps, gaps and the header line stay as they are.
+ */
+export function correctedTranscript(merged: string, overlay: NoteOverlay | undefined): string {
+  const html = overlay?.segHtml ?? {};
+  const who = overlay?.segSpeakers ?? {};
+  if (!Object.keys(html).length && !Object.keys(who).length) return merged;
+  const { labels } = parseTranscript(merged);
+  const labelById = new Map(labels.map((l) => [speakerIdOf(l), l] as const));
+  const out: string[] = [];
+  let n = 0;
+  let replaced = false;
+  for (const line of merged.split(/\r?\n/)) {
+    const raw = line.trimEnd();
+    if (!raw.trim() || raw.startsWith('[gap ') || raw.startsWith('[merged transcript of ')) { out.push(raw); continue; }
+    const m = /^(\[\d+:\d+(?::\d+)?\]\s*)([^:]+?)(:\s*)(.*)$/.exec(raw);
+    if (!m) {
+      // A wrapped line belongs to the line above; its edit already covers it.
+      if (!replaced) out.push(raw);
+      continue;
+    }
+    n++;
+    const id = segIdOf(n);
+    replaced = id in html;
+    const label = labelById.get(who[id] ?? '') ?? m[2];
+    out.push(`${m[1]}${label}${m[3]}${replaced ? lineText(html[id]) : m[4]}`);
+  }
+  return out.join('\n');
+}
+
+/**
+ * The context block for a merged summary: the names the user confirmed, then
+ * each part's note as they left it. `hm` formats a time of day.
+ */
+export function mergeContextText(input: {
+  parts: readonly PartNote[];
+  shape: MergeShape;
+  /** The merged note's overlay. */
+  overlay: NoteOverlay | undefined;
+  hm: (ms: number) => string;
+}): string {
+  const names = input.overlay?.speakerNames ?? {};
+  const split = new Set(input.shape.split);
+  const labels = [...new Set(input.shape.parts.flatMap((p, i) => p.labels.map((l) => mergedLabel(l, i + 1, split))))];
+  const confirmed = labels.filter((l) => names[speakerIdOf(l)]);
+  // Only per-part labels: a guess for a shared Me / Other is one part's.
+  const guesses = input.parts.flatMap((p) => {
+    const k = input.shape.parts.findIndex((x) => x.key === p.key) + 1;
+    return k ? Object.entries(p.guesses ?? {}).map(([l, n]) => [mergedLabel(l, k, split), n] as const) : [];
+  }).filter(([l]) => /^S\d+·/.test(l) && !names[speakerIdOf(l)]);
+  const out: string[] = [
+    'This transcript joins several recordings of one meeting. Write ONE note for the whole meeting.',
+    'The transcript already contains the user\'s corrections. Below is each recording\'s own note as the user left it.',
+    'Anything marked "edited by the user" is authoritative: carry its facts, names, decisions and action items into the new note, keep the user\'s wording for them where you can, and never contradict or drop them. Combine duplicates; add what only the transcript has.',
+  ];
+  if (confirmed.length) {
+    out.push('', 'Speaker names confirmed by the user (FIXED: use them for these labels and put them in speakerMap exactly as written):');
+    for (const l of confirmed) out.push(`- [${l}] — ${oneLine(names[speakerIdOf(l)])}`);
+  }
+  if (guesses.length) {
+    out.push('', 'Names an earlier note guessed for these labels (not confirmed; use them only if the transcript agrees):');
+    for (const [l, name] of guesses) out.push(`- [${l}] — ${oneLine(name)}`);
+  }
+  input.parts.forEach((p, i) => {
+    const list = (field: string, head: string, items: readonly string[]): void => {
+      if (!items.length) return;
+      out.push(`${head}${p.edited.includes(field) ? ' (edited by the user)' : ''}:`);
+      for (const x of items) out.push(`- ${oneLine(x)}`);
+    };
+    out.push('', p.key ? `=== Recording ${i + 1}: ${input.hm(p.startedAt)}–${input.hm(p.endedAt)} · ${oneLine(p.title)} ===` : '=== The earlier note of these recordings, joined ===');
+    list('summary', 'Summary', p.summary);
+    list('decisions', 'Decisions', p.decisions);
+    list('actions', 'Action items', p.actions.map((a) => `${a.owner ? `${a.owner}: ` : ''}${a.text}${a.done ? ' [done]' : ''}`));
+    if (p.markdown) out.push(p.markdown.trim());
+  });
+  return out.join('\n') + '\n';
+}

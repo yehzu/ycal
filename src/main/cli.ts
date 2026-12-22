@@ -2072,18 +2072,22 @@ COMMANDS
                             the event id after the last "__" in the .m4a
                             name): one merged transcript with [gap HH:MM–HH:MM]
                             markers + one new summary (one extra summary
-                            run). Audio files stay separate. Refuses when a
-                            segment's note was edited by hand.
+                            run). Audio files stay separate. Hand edits
+                            are kept: speaker names, transcript lines and
+                            confirmed terms move to the merged note; edited
+                            summaries are given to the new summary.
                             Flags: --dry-run (print the plan + transcript
-                            preview, write nothing), --force (merge despite
-                            hand edits / rebuild an existing merge),
+                            preview, write nothing), --force (rebuild an
+                            existing merge; replace a note the --into event
+                            already has),
                             --into <calendar-event-id> [--title "<t>"]
                             (the merged note belongs to that calendar event;
                             the segments are hidden from Notes, files kept)
   recordings unmerge <primary-id>
                             Undo a merge (primary = earliest segment, or the
-                            --into event): segments shown again, a --into
-                            record removed. Flags: --dry-run
+                            --into event): segments shown again with their
+                            own edits, a --into record (and the note it
+                            uploaded) removed. Flags: --dry-run
   recordings from-meet <event-id>
                             Make the note from the Google Meet recording
                             attached to that event (nobody recorded it with

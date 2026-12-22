@@ -31,6 +31,12 @@
 #                          ONLY the claude summarization step against the
 #                          existing <base>.transcript.txt. Fails if the
 #                          transcript is missing.
+#   YCAL_SUMMARY_TRANSCRIPT  path to the text the summary reads instead of
+#                          transcript.txt (a merged note's transcript with
+#                          the user's corrections in it). transcript.txt
+#                          itself is never changed.
+#   YCAL_MERGE_CONTEXT     path to the joined recordings' own notes as the
+#                          user left them; folded into __CONTEXT__.
 #   YCAL_EXTRA_CONTEXT     path to a text file of user-supplied context
 #                          (names, acronyms, what to emphasise). Appended to
 #                          the __CONTEXT__ block in the summary prompt.
@@ -1439,6 +1445,13 @@ if grep -q '^\[[0-9:]*\] Me?:' "$transcript" 2>/dev/null; then
   } >> "$context_block_file"
 fi
 
+# A merged note: the parts' notes with the user's edits, and the names they
+# confirmed (yCal's mergeEditsStore.ts wrote the wording too).
+if [[ -n "${YCAL_MERGE_CONTEXT:-}" && -s "${YCAL_MERGE_CONTEXT}" ]]; then
+  { echo ""; cat "$YCAL_MERGE_CONTEXT"; echo ""; } >> "$context_block_file"
+  echo "[post-meet] folded the joined recordings' notes ($(wc -c <"$YCAL_MERGE_CONTEXT") bytes)" >&2
+fi
+
 # Append the user's free-text context (Notes view → "Reprocess with
 # context"). It's authoritative for the names / acronyms / priorities the
 # audio and the calendar invite couldn't convey, so it goes into the same
@@ -1503,6 +1516,11 @@ if [[ -s "$intents_block_file" ]] && ! printf '%s' "$prompt_template" | grep -q 
   intents_append=1
 fi
 
+prompt_transcript="$transcript"
+if [[ -n "${YCAL_SUMMARY_TRANSCRIPT:-}" && -s "${YCAL_SUMMARY_TRANSCRIPT}" ]]; then
+  prompt_transcript="$YCAL_SUMMARY_TRANSCRIPT"
+fi
+
 # Hand-fold the template — simpler than escaping shell-special chars in the
 # transcript through printf/$(…). The transcript can contain back-ticks and $.
 {
@@ -1529,7 +1547,7 @@ fi
         }
         { print }
       ' \
-    | awk -v f="$transcript" '
+    | awk -v f="$prompt_transcript" '
         /__TRANSCRIPT__/ {
           while ((getline line < f) > 0) print line
           close(f); next

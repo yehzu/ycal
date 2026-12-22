@@ -70,6 +70,7 @@ import {
 } from './voiceprintStore';
 import {
   diagnoseDetection, getMeetSignal, listRecentRecordings, listRecordings,
+  mergeCandidatesFor, mergeRecordingsCli, unmergeRecordingCli,
   recordingsDir, reprocessRecording, resummarizeRecording, safeRecordingPath, startMeetRecorder,
   enqueueResummarizeBatch, cancelResummarizeBatch, resummarizeBatchStatus,
   startRecordingManual, stopMeetRecorder, stopRecordingManual,
@@ -92,7 +93,7 @@ import {
 } from './notesStore';
 import type {
   EventGlossary, GlossaryEntry, GlossaryFile, MeetingArchiveSummary,
-  MeetingArtifactKind, NoteOverlay, NoteOverlayOp,
+  MeetingArtifactKind, MergeRequest, MergeResult, NoteOverlay, NoteOverlayOp,
 } from '@shared/types';
 
 const __dirname_ = path.dirname(fileURLToPath(import.meta.url));
@@ -756,6 +757,30 @@ function registerIpc() {
   });
   ipcMain.handle(IPC.RecorderResummarizeBatchCancel, () => ({ ok: true as const, cancelled: cancelResummarizeBatch() }));
   ipcMain.handle(IPC.RecorderResummarizeBatchStatus, () => resummarizeBatchStatus());
+  ipcMain.handle(IPC.RecordingsMergeCandidates, (_e, eventId: string) => {
+    try { return { ok: true as const, candidates: mergeCandidatesFor(eventId) }; }
+    catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
+  });
+  ipcMain.handle(IPC.RecordingsMerge, async (_e, req: MergeRequest): Promise<MergeResult> => {
+    try {
+      const r = await mergeRecordingsCli(req.keys, {
+        dryRun: req.dryRun === true, force: false, into: req.into?.eventId, title: req.into?.title, accountId: req.into?.accountId,
+        hideSegments: true, background: true,
+      });
+      if (r.refused || !r.ok || !r.eventId) {
+        // The refusals name the CLI's --force; the dialog has none.
+        return { ok: false, error: (r.refused ?? 'the recordings could not be merged').replace(/(?: — |, or | \()use --force.*$/, '') };
+      }
+      const carry = r.plan?.carry;
+      return { ok: true, eventId: r.eventId, kept: carry?.kept ?? [], terms: carry?.file.settled.length ?? 0, notes: (carry?.lines ?? []).filter((l) => l.startsWith('not kept')) };
+    } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  });
+  ipcMain.handle(IPC.RecordingsUnmerge, async (_e, eventId: string) => {
+    try {
+      const r = await unmergeRecordingCli(eventId, { dryRun: false });
+      return r.ok ? { ok: true as const } : { ok: false as const, error: r.text.replace(/^REFUSED: /, '').trim() };
+    } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
+  });
   ipcMain.handle(IPC.RecorderGetPeople, () => {
     try {
       const body = loadPeopleText();

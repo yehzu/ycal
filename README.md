@@ -113,6 +113,12 @@ Add more accounts via the **+** in the account stack. Each account's calendars a
 - Click event → detail popover with metadata + "Open in Google" link
 - Keyboard navigation: ←/→ to step, T jumps to today, Esc closes
 - Refresh tokens encrypted at rest via Electron `safeStorage`
+- **Merging recordings of one meeting.** A note's *Merge with…* joins recordings
+  of the same day into one note, optionally filed under a calendar event. Your
+  edits come along — speaker names, corrected lines, confirmed terms — and a new
+  summary is written from the corrected transcripts and notes. *Unmerge* gives
+  every recording its own note and edits back. Works on the Mac that has the
+  recordings; the other Macs still list the separate ones.
 - **Notes from Google Meet recordings.** A meeting nobody recorded with yCal
   whose calendar event later carries a Meet recording (Meet attaches it
   minutes to hours after the call) is downloaded once, transcribed and
@@ -203,8 +209,8 @@ For dev work, `npm run ycal -- <args>` runs the CLI from the freshly built sourc
 | `ycal weather` | Forecast from the configured weather iCal feed. |
 | `ycal update` / `ycal upgrade` | Install the latest release and restart yCal. |
 | `ycal recordings` | List archived meeting recordings (Drive appdata). `--limit <n>`. |
-| `ycal recordings unmerge <primary-id>` | Undo a merge (primary = the earliest segment, or the `--into` event): segments shown again, a `--into` record removed. `--dry-run`. |
-| `ycal recordings merge <id> <id> [...]` | Experimental — run with `--dry-run` first. Join segments of one Meet recorded separately (local files; id = the event id after the last `__` in the `.m4a` name): one merged transcript with `[gap HH:MM–HH:MM]` markers and one new summary (one extra summary run). Audio stays separate. `--dry-run` prints the plan and a transcript preview without writing; a segment whose note was edited by hand is refused unless `--force`. `--into <calendar-event-id> [--title "…"]` gives the merged note to that calendar event and hides the segments from Notes (files kept); it refuses when Drive already holds a note for that event from another Mac (or can't be checked) unless `--force`, and `--dry-run` shows that check. A segment without a transcript is skipped and shown as a gap. Set `YCAL_TIMEOUT_MS=600000` for the socket client — the summary can outlast its 30 s budget. |
+| `ycal recordings unmerge <primary-id>` | Undo a merge (primary = the earliest segment, or the `--into` event): segments shown again with their own edits as they were, a `--into` record and the note it uploaded removed. Edits made on the merged note itself are left in `<first segment>.unmerged-edits.json`. `--dry-run`. |
+| `ycal recordings merge <id> <id> [...]` | Experimental — run with `--dry-run` first. Join segments of one Meet recorded separately (local files; id = the event id after the last `__` in the `.m4a` name): one merged transcript with `[gap HH:MM–HH:MM]` markers and one new summary (one extra summary run). Audio stays separate. `--dry-run` prints the plan and a transcript preview without writing; Hand edits are kept: speaker names, transcript lines and confirmed terms move to the merged note, edited summaries are given to the new summary (`--dry-run` lists them). `--force` rebuilds an existing merge. `--into <calendar-event-id> [--title "…"]` gives the merged note to that calendar event and hides the segments from Notes (files kept); it refuses when Drive already holds a note for that event from another Mac (or can't be checked) unless `--force`, and `--dry-run` shows that check. A segment without a transcript is skipped and shown as a gap. Set `YCAL_TIMEOUT_MS=600000` for the socket client — the summary can outlast its 30 s budget. |
 | `ycal recordings from-meet <event-id>` | Make the note from the Google Meet recording attached to that event (a meeting nobody recorded with yCal) now, instead of waiting for the automatic check. Starts it in the running app and returns; `--status` shows what the importer is doing (per-account permission, downloads, retries), `--scan` checks for new recordings now. Refused when the meeting already has a note, a take on this Mac, or another Mac is on it; `--force` redoes an earlier import (never a recorded note). |
 | `ycal transcript <event-id>` | Raw transcript text. Or `--query "<title>"`. |
 | `ycal summary <event-id>` | Raw summary artifact (Markdown note). Or `--query "<title>"`. |

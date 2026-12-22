@@ -35,6 +35,9 @@ export interface NotesStore {
   reloadNote: (eventId: string, accountId?: string | null) => Promise<void>;
   patchOverlay: (eventId: string, fn: (cur: NoteOverlay) => NoteOverlay) => void;
   deleteNote: (eventId: string, accountId?: string | null) => Promise<{ ok: boolean; error?: string }>;
+  // After a merge / unmerge in main: `gone` rows leave at once (the full list
+  // confirms later), the note at `eventId` is read again.
+  recordingsChanged: (eventId: string, gone: string[]) => Promise<void>;
 }
 
 export function useMeetingNotes(): NotesStore {
@@ -175,8 +178,15 @@ export function useMeetingNotes(): NotesStore {
     return { ok: true as const };
   }, [refreshList]);
 
+  const recordingsChanged = useCallback(async (eventId: string, gone: string[]) => {
+    const drop = new Set([...gone, eventId]);
+    setSummaries((prev) => prev.filter((s) => s.id === eventId || !drop.has(s.id)));
+    setBases((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !drop.has(id))));
+    await refreshList();
+  }, [refreshList]);
+
   return {
-    loading, error, summaries, overlay, bases,
+    loading, error, summaries, overlay, bases, recordingsChanged,
     refreshList, ensureNote, reloadNote, patchOverlay, deleteNote,
   };
 }

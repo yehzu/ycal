@@ -25,6 +25,9 @@ import type {
   MeetingArtifactKind,
   MeetingNote,
   MeetingNoteSummary,
+  MergeCandidate,
+  MergeRequest,
+  MergeResult,
   NoteOverlay,
   NoteOverlayOp,
   NotesOverlayFile,
@@ -283,6 +286,10 @@ const api = {
     ipcRenderer.on(IPC.RecorderResummarizeBatchChanged, listener);
     return () => ipcRenderer.removeListener(IPC.RecorderResummarizeBatchChanged, listener);
   },
+  recordingsMergeCandidates: (eventId: string): Promise<Result<{ candidates: MergeCandidate[] }>> =>
+    ipcRenderer.invoke(IPC.RecordingsMergeCandidates, eventId),
+  recordingsMerge: (req: MergeRequest): Promise<MergeResult> => ipcRenderer.invoke(IPC.RecordingsMerge, req),
+  recordingsUnmerge: (eventId: string): Promise<Result<{}>> => ipcRenderer.invoke(IPC.RecordingsUnmerge, eventId),
   recorderGetPeople: (): Promise<{ ok: true; body: string } | { ok: false; error: string }> =>
     ipcRenderer.invoke(IPC.RecorderGetPeople),
   recorderSetPeople: (body: string): Promise<Result<{}>> =>

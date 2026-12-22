@@ -15,6 +15,8 @@ import type { SidebarSectionKey } from './components/Sidebar';
 import type { ViewMode } from './components/MainToolbar';
 import { TopBar } from './components/TopBar';
 import { LeftColumn } from './components/LeftColumn';
+import { dedupEvents } from '@shared/dedup';
+import { calKey } from './store';
 import { useMeetingNotes } from './notes';
 import { type WeekStartPref, monthGridStart, startOfWeekOn, weekStartDay } from '@shared/weekStart';
 import { MonthGrid } from './components/MonthGrid';
@@ -404,6 +406,14 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     }
     return out;
   }, [store.events, hideReadOnly, calRoles]);
+
+  // Filing a merged note: any day's timed events, visible calendars only.
+  const eventsBetween = useCallback(async (from: number, to: number): Promise<CalendarEvent[]> => {
+    const r = await window.ycal.listEvents({ timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString() });
+    if (!r.ok) return [];
+    return dedupEvents(r.events.filter((e) => !e.allDay && store.accountsActive[e.accountId] && store.calVisible[calKey(e.accountId, e.calendarId)]
+      && !isFullyReadOnlyEvent(e, calRoles)), store.calendars, mergeCriteria).sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  }, [store.accountsActive, store.calVisible, store.calendars, calRoles, mergeCriteria]);
 
   const intents = useIntents({
     calendarEvents: visibleEvents,
@@ -881,6 +891,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
                 onSelectId={setNotesNoteId}
                 store={notesStore}
                 hideList
+                eventsBetween={eventsBetween}
               />
             ) : view === 'month' ? (
               <MonthGrid

@@ -177,6 +177,30 @@ async function boot(): Promise<void> {
       overlay = { ...overlay, notes: { ...overlay.notes, [eventId]: cur }, updatedAt: Date.now() };
       return Promise.resolve({ ok: true, file: overlay });
     },
+    // Merge dialog (?merge=refused shows a refusal): the opened note plus two ad-hoc recordings of the same meeting.
+    recordingsMergeCandidates: (eventId: string) => {
+      const n = data.notes.find((x: Json) => x.id === eventId);
+      const at = n?.startedAt ?? Date.now();
+      const c = (key: string, from: number, to: number, o: Json = {}) => ({ key, eventId: key, title: 'abc-defg-hij', startedAt: at + from * 60_000, endedAt: at + to * 60_000, edited: [], sameMeet: true, blocked: null, ...o });
+      return ok({ candidates: [
+        c('self', 0, 42, { eventId, title: n?.title, edited: ['summary', 'speakerNames'] }),
+        c('meet-p2', 49, 110, { edited: ['segHtml'] }), c('meet-p3', 120, 140),
+        c('meet-p4', 300, 320, { title: 'Hallway chat', sameMeet: false, blocked: 'started by hand — manual recordings never merge' }),
+      ] });
+    },
+    recordingsMerge: (req: Json) => new Promise((r) => setTimeout(() => {
+      if (new URLSearchParams(location.search).get('merge') === 'refused') { r({ ok: false, error: 'Drive already holds a note for this event (recorded on mac-mini); merging would overwrite it' }); return; }
+      const id = req.into?.eventId ?? data.notes[0].id;
+      if (!req.dryRun && data.noteBodies[id]) {
+        const at = data.noteBodies[id].startedAt;
+        data.noteBodies[id] = { ...data.noteBodies[id], merged: [
+          { startedAt: at, endedAt: at + 42 * 60_000, edited: ['summary'], summary: ['Chapter one, **corrected** by hand.'], decisions: ['Meet again in January'], actions: [{ text: 'Send the reading list', owner: 'Me', done: false }] },
+          { startedAt: at + 49 * 60_000, endedAt: at + 110 * 60_000, edited: [], summary: ['Chapters two to four.'], decisions: [], actions: [] },
+        ] };
+      }
+      r({ ok: true, eventId: id, kept: [{ key: 'self', text: '2 speaker names, edited summary (given to the new summary)' }, { key: 'meet-p2', text: '13 edited lines' }].filter((k) => req.keys.includes(k.key)), terms: 7, notes: [] });
+    }, 200)),
+    recordingsUnmerge: (eventId: string) => { const { merged: _m, ...n } = data.noteBodies[eventId]; data.noteBodies[eventId] = n; return ok({}); },
     voiceprintReject: () => Promise.resolve({ ok: true }),
     recorderResummarize: () => new Promise((r) => setTimeout(() => r({ ok: true }), 600)),
     // The intent page's batch: the real @shared/resummarizeBatch with a fake 700 ms summary per item.

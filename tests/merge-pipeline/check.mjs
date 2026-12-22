@@ -45,6 +45,8 @@ echo "$(basename "$base") summaryOnly=\${YCAL_SUMMARY_ONLY:-0}" >> '${RUNS}'
 if [ "$YCAL_SUMMARY_ONLY" != "1" ]; then
   printf '[00:01] Me: re-transcribed %s\\n' "$(basename "$base")" > "$base.transcript.txt"
 fi
+if [ -n "$YCAL_SUMMARY_TRANSCRIPT" ]; then cp "$YCAL_SUMMARY_TRANSCRIPT" '${HOME}/read-transcript'; cp "$YCAL_MERGE_CONTEXT" '${HOME}/read-context'; fi
+[ -n "$YCAL_EXTRA_CONTEXT" ] && cp "$YCAL_EXTRA_CONTEXT" '${HOME}/read-extra'
 ctl="$(cat '${CTL}' 2>/dev/null)"
 if [ "$ctl" = "fail-summary" ] || { [ "$ctl" = "fail-full-summary" ] && [ "$YCAL_SUMMARY_ONLY" != "1" ]; }; then
   echo "claude: API Error 529 overloaded" >&2; exit 1
@@ -259,6 +261,42 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   check('6: the re-process\'s own summary failed → the merged summary still ran, landed (summarized, uploaded with the account) and cleared the pending marker',
     done && merged.length === 1 && merged[0].accountId === 'acct-six' && !fs.existsSync(`${p}.summary-pending.json`),
     JSON.stringify({ done, uploads: uploads().map((x) => ({ a: x.accountId, s: x.summary })), marker: fs.existsSync(`${p}.summary-pending.json`) }));
+}
+
+// ── 7. hand edits through the real recorder: merge, failed summary, retry, unmerge ─
+{
+  reset(); clean();
+  const p = take('2026-12-18_1700__Weekly__meet-7a', 'meet-7a', '17:00', '17:30');
+  const q = take('2026-12-18_1732__Weekly__meet-7b', 'meet-7b', '17:32', '17:50');
+  const overlayFile = path.join(USERDATA, 'meeting-notes.json');
+  const own = { 'meet-7a': { summary: ['first, corrected'], segHtml: { g1: 'first line <mark class="nt-hl">fixed</mark>' }, reprocessContext: 'about Dune' },
+    'meet-7b': { speakerNames: { 'sp-me': 'Bella' }, segHtml: { g1: 'second line fixed' } } };
+  fs.writeFileSync(overlayFile, JSON.stringify({ version: 1, updatedAt: Date.now(), notes: own }));
+  const entry = (id) => { const { clocks, updatedAt, ...r } = JSON.parse(read(overlayFile)).notes[id] ?? {}; return r; };
+  const same = (x, y) => eq(Object.entries(x).sort(), Object.entries(y).sort());
+  const before = { p: read(`${p}.transcript.txt`), s: read(`${p}.summary.md`) };
+  fs.writeFileSync(CTL, 'fail-summary');
+  const r = await MR.mergeRecordingsCli(['meet-7a', 'meet-7b'], { dryRun: false, force: false, hideSegments: true });
+  const input = () => ({ t: read(path.join(HOME, 'read-transcript')), c: read(path.join(HOME, 'read-context')), x: read(path.join(HOME, 'read-extra')) });
+  const first = input();
+  check('7: merged without --force; the summary was given the corrected lines, the names and the corrected first note',
+    !r.ok && /summary failed/.test(r.text) && first.t.includes('S1·Me: first line fixed') && first.t.includes('S2·Me: second line fixed') && first.c.includes('- first, corrected') && first.c.includes('[S2·Me] — Bella') && first.x === 'about Dune', JSON.stringify({ r: r.text, first }));
+  check('7: the merged note carries the edits, on their own lines and speakers',
+    eq([entry('meet-7a').segHtml, entry('meet-7a').speakerNames], [{ g1: own['meet-7a'].segHtml.g1, g2: 'second line fixed' }, { 'sp-s2-me': 'Bella' }]) && same(entry('meet-7b'), own['meet-7b']), JSON.stringify(entry('meet-7a')));
+  for (const f of ['read-transcript', 'read-context']) fs.rmSync(path.join(HOME, f), { force: true });
+  const marker = `${p}.summary-pending.json`;
+  fs.writeFileSync(marker, JSON.stringify({ ...JSON.parse(read(marker)), lastAttemptAt: new Date(Date.now() - 24 * 3600_000).toISOString() }));
+  fs.rmSync(CTL, { force: true });
+  await MR.retryPendingSummaries();
+  await until(() => info(p)?.summarized === true);
+  const second = input();
+  check('7: the automatic retry reads the same corrected input, and leaves no temporary file behind',
+    info(p)?.summarized === true && second.t === first.t && second.c === first.c && !fs.readdirSync(REC).some((n) => /corrected-transcript|merge-context/.test(n)));
+  uploads().length = 0;
+  const u = await MR.unmergeRecordingCli('meet-7a', { dryRun: false });
+  check('7: unmerge → both recordings\' files and edits as before, the restored note queued for upload (no account signed in here)',
+    u.ok && read(`${p}.transcript.txt`) === before.p && read(`${p}.summary.md`) === before.s && same(entry('meet-7a'), own['meet-7a']) && same(entry('meet-7b'), own['meet-7b'])
+    && !fs.existsSync(`${q}.merged-into.json`) && !fs.existsSync(`${p}.merge-edits.json`) && fs.existsSync(`${p}.upload-pending.json`), JSON.stringify({ u: u.text, e: entry('meet-7a') }));
 }
 
 fs.rmSync(stubDir, { recursive: true, force: true });
