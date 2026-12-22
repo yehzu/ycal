@@ -610,18 +610,21 @@ function stamp(sec: number, long: boolean): string {
 
 const LINE_RE = /^\[(\d+):(\d+)(?::(\d+))?\]\s*(.*)$/;
 
+/** A label diarization numbered within one recording: SPKn, or Room·n for people in the user's own room. */
+export const isNumberedSpeaker = (label: string): boolean => /^(SPK|Room·)\d+$/.test(label);
+
 /**
  * Diarization numbers speakers per recording in order of appearance, so
  * SPK1 of one segment and SPK1 of the next are, as far as anything knows,
- * different people. In a merged transcript every SPKn is prefixed with its
- * segment (S2·SPK1); `Me` (the mic owner) and `Other` / `Me?` are left as
+ * different people. In a merged transcript every SPKn / Room·n is prefixed with
+ * its segment (S2·SPK1); `Me` (the mic owner) and `Other` / `Me?` are left as
  * they are — except those in `split`, which the user named differently from
  * one segment to the next (@shared/mergeEdits labelsToSplit). Nothing matches
  * speakers across segments automatically.
  */
 export function namespaceSpeaker(rest: string, segment: number, split?: ReadonlySet<string>): string {
-  const m = /^(SPK\d+)(\s*:.*)$/.exec(rest) ?? (split?.size ? /^([^:]+?)(\s*:.*)$/.exec(rest) : null);
-  return m && (/^SPK\d+$/.test(m[1]) || split?.has(m[1])) ? `S${segment}·${m[1]}${m[2]}` : rest;
+  const m = /^([^:]+?)(\s*:.*)$/.exec(rest);
+  return m && (isNumberedSpeaker(m[1]) || split?.has(m[1])) ? `S${segment}·${m[1]}${m[2]}` : rest;
 }
 
 /** First line of a merged transcript: says what the labels mean, to readers and to the summary. */

@@ -40,6 +40,8 @@ const DIARIZE_PY = path.join(REC, 'diarize.py');
 const VOICEPRINT_PY = path.join(REC, 'voiceprint.py');
 // The last commit before this feature: "off" must equal it byte for byte.
 const PRE_FEATURE = '63486572d9d712ac1f2374ff83a25d58b52154c8';
+// main before the mic of an online meeting was told apart (T-764).
+const PRE_ROOM = '6ba3bad';
 
 for (const bin of ['ffmpeg', 'python3']) {
   if (spawnSync('/bin/sh', ['-c', `command -v ${bin}`]).status !== 0) {
@@ -603,10 +605,12 @@ cat > "$STUB_DIR/prompt.txt"
 echo "stub note"
 `;
 const DIARIZE_STUB = `#!/bin/bash
-exec python3 "$@" --turns "$STUB_DIR/turns.json"
+mic=()
+case " $* " in *" --room-speakers "*) mic=(--mic-turns "$STUB_DIR/mic-turns.json");; esac
+exec python3 "$@" --turns "$STUB_DIR/turns.json" \${mic[@]+"\${mic[@]}"}
 `;
 
-function runPost({ channels, mic, sys, turns, env = {}, post = POST_SH, diarize = DIARIZE_PY, keep = false }) {
+function runPost({ channels, mic, sys, turns, micTurns = [], env = {}, post = POST_SH, diarize = DIARIZE_PY, keep = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-vp-post-'));
   const stub = path.join(dir, 'stub');
   fs.mkdirSync(stub);
@@ -616,6 +620,7 @@ function runPost({ channels, mic, sys, turns, env = {}, post = POST_SH, diarize 
   fs.writeFileSync(path.join(stub, 'mic.json'), JSON.stringify({ transcription: mic }));
   fs.writeFileSync(path.join(stub, 'sys.json'), JSON.stringify({ transcription: sys }));
   fs.writeFileSync(path.join(stub, 'turns.json'), JSON.stringify(turns));
+  fs.writeFileSync(path.join(stub, 'mic-turns.json'), typeof micTurns === 'string' ? micTurns : JSON.stringify(micTurns));
   fs.writeFileSync(path.join(dir, 'meeting.context.json'), JSON.stringify({ me: { name: 'Test User', email: 'user@example.com' } }));
   fs.writeFileSync(path.join(stub, 'model.bin'), 'not a model');
   const r = spawnSync('/bin/bash', [post, audio, 'Synthetic meeting'], {
@@ -639,6 +644,7 @@ function runPost({ channels, mic, sys, turns, env = {}, post = POST_SH, diarize 
     speakers: read(path.join(dir, 'meeting.speakers.json')),
     summary: read(path.join(dir, 'meeting.summary.md')),
     prompt: read(path.join(stub, 'prompt.txt')),
+    log: read(path.join(dir, 'meeting.speakers.log')),
     voices: (() => { try { return JSON.parse(read(path.join(dir, 'meeting.voices.json'))); } catch { return null; } })(),
     dir,
   };
@@ -684,6 +690,118 @@ function remoteMeeting(seedShift = 0) {
     }
   }
   fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+{
+  // Somebody else in the user's room, others on the line (T-764): the mic is
+  // told apart too. The way of being wrong is a colleague's words credited to
+  // the user — or, far worse because it is nearly every meeting, a second
+  // person invented when the user sits alone.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-vp-room-'));
+  const libFile = path.join(dir, 'library.json');
+  const teach = runPost({ ...remoteMeeting(), env: (() => { fs.writeFileSync(libFile, JSON.stringify(librarySnapshot(emptyKeyed()))); return { YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: libFile, YCAL_VOICEPRINT_FAKE_EMBED: '1' }; })() });
+  const lib = applyKeyedOps(emptyKeyed(), learnOwnerOps(emptyKeyed(), 'meet-1', teach.voices.speakers.Me, T0), T0);
+  const env = (library, room = true) => {
+    fs.writeFileSync(libFile, JSON.stringify(librarySnapshot(library)));
+    return { YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: libFile, YCAL_VOICEPRINT_FAKE_EMBED: '1', ...(room ? { YCAL_ROOM_SPEAKERS: '1' } : {}) };
+  };
+  // 5–30 a remote voice, heard again by the mic; 45–65 the user; 70–95 (guest) a colleague beside them.
+  const meeting = ({ guest = true, owner = true, micTurns } = {}) => {
+    const mic = track(110); const sys = track(110);
+    voice(sys, 5, 30, { f0: 220, seed: 21 });
+    voice(mic, 5, 30, { f0: 220, seed: 21, amp: 0.02 });
+    if (owner) voice(mic, 45, 65, { f0: 140, seed: 22 });
+    if (guest) voice(mic, 70, 95, { f0: 260, seed: 23 });
+    noise(mic, 0.0005, 24); noise(sys, 0.0005, 25);
+    const turns = [{ Start: 5, End: 30, Speaker: 0 }];
+    return {
+      channels: [mic, sys],
+      mic: [seg(6, 28, 'misheard playback words'), ...(owner ? [seg(45, 55, 'owner speaks'), seg(55, 64, 'owner goes on')] : []),
+        ...(guest ? [seg(70, 82, 'colleague speaks'), seg(82, 95, 'colleague goes on'), seg(95.1, 97, 'tiny')] : [])],
+      sys: [seg(5, 17, 'first remote'), seg(17, 30, 'something else entirely')],
+      turns,
+      micTurns: micTurns ?? [{ Start: 5, End: 30, Speaker: 0 }, ...(owner ? [{ Start: 45, End: 65, Speaker: 1 }] : []),
+        ...(guest ? [{ Start: 70, End: 95, Speaker: 2 }, { Start: 95.2, End: 95.5, Speaker: 2 }] : [])],
+    };
+  };
+  const labelOf = (r, words) => r.transcript.split('\n').find((l) => l.includes(words))?.match(/\] ([^:]+):/)?.[1];
+
+  const on = runPost({ ...meeting(), env: env(lib) });
+  check('room: the user stays Me, the colleague beside them becomes Room·1',
+    on.code === 0 && labelOf(on, 'owner speaks') === 'Me' && labelOf(on, 'owner goes on') === 'Me'
+      && labelOf(on, 'colleague speaks') === 'Room·1' && labelOf(on, 'colleague goes on') === 'Room·1', on.transcript + on.log);
+  check('room: a line too short to tell is Unsure, never Me', labelOf(on, 'tiny') === 'Unsure', on.transcript);
+  check('room: the loudspeakers heard by the mic go to the remote speaker, not to Me', ['Other', 'SPK1'].includes(labelOf(on, 'misheard playback')), on.transcript);
+  {
+    // The channels are 5 s apart but the transcript was not aligned: playback
+    // at 12 s is the system channel's 17 s — the second remote speaker.
+    const f = (n, v) => { const p = path.join(dir, n); fs.writeFileSync(p, v); return p; };
+    const wav = path.join(dir, 'mic.wav');
+    const pcm = track(110); voice(pcm, 45, 65, { f0: 140, seed: 22 }); voice(pcm, 70, 95, { f0: 260, seed: 23 });
+    writeRecording(path.join(dir, 'mic.m4a'), [pcm, track(110)]);
+    spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, 'mic.m4a'), '-af', 'pan=mono|c0=c0', '-ar', '16000', wav]);
+    env(lib);
+    const line = (from, to, text) => JSON.stringify({ off: from * 1000, dur: (to - from) * 1000, label: 'Me', text });
+    const run = (lag) => {
+      const r = spawnSync('python3', [DIARIZE_PY, '--audio', wav, '--mic-audio', wav, '--transcript', f('t.txt', ''), '--out', path.join(dir, 'o.txt'),
+        '--segments', f('s.jsonl', [line(12, 15, 'played back'), line(46, 60, 'owner'), line(72, 90, 'guest')].join('\n')),
+        '--turns', f('sys.json', JSON.stringify([{ Start: 5, End: 16, Speaker: 0 }, { Start: 16.5, End: 30, Speaker: 1 }])),
+        '--mic-turns', f('mic.json', JSON.stringify([{ Start: 0.5, End: 25, Speaker: 0 }, { Start: 45, End: 65, Speaker: 1 }, { Start: 70, End: 95, Speaker: 2 }])),
+        '--voices-out', path.join(dir, 'v.json'), '--voice-library', libFile, '--voice-mode', 'remote', '--room-speakers', ...lag],
+      { encoding: 'utf-8', env: { ...process.env, YCAL_VOICEPRINT_FAKE_EMBED: '1' } });
+      return read(path.join(dir, 'o.txt')) + r.stderr;
+    };
+    const known = run(['--bleed-lag-ms', '5000']);
+    check('room: playback is looked up at the bleed lag, not at the transcript\'s own offset', /\] SPK2: played back/.test(known) && /\] Room·1: guest/.test(known), known);
+    const unknown = run([]);
+    check('room: with no known lag, playback names no remote speaker', /\] Other: played back/.test(unknown) && /\] Room·1: guest/.test(unknown), unknown);
+  }
+  check('room: no line is lost or reworded', ['misheard playback words', 'owner speaks', 'owner goes on', 'colleague speaks', 'colleague goes on', 'tiny', 'first remote', 'something else entirely'].every((w) => on.transcript.includes(w)));
+  check('room: speakers.log has each voice, the line counts and the Unsure threshold',
+    /room speakers: voice 2: .* → room/.test(on.log) && /5 \[Me\] lines|6 \[Me\] lines/.test(on.log) && /Unsure: 1 lines with under 0\.5 s of speech/.test(on.log), on.log);
+  check('room: the colleague gets a vector to learn a name from, and the owner print only hears the owner',
+    on.voices?.speakers['Room·1']?.v.length === 192 && on.voices.speakers.Me.secs <= 20.5, JSON.stringify(on.voices && Object.fromEntries(Object.entries(on.voices.speakers).map(([k, v]) => [k, v.secs]))));
+  check('room: the summary is told who Room·n and Unsure are', /Note on \[Room·n\] and \[Unsure\] lines/.test(on.prompt));
+  const named = applyKeyedOps(lib, learnOps(lib, 'Gina Example', 'meet-1', 'Room·1', on.voices.speakers['Room·1'], T0), T0);
+  const next = runPost({ ...meeting(), env: env(named) });
+  check('room: once named, the colleague is recognised in the next meeting',
+    next.voices?.matches['Room·1']?.status === 'auto' && /- \[Room·1\] — Gina Example/.test(next.prompt), JSON.stringify(next.voices?.matches));
+
+  // Everything below must read exactly as with the switch off.
+  const same = (name, m, library, why) => {
+    const off = runPost({ ...m, env: env(library, false) });
+    const got = runPost({ ...m, env: env(library) });
+    const diff = ['code', 'transcript', 'speakers', 'summary', 'prompt'].filter((k) => off[k] !== got[k]);
+    check(`room: ${name} — identical to the switch off`, off.code === 0 && !diff.length && JSON.stringify(off.voices) === JSON.stringify(got.voices) && why.test(got.log),
+      `differs: ${diff} ${got.transcript}${got.log}`);
+  };
+  same('the user alone (with loudspeakers)', meeting({ guest: false }), lib, /nobody else heard in the room/);
+  same('the user split over two voices by the model', meeting({ guest: false, micTurns: [{ Start: 5, End: 30, Speaker: 0 }, { Start: 45, End: 55, Speaker: 1 }, { Start: 55, End: 65, Speaker: 2 }] }), lib, /nobody else heard in the room/);
+  same('no print of the owner yet', meeting(), emptyKeyed(), /no print of the owner/);
+  same('a voice in the room but the owner never recognised', meeting({ owner: false }), lib, /the owner's was not recognised/);
+  same('the mic cannot be diarized', meeting({ micTurns: 'not json' }), lib, /failed, nothing changed/);
+
+  // Switch off = the scripts as they were before it existed.
+  const old = path.join(dir, 'old');
+  fs.mkdirSync(old);
+  let have = true;
+  for (const f of ['post-meet.sh', 'diarize.py', 'voiceprint.py']) {
+    const r = spawnSync('git', ['-C', ROOT, 'show', `${PRE_ROOM}:tools/recording/${f}`], { encoding: 'utf-8', maxBuffer: 1 << 26 });
+    have &&= r.status === 0;
+    fs.writeFileSync(path.join(old, f), r.stdout, { mode: 0o755 });
+  }
+  const was = have && runPost({ ...meeting(), env: env(lib, false), post: path.join(old, 'post-meet.sh'), diarize: path.join(old, 'diarize.py') });
+  const off = runPost({ ...meeting(), env: env(lib, false) });
+  const diff = was ? ['code', 'transcript', 'speakers', 'log', 'summary', 'prompt'].filter((k) => was[k] !== off[k]) : ['git show failed'];
+  check('room: switched off, every output is byte-identical to the scripts before it', !diff.length && JSON.stringify(was.voices) === JSON.stringify(off.voices), `differs: ${diff}`);
+
+  // Labels elsewhere.
+  const CR = await bundle('src/shared/continuousRecording.ts');
+  check('room: merged recordings keep each one\'s Room·1 apart', CR.namespaceSpeaker('Room·1: hi', 2) === 'S2·Room·1: hi' && CR.namespaceSpeaker('Me: hi', 2) === 'Me: hi' && CR.namespaceSpeaker('Unsure: hi', 2) === 'Unsure: hi');
+  check('room: placeholder names are never learned as people', ['Room 1', 'Room·2', 'Unsure'].every(VP.isDefaultSpeakerName) && !VP.isDefaultSpeakerName('Roomy'));
+  check('room: main asks for it only with voiceprints on, and unless switched off',
+    /YCAL_VOICE_LIBRARY = voiceLibraryFile;\s*if \(getUiSettings\(\)\.recorderRoomSpeakers\?\.enabled !== false\) envExtras\.YCAL_ROOM_SPEAKERS = '1';/.test(src('src/main/meetRecorder.ts')));
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 {

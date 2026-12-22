@@ -32,6 +32,7 @@ import { GAP_LINE_RE } from './continuousRecording';
 import { applyActionDone } from './noteActionDone';
 import { htmlToPlainText } from './htmlText';
 import { parseTranscript, segIdOf, segNumber, type RawLine } from './noteTranscript';
+import { isNumberedSpeaker } from './continuousRecording';
 import { speakerIdOf } from './voiceprint';
 
 /** What a merge knows about one part's transcript, kept in merge.json. */
@@ -61,7 +62,6 @@ export interface PartEdits {
 }
 
 const emptyEdits = (): PartEdits => ({ names: {}, html: {}, speakers: {} });
-const isSpk = (label: string): boolean => /^SPK\d+$/.test(label);
 
 export function shapeOf(key: string, transcript: string): PartShape {
   const { lines, labels } = parseTranscript(transcript);
@@ -70,7 +70,7 @@ export function shapeOf(key: string, transcript: string): PartShape {
 
 /** A part's label as the merged transcript writes it (k is 1-based). */
 export function mergedLabel(label: string, k: number, split: ReadonlySet<string>): string {
-  return isSpk(label) || split.has(label) ? `S${k}·${label}` : label;
+  return isNumberedSpeaker(label) || split.has(label) ? `S${k}·${label}` : label;
 }
 
 const labelOf = (label: string, part: PartShape, k: number, split: ReadonlySet<string>): string =>
@@ -137,7 +137,7 @@ export function labelsToSplit(parts: ReadonlyArray<{ shape: PartShape; edits: Pa
   const names = new Map<string, Array<string | null>>();
   for (const p of parts) {
     for (const label of p.shape.labels) {
-      if (!isSpk(label)) names.set(label, [...(names.get(label) ?? []), p.edits.names[label] ?? null]);
+      if (!isNumberedSpeaker(label)) names.set(label, [...(names.get(label) ?? []), p.edits.names[label] ?? null]);
     }
   }
   return [...names].filter(([, v]) => v.length > 1 && v.some((x) => x !== v[0])).map(([label]) => label);
