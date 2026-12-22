@@ -27,7 +27,7 @@ import { mdInline } from '../mdInline';
 import { MergeDialog } from './MergeDialog';
 import { OutsideBadge } from './OutsideBadge';
 import { applyActionDone, toggleActionDone } from '@shared/noteActionDone';
-import { addedSpeakers, speakerForName } from '@shared/addedSpeaker';
+import { ADDED_NAME_MAX, addedSpeakers, speakerForName } from '@shared/addedSpeaker';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
 const NT_STATUS: Record<NoteStatus, { label: string; dot: string }> = {
@@ -1751,12 +1751,12 @@ function SpeakerPopover({
       <div className="nt-spk-pop-h">Assign this line to</div>
       {note.speakers.map((s) => (
         <button key={s.id} className={'nt-spk-opt' + (s.id === pop.spId ? ' cur' : '')} onClick={() => onReassign(s.id)}>
-          <span className="sp-dot" style={{ background: spkColor(s.hue) }} />{s.name}
+          <span className="sp-dot" style={{ background: spkColor(s.hue) }} /><span className="nm">{s.name}</span>
           {s.role && <span className="role">{s.role}</span>}
         </button>
       ))}
       <form className="nt-spk-rename" onSubmit={(e) => { e.preventDefault(); if (someone.trim()) { onAdd(someone); onClose(); } }}>
-        <input value={someone} onChange={(e) => setSomeone(e.target.value)} placeholder="Someone else…" aria-label="Assign this line to someone else" />
+        <input value={someone} onChange={(e) => setSomeone(e.target.value)} placeholder="Someone else…" maxLength={ADDED_NAME_MAX} aria-label="Assign this line to someone else" />
         <button type="submit" disabled={!someone.trim()}>Assign</button>
       </form>
       <div className="nt-spk-note">Rename {cur ? cur.name : 'speaker'} everywhere:</div>

@@ -983,6 +983,9 @@ for (const into of [null, INTO]) {
   const named = prompt({ YCAL_TRANSCRIPT_FILTER: rules, YCAL_MERGE_CONTEXT: put('c', 'x\n'), YCAL_SUMMARY_HAND_LINES: put('h', ''),
     YCAL_SUMMARY_TRANSCRIPT: put('t', '[00:01] kwami: hello kwami\n[1:00:02] Me: kwami\n') });
   check('10: the dictionary changes what was said, never the name a line was given to', named.includes('[00:01] kwami: hello Kwame\n[1:00:02] Me: Kwame\n'), named.slice(-400));
+  const broken = prompt({ YCAL_TRANSCRIPT_FILTER: put('f2', '{"from":"nemo","to":"Ne\\nmo"}\n'), YCAL_MERGE_CONTEXT: put('c', 'x\n'), YCAL_SUMMARY_HAND_LINES: put('h', ''),
+    YCAL_SUMMARY_TRANSCRIPT: put('t', '[00:01] Me: nemo\n[00:02] Me: middle\n[00:03] Gina: last words\n') });
+  check('10: a line break inside a dictionary entry loses no line of the transcript', broken.includes('[00:01] Me: Ne mo\n[00:02] Me: middle\n[00:03] Gina: last words\n'), broken.slice(-400));
   const dict = prompt({ YCAL_TRANSCRIPT_FILTER: rules, YCAL_MERGE_CONTEXT: put('c', 'x\n'), YCAL_SUMMARY_HAND_LINES: put('h', '3'),
     YCAL_SUMMARY_TRANSCRIPT: put('t', '[merged transcript of 2 segments — x]\n[00:01] S1·SPK1: kwami said\n[00:02] S1·SPK1: my nemo, my kwami\n[00:03] S2·SPK1: nemo too\n') });
   check('10: a new dictionary word reaches the merged summary the first time, the user\'s own lines stay as written',
@@ -1000,6 +1003,8 @@ for (const into of [null, INTO]) {
     new Set(['Gina', 'Gino', '小明', '小美', '王', '黃'].map((x) => N.speakerForName(x, []).id)).size === 6);
   check('added: a name (or label) the note already shows is that speaker, not a new one',
     eq(N.speakerForName('kim', shownNow), { id: 'sp-spk1', name: 'Kim', isNew: false }) && N.speakerForName('Me', shownNow).id === 'sp-me');
+  const long = N.speakerForName('名'.repeat(500), shownNow);
+  check('added: a very long name is cut, and the cut name is the same speaker', [...long.name].length === N.ADDED_NAME_MAX && N.speakerForName(long.name, []).id === long.id);
   check('added: an empty name adds nobody', N.speakerForName('   ', shownNow) === null);
   const other = N.speakerForName('Gina Lee', shownNow, { [gina.id]: 'Regina' });
   check('added: a name whose speaker was renamed since makes another speaker, not a line for the renamed one', other.isNew && other.id !== gina.id, other);
@@ -1034,7 +1039,9 @@ for (const into of [null, INTO]) {
     read(one.transcript).includes('[00:08] Gina Lee: b3 ok') && read(`${w.B}.transcript.txt`).includes('[00:08] Me: b3 ok') && S.prepareEditedSummary(w.C, 'meet-c', w.st.port) === null);
   S.clearMergedSummaryInput(w.B);
   check('added: …and its files are cleared afterwards', !fs.existsSync(one.transcript) && !fs.existsSync(one.context));
-  check('added: an edits file that cannot be read is not summarized around', S.prepareEditedSummary(w.B, 'meet-b', { ...w.st.port, readable: () => false }) === null);
+  const said = [];
+  check('added: edits that cannot be read: summarized from transcript.txt, and the log says so',
+    S.prepareEditedSummary(w.B, 'meet-b', { ...w.st.port, readable: () => false }, (l) => said.push(l)) === null && said.length === 1 && /can't be read/.test(said[0]));
 
   // A merge carries them.
   w.st.edit('meet-a', { segSpeakers: { g2: gina.id }, speakerNames: { 'sp-spk1': 'Kim', [gina.id]: 'Gina L.' } });

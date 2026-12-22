@@ -810,7 +810,7 @@ mark.nt-hl {
 .nt-spk-pop {
   position: fixed;
   z-index: 90;
-  min-width: 232px;
+  min-width: 232px; max-width: 320px;
   background: var(--paper);
   border: 0.5px solid var(--ink);
   box-shadow: 0 16px 40px rgba(26,24,20,0.24), 0 0 0 0.5px var(--ink) inset;
@@ -835,6 +835,7 @@ mark.nt-hl {
 }
 .nt-spk-opt:hover { background: var(--paper-2); }
 .nt-spk-opt .sp-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.nt-spk-opt .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nt-spk-opt .role { margin-left: auto; font-style: italic; font-size: 10px; color: var(--ink-faint); }
 .nt-spk-opt.cur { font-weight: 600; }
 .nt-spk-rename {

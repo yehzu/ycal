@@ -55,6 +55,7 @@ import {
   writeSummaryVoicesFile,
 } from './voiceprintStore';
 import { VOICE_MEETING_RETAIN_DAYS } from '@shared/voiceprint';
+import type { PlaybackReport } from '@shared/playbackCheck';
 import { applyOverlayOps, getNotesOverlayFile, notesOverlayReadable } from './notesOverlayStore';
 import { getIntentState, runIntentCommand } from './intentsStore';
 import { intentPromptBlockForEvent, seriesIdFromEventId, seriesRule } from '@shared/intents';
@@ -3643,7 +3644,7 @@ async function postProcess(
         // transcript, the confirmed names and the parts' edited notes.
         // Any other note: only when the user added a speaker to it.
         const stem = audioFile.replace(/\.m4a$/, '');
-        const mergeInput = (mergedRecord ? prepareMergedSummary(stem, notesPort) : null) ?? (summaryOnly ? prepareEditedSummary(stem, eventId, notesPort) : null);
+        const mergeInput = (mergedRecord ? prepareMergedSummary(stem, notesPort) : null) ?? (summaryOnly ? prepareEditedSummary(stem, eventId, notesPort, rlog) : null);
         if (mergeInput) {
           envExtras.YCAL_SUMMARY_TRANSCRIPT = mergeInput.transcript;
           envExtras.YCAL_SUMMARY_HAND_LINES = mergeInput.handLines;
@@ -3667,6 +3668,7 @@ async function postProcess(
               envExtras.YCAL_VOICEPRINT = '1';
               envExtras.YCAL_VOICE_LIBRARY = voiceLibraryFile;
               if (getUiSettings().recorderRoomSpeakers?.enabled !== false) envExtras.YCAL_ROOM_SPEAKERS = '1';
+              if (getUiSettings().recorderRelabelPlayback?.enabled === true) envExtras.YCAL_RELABEL_PLAYBACK = '1';
               voiceprintOn = true;
             }
           }
@@ -4823,6 +4825,50 @@ export function startVoiceBackfill(): { ok: boolean; queued: number; error?: str
     voiceBackfillState.running = false;
   })();
   return { ok: true, queued: plan.length };
+}
+
+/**
+ * `ycal recordings check-playback`: which [Me] lines of a recording are the
+ * loudspeakers (recorderRelabelPlayback), without changing anything. The
+ * line lengths this needs are not kept, so a copy of the audio is transcribed
+ * again in a temp folder that is removed afterwards.
+ */
+export async function checkPlayback(target: string): Promise<{ eventId: string | null; title: string; report: PlaybackReport }> {
+  const takes = listRecentRecordings(Number.MAX_SAFE_INTEGER).filter((r) => r.baseName === target || r.eventId === target);
+  if (takes.length === 0) throw new Error(`no recording "${target}" on this Mac (${recordingsDir()})`);
+  if (takes.length > 1) throw new Error(`several recordings of that event — name one:\n${takes.map((t) => `  ${t.baseName}`).join('\n')}`);
+  const { audioFile, eventId, baseName } = takes[0];
+  const state = eventId ? recordings.get(eventId)?.state : undefined;
+  if (state === 'recording') throw new Error('still being recorded');
+  if (!isVoiceprintEnabled() || !isDiarizeVenvReady()) throw new Error('needs speaker separation and voiceprints switched on and set up');
+  return postProcessQueue.run(async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-check-playback-'));
+    const library = writeLibrarySnapshot();
+    const glossary = buildRuntimeFiles(getEffectiveEntries(eventId));
+    try {
+      if (!library) throw new Error('voiceprints are switched off');
+      const copy = path.join(tmp, `${baseName}.m4a`);
+      fs.copyFileSync(audioFile, copy, fs.constants.COPYFILE_FICLONE);
+      const out = path.join(tmp, 'playback.json');
+      const model = getActiveModelPath();
+      await execScript([POST_SH, copy, 'check'], {
+        timeoutMs: postProcessTimeoutMs(audioFile), cwd: tmp,
+        envExtras: {
+          YCAL_TRANSCRIPT_ONLY: '1', YCAL_PLAYBACK_REPORT: out, YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: library,
+          YCAL_DIARIZE_REQUESTED: '1', YCAL_DIARIZE_ENABLED: '1', YCAL_DIARIZE_PY: DIARIZE_PY, YCAL_DIARIZE_VENV_PY: getDiarizeVenvPython(),
+          ...(getUiSettings().recorderRoomSpeakers?.enabled !== false ? { YCAL_ROOM_SPEAKERS: '1' } : {}),
+          ...(fs.existsSync(model) ? { YCAL_WHISPER_MODEL: model } : {}),
+          ...(glossary.whisperPromptFile ? { YCAL_WHISPER_PROMPT: glossary.whisperPromptFile } : {}),
+        },
+      });
+      if (!fs.existsSync(out)) throw new Error('the voices on the mic could not be told apart — an in-room or one-channel recording, or speaker separation failed');
+      return { eventId, title: titleFromAudioFile(audioFile), report: JSON.parse(fs.readFileSync(out, 'utf8')) as PlaybackReport };
+    } finally {
+      glossary.cleanup();
+      if (library) { try { fs.unlinkSync(library); } catch { /* */ } }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 }
 
 async function backfillOneMeeting(job: { eventId: string; audioFile: string; mode: string }): Promise<void> {

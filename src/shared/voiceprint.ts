@@ -399,6 +399,20 @@ export function libraryPeople(file: KeyedFile): VoicePerson[] {
   return out.sort((x, y) => (x.owner === y.owner ? x.name.localeCompare(y.name) : x.owner ? -1 : 1));
 }
 
+/** One stored sample of a person's voice, as `ycal voiceprint samples` lists it. */
+export interface VoiceSample { id: string; meetingId: string; speaker: string; at: number; secs: number | null; likeOthers: number | null }
+
+/** A person's samples, newest first. `likeOthers` = how much one sounds like the rest of them (null: it is the only one). */
+export function samplesOf(p: VoicePerson): VoiceSample[] {
+  return p.vectors.map((x) => {
+    const rest = p.vectors.filter((y) => y !== x);
+    return {
+      id: `${x.meetingId}:${x.speaker}`, meetingId: x.meetingId, speaker: x.speaker, at: x.at, secs: x.secs ?? null,
+      likeOthers: rest.length ? Math.round(cosine(x.v, meanVector(rest.map((y) => y.v))) * 100) / 100 : null,
+    };
+  });
+}
+
 /** Ops that drop a person's vectors beyond the newest VOICE_MAX_VECTORS_PER_PERSON. */
 function trimOps(file: KeyedFile, pid: string, adding: VoiceVector): KeyedOp[] {
   const all: Array<{ key: string; at: number }> = [{ key: vecKey(pid, adding.meetingId, adding.speaker), at: adding.at }];
@@ -518,6 +532,8 @@ export interface VoicesSidecar {
   mode?: string;
   speakers: Record<string, { v: number[]; secs: number }>;
   matches: Record<string, VoiceMatch>;
+  /** Samples not kept because they don't sound like the print (today only `Me`). */
+  refused?: Record<string, { like: number; secs: number }>;
 }
 
 export interface MeetingVoices {

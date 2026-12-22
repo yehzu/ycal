@@ -114,17 +114,37 @@ meeting is diarized as well (`diarize.py --room-speakers` →
 of its speech lies under system-channel speech at the channel lag), *you*
 (matches the owner print), *somebody in the room* (≤ 30 % under system
 speech, at least a third of it clear of every other voice, ≥ 8 s, and not
-like the owner print), or *unknown*. Lines are relabelled **only when both
-you and somebody else were recognised**; otherwise the transcript is what it
-was without this step — so alone at the mic nothing changes, playback lines
-that reach `Me` included. When it does apply, each whisper segment goes to the
-voice holding ≥ 60 % of the speech under it; with less, or under 0.5 s of
+like the owner print), or *unknown*. A voice like the owner print is never
+playback, however much it overlaps the others. `Room·n` and `Unsure` appear
+**only when both you and somebody else were recognised**; otherwise no line
+changes (but see *Loudspeaker lines* below). When
+somebody shares the room, each whisper segment goes to the voice holding ≥ 60 % of the speech under it; with less, or under 0.5 s of
 speech, it is `Unsure`, never `Me`. `<audio>.speakers.log` has a `room
 speakers:` line per voice and the counts. The thresholds live in
-`src/shared/voiceprint.ts`. Known gaps: you said almost nothing (< 8 s) → not
-applied; the channel lag could not be measured (no playback on the mic) → the
+`src/shared/voiceprint.ts`. The labels without this step are written first, so a process
+killed here still leaves them. Known gaps: a playback line repeats what the
+remote speaker's own line says, usually less well; you said almost nothing
+(< 8 s) → nobody in the room is named; the channel lag could not be measured (no playback on the mic) → the
 strictest lag is assumed, which usually means not applied.
 `ycal config set recorderRoomSpeakers.enabled false` switches it off.
+
+**Loudspeaker lines when you are alone.** Off by default:
+`ycal config set recorderRelabelPlayback.enabled true`
+(`YCAL_RELABEL_PLAYBACK`, `diarize.py --relabel-playback`). A `Me` line held by
+a playback voice then goes to the remote speaker who said it. **What can't be
+told stays `Me`**: a line that itself sounds like you; one under 1.5 s, too
+short to ask; one with no remote speaker within 2 s; a voice with under 8 s
+clear of the other voices on the mic, which can't be compared with yours; and
+every line when the lag between the channels was not measured. `speakers.log`
+has the counts. It is off by default because it changes the labels of nearly
+every meeting taken without headphones.
+`ycal recordings check-playback <event-id> --format markdown` shows what it
+would change in one recording, and the short lines it would not, and changes
+nothing. Relabelled or not, lines under a playback voice are not used for your
+voice sample unless they sound like you. Known gaps: a relabelled line repeats
+what the remote speaker's own line says; if your voice always lies under
+somebody else's and the loudspeakers drown it, it may not sound like you, and
+only the check of each line protects it.
 
 **Diarization status.** `diarization` is `"ok"`, `"disabled"`, or
 `"skipped:<reason>"` — `venv-not-ready`, `missing-dependency`,
@@ -203,6 +223,9 @@ before every meeting.
 | `YCAL_SPEAKER_AUDIO` | `1`                                      | `0` = text-only merge, identical to the older script |
 | `YCAL_SPEAKER_MODE`  | `auto`                                   | `room` / `remote`: override who is assumed to be on the mic |
 | `YCAL_ROOM_SPEAKERS` | unset (yCal sets `1`)                    | Tell other people in your room apart from you (needs the voiceprint variables) |
+| `YCAL_RELABEL_PLAYBACK` | unset                                 | Alone at the mic: loudspeaker lines go to the remote speaker (needs the voiceprint variables) |
+| `YCAL_PLAYBACK_REPORT` | unset                                  | List those lines at this path as JSON (`ycal recordings check-playback`) |
+| `YCAL_TRANSCRIPT_ONLY` | unset                                  | `1` = stop after the transcript, no summary |
 | `YCAL_BLEED_DROP`    | unset                                    | `1` = drop mic lines the audio judges to be playback instead of labelling them `Me?` |
 
 ## Troubleshooting

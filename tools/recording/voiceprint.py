@@ -68,6 +68,9 @@ MAX_EMBED_S = 120.0
 # Keep this far from any system-channel speech when collecting the owner's
 # mic speech (the measurement used the same guard).
 BLEED_GUARD_S = 0.3
+# From this many samples on, the owner print is trusted to refuse a new one
+# (before that a bad first sample would lock the real voice out).
+OWNER_SETTLED_SAMPLES = 3
 
 
 def log(msg: str) -> None:
@@ -374,7 +377,7 @@ def speaker_vector(audio, spans, embed):
 
 def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
             mic_audio=None, me_segments=None, sys_turns_raw=None,
-            sys_offset_s=0.0, lag_s=None, room_vectors=None):
+            sys_offset_s=0.0, lag_s=None, room_vectors=None, mic_speech=None):
     """Vectors + matches for one meeting → out_path. Raises on failure;
     diarize.py catches, logs, and leaves the transcript untouched."""
     library = json.loads(Path(library_path).read_text(encoding="utf-8"))
@@ -383,7 +386,7 @@ def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
     if not isinstance(min_speech, (int, float)):
         raise ValueError("library snapshot lacks threshold 'minSpeechS'")
     embed = load_embedder()
-    speakers = {}
+    speakers, refused = {}, {}
     audio = read_mono(diar_audio)
     for lab, spans in sorted(clean_turns(turns_by_label).items()):
         total = sum(e - s for s, e in spans)
@@ -396,10 +399,24 @@ def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
             log(f"{lab}: vector from {secs:.1f} s of clean speech")
     if mode != "room" and mic_audio and me_segments:
         spans = owner_spans(me_segments, sys_turns_raw or [], sys_offset_s, lag_s or 0.0)
+        if mic_speech is not None:
+            # Whisper's lines run on over pauses: on real recordings 7–88 % of
+            # a [Me] line's time was nobody speaking, and a sample made of that
+            # is a print of the room's hum.
+            hush = subtract_spans(spans, mic_speech)
+            spans = [(s, e) for s, e in subtract_spans(spans, hush) if e - s >= MIN_PIECE_S]
         total = sum(e - s for s, e in spans)
         if total >= min_speech:
             v, secs = speaker_vector(read_mono(mic_audio), spans, embed)
-            if v:
+            # A stored sample shapes every later match, so once the print stands
+            # on a few, one that does not sound like it is not added: playback,
+            # hum, or somebody else at the user's mic.
+            own = next((p for p in library.get("people") or [] if p.get("owner") and p.get("centroid")), None)
+            like = cosine(v, own["centroid"]) if v and own else None
+            if v and like is not None and own.get("n", 0) >= OWNER_SETTLED_SAMPLES and like < th["candidate"]:
+                log(f"Me: {like:.2f} like the owner's print < {th['candidate']} — not kept as a sample of the owner")
+                refused["Me"] = {"like": round(like, 2), "secs": round(secs, 1)}
+            elif v:
                 speakers["Me"] = {"v": v, "secs": round(secs, 1)}
                 log(f"Me: owner vector from {secs:.1f} s of mic speech clear of the system channel")
         else:
@@ -409,6 +426,8 @@ def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
     for lab, m in sorted(matches.items()):
         log(f"{lab}: {m['status']} match score {m['score']:.3f} lead {m['lead']:.3f}")
     out = {"version": 1, "model": MODEL_NAME, "mode": mode, "speakers": speakers, "matches": matches}
+    if refused:
+        out["refused"] = refused
     tmp = out_path + ".tmp"
     Path(tmp).write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, out_path)
@@ -419,11 +438,14 @@ def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
 # With people on the line, everything on the mic is labelled [Me]. That is
 # wrong when somebody shares the user's room: their lines become the user's.
 # split_mic() tells the voices on the mic apart — but only when the evidence
-# says somebody else really is there. In every other case it changes nothing.
+# says somebody else really is there. Otherwise it only points out the lines
+# that are plainly the loudspeakers (diarize.py --relabel-playback).
 # The thresholds come with the library snapshot, like the matcher's.
 
 # Channel lags to try when the merge could not measure one.
 ANY_LAG_S = (-2.0, 10.0)
+# A single line says something about whose voice it is from about this long.
+LINE_VOICE_MIN_S = 1.5
 ROOM_LABEL = "Room·{n}"
 UNSURE_LABEL = "Unsure"
 
@@ -459,7 +481,8 @@ def classify_mic(turns, sys_spans, lag_s, vector_of, library):
     """What each voice on the mic is: {channel: owner|room|echo|unknown}.
 
     turns: {channel: [(start, end)]} from diarizing the mic. vector_of(spans)
-    → (vector or None, seconds). Returns (kinds, vectors, notes).
+    → (vector or None, seconds). Returns (kinds, vectors, notes, scores);
+    scores has only the voices that could be compared with the owner's.
     """
     th = library["thresholds"]
     owner = next((p for p in library.get("people") or [] if p.get("owner") and p.get("centroid")), None)
@@ -475,7 +498,13 @@ def classify_mic(turns, sys_spans, lag_s, vector_of, library):
         secs = sum(e - s for s, e in spans)
         v = None
         if cover >= th["echoMinCover"]:
-            kind = "echo"
+            # The user talking over the others all along is under system speech
+            # too: a voice like theirs is never called playback.
+            heard = sum(e - s for s, e in clean[ch])
+            own, _ = vector_of(clean[ch]) if owner and heard >= th["minSpeechS"] else (None, 0.0)
+            if own:
+                scores[ch] = cosine(own, owner["centroid"])
+            kind = "unknown" if scores.get(ch, 0.0) >= th["candidate"] else "echo"
         elif secs < th["minSpeechS"]:
             kind = "unknown"
         else:
@@ -502,7 +531,7 @@ def classify_mic(turns, sys_spans, lag_s, vector_of, library):
         if near >= th["candidate"]:
             kinds[ch] = "unknown"
             notes.append(f"voice {ch}: {near:.2f} like the owner's voice in this recording → unknown")
-    return kinds, vectors, notes
+    return kinds, vectors, notes, scores
 
 
 def label_mic_lines(lines, turns, kinds, names, th):
@@ -526,32 +555,64 @@ def label_mic_lines(lines, turns, kinds, names, th):
     return out, short
 
 
-def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, say):
-    """Labels for the mic's lines when somebody shares the user's room, or
-    None: nothing to change (the caller keeps every line as it was).
+def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, say,
+              room_speakers=True, lag_measured=True):
+    """New labels for the mic's lines (None = keep that one), or None when
+    there is nothing to change at all.
 
     mic_turns: {channel: [(start, end)]}; sys_turns: [(start, end)] on the
     system channel's own clock; lines: [(start, end)] of the [Me] lines.
-    Changes something only when BOTH the user and somebody else in the room
-    were recognised as such. Returns {"labels": [...], "vectors": {label: …}}.
+    [Room·n] and [Unsure] appear only when BOTH the user and somebody else in
+    the room were recognised as such, and room_speakers is on. Returns
+    {"labels": [...], "vectors": {label: …}}.
+
+    Otherwise the user is alone at the mic, and the answer is {"playback":
+    [None or {"like": …, "keep": …}]}: the lines under a loudspeaker voice, how
+    much each sounds like the user, and why it stays [Me] all the same: "own"
+    (it does), "short" (too short to tell) or None (it is playback). What
+    cannot be told is left alone: a voice with too little clear speech to
+    compare with the user's, and everything when the lag was not measured.
     """
     library = json.loads(Path(library_path).read_text(encoding="utf-8"))
     if not any(p.get("owner") and p.get("centroid") for p in library.get("people") or []):
         say("no print of the owner's voice yet — nothing changed")
         return None
     audio, embed = read_mono(mic_audio), load_embedder()
-    kinds, vectors, notes = classify_mic(
+    kinds, vectors, notes, scores = classify_mic(
         mic_turns, sys_turns, lag_s, lambda spans: speaker_vector(audio, spans, embed), library)
     say("channel lag " + (f"{lag_s:.2f} s" if lag_s is not None else "not known — every plausible lag tried"))
     for n in notes:
         say(n)
     room = [c for c, k in kinds.items() if k == "room"]
-    if not room:
-        say("nobody else heard in the room — nothing changed")
-        return None
-    if "owner" not in kinds.values():
-        say("other voices in the room but the owner's was not recognised — nothing changed")
-        return None
+    if not room_speakers or not room or "owner" not in kinds.values():
+        say("nobody else heard in the room" if not room
+            else "other voices in the room — not told apart, switched off" if not room_speakers
+            else "other voices in the room but the owner's was not recognised — nobody named")
+        # Without the measured lag, what lies under the others' speech is a guess.
+        if lag_s is None or not lag_measured:
+            say("channel lag not measured — no line is called playback")
+            return None
+        for c in [c for c, k in kinds.items() if k == "echo" and c not in scores]:
+            say(f"voice {c}: too little of it is clear of the other voices to tell it from the owner → left alone")
+        echo = {c: "echo" if k == "echo" and c in scores else "owner" for c, k in kinds.items()}
+        labels, _ = label_mic_lines(lines, mic_turns, echo, {}, library["thresholds"])
+        found = [{"like": None, "keep": "short"} if lab == "Other" else None for lab in labels]
+        # Each line is asked once more on its own: the user's words must not
+        # be handed to somebody else, so one that sounds like them stays, and
+        # so does one too short to ask (a "yes" of theirs under that voice).
+        prints = [p["centroid"] for p in library["people"] if p.get("owner") and p.get("centroid")]
+        prints += [vectors[c]["v"] for c, k in kinds.items() if k == "owner"]
+        for hit, (s, e) in zip(found, lines):
+            if hit is None or e - s < LINE_VOICE_MIN_S:
+                continue
+            v = embed(audio[int(s * SR):int(min(e, s + UNIT_S) * SR)])
+            if v:
+                hit["like"] = max(cosine(v, p) for p in prints)
+                hit["keep"] = "own" if hit["like"] >= library["thresholds"]["candidate"] else None
+        if not any(found):
+            say("nothing changed")
+            return None
+        return {"playback": found}
     # One person the model put on two channels is one label.
     names, first = {}, {}
     th = library["thresholds"]
