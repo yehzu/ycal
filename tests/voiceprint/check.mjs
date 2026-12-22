@@ -854,6 +854,16 @@ function remoteMeeting(seedShift = 0) {
     check('alone: a one-second "yes" of the user under a playback voice stays Me', /\] Me: yes/.test(yes) && /\] SPK2: played back/.test(yes), yes);
     check('alone: a line under a playback voice that itself sounds like the user stays Me',
       /\] Me: played back/.test(own) && /kept as \[Me\]: 1 sound like the owner/.test(own), own);
+    // Whisper ran one line on for 20 s: the loudspeakers for 15, then the user.
+    const late = track(110);
+    voice(late, 5, 20, { f0: 220, seed: 21, amp: 0.05 }); voice(late, 20, 25, { f0: 140, seed: 22 }); voice(late, 45, 65, { f0: 140, seed: 22 });
+    writeRecording(path.join(dir, 'late.m4a'), [late, track(110)]);
+    const lateWav = path.join(dir, 'late.wav');
+    spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, 'late.m4a'), '-af', 'pan=mono|c0=c0', '-ar', '16000', lateWav]);
+    const tail = (to) => alone(sys2, [...on2, '--mic-audio', lateWav, '--segments', f('late.jsonl', [line(5, to, 'ran on'), line(46, 60, 'owner')].join('\n'))]);
+    check('alone: a long line under a playback voice stays Me when the user is only heard at its end',
+      /\] Me: ran on/.test(tail(25)) && /1 sound like the owner/.test(tail(25)), tail(25));
+    check('alone: … and is moved when they are not in it', /\] SPK\d: ran on/.test(tail(20)), tail(20));
     // One line that runs on 25 s after the user stopped: the sample is the speech.
     const long = f('long.jsonl', line(46, 90, 'a line that runs on'));
     const secs = (extra) => { alone(sys2, ['--segments', long, ...extra]); return JSON.parse(read(path.join(dir, 'v.json'))).speakers.Me?.secs; };
