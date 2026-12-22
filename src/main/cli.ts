@@ -1914,7 +1914,7 @@ async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
     emit(
       { command: 'recorder', action: 'rehome', dryRun, plans },
       getFormat(args),
-      () => plans.map((p) => `${p.eventId}: ${p.action}${p.owner ? ` → ${p.owner}` : ''}${p.misplacedIn.length ? ` (remove from ${p.misplacedIn.join(', ')})` : ''}`).join('\n')
+      () => plans.map((p) => `${p.eventId}: ${p.action}${p.owner ? ` → ${p.owner}` : ''}${p.mergedOn ? ` (the note in ${p.misplacedIn.join(', ')} is a merged one from ${p.mergedOn} — run this there)` : p.action === 'could-not-check' ? ' (Drive did not answer — try again)' : p.misplacedIn.length ? ` (remove from ${p.misplacedIn.join(', ')})` : ''}`).join('\n')
         + (dryRun ? '' : '\nQueued in the app; see recorder.log (rehome / upload lines).'),
       io,
     );
@@ -2259,6 +2259,8 @@ COMMANDS
                             Move an event's Drive archive to the account that
                             owns the event (re-upload the local recording
                             there, then delete other accounts' copies).
+                            A copy that is another Mac's merged note is never
+                            deleted: run this on the Mac that merged.
                             Flag: --dry-run.
 
 CALENDAR FILTERING

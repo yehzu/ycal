@@ -867,18 +867,20 @@ for (const into of [null, INTO]) {
   const drive = (accounts, fail = {}) => {
     const gone = [];
     return { gone, accountIds: () => Object.keys(accounts),
-      archive: async (_e, id) => { if (fail.archive === id) throw new Error('offline'); const a = accounts[id]; return a ? { has: { transcript: !!a.transcript, summary: true }, meta: a.hostname ? { hostname: a.hostname } : null } : null; },
+      archive: async (_e, id) => { if (fail.archive === id) throw new Error('offline'); const a = accounts[id]; return a ? { has: { transcript: !!a.transcript, summary: true }, meta: a.hostname ? { hostname: a.hostname, deviceId: a.deviceId } : null } : null; },
       transcript: async (_e, id) => { if (fail.transcript) throw new Error('timeout'); return accounts[id].transcript; },
       writtenSince: async () => false,
       remove: async (_e, id) => { if (fail.remove === 'error') return { error: 'expired token' }; if (fail.remove !== 'partial') accounts[id] = null; gone.push(id); return {}; } };
   };
-  const run = async (accounts, fail, before = []) => { const d = drive(accounts, fail); return { ...(await M.removeMergedArchive('cal-book', d, 'mini', MERGED, (id) => { if (!d.gone.includes(id)) before.push(id); })), gone: d.gone }; };
+  const run = async (accounts, fail, before = []) => { const d = drive(accounts, fail); return { ...(await M.removeMergedArchive('cal-book', d, { hostname: 'mini', deviceId: 'me' }, MERGED, (id) => { if (!d.gone.includes(id)) before.push(id); })), gone: d.gone }; };
   const ours = { transcript: MERGED, hostname: 'mini' };
   check('9b: the merged note is removed, in the account that has it', eq((await run({ a: null, b: ours })).gone, ['b']));
   check('9b: …also when this Mac\'s name changed since', eq((await run({ a: { transcript: MERGED, hostname: 'mini.local' } })).gone, ['a']));
   const real = await run({ a: { transcript: '[00:01] Me: the real meeting\n', hostname: 'mini' } });
   check('9b: a recording of the event made here since the merge is never deleted', real.ok && eq(real.gone, []) && /left as it is/.test(real.line), real);
   check('9b: …nor another Mac\'s merged note', eq((await run({ a: { transcript: MERGED + 'other', hostname: 'air' } })).gone, []));
+  check('9b: …told by its install id, whatever the names: another Mac called the same keeps its note, this Mac under another name removes its own',
+    eq((await run({ a: { transcript: MERGED + 'other', hostname: 'mini', deviceId: 'other' } })).gone, []) && eq((await run({ a: { transcript: MERGED + 'other', hostname: 'renamed', deviceId: 'me' } })).gone, ['a']));
   check('9b: signed out: can\'t tell, so not ok', !(await run({})).ok);
   for (const [what, fail] of Object.entries({ 'an account can\'t be asked': { archive: 'b' }, 'its transcript can\'t be read': { transcript: true }, 'the delete fails': { remove: 'error' }, 'files are left': { remove: 'partial' } })) {
     const before = [];
@@ -928,7 +930,7 @@ for (const into of [null, INTO]) {
     remove: async (e, id) => { const r = await A.deleteMeetingArchive(e, id); return r.error ? { error: r.error } : r.failed ? { error: `${r.failed} left` } : {}; },
   };
   let begun;
-  const run = () => M.removeMergedArchive('cal-book', drive, 'mini', MERGED, (id, at) => { begun = { ...begun, [id]: at }; }, begun);
+  const run = () => M.removeMergedArchive('cal-book', drive, { hostname: 'mini', deviceId: 'me' }, MERGED, (id, at) => { begun = { ...begun, [id]: at }; }, begun);
   const left = () => g.files.map((f) => f.name.split('.')[1]).sort();
   // our note, of which Drive would not delete `stuck`
   const cut = async (...stuck) => { g.files = []; begun = {}; up('mini', ['meta', 'transcript', 'summary']); g.stuck = stuck; const r = await run(); g.stuck = []; return !r.ok && eq(left(), [...stuck].sort()); };

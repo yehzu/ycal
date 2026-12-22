@@ -64,7 +64,7 @@ import {
 } from './meetingArchive';
 import { mergedNoteOfAnother } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
-import { deleteLocalRecording, listRecentRecordings, recordingsDir } from './meetRecorder';
+import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes, takesOutside } from './recordingMerge';
 import { mergedParts } from './mergeEditsStore';
@@ -528,18 +528,22 @@ export async function deleteNote(
   }
   // This Mac's own recording of an event another Mac merged: the note on
   // Drive, and the edits, are the merged one's. Only the recording here goes.
-  let others: MergeMark | null = null, unclear = '';
+  let others: string | null = null, unclear = '';
   if (audio) {
     try {
       const acct = accountId ?? await findAccountForArchive(eventId);
-      if (acct) others = await mergedNoteOfAnother(eventId, acct, { drive: syncDrive, deviceId: peekDeviceId(), now: Date.now, transcriptName: archivedTranscriptName });
+      if (acct) {
+        const mark = await mergedNoteOfAnother(eventId, acct, { drive: syncDrive, deviceId: peekDeviceId(), now: Date.now, transcriptName: archivedTranscriptName });
+        // No mark, or only a claim: the note itself says whether it is a merged one.
+        others = mark ? mark.hostname || 'another Mac' : await mergedNoteThere(eventId, acct, audio);
+      }
     } catch (e) { unclear = `Google Drive could not be checked, so what is there was left alone (${e instanceof Error ? e.message : String(e)})`; }
   }
   const local = deleteLocalRecording(eventId);
   if (!local.ok) {
     return { ok: false, removed: 0, driveDeleted: 0, error: local.error };
   }
-  if (others) return { ok: true, removed: local.removed, driveDeleted: 0, keptOn: others.hostname || 'another Mac' };
+  if (others) return { ok: true, removed: local.removed, driveDeleted: 0, keptOn: others };
   if (unclear) return { ok: true, removed: local.removed, driveDeleted: 0, error: unclear };
 
   let driveDeleted = 0;
