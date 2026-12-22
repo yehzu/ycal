@@ -94,7 +94,7 @@ import {
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
 import { createStartFailureBook, pruneFailedRow } from './startFailureBook';
 import { isAdHocId,
-  bareMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, untrackedStartFailure, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
+  bareMeetCode, isCanonicalMeetCode, blocksFailedRoom, tabOnlyCapBase, graceSessionCodes, startFailureAction, untrackedStartFailure, cutSelectExpr, gateAutoMerge, gateGapCut, judgeGraceReturn, judgeTabOnlyOverrun,
   resolveHandOffCode, callStillOn, signalMeetCode, targetedProbeFor, tabOnlyPastCap, judgeGraceReturnKeys, gateGraceSplit,
   failureKey, failureKeyCapped, graceFactsFor, recordingKeysForMeta, recordingKeysFromMeta, startHeldByFailures, START_FAILURE_MAX, judgePresenceOverrun, judgeScheduledEnd, lostSignalAction, measuresLevels, nextSilence,
   parseChannelLevels, parseSilences, planCuts, resolveContinuous, sessionFacts,
@@ -2380,14 +2380,24 @@ async function pickEventForActiveMeet(
   // start" would hand back the meeting that was just left.
   roomCode?: string,
 ): Promise<CalendarEvent> {
+  const now = await matchActiveMeet(ui, roomCode, false);
+  if (now) return now;
+  // Nothing the calendar says now fits. An event from before a calendar could
+  // not be read any more may have been cancelled since, so it comes second,
+  // and only for its own room when the room is known.
+  const inTitle = (signal.title ?? '').replace(/^.*Meet\s*-\s*/, '');
+  const known = roomCode ?? signalRoomCode(signal) ?? (isCanonicalMeetCode(inTitle) ? inTitle.trim() : undefined);
+  return await matchActiveMeet(ui, known, true) ?? synthesizeMeetEvent(signal);
+}
+
+async function matchActiveMeet(ui: UiSettings, roomCode: string | undefined, lastKnown: boolean): Promise<CalendarEvent | null> {
   if (roomCode) {
     try {
-      const byRoom = pickEventForRoom(await fetchCandidates(ui, true), roomCode, Date.now());
-      if (byRoom) return byRoom;
+      return pickEventForRoom(await fetchCandidates(ui, lastKnown), roomCode, Date.now());
     } catch (e) {
       console.error('[yCal recorder] candidate fetch for the next Meet failed', e);
     }
-    return synthesizeMeetEvent(signal);
+    return null;
   }
   // Find a calendar event we can attribute this Meet to. We only count
   // events with meetUrl, RSVP-not-declined, and a [start-15min,
@@ -2396,7 +2406,7 @@ async function pickEventForActiveMeet(
   // one the user is "in", even if it's delayed by 10 min or running
   // 20 min over.
   try {
-    const candidates = await fetchCandidates(ui, true);
+    const candidates = await fetchCandidates(ui, lastKnown);
     const now = Date.now();
     let best: CalendarEvent | null = null;
     let bestDist = Infinity;
@@ -2416,7 +2426,7 @@ async function pickEventForActiveMeet(
   } catch (e) {
     console.error('[yCal recorder] candidate fetch for active Meet failed', e);
   }
-  return synthesizeMeetEvent(signal);
+  return null;
 }
 
 function synthesizeMeetEvent(signal: MeetSignal): CalendarEvent {
@@ -2543,10 +2553,10 @@ function askToStart(
   }
 }
 
-// `lastKnown`: also the events a calendar had before it could not be read any
-// more. Only for naming a Meet that is already under way (title, event id) on
-// a bad network — never for deciding to start or ask, since such an event may
-// have been cancelled since.
+// `lastKnown`: the events as they were last read, without asking Google; also
+// of a calendar that can't be read any more. Only for naming a Meet that is
+// already under way (title, event id) on a bad network — never for deciding to
+// start or ask, since such an event may have been cancelled since.
 async function fetchCandidates(ui: UiSettings, lastKnown = false): Promise<CalendarEvent[]> {
   const keep = lastKnown ? { keep: 'events' as const } : {};
   const accounts = listAccountSummaries();
@@ -2569,6 +2579,7 @@ async function fetchCandidates(ui: UiSettings, lastKnown = false): Promise<Calen
     timeMin: new Date(now - LOOK_BEHIND_MS).toISOString(),
     timeMax: new Date(now + LOOK_AHEAD_MS).toISOString(),
     calendarIds,
+    cachedOnly: lastKnown,
   }, keep);
   let filtered = events.filter((ev) => pairKeys.has(`${ev.accountId}|${ev.calendarId}`));
   filtered = dedupEvents(filtered, allCals, ui.mergeCriteria ?? DEFAULT_MERGE_CRITERIA);

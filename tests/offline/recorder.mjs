@@ -2,7 +2,8 @@
 // calendar.ts, the fake Google behind it. Two ways of being wrong: recording
 // (or asking about) a meeting that was cancelled, because the calendar it was
 // on can't be read and an old copy still has it; and a Meet that is under way
-// recorded under a made-up title, detached from its meeting.
+// recorded under a made-up title, detached from its meeting — or as another
+// meeting, which an old copy has at a closer time.
 //
 // One child process and throwaway HOME per scenario; the capture script is a
 // stand-in. Nothing here touches ~/.ycal, the real userData or a microphone.
@@ -27,7 +28,15 @@ const SCENARIOS = {
   meetacc: { name: 'a Meet under way, its account unreachable: recorded as its meeting', trigger: 'activeMeet', meet: true, net: 'account', want: ['weekly', 0] },
   meetoff: { name: 'a Meet under way, nothing reachable: recorded as its meeting', trigger: 'activeMeet', meet: true, net: 'reset', want: ['weekly', 0] },
   meethang: { name: 'a Meet under way, the network hangs: the same, after one timeout', trigger: 'activeMeet', meet: true, net: 'hang', want: ['weekly', 0], within: 1500 },
+  // `other`: a second meeting (room ddd-eeee-fff) starts in ten minutes, on a calendar that can be read.
+  early: { name: 'joined early, room known, while a cancelled meeting is closer and its calendar unreachable: recorded as the real one', trigger: 'activeMeet', meet: 'ddd-eeee-fff', other: true, cancelled: true, net: 'calendar', want: ['other', 0] },
+  earlyacc: { name: 'the same, its account unreachable', trigger: 'activeMeet', meet: 'ddd-eeee-fff', other: true, cancelled: true, net: 'account', want: ['other', 0] },
+  earlyno: { name: 'the same, room not known', trigger: 'activeMeet', meet: true, other: true, cancelled: true, net: 'calendar', want: ['other', 0] },
+  room: { name: 'the room is that of the meeting that can not be read: recorded as it', trigger: 'activeMeet', meet: 'aaa-bbbb-ccc', net: 'calendar', want: ['weekly', 0] },
+  notroom: { name: 'another room than that of the meeting that can not be read: not recorded as it', trigger: 'activeMeet', meet: 'ddd-eeee-fff', cancelled: true, net: 'calendar', want: ['ad hoc', 0] },
+  nottitle: { name: 'the same, the room known only from the tab title', trigger: 'activeMeet', meet: true, tab: 'Meet - ddd-eeee-fff', cancelled: true, net: 'calendar', want: ['ad hoc', 0] },
 };
+const TITLES = { weekly: 'Weekly', other: 'Other' };
 if (process.argv[2]) await child(process.argv[2]);
 else await parent();
 
@@ -49,7 +58,7 @@ async function parent() {
       try { process.kill(parseInt(fs.readFileSync(path.join(home, 'capture.pid'), 'utf8'), 10)); } catch { /* none */ }
       fs.rmSync(home, { recursive: true, force: true });
       const ok = code === 0 && r?.known && r.requests > 0
-        && r.recorded.join() === (want[0] ?? '') && r.prompts === want[1] && (!want[0] || r.title === 'Weekly') && (!within || r.ms < within);
+        && r.recorded.join().replace(/^meet-\d.*/, 'ad hoc') === (want[0] ?? '') && r.prompts === want[1] && (!TITLES[want[0]] || r.title === TITLES[want[0]]) && (!within || r.ms < within);
       if (ok) pass++; else fail++;
       console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `\n       ${JSON.stringify(r)} exit ${code} ${err.slice(-1200)}`}`);
       resolve();
@@ -62,7 +71,7 @@ async function parent() {
 async function child(sc) {
   const HOME = process.env.HOME, REC = process.env.YCAL_RECORDING_DIR;
   if (!path.basename(HOME).startsWith(`ycal-or-${sc}-`) || os.homedir() !== HOME) { process.stderr.write('STOP: HOME not switched'); process.exit(2); }
-  const { trigger, cancelled, net, meet } = SCENARIOS[sc];
+  const { trigger, cancelled, net, meet, other, tab } = SCENARIOS[sc];
   const { buildMain, launch, newMac, sleep, startGoogle } = await import('./backend.mjs');
   const STATE = path.join(HOME, '.ycal', 'recordings'), PID = path.join(HOME, 'capture.pid');
   for (const d of [REC, STATE]) fs.mkdirSync(d, { recursive: true });
@@ -98,7 +107,7 @@ exit 0
       './meetDetector': `const s = { inMeet: false, title: null, source: null, lastProbedAt: 0 };
         export const getMeetSignal = () => s; const subs = []; export const onMeetChange = (cb) => { subs.push(cb); return () => {}; };
         globalThis.__fire = (x) => { Object.assign(s, { roomCode: null, roomTab: null }, x); for (const cb of subs) cb({ ...s }); }; export const startMeetDetector = () => {}; export const stopMeetDetector = () => {};
-        export const diagnoseDetection = async () => ({}); export const extractMeetCode = () => null; export const probeMeetCodeOpen = async () => null; export const probeRoomTabs = async () => null;`,
+        export const diagnoseDetection = async () => ({}); export { meetCodeOf as extractMeetCode } from '@shared/roomMode'; export const probeMeetCodeOpen = async () => null; export const probeRoomTabs = async () => null;`,
       './micUsage': "export const MIC_USAGE_BIN = '/nonexistent'; export const listAudioProcesses = async () => null; export const probeBrowserMic = async () => globalThis.__mic ?? null;",
     },
   });
@@ -113,6 +122,7 @@ exit 0
   const seen = await main.listEvents({ timeMin: iso(-day).dateTime, timeMax: iso(day).dateTime }, { keep: 'events' });
   // … then it was cancelled, or not, and the network went bad.
   if (cancelled) G.data.events = [];
+  if (other) G.data.events.push({ id: 'other', calendarId: 'work', summary: 'Other', status: 'confirmed', start: iso(10), end: iso(40), hangoutLink: 'https://meet.google.com/ddd-eeee-fff' });
   if (net) G.set(dead[net]);
   main.invalidateCalendarCache(); main.invalidateEventsCache();
   const before = G.requests.length;
@@ -121,7 +131,7 @@ exit 0
   const t = performance.now();
   if (meet) {
     globalThis.__mic = true;
-    globalThis.__fire({ inMeet: true, title: 'Meet - some tab', source: 'title', micInCall: true, micHeldSince: Date.now() - 60_000 });
+    globalThis.__fire({ inMeet: true, title: tab ?? 'Meet - some tab', roomCode: typeof meet === 'string' ? meet : null, source: 'title', micInCall: true, micHeldSince: Date.now() - 60_000 });
   }
   let ms = null;
   for (let i = 0; i < 160; i++) {
