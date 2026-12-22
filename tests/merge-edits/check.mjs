@@ -797,15 +797,15 @@ for (const into of [null, INTO]) {
   v.end();
 }
 {
-  // unmerge is not reachable from the app yet
+  // the app and the CLI unmerge through one function, which asks before it drops edits
   const src = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
   const view = src('src/renderer/src/components/NotesView.tsx'), main = src('src/main/index.ts'), cli = src('src/main/cli.ts');
-  check('9a: the app has no Unmerge: switched off, the only button behind the switch, main refuses the call first',
-    E.APP_UNMERGE === false && /\? APP_UNMERGE && <button[^>]*title="Split this note/.test(view) && (view.match(/void unmerge\(\)/g) ?? []).length === 1
-    && /RecordingsUnmerge, async [^\n]*\n\s*if \(!APP_UNMERGE\) return \{ ok: false/.test(main));
-  check('9a: …and says so before a merge and on the merged note', /can’t be undone in the app yet/.test(src('src/renderer/src/components/MergeDialog.tsx')) && /base\.merged && !APP_UNMERGE && <p/.test(view));
-  check('9a: the CLI lists the known gaps and stops unless --yes (or a dry run)',
-    /if \(args\.flags\['dry-run'\] !== true && args\.flags\.yes !== true\) throw new CliError\(UNMERGE_LIMITS\);\s*const res = await unmergeRecordingCli/.test(cli) && (cli.match(/unmergeRecordingCli\(/g) ?? []).length === 1);
+  check('9a: a merged note has one Unmerge button, which asks first, and again when the note was edited since',
+    /base\.merged\s*\? <button[^>]*title="Split this note[^]{0,80}onClick=\{\(\) => void unmerge\(\)\}/.test(view) && (view.match(/void unmerge\(\)/g) ?? []).length === 1
+    && /const unmerge = async[^]{0,120}if \(!window\.confirm\([^]{0,260}recordingsUnmerge\(base\.id\);\s*if \(!r\.ok && r\.edited\) \{\s*if \(!window\.confirm\([^]{0,360}recordingsUnmerge\(base\.id, true\)/.test(view));
+  check('9a: …through the same function as the CLI, forced only on that second yes',
+    /RecordingsUnmerge, async [^\n]*\n\s*try \{\n\s*const r = await unmergeRecordingCli\(eventId, \{ dryRun: false, force: force === true \}\)/.test(main) && (cli.match(/unmergeRecordingCli\(/g) ?? []).length === 1);
+  check('9a: nothing says unmerge is still to come', ![view, main, cli, src('src/renderer/src/components/MergeDialog.tsx'), src('src/main/notesStore.ts'), src('src/main/recordingMerge.ts'), src('README.md')].some((x) => /UNMERGE_LATER|APP_UNMERGE|not in the app yet|next version/.test(x)));
 }
 {
   // the first recording's audio is gone when an edited --into merge is unmerged
@@ -885,6 +885,72 @@ for (const into of [null, INTO]) {
     check(`9b: ${what}: ${fail.remove ? 'its account was named before the delete, and it says the note goes back up' : 'nothing is owed'}`, eq(before, fail.remove ? ['a'] : []) && /goes back up/.test(r.line) === !!fail.remove, { before, r });
     check(`9b: ${what} → not ok, so nothing is unmerged${fail.remove ? '' : ', nothing deleted'}`, !r.ok && /nothing was unmerged/.test(r.line) && (fail.remove || r.gone.length === 0), r);
   }
+}
+
+// ── 9c. a delete Drive cut short, then unmerged again ────────────────────
+{
+  // the real meetingArchive.ts over a Drive kept in memory
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-mea-'));
+  const g = globalThis.__ycalMea = { home, files: [], stuck: [], unreadable: false };
+  const stubs = {
+    electron: `export const app = { getPath: () => globalThis.__ycalMea.home };`,
+    './auth': 'export const authClientForAccount = () => ({});',
+    './tokenStore': `export const getAccount = (id) => ({ id }); export const listAccounts = () => [{ id: 'a' }];`,
+    './recorderLog': 'export const rlog = () => {};',
+    './driveAppData': `const g = globalThis.__ycalMea; export class DriveAppDataAPI {
+      async list() { return g.files.map((f) => ({ id: f.name, name: f.name, modifiedTime: f.modifiedTime })); }
+      async file(name) { const f = g.files.find((x) => x.name === name); return f ? { id: f.name, name } : null; }
+      async read(id) { if (g.unreadable && /meta/.test(id)) throw new Error('timeout'); return Buffer.from(g.files.find((f) => f.name === id).body); }
+      async delete(id) { if (g.stuck.some((x) => id.includes(x))) throw new Error('503'); g.files = g.files.filter((f) => f.name !== id); }
+    }`,
+  };
+  const A = await import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({
+    entryPoints: [path.join(ROOT, 'src/main/meetingArchive.ts')], bundle: true, format: 'esm', platform: 'node', write: false, alias: { '@shared': path.join(ROOT, 'src/shared') },
+    plugins: [{ name: 'stubs', setup(b) {
+      b.onResolve({ filter: /^(electron|\.\/(auth|tokenStore|recorderLog|driveAppData))$/ }, (x) => ({ path: x.path, namespace: 'stub' }));
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, (x) => ({ contents: stubs[x.path], loader: 'js' }));
+    } }],
+  })).outputFiles[0].text).toString('base64'));
+  const MERGED = '[merged transcript of 2 segments — x]\n[00:01] Me: a\n', SUFFIX = { meta: 'meta.json', transcript: 'transcript.txt', summary: 'summary.md' };
+  let day = 10;
+  // one upload: every file it writes gets Drive's time, as an upsert does
+  const up = (hostname, kinds, transcript = MERGED) => { day++; for (const k of kinds) {
+    const name = `meet__cal-book.${SUFFIX[k]}`;
+    g.files = [...g.files.filter((f) => f.name !== name), { name, modifiedTime: `2026-12-${day}T00:00:00.000Z`, body: { meta: JSON.stringify({ hostname }), transcript, summary: `by ${hostname}` }[k] }];
+  } };
+  const drive = {
+    accountIds: () => ['a'],
+    archive: (e, id) => A.listMeetingArchive(e, id),
+    transcript: async () => g.files.find((f) => /transcript/.test(f.name)).body,
+    remove: async (e, id) => { const r = await A.deleteMeetingArchive(e, id); return r.error ? { error: r.error } : r.failed ? { error: `${r.failed} left` } : {}; },
+  };
+  let begun;
+  const run = () => M.removeMergedArchive('cal-book', drive, 'mini', MERGED, (id, at) => { begun = { ...begun, [id]: at }; }, begun);
+  const left = () => g.files.map((f) => f.name.split('.')[1]).sort();
+  // our note, of which Drive would not delete `stuck`
+  const cut = async (...stuck) => { g.files = []; begun = {}; up('mini', ['meta', 'transcript', 'summary']); g.stuck = stuck; const r = await run(); g.stuck = []; return !r.ok && eq(left(), [...stuck].sort()); };
+  for (const [stuck, blind] of [[['summary'], false], [['meta', 'summary'], false], [['meta', 'summary'], true], [['meta'], false]]) {
+    const was = await cut(...stuck); g.unreadable = blind;
+    const r = await run(); g.unreadable = false;
+    check(`9c: ${stuck.join(' and ')} could not be deleted${blind ? ', and the metadata can\'t be read now' : ''}: unmerged again, the rest goes`, was && r.ok && r.removed === 1 && eq(left(), []), { was, r, left: left() });
+  }
+  check('9c: nothing left there is fine', (await run()).ok);
+  for (const [what, kinds, stuck, text] of [
+    ['summary, its metadata not up', ['summary'], ['meta', 'summary']],
+    ['summary, no metadata there at all', ['summary'], ['summary']],
+    ['merged transcript, its metadata not up', ['transcript'], ['meta', 'summary'], MERGED + 'other'],
+  ]) {
+    const was = await cut(...stuck); up('air', kinds, text);
+    const before = left(), r = await run();
+    check(`9c: another Mac put its own ${what}: not ok, nothing deleted`, was && !r.ok && /which Mac/.test(r.line) && eq(left(), before), { was, r, left: left() });
+  }
+  await cut('meta', 'summary'); up('air', ['summary', 'meta']); g.unreadable = true;
+  const other = await run(); g.unreadable = false;
+  const kept = await run();
+  check('9c: another Mac\'s whole note stays, whether or not its metadata can be read', !other.ok && kept.ok && kept.kept === 1 && eq(left(), ['meta', 'summary']), { other, kept, left: left() });
+  await cut('meta', 'summary'); up('mini', ['transcript', 'summary', 'meta']);
+  check('9c: our note went back up in between: it is removed whole', (await run()).ok && eq(left(), []), left());
+  fs.rmSync(home, { recursive: true, force: true }); delete globalThis.__ycalMea;
 }
 
 // ── 10. the real post-meet.sh prompt (stub claude) ───────────────────────
