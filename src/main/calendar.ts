@@ -7,6 +7,7 @@ import { authClientForAccount } from './auth';
 import { listAccounts, getAccount } from './tokenStore';
 import { NETWORK_TIMEOUT_MS, withNetworkTimeout } from './networkTimeout';
 import { findMeetRecordings, type MeetRecordingRef } from '@shared/meetImport';
+import { resolveEventAccount } from '@shared/eventAccount';
 import type {
   CalendarSummary,
   CalendarEvent,
@@ -160,28 +161,31 @@ function cal(accountId: string): calendar_v3.Calendar {
 
 // Which signed-in account owns this calendar event? Used when a recording
 // has to be archived but its in-memory accountId is gone (a retried or
-// backfilled upload) — falling back to "the first account" put work
-// meetings into a personal Drive (2026-10-22). Looks the id up on each
-// account's primary calendar (an invite lands there with the same id,
-// recurring instance suffix included). Several accounts see it (both were
-// invited) → the one in the organizer's domain. null when no account can
-// see the event, or every lookup failed.
+// backfilled upload) or was never known (`recordings merge --into`) — falling
+// back to "the first account" put work meetings into a personal Drive
+// (2026-10-22). The rules, and why an account that can't be asked makes the
+// answer null, are in @shared/eventAccount.
 export async function findEventAccount(eventId: string): Promise<string | null> {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
   if (isDemoMode()) return demoAccounts()[0]?.id ?? null;
-  const hits: Array<{ accountId: string; email: string; organizer: string }> = [];
-  for (const acc of listAccounts()) {
-    try {
-      const res = await withNetworkTimeout(`${acc.email}/events.get`, () =>
-        cal(acc.id).events.get({ calendarId: 'primary', eventId }, { timeout: NETWORK_TIMEOUT_MS }));
-      if (res.data.status === 'cancelled') continue;
-      hits.push({ accountId: acc.id, email: acc.email, organizer: res.data.organizer?.email ?? '' });
-    } catch { /* 404 on this account, or unreachable — not this one */ }
-  }
-  if (hits.length <= 1) return hits[0]?.accountId ?? null;
-  const domain = (email: string) => email.split('@')[1]?.toLowerCase() ?? '';
-  const sameDomain = hits.find((h) => h.organizer && domain(h.email) === domain(h.organizer));
-  return (sameDomain ?? hits[0]).accountId;
+  const accounts = listAccounts();
+  return resolveEventAccount({
+    accounts,
+    calendars: listAllCalendars,
+    get: async (accountId, calendarId) => {
+      const email = accounts.find((a) => a.id === accountId)?.email ?? accountId;
+      try {
+        const res = await withNetworkTimeout(`${email}/events.get`, () =>
+          cal(accountId).events.get({ calendarId, eventId }, { timeout: NETWORK_TIMEOUT_MS }));
+        return res.data.status === 'cancelled' ? null : { organizer: res.data.organizer?.email ?? '' };
+      } catch (e) {
+        const status = (e as { response?: { status?: number } } | null)?.response?.status;
+        // 400: an id that calendar could never hold. Anything else is "couldn't ask".
+        if (status === 404 || status === 410 || status === 400) return null;
+        throw e;
+      }
+    },
+  });
 }
 
 /**
