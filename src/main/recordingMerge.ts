@@ -1319,11 +1319,16 @@ export async function checkIntoRemote(eventId: string, drive: IntoDrive): Promis
 /**
  * Everything `ycal recordings merge` does short of the summary run: the
  * Drive pre-check for `--into` (refuses on "exists" and on "couldn't check"
- * unless --force; --dry-run shows the answer), then mergeSegmentsFor.
+ * unless --force; --dry-run shows the answer), then mergeSegmentsFor. A merge
+ * without `--into` is refused only for a note known not to be this Mac's
+ * (`othersNote`): when Drive can't say, its upload asks again.
  */
 export async function mergeForCli(
   opts: Omit<MergeOptions, 'gapMinutes'> & { eventIds: string[] },
-  deps: { drive: IntoDrive; localHostname: string; log?: (line: string) => void; intents?: IntentsPort },
+  deps: {
+    drive: IntoDrive; localHostname: string; log?: (line: string) => void; intents?: IntentsPort;
+    othersNote?: (primary: SegmentFile) => Promise<{ hostname: string | null; uploadedAt: string | null } | null>;
+  },
 ): Promise<{ ok: boolean; text: string; plan: MergePlan | null }> {
   const head = `${EXPERIMENTAL_LINE}\n` + (opts.dryRun ? 'DRY RUN — nothing written\n' : '');
   let remoteLine = '';
@@ -1341,6 +1346,19 @@ export async function mergeForCli(
     if (!verdict.ok) {
       if (!opts.dryRun) deps.log?.(`merge(cli) --into ${opts.into.eventId} refused — ${verdict.detail}`);
       return { ok: false, text: head + remoteLine + `REFUSED: ${verdict.detail}\n`, plan: null };
+    }
+  }
+  if (!opts.into && deps.othersNote) {
+    const ahead = mergeSegmentsFor({ ...opts, gapMinutes: Number.MAX_SAFE_INTEGER, dryRun: true });
+    const other = ahead.ok && ahead.primary && (!ahead.upToDate || opts.force) ? await deps.othersNote(ahead.primary) : null;
+    if (other) {
+      const detail = `Drive already holds a note for this event from ${other.hostname ? `another Mac (${other.hostname}${other.uploadedAt ? `, uploaded ${other.uploadedAt}` : ''})` : 'an unknown Mac'}, and the merged note would replace it. To use this Mac's recordings instead, Re-summarize the event's own recording here first, then merge`;
+      if (!opts.force) {
+        if (!opts.dryRun) deps.log?.(`merge(cli) ${ahead.primary!.eventId} refused — ${detail}`);
+        const refused = `${detail} — use --force to merge on this Mac only`;
+        return { ok: false, text: head + `REFUSED: ${refused}\n`, plan: null };
+      }
+      remoteLine = `drive    another Mac's note stays on Drive — --force given, merging on this Mac only\n`;
     }
   }
   const plan = mergeSegmentsFor({ ...opts, gapMinutes: Number.MAX_SAFE_INTEGER });
@@ -1548,6 +1566,20 @@ export function mergeAwareDuration(audioFile: string, superseded?: ReadonlySet<s
   if (sum > 0 || info.into === true) return { seconds: Math.round(sum) };
   try { return { transcriptText: fs.readFileSync(`${base}.segment-transcript.txt`, 'utf8') }; }
   catch { return { transcriptText: null }; }
+}
+
+/** Does it hold a merge filed under its own event (not an `--into` record)? */
+export function isPlainMerge(audioFile: string): boolean {
+  const info = readJson(`${audioFile.replace(/\.m4a$/, '')}.merge.json`);
+  return info !== null && info.into !== true;
+}
+
+/** The transcripts this Mac may have uploaded for it: the one it has now, and its own from before a merge. */
+export function ownTranscripts(audioFile: string): string[] {
+  const base = audioFile.replace(/\.m4a$/, '');
+  return [`${base}.transcript.txt`, `${base}.segment-transcript.txt`].flatMap((f) => {
+    try { return [fs.readFileSync(f, 'utf8')]; } catch { return []; }
+  });
 }
 
 /** Does this recording hold a merge result (plain primary or --into record)? */
