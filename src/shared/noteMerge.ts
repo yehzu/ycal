@@ -26,7 +26,13 @@ export interface MergeMark {
   ready: boolean;
   /** The recordings with a Drive note of their own that the merged one replaces. */
   hides: Array<{ eventId: string; startedAt: number }>;
+  /** Not merged yet: this device is about to (ms). Only holds others off, and not for long. */
+  claimedAt?: number;
 }
+
+/** A claim nobody followed up (yCal quit) stops counting after this. */
+export const MERGE_CLAIM_MS = 30 * 60_000;
+export const claimExpired = (m: MergeMark, now: number): boolean => m.claimedAt !== undefined && Math.abs(now - m.claimedAt) > MERGE_CLAIM_MS;
 
 export interface UnmergeAsk {
   v: 1;
@@ -57,7 +63,31 @@ export function parseMergeSync(fileName: string, text: string): { mark: MergeMar
   if (!fileName.startsWith(MARK) || !Array.isArray(b.hides)) return null;
   const hides = (b.hides as Array<Record<string, unknown> | null>).filter((h) => !!h && str(h.eventId) && time(h.startedAt))
     .map((h) => ({ eventId: h!.eventId as string, startedAt: h!.startedAt as number }));
-  return { mark: { ...who, ready: b.ready === true, hides } };
+  return { mark: { ...who, ready: b.ready === true, hides, ...(time(b.claimedAt) ? { claimedAt: b.claimedAt } : {}) } };
+}
+
+/**
+ * Two Macs merging their own recordings into one calendar event: which one
+ * was there first? Each has put its mark in every account it is signed in to.
+ * `accounts` = this Mac's, each with the marks for that event as listed after
+ * its own went in. Two Macs share at least one account or never meet; the
+ * first shared one by name decides, so both reach the same answer: the mark
+ * Drive created first, by device on a tie. Null = this Mac is.
+ */
+export function mergeRival(
+  accounts: ReadonlyArray<{ account: string; marks: ReadonlyArray<{ mark: MergeMark; createdAt: number }> }>, selfDeviceId: string, now: number,
+): MergeMark | null {
+  const settled = new Set<string>();
+  for (const { marks } of [...accounts].sort((a, b) => (a.account < b.account ? -1 : 1))) {
+    const own = marks.find((m) => m.mark.deviceId === selfDeviceId);
+    if (!own) continue;
+    for (const r of marks) {
+      if (r === own || settled.has(r.mark.deviceId) || claimExpired(r.mark, now)) continue;
+      settled.add(r.mark.deviceId);
+      if (r.createdAt < own.createdAt || (r.createdAt === own.createdAt && r.mark.deviceId < selfDeviceId)) return r.mark;
+    }
+  }
+  return null;
 }
 
 /** An event's note on Drive, as the listing has it. */

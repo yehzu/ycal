@@ -47,8 +47,8 @@ check('asked for an earlier merge of the same recordings: the new one stays merg
 
 const mn = S.mergeMarkName('cal/1 x', 'dev_1'), an = S.unmergeAskName('cal/1 x', 'dev_1');
 check('file names: safe, told apart, not the archive\'s', S.isMergeSyncName(mn) && S.isMergeSyncName(an) && mn !== an && ![mn, an].some((n) => n.startsWith('meet__') || /[/ ]/.test(n)) && !S.isMergeSyncName('meet__cal.meta.json'), [mn, an]);
-const back = S.parseMergeSync(mn, JSON.stringify(mark())), askBack = S.parseMergeSync(an, JSON.stringify(ask()));
-check('written and read back the same', JSON.stringify(back.mark) === JSON.stringify(mark()) && JSON.stringify(askBack.ask) === JSON.stringify(ask()), { back, askBack });
+const parsed = S.parseMergeSync(mn, JSON.stringify(mark())), askBack = S.parseMergeSync(an, JSON.stringify(ask()));
+check('written and read back the same', JSON.stringify(parsed.mark) === JSON.stringify(mark()) && JSON.stringify(askBack.ask) === JSON.stringify(ask()), { parsed, askBack });
 check('broken, half-written, or from a later version: says nothing', ['', '{', 'null', '[]', JSON.stringify(mark({ v: 2 })), JSON.stringify(mark({ hides: 'x' })), JSON.stringify(mark({ mergeId: '' }))].every((t) => S.parseMergeSync(mn, t) === null) && S.parseMergeSync(an, JSON.stringify(ask({ askedAt: null }))) === null);
 check('one bad entry in the list of recordings: only that one is dropped', S.parseMergeSync(mn, JSON.stringify(mark({ hides: [null, { eventId: 'x' }, { eventId: 'meet-a', startedAt: T }] }))).mark.hides.length === 1);
 
@@ -56,14 +56,17 @@ check('one bad entry in the list of recordings: only that one is dropped', S.par
 {
   // acct → name → body. A Mac is signed in to some accounts; `down` = accounts it can't reach; `failAfter` = quits after n changes.
   const accts = { work: new Map(), home: new Map() };
+  let clock = 1_000_000;
+  const born = new Map();   // Drive's createdTime, kept when a file is written again
+  let turn = async () => {};   // whose turn it is, when two run at once
   const mac = (deviceId, signedIn, merges = []) => {
-    const m = { deviceId, hostname: deviceId.toUpperCase(), merges: () => m.list, list: merges, down: [], busy: false, undone: [], failAfter: Infinity, log: () => {}, now: () => 7 };
+    const m = { deviceId, hostname: deviceId.toUpperCase(), merges: () => m.list, list: merges, down: [], busy: false, undone: [], failAfter: Infinity, log: () => {}, now: () => clock, wait: async () => { clock++; } };
     const at = (a) => { if (m.down.includes(a)) throw new Error('offline'); return accts[a]; };
     const change = () => { if (m.failAfter-- <= 0) throw new Error('quit'); };
     m.unmerge = async (ev) => { if (m.busy) return false; m.undone.push(ev); m.list = m.list.filter((x) => x.eventId !== ev); return true; };
     m.drive = {
-      accountIds: () => signedIn, list: async (a) => [...at(a).keys()].map((n) => ({ id: n, name: n })),
-      read: async (a, n) => at(a).get(n), put: async (a, n, b) => { change(); at(a).set(n, b); }, remove: async (a, n) => { change(); at(a).delete(n); },
+      accountIds: () => signedIn, accountName: (a) => a, list: async (a) => { await turn(m); return [...at(a).keys()].filter((n) => { const left = m.lag?.get(a + n) ?? 0; if (left > 0) m.lag.set(a + n, left - 1); return left <= 0; }).map((n) => ({ id: n, name: n, createdTime: new Date(born.get(a + n)).toISOString() })); },
+      read: async (a, n) => at(a).get(n), put: async (a, n, b) => { await turn(m); change(); if (!at(a).has(n)) born.set(a + n, ++clock); at(a).set(n, b); }, remove: async (a, n) => { await turn(m); change(); at(a).delete(n); },
     };
     return m;
   };
@@ -124,6 +127,55 @@ check('one bad entry in the list of recordings: only that one is dropped', S.par
   air.down = [];
   const none = await Y.askToUnmerge('other', air);
   check('asked for a note no Mac merged: refused', !none.ok && /no other Mac/.test(none.error), none);
+
+  // two Macs merging into one event at the same moment: many orders of their Drive calls
+  const race = async (order, a, b) => {
+    accts.work.clear(); accts.home.clear();
+    const waiting = new Map(); let k = 0;
+    turn = (m) => new Promise((r) => waiting.set(m, r));
+    const done = new Set(), out = new Map();
+    for (const m of [a, b]) void Y.claimMerge('cal', m).then((r) => { out.set(m, r); done.add(m); });
+    while (done.size < 2) {
+      await new Promise((r) => setImmediate(r));
+      const ready = [a, b].filter((m) => waiting.has(m));
+      if (!ready.length) continue;
+      const pick = ready.length === 2 ? ready[(order >> k++) & 1] : ready[0];
+      const go = waiting.get(pick); waiting.delete(pick); go();
+    }
+    turn = async () => {};
+    return [a, b].filter((m) => out.get(m).ok).length;
+  };
+  const wins = {};
+  for (const [what, A, B] of [['the same accounts', ['work', 'home'], ['home', 'work']], ['one account in common', ['work', 'home'], ['home']], ['the other way round', ['home'], ['work', 'home']]]) {
+    const n = {};
+    for (let order = 0; order < 1024; order++) { const w = await race(order, mac('m5', A), mac('mini', B)); n[w] = (n[w] ?? 0) + 1; }
+    wins[what] = n;
+  }
+  check('two Macs merge into one event at once, 3,072 orders of their Drive calls: never both', Object.values(wins).every((n) => !n[2]), wins);
+  check('…and one of them does get to', Object.values(wins).every((n) => !n[0]), wins);
+
+  ({ m5, mini, air } = start());
+  await Y.syncMerges(m5);
+  const late = await Y.claimMerge('cal', mini);
+  check('merged on another Mac already: refused, it names that Mac, and takes its own claim back', !late.ok && /M5 has already merged/.test(late.refused) && names() === 2, { late, n: names() });
+  const same = await Y.claimMerge('cal', m5);
+  check('this Mac merges its own again: it keeps its place', same.ok && names() === 2, same);
+  accts.work.clear(); accts.home.clear();
+  await Y.claimMerge('cal', mini);                       // …and yCal quits there
+  const soon = await Y.claimMerge('cal', air);
+  clock += S.MERGE_CLAIM_MS + 1;
+  const later = await Y.claimMerge('cal', air);
+  check('a claim left by a quit holds the others off for half an hour, no longer', !soon.ok && /is merging/.test(soon.refused) && later.ok, { soon, later });
+  const back = await Y.claimMerge('cal', mini);
+  check('…and the Mac that left it goes to the back of the line', !back.ok, back);
+  accts.work.clear(); accts.home.clear(); mini.down = ['home'];
+  const cut = await Y.claimMerge('cal', mini); mini.down = [];
+  check('one account can\'t be reached: refused, nothing left behind', !cut.ok && /could not be checked/.test(cut.refused) && names() === 0, { cut, n: names() });
+  mini.lag = new Map([['homenote-merge.cal.mini.json', 2]]);
+  const slow = await Y.claimMerge('cal', mini);
+  check('Drive lists the new mark a little late: waited for', slow.ok, slow);
+  await Y.syncMerges(mini);
+  check('a claim under way is not swept as a merge that is gone', names() === 2, names());
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -37,7 +37,7 @@ import type { CalendarEvent, RecentRecording, RecorderRoomTab, RecordingStatus, 
 import { dedupEvents } from '@shared/dedup';
 import { getUiSettings } from './settings';
 import { getCaptureMic, getCaptureVoiceProcessing, getDeviceId, peekDeviceId } from './device';
-import { askToUnmerge, syncMerges } from './mergeSync';
+import { askToUnmerge, claimMerge, syncMerges } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
 import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
 import { setRecordings } from './recorderBus';
@@ -3327,6 +3327,14 @@ export async function mergeRecordingsCli(
     }
     accountLine = `account  ${accountId ? listAccounts().find((a) => a.id === accountId)?.email ?? accountId : 'unknown — the merged note stays on this Mac until it is found'}\n`;
   }
+  // Another Mac may be merging its own recordings into the same event.
+  const claim = opts.into && !isAdHocId(opts.into) && !opts.dryRun ? await claimMerge(opts.into, {
+    drive: syncDrive, deviceId: getDeviceId(), hostname: os.hostname().replace(/\.local$/, ''), now: Date.now, wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+  }) : null;
+  if (claim && !claim.ok && !opts.force) {
+    rlog(`merge --into ${opts.into} refused — ${claim.refused}`);
+    return { ok: false, refused: claim.refused, text: `${EXPERIMENTAL_LINE}\nREFUSED: ${claim.refused}\n` };
+  }
   const res = await mergeForCli({
     dir: recordingsDir(), eventIds, dryRun: opts.dryRun, force: opts.force,
     into: opts.into ? { eventId: opts.into, title: opts.title } : undefined,
@@ -3335,6 +3343,7 @@ export async function mergeRecordingsCli(
   }, { drive: intoDrive, localHostname: os.hostname(), log: (line) => rlog(line), intents: intentsPort });
   let text = accountLine + res.text;
   const plan = res.plan;
+  if (plan?.written) void syncMergeMarks(); else await claim?.release();
   if (opts.background && plan?.written && plan.primary) {
     const p = plan.primary;
     void summarizeMerge(p, accountId).catch((e) => rlog(`merge(app) summary of ${p.eventId} failed — retried later: ${e instanceof Error ? e.message : String(e)}`));
@@ -3473,7 +3482,7 @@ export function syncMergeMarks(): Promise<void> {
       mergeSyncAgain = false;
       mergeSyncOwed = true;
       const r = await syncMerges({
-        drive: syncDrive, deviceId: getDeviceId(), hostname: os.hostname().replace(/\.local$/, ''), log: rlog,
+        drive: syncDrive, deviceId: getDeviceId(), hostname: os.hostname().replace(/\.local$/, ''), log: rlog, now: Date.now,
         merges: () => localMerges(recordingsDir()),
         // The user was told on the other Mac that edits of the merged note go to a file.
         unmerge: async (eventId) => {

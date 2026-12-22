@@ -22,6 +22,7 @@ export interface AppDataFile {
   name: string;
   size?: string;
   modifiedTime?: string;
+  createdTime?: string;
 }
 
 // Ceiling on how many pages list() will follow. At Drive's max pageSize
@@ -57,7 +58,7 @@ export class DriveAppDataAPI {
             pageSize: 1000,
             spaces: 'appDataFolder',
             pageToken,
-            fields: 'nextPageToken, files(id, name, size, modifiedTime)',
+            fields: 'nextPageToken, files(id, name, size, modifiedTime, createdTime)',
           },
           { timeout: NETWORK_TIMEOUT_MS },
         ),

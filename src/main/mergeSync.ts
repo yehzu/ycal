@@ -1,12 +1,14 @@
 // Merges and unmerges between the user's Macs, over Drive (@shared/noteMerge
 // has the files and the rules). Electron-free: Drive and the recorder come in
 // as ports, so tests/merge-sync runs it for several Macs on one Drive.
-import { type MergeMark, type UnmergeAsk, isMergeSyncName, mergeMarkName, parseMergeSync, unmergeAskName } from '@shared/noteMerge';
+import { type MergeMark, type UnmergeAsk, claimExpired, isMergeSyncName, mergeMarkName, mergeRival, parseMergeSync, unmergeAskName } from '@shared/noteMerge';
 import type { LocalMerge } from './recordingMerge';
 
-export interface SyncFile { id: string; name: string; modifiedTime?: string }
+export interface SyncFile { id: string; name: string; modifiedTime?: string; createdTime?: string }
 export interface SyncDrive {
   accountIds(): string[];
+  /** The same on every Mac signed in to it. */
+  accountName(accountId: string): string;
   /** Throws when the account can't be asked. */
   list(accountId: string): Promise<SyncFile[]>;
   read(accountId: string, fileId: string): Promise<string>;
@@ -39,6 +41,7 @@ export interface SyncDeps {
   drive: SyncDrive;
   deviceId: string;
   hostname: string;
+  now(): number;
   merges(): LocalMerge[];
   /** Undo this merge here, keeping a copy of edits made on the merged note. false = not now (busy, Drive away). */
   unmerge(eventId: string): Promise<boolean>;
@@ -87,6 +90,7 @@ export async function syncMerges(deps: SyncDeps): Promise<SyncReport> {
       }
       for (const x of mine) {
         if (now.some((m) => m.eventId === x.mark.eventId)) continue;
+        if (x.mark.claimedAt !== undefined && !claimExpired(x.mark, deps.now())) continue;   // being merged right now
         // The mark goes last, a request without one is never looked at again —
         // but a mark without its request hides: first it stops hiding.
         if (x.mark.ready) await deps.drive.put(accountId, x.file.name, JSON.stringify({ ...x.mark, ready: false }));
@@ -100,6 +104,55 @@ export async function syncMerges(deps: SyncDeps): Promise<SyncReport> {
     }
   }
   return report;
+}
+
+export interface MergeClaim { ok: boolean; refused?: string; /** Nothing was merged after all. */ release(): Promise<void> }
+
+/**
+ * Before this Mac merges into a calendar event: say so on Drive, then look
+ * whether another Mac was first. The mark is the merge's own, filled in once
+ * it is made (syncMerges), so it keeps its place in line. An account that
+ * can't be asked refuses: the other Mac could be in exactly that one.
+ */
+export async function claimMerge(eventId: string, deps: { drive: SyncDrive; deviceId: string; hostname: string; now: () => number; wait: (ms: number) => Promise<void> }): Promise<MergeClaim> {
+  const file = mergeMarkName(eventId, deps.deviceId);
+  const placed: string[] = [];
+  const release = async (): Promise<void> => {
+    for (const a of placed) {
+      try { for (const f of await deps.drive.list(a)) if (f.name === file) await deps.drive.remove(a, f.id); } catch { /* it expires */ }
+    }
+  };
+  try {
+    const body = JSON.stringify({ v: 1, eventId, mergeId: 'claim', deviceId: deps.deviceId, hostname: deps.hostname, ready: false, hides: [], claimedAt: deps.now() } satisfies MergeMark);
+    const accounts = deps.drive.accountIds();
+    for (const a of accounts) {
+      // Merged here before: it keeps its place. An old claim does not: another
+      // Mac may have gone ahead when it ran out.
+      const own = await readMergeFiles((await deps.drive.list(a)).filter((f) => f.name === file), (id) => deps.drive.read(a, id));
+      if (own.marks.some((x) => x.mark.claimedAt === undefined)) continue;
+      for (const f of await deps.drive.list(a)) if (f.name === file) await deps.drive.remove(a, f.id);
+      await deps.drive.put(a, file, body);
+      placed.push(a);
+    }
+    const seen = [];
+    for (const account of accounts) {
+      // Drive may list a new file a moment late; while ours is missing, another's can be too.
+      for (let tries = 0; ; tries++) {
+        const { marks } = await readMergeFiles(await deps.drive.list(account), (id) => deps.drive.read(account, id));
+        const here = marks.filter((x) => x.mark.eventId === eventId).map((x) => ({ mark: x.mark, createdAt: Date.parse(x.file.createdTime ?? '') || 0 }));
+        if (here.some((x) => x.mark.deviceId === deps.deviceId)) { seen.push({ account: deps.drive.accountName(account), marks: here }); break; }
+        if (tries >= 4) throw new Error('what was just written there is not listed yet');
+        await deps.wait(1_000);
+      }
+    }
+    const rival = mergeRival(seen, deps.deviceId, deps.now());
+    if (!rival) return { ok: true, release };
+    await release();
+    return { ok: false, refused: `${rival.hostname || 'another Mac'} ${rival.claimedAt === undefined ? 'has already merged its recordings' : 'is merging its recordings'} into this event — unmerge that note first, or merge there`, release };
+  } catch (e) {
+    await release();
+    return { ok: false, refused: `Drive could not be checked for a merge on another Mac (${e instanceof Error ? e.message : String(e)}) — try again when online`, release };
+  }
 }
 
 /**
