@@ -410,6 +410,7 @@ export function addToMerge(dir: string, noteId: string, takeKey: string, opts: {
   if (primaries.length !== 1) return no(`no merged note for ${noteId}`);
   const primary = primaries[0];
   const info = readJson(`${primary.base}.merge.json`)!;
+  if (info.unmerging === true) return no(UNMERGE_CUT_SHORT);
   const take = everything.find((s) => s.key === takeKey);
   const outside = takesOutside(primary.audioFile).find((x) => x.key === takeKey);
   if (!take || !outside) return no(`${takeKey} is not a recording of this event outside its merged note`);
@@ -467,8 +468,40 @@ export function addToMerge(dir: string, noteId: string, takeKey: string, opts: {
   return plan;
 }
 
+const UNMERGE_CUT_SHORT = 'unmerging this note was cut short — unmerge it again to finish first';
+
+/** Write fields into a merge's record, whole or not at all. */
+function stampMerge(base: string, fields: Record<string, unknown>): void {
+  const file = `${base}.merge.json`;
+  const info = readJson(file);
+  if (!info) return;
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...info, ...fields }, null, 2));
+  fs.renameSync(`${file}.tmp`, file);
+}
+
+/**
+ * Is this recording a merged note yCal quit in the middle of unmerging? Its
+ * edits may be the first recording's again: a new merged summary, or one more
+ * recording, would change them, and the next unmerge would take that for the
+ * user's own work. Why it can't be done now, null = it can.
+ */
+export function unmergeCutShort(audioFile: string): string | null {
+  return readJson(`${audioFile.replace(/\.m4a$/, '')}.merge.json`)?.unmerging === true ? UNMERGE_CUT_SHORT : null;
+}
+
+/** The accounts whose archive an unmerge began to empty (noteRemoving, before each delete). */
+export function removingFrom(base: string): string[] {
+  const x = readJson(`${base}.merge.json`)?.removing;
+  return Array.isArray(x) ? x.filter((a): a is string => typeof a === 'string') : [];
+}
+export function noteRemoving(base: string, accountId: string): void {
+  const before = removingFrom(base);
+  if (!before.includes(accountId)) stampMerge(base, { removing: [...before, accountId] });
+}
+
 /** Why a take can't be transcribed again, null = it can (reprocessRecording asks first). */
 export function reprocessBlocked(audioFile: string): string | null {
+  if (unmergeCutShort(audioFile)) return UNMERGE_CUT_SHORT;
   const everything = loadSegments(path.dirname(audioFile));
   const self = everything.find((x) => path.resolve(x.audioFile) === path.resolve(audioFile));
   if (self && everything.some((x) => x.eventId === self.eventId && readJson(`${x.base}.merge.json`)?.adding === self.key)) {
@@ -982,8 +1015,8 @@ const largest = (takes: SegmentFile[]): SegmentFile | null => {
 export const uploadPendingPath = (audioFile: string): string => audioFile.replace(/\.m4a$/, '.upload-pending.json');
 
 /**
- * The first thing an unmerge writes. The merge's own work still to do is
- * called off: a summary retry or a run resumed at launch would write the
+ * The first thing an unmerge writes, after its mark that it began
+ * (unmergeCutShort). The merge's own work still to do is called off: a summary retry or a run resumed at launch would write the
  * merged meeting's summary over the one just restored, or change the entry a
  * second run compares. Then `next`, the recording whose note is the event's
  * from here on, is what Drive is owed (its marker waits for merge.json to be
@@ -992,6 +1025,7 @@ export const uploadPendingPath = (audioFile: string): string => audioFile.replac
  * transcript) there is nothing to protect: what waited still goes up.
  */
 function settleUnmerge(primary: SegmentFile, into: boolean, next: SegmentFile | null, summarized: boolean, all: SegmentFile[]): void {
+  stampMerge(primary.base, { unmerging: true });
   const takes = all.filter((s) => s.eventId === primary.eventId);
   // The account one of them already knew: a cancelled event has none to be found by.
   const known = [...(next ? [next] : []), ...takes].flatMap((s) => [uploadPendingPath(s.audioFile), summaryPendingPath(s.audioFile)])
@@ -1329,9 +1363,11 @@ export interface ArchiveDrive extends IntoDrive {
  * there: the caller undoes nothing, so it can be tried again. Every account
  * is judged before the first delete; `beforeRemoving` runs before each, so
  * that a delete cut short is made good (the note is still merged here).
+ * `begun` = the accounts an earlier try began to delete in: what is left there
+ * without a transcript, and no other Mac's, is the rest of that same note.
  */
 export async function removeMergedArchive(
-  eventId: string, drive: ArchiveDrive, localHostname: string, own: string | null, beforeRemoving?: (accountId: string) => void,
+  eventId: string, drive: ArchiveDrive, localHostname: string, own: string | null, beforeRemoving?: (accountId: string) => void, begun: readonly string[] = [],
 ): Promise<{ ok: boolean; removed: number; kept: number; line: string }> {
   let started = false;
   try {
@@ -1341,10 +1377,12 @@ export async function removeMergedArchive(
     if (ids.length === 0) throw new Error('no Google account signed in');
     for (const id of ids) {
       const arch = await drive.archive(eventId, id);
-      if (!arch || !(arch.has.transcript || arch.has.summary)) continue;
-      const text = arch.has.transcript ? await drive.transcript(eventId, id) : null;
-      const ourMerge = !!text?.startsWith('[merged transcript of ') && (text === own || arch.meta?.hostname === localHostname);
-      if (ourMerge) ours.push(id); else kept++;
+      const holds = !!arch && (arch.has.transcript || arch.has.summary);
+      if (!holds && !begun.includes(id)) continue;
+      const text = arch?.has.transcript ? await drive.transcript(eventId, id) : null;
+      const rest = begun.includes(id) && !arch?.has.transcript && (arch?.meta?.hostname ?? localHostname) === localHostname;
+      const ourMerge = rest || !!text?.startsWith('[merged transcript of ') && (text === own || arch?.meta?.hostname === localHostname);
+      if (ourMerge) ours.push(id); else if (holds) kept++;
     }
     for (const id of ours) {
       beforeRemoving?.(id);

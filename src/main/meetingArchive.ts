@@ -1054,7 +1054,7 @@ export async function fetchArchiveMeta(eventId: string, accountId: string): Prom
 export async function deleteMeetingArchive(
   eventId: string,
   accountId?: string | null,
-): Promise<{ driveDeleted: number; error?: string }> {
+): Promise<{ driveDeleted: number; failed?: number; error?: string }> {
   try { fs.rmSync(cacheDir(eventId), { recursive: true, force: true }); } catch { /* best-effort */ }
 
   let acct = accountId ?? null;
@@ -1069,12 +1069,13 @@ export async function deleteMeetingArchive(
     const api = await apiFor(acct);
     const files = await api.list();
     let driveDeleted = 0;
+    let failed = 0;
     for (const f of files) {
       if (!f.id) continue;
       if (!f.name.startsWith(prefix)) continue;
-      try { await api.delete(f.id); driveDeleted += 1; } catch { /* skip one, keep going */ }
+      try { await api.delete(f.id); driveDeleted += 1; } catch { failed += 1; /* skip one, keep going */ }
     }
-    return { driveDeleted };
+    return { driveDeleted, ...(failed ? { failed } : {}) };
   } catch (e) {
     return { driveDeleted: 0, error: e instanceof Error ? e.message : String(e) };
   }
