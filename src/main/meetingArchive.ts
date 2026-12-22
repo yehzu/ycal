@@ -449,6 +449,9 @@ export interface UploadInput {
   uploadAudio: boolean;
   // Bypass the overwrite guard: the user explicitly reprocessed this file.
   force?: boolean;
+  // This Mac has a bigger recording of the event, the one whose note Notes
+  // shows: a different take for certain, so the guard makes no allowance.
+  outranked?: boolean;
   // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
   // has no capture of its own: no audioBytes is recorded, so the overwrite
   // guard never protects it from a real recording uploaded later.
@@ -501,7 +504,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
   } catch { /* missing audio → no guard basis */ }
   if (!input.force && localAudioBytes !== undefined) {
     const archived = await archivedCaptureBytes(api, input.eventId);
-    if (archived !== null && archived > localAudioBytes * OVERWRITE_GUARD_RATIO) {
+    if (archived !== null && archived > localAudioBytes * (input.outranked ? 1 : OVERWRITE_GUARD_RATIO)) {
       const reason = `archive already holds a bigger take (${archived} B > ${localAudioBytes} B)`;
       rlog(`upload(${input.eventId}) skipped — ${reason}`);
       return {
@@ -693,6 +696,19 @@ export async function listMeetingArchive(
   }
   if (!meta && !has.audio && !has.transcript && !has.summary) return null;
   return { eventId, accountId, meta, has, modifiedAt };
+}
+
+/// Has any of the files listMeetingArchive reads been written since `at` (its
+/// modifiedAt)? Each file is asked, not the listing. Throws when one can't be.
+export async function archiveWrittenSince(eventId: string, accountId: string, at: string): Promise<boolean> {
+  const api = await apiFor(accountId);
+  const safe = safeEventId(eventId);
+  for (const f of await api.list()) {
+    if (parseName(f.name)?.eventIdSafe !== safe) continue;
+    const now = await api.modifiedTime(f.id);
+    if (!now || now > at) return true;
+  }
+  return false;
 }
 
 // How many meta sidecars we pull from one account at a time. The meta

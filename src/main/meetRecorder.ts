@@ -41,7 +41,7 @@ import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalen
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady } from './recorderSetup';
-import { archiveStateAnywhere, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { isMeetImportTake } from './meetImport';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 import { listAccounts } from './tokenStore';
@@ -98,7 +98,7 @@ import { isAdHocId,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
+import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareEditedSummary, prepareMergedSummary } from './mergeEditsStore';
 
@@ -3246,6 +3246,7 @@ const intoDrive: ArchiveDrive = {
     return arch ? { has: arch.has, meta: arch.meta ? { hostname: arch.meta.hostname, uploadedAt: arch.meta.uploadedAt } : null, modifiedAt: arch.modifiedAt } : null;
   },
   transcript: async (eventId, accountId) => fs.readFileSync(await fetchMeetingArtifact(eventId, accountId, 'transcript'), 'utf8'),
+  writtenSince: archiveWrittenSince,
   remove: async (eventId, accountId) => {
     const { error, failed } = await deleteMeetingArchive(eventId, accountId);
     return error ? { error } : failed ? { error: `${failed} of its files could not be deleted` } : {};
@@ -3622,7 +3623,7 @@ async function postProcess(
         // transcript, the confirmed names and the parts' edited notes.
         // Any other note: only when the user added a speaker to it.
         const stem = audioFile.replace(/\.m4a$/, '');
-        const mergeInput = (mergedRecord ? prepareMergedSummary(stem, notesPort) : null) ?? (summaryOnly ? prepareEditedSummary(stem, eventId, notesPort) : null);
+        const mergeInput = (mergedRecord ? prepareMergedSummary(stem, notesPort) : null) ?? (summaryOnly ? prepareEditedSummary(stem, eventId, notesPort, rlog) : null);
         if (mergeInput) {
           envExtras.YCAL_SUMMARY_TRANSCRIPT = mergeInput.transcript;
           envExtras.YCAL_SUMMARY_HAND_LINES = mergeInput.handLines;
@@ -4235,6 +4236,11 @@ function stillCarriesNote(audioFile: string): boolean {
   try { return carriesEventNote(audioFile); } catch { return false; }
 }
 
+// In doubt the guard keeps its allowance.
+function outranked(audioFile: string): boolean {
+  try { return outrankedTake(audioFile); } catch { return false; }
+}
+
 // In doubt it is uploaded, as every recording always was.
 function waitsBesideMerge(audioFile: string): boolean {
   try { return besideMerge(audioFile); }
@@ -4344,6 +4350,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       summaryFile: input.summaryFile,
       uploadAudio,
       force: input.force || (input.owed && stillCarriesNote(input.audioFile)),
+      outranked: outranked(input.audioFile),
       ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
     if (res.skipped) {

@@ -12,6 +12,8 @@
 import type { NoteOverlay, NoteSpeaker } from './types';
 
 const PREFIX = 'sp-new-';
+/** Longest name, in characters: it is a menu row and a transcript label. */
+export const ADDED_NAME_MAX = 60;
 const norm = (name: string): string => name.normalize('NFKC').replace(/\s+/g, ' ').trim();
 
 export const isAddedSpeaker = (id: string): boolean => id.startsWith(PREFIX);
@@ -29,7 +31,7 @@ function hash(s: string): number {   // FNV-1a over UTF-16 units
 export function speakerForName(
   typed: string, shown: ReadonlyArray<Pick<NoteSpeaker, 'id' | 'name' | 'label'>>, names: Record<string, string> = {},
 ): { id: string; name: string; isNew: boolean } | null {
-  const name = norm(typed);
+  const name = [...norm(typed)].slice(0, ADDED_NAME_MAX).join('').trim();
   if (!name) return null;
   const key = name.toLowerCase();
   const known = shown.find((s) => norm(s.name).toLowerCase() === key) ?? shown.find((s) => s.label.toLowerCase() === key);

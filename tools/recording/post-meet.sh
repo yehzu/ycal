@@ -1268,7 +1268,8 @@ with open(filter_path, "r", encoding="utf-8") as f:
             sys.stderr.write(f"[post-meet] skip malformed filter rule: {e}\n")
             continue
         pat = rule.get("from") or ""
-        repl = rule.get("to") or ""
+        # On one line: a line break here would split a transcript line.
+        repl = re.sub(r"[ \t]*[\r\n]+[ \t]*", " ", rule.get("to") or "")
         if not pat:
             continue
         flags = 0 if rule.get("caseSensitive") else re.IGNORECASE

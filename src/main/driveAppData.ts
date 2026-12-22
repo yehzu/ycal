@@ -109,6 +109,14 @@ export class DriveAppDataAPI {
     return files[0] ?? null;
   }
 
+  /// Asked of the file itself: a listing can lag a write by a few seconds.
+  async modifiedTime(fileId: string): Promise<string | null> {
+    const res = await withNetworkTimeout(`drive.modifiedTime(${fileId})`, () =>
+      this.drive.files.get({ fileId, fields: 'modifiedTime' }, { timeout: NETWORK_TIMEOUT_MS }),
+    );
+    return res.data.modifiedTime ?? null;
+  }
+
   async read(fileId: string): Promise<Buffer> {
     // alt=media downloads the raw body; default returns metadata.
     const res = await withNetworkTimeout(`drive.read(${fileId})`, () =>
