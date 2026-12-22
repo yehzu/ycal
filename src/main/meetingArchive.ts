@@ -452,6 +452,9 @@ export interface UploadInput {
   // This Mac has a bigger recording of the event, the one whose note Notes
   // shows: a different take for certain, so the guard makes no allowance.
   outranked?: boolean;
+  // The user asked for this file at this time (ISO) and the upload failed:
+  // as `force`, unless the archive was written again since.
+  asked?: string;
   // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
   // has no capture of its own: no audioBytes is recorded, so the overwrite
   // guard never protects it from a real recording uploaded later.
@@ -487,6 +490,18 @@ async function archivedCaptureBytes(api: DriveAppDataAPI, eventId: string): Prom
   }
 }
 
+// Was this event's note uploaded after `at`, other than by an earlier, partly
+// failed try of this same recording? Drive can't say = no, as above.
+async function archivedAfter(api: DriveAppDataAPI, eventId: string, at: string, ownAudioBytes: number | undefined): Promise<boolean> {
+  try {
+    const metaFile = await api.file(metaNameFor(eventId));
+    if (!metaFile) return false;
+    const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
+    const own = meta.hostname === os.hostname() && meta.audioBytes === ownAudioBytes;
+    return !own && typeof meta.uploadedAt === 'string' && meta.uploadedAt > at;
+  } catch { return false; }
+}
+
 // Upload whichever of {audio, transcript, summary} are present on disk
 // to the event-owning account's appdata. Best-effort: a failure on one
 // kind doesn't block the others. Writes meta.json last so a partial run
@@ -502,7 +517,8 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
   try {
     if (input.audioFile && !input.origin) localAudioBytes = fs.statSync(input.audioFile).size;
   } catch { /* missing audio → no guard basis */ }
-  if (!input.force && localAudioBytes !== undefined) {
+  const forced = input.force || (!!input.asked && !(await archivedAfter(api, input.eventId, input.asked, localAudioBytes)));
+  if (!forced && localAudioBytes !== undefined) {
     const archived = await archivedCaptureBytes(api, input.eventId);
     if (archived !== null && archived > localAudioBytes * (input.outranked ? 1 : OVERWRITE_GUARD_RATIO)) {
       const reason = `archive already holds a bigger take (${archived} B > ${localAudioBytes} B)`;
@@ -580,6 +596,10 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
       result.errors[kind] = e instanceof Error ? e.message : String(e);
     }
   }
+
+  // Not one file got through: the note on Drive is still whosever it was, and
+  // its meta must go on saying so.
+  if (Object.keys(result.errors).length > 0 && Object.keys(result.uploaded).length === 0) return result;
 
   // Write meta last so a partial upload doesn't leave fake "completed"
   // breadcrumbs. If meta fails, the artifacts are still readable; the
