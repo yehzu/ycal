@@ -195,7 +195,7 @@ export function PopoverIntents({ event }: { event: CalendarEvent }) {
   if (!ui) return null;
   const { store } = ui;
   const a = store.resolve(event);
-  const candidate = isInboxCandidate(event, Date.now());
+  const candidate = isInboxCandidate(event, Date.now(), store.hasNote(event.id));
   if (a.state === 'unfiled' && !candidate) return null;
   const guesses = a.state === 'unfiled' ? store.guessesFor(event) : [];
   return (

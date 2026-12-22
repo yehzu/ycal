@@ -74,6 +74,8 @@ export interface IntentsStore {
   resolve: (e: Pick<CalendarEvent, 'id' | 'recurringEventId'>) => ResolvedAssignment;
   guessesFor: (e: CalendarEvent) => string[];
   isLive: (id: string) => boolean;
+  /** This event has a meeting note (a declined meeting with one still files). */
+  hasNote: (eventId: string) => boolean;
 }
 
 interface Inputs {
@@ -182,6 +184,7 @@ export function useIntents(p: Inputs): IntentsStore {
     () => (hasIntents ? new Map(p.notes.map((n) => [n.eventId, n])) : NO_NOTES),
     [hasIntents, p.notes],
   );
+  const hasNote = useCallback((eventId: string) => notesById.has(eventId), [notesById]);
   const resolve = useCallback(
     (e: Pick<CalendarEvent, 'id' | 'recurringEventId'>) => resolveAssignment(state.assign, e.id, e.recurringEventId, state.alias),
     [state.assign, state.alias],
@@ -215,7 +218,7 @@ export function useIntents(p: Inputs): IntentsStore {
   const { unfiled, filed, freshIds } = useMemo(() => {
     if (!hasIntents || since === null) return { unfiled: NO_ROWS, filed: NO_ROWS, freshIds: NO_IDS };
     const nowMs = nowMin * 60_000;
-    const r = buildInbox(events, state.assign, Math.max(since, windowStart), nowMs, state.alias);
+    const r = buildInbox(events, state.assign, Math.max(since, windowStart), nowMs, state.alias, hasNote);
     const view = (row: InboxRow<CalendarEvent> & { count?: number }): IntentRowView => ({
       ...row,
       count: row.count ?? 1,
@@ -228,13 +231,13 @@ export function useIntents(p: Inputs): IntentsStore {
     // Fresh dot: every just-ended unfiled instance, grouped or not.
     const fresh = new Set(r.unfiled.filter((x) => isFreshUnfiled(x.endMs, x.assignment, nowMs)).map((x) => x.event.id));
     return { unfiled: u, filed: f, freshIds: fresh.size ? fresh : NO_IDS };
-  }, [hasIntents, events, state.assign, state.alias, since, windowStart, nowMin, guessesFor, notesById]);
+  }, [hasIntents, events, state.assign, state.alias, since, windowStart, nowMin, guessesFor, notesById, hasNote]);
 
   return useMemo(() => ({
     state, intents, active, byId, hasIntents, since, run, applyGroup, undo, redo, error, clearError,
     events, olderEvents, olderFrom, loadOlder, windowStart,
-    unfiled, filed, freshIds, resolve, guessesFor, isLive,
+    unfiled, filed, freshIds, resolve, guessesFor, isLive, hasNote,
   }), [state, intents, active, byId, hasIntents, since, run, applyGroup, undo, redo, error, clearError,
     events, olderEvents, olderFrom, loadOlder, windowStart,
-    unfiled, filed, freshIds, resolve, guessesFor, isLive]);
+    unfiled, filed, freshIds, resolve, guessesFor, isLive, hasNote]);
 }

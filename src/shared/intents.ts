@@ -592,10 +592,14 @@ const NON_MEETING_TYPES = new Set(['workingLocation', 'outOfOffice', 'focusTime'
  * working-location / OOO / focus-time / birthday item. (Cancelled events
  * never reach here: the calendar fetch drops them.) (Holiday and
  * hidden calendars are filtered by the caller, which knows the roles.)
+ *
+ * A declined meeting that has a note anyway (recorded after all, or made
+ * from its Meet recording while the user was away) is a meeting the user
+ * has minutes for: it files like any other. `hasNote` says so.
  */
-export function isInboxCandidate(e: InboxEvent, now: number): boolean {
+export function isInboxCandidate(e: InboxEvent, now: number, hasNote = false): boolean {
   if (e.allDay) return false;
-  if (e.rsvp === 'declined') return false;
+  if (e.rsvp === 'declined' && !hasNote) return false;
   if (e.eventType && NON_MEETING_TYPES.has(e.eventType)) return false;
   const end = Date.parse(e.end);
   return Number.isFinite(end) && end <= now;
@@ -611,13 +615,14 @@ export interface InboxRow<E extends InboxEvent = InboxEvent> {
 /** Unfiled on top (newest end first); filed / none below (newest start first). */
 export function buildInbox<E extends InboxEvent>(
   events: readonly E[], assignRaw: unknown, since: number | null, now: number, alias?: IntentAlias | null,
+  hasNote: (eventId: string) => boolean = () => false,
 ): { unfiled: InboxRow<E>[]; filed: InboxRow<E>[] } {
   if (since === null) return { unfiled: [], filed: [] };
   const seen = new Set<string>();
   const unfiled: InboxRow<E>[] = [];
   const filed: InboxRow<E>[] = [];
   for (const e of events) {
-    if (seen.has(e.id) || !isInboxCandidate(e, now)) continue;
+    if (seen.has(e.id) || !isInboxCandidate(e, now, hasNote(e.id))) continue;
     const endMs = Date.parse(e.end);
     if (endMs <= since) continue;
     seen.add(e.id);
