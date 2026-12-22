@@ -293,6 +293,32 @@ for (const [size, how] of [[9000, 'here'], [900, 'here'], [9000, 'offline'], [0,
     had && d.ok && gone && (size ? there && edits() && d.driveDeleted === 0 && (how === 'offline' ? !!d.error : d.keptOn === 'mac-A') : !there && !edits() && d.driveDeleted > 0), { had, d, gone, there, edits: edits() });
 }
 
+// ── merged with the CLI ──────────────────────────────────────────────────
+const cli = (stems) => MR.mergeRecordingsCli(stems, { dryRun: false, force: false, title: 'Club', accountId: 'acct' });
+{
+  // Two takes of the event and one with an id of its own, as the CLI merged them on 2026-12-22 (0.8.71): its markers never said `hidden`.
+  reset(); on('A'); OV.deleteNoteOverlay('cal'); const s = [take('1102', 'cal', { size: 9000 }), take('1129', 'cal', { size: 5000 }), take('1137', 'meet-q')]; await retry();
+  const r = await cli(s); await settle(); await sync();
+  const marker = JSON.parse(fs.readFileSync(path.join(REC, `${s[2]}.merged-into.json`), 'utf8')), here = await rowIds(), there = await seenByC();
+  check('merged with the CLI, one recording with another event id: one note here and on the other Macs, though its marker does not say hidden', r.ok && marker.hidden === undefined && here === 'cal' && there === 'cal', { r: r.text, marker, here, there });
+  on('A');
+  check('…the automatic merge still sees that recording, as it does one merged in the app', M.hiddenMergedSegments(REC, { retired: false }).size === 0 && M.hiddenMergedSegments(REC).has(s[2]), [...M.hiddenMergedSegments(REC, { retired: false })]);
+  await undo('cal'); await sync(); const mine = await rowIds();
+  check('…and unmerged, it is listed again, here and there', mine === 'cal,meet-q' && (await seenByC()) === 'cal,meet-q', { mine, there: await seenByC() });
+}
+{
+  // the calendar event's recording is not the first: the note is filed under the ad-hoc one
+  reset(); on('A'); const s = [take('1000', 'meet-x'), take('1100', 'cal')]; await retry(); const r = await cli(s); await settle(); await sync();
+  check('merged with the CLI under an ad-hoc recording: the calendar event keeps its row, or it would have none', r.ok && (await rowIds()) === 'cal,meet-x' && (await seenByC()) === 'cal,meet-x', { r: r.text, here: (on('A'), await rowIds()) });
+}
+{
+  // an automatic merge has no record of chosen recordings: listed as before; so is one whose marker points at a merge that does not have it
+  reset(); on('A'); const s = [take('1000', 'cal'), take('1100', 'meet-a')]; await retry(); auto(s); const listed = await rowIds();
+  reset(); on('A'); const t = [take('1000', 'cal'), take('1100', 'meet-a')], u = take('1200', 'meet-b'); await retry(); await cli(t); await settle();
+  fs.copyFileSync(path.join(REC, `${t[1]}.merged-into.json`), path.join(REC, `${u}.merged-into.json`));
+  check('an automatic merge lists its recordings as before; a marker of a merge that does not hold the recording hides nothing', listed === 'cal,meet-a' && (await rowIds()) === 'cal,meet-b', { listed, now: await rowIds() });
+}
+
 // ── a mark must not outlive its note ─────────────────────────────────────
 {
   reset(); on('A'); const s = [take('1000', 'cal', { size: 5000 }), take('1100', 'meet-a')]; await retry(); await mergePlain(s); await sync();
