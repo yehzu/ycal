@@ -71,6 +71,7 @@ export async function uploadMeetingArtifacts(i) {
 }
 export async function archiveWrittenSince() { return false; }
 export async function otherMacsNote() { return null; }
+export async function otherMacsMergedNote() { return null; }
 export class NobodysNote extends Error {}
 export const archivedTranscriptName = (id) => 'meet__' + id + '.transcript.txt';
 export async function archiveStateAnywhere() { return globalThis.__miArchive ?? { exists: false, origin: null, accountId: null }; }

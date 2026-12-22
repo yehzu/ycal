@@ -213,6 +213,27 @@ export async function otherMacsMerge(eventId: string, accountId: string, merged:
   return marks.find((m) => m.mark.deviceId !== deps.deviceId && markHolds(m, deps.now()))?.mark ?? null;
 }
 
+/**
+ * Said before the first file of a merged note goes up: its place is this
+ * Mac's until the note is whole. From that file on the mark names a note that
+ * is no longer there, and one that still said `ready` would hold nobody off:
+ * cut short right then, another Mac's waiting recording went over the merged
+ * note. Written each time, so that the day it holds (MERGE_PENDING_MS) counts
+ * from this try. Throws when it can't be said: nothing should go up then.
+ */
+export async function markGoingUp(m: { eventId: string; mergeId: string }, accountId: string, deps: { drive: SyncDrive; deviceId: string; hostname: string; now: () => number }): Promise<void> {
+  const { drive, deviceId } = deps, name = mergeMarkName(m.eventId, deviceId);
+  const { marks, unreadMarks } = await readMergeFiles((await drive.list(accountId)).filter((f) => f.name === name), (id) => drive.read(accountId, id));
+  if (unreadMarks.length) throw new Error(`${name} could not be read`);
+  const old = marks[0];
+  // As in syncMerges: a claim that ran out lost its place in line.
+  if (old && claimExpired(old.mark, deps.now())) await drive.remove(accountId, old.file.id);
+  const noteAt = old?.mark.claimedAt === undefined ? old?.mark.noteAt : undefined;
+  await drive.put(accountId, name, JSON.stringify({
+    v: 1, eventId: m.eventId, mergeId: m.mergeId, deviceId, hostname: deps.hostname, ready: false, ...(noteAt ? { noteAt } : {}), hides: [],
+  } satisfies MergeMark));
+}
+
 /** Which other Mac merged this event: the one whose note is there, else one with a merge of it (its note may be going up just now). Throws when the account can't be asked. */
 export async function mergedNoteOfAnother(eventId: string, accountId: string, deps: OneDrive): Promise<MergeMark | null> {
   const marks = await marksFor(eventId, deps.transcriptName(eventId), await deps.drive.list(accountId), (id) => deps.drive.read(accountId, id));

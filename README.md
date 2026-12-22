@@ -245,7 +245,7 @@ For dev work, `npm run ycal -- <args>` runs the CLI from the freshly built sourc
 | `ycal voiceprint samples <name>` / `forget-sample <name> <id>` / `restore-sample <name> <id>` | One person's stored voice samples and how alike they are (for `me` also the last ones this Mac did not store because they did not sound like you); delete a single bad one, on all your Macs; put a deleted one back (only on the Mac it was deleted on: the copy is kept there). Reprocessing that meeting on any Mac stores its sample again, unless it is refused. |
 | `ycal voiceprint backfill [--dry-run]` | Compute voiceprints for recent diarized meetings that lack them. Never re-summarises. |
 | `ycal intents [--from --to] [--include-archived]` | Read-only: the intent tree, each intent with the events filed under it (id, title, start/end, hasNote). Default range -30d → +30d. |
-| `ycal recorder rehome <eventId>... [--dry-run]` | Move a meeting's Drive archive to the account that owns the calendar event, then remove the copies other accounts hold. |
+| `ycal recorder rehome <eventId>... [--dry-run]` | Move a meeting's Drive archive to the account that owns the calendar event, then remove the copies other accounts hold. A copy that is a merged note from another Mac stays, and nothing is moved: run it on the Mac that merged. |
 | `ycal --help` | Full reference. |
 
 ### Flags

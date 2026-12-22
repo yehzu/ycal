@@ -399,7 +399,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('D tripwire: auto-merge only after a fresh transcription', /if \(!summaryOnly && !explicit && !background\) gateAutoMerge\(/.test(SRC));
   check('D tripwire: refusal logged as one line', /rlog\(`merge\(\$\{eventId\}\) not merged — \$\{plan\.refused\}/.test(SRC));
   check('D tripwire: notesStore skips gap markers',
-    /if \(GAP_LINE_RE\.test\(line\) \|\| line\.startsWith\('\[merged transcript of '\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/shared/noteTranscript.ts'), 'utf8'))
+    /isMergedTranscript = \(text: string\): boolean => text\.startsWith\('\[merged transcript of '\);[\s\S]*if \(GAP_LINE_RE\.test\(line\) \|\| isMergedTranscript\(line\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/shared/noteTranscript.ts'), 'utf8'))
     && /import \{[^}]*parseTranscript[^}]*\} from '@shared\/noteTranscript';/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
   check('D tripwire: every stop writes segment.json', /writeSegmentInfo\(audioFile, \{/.test(SRC));
 }

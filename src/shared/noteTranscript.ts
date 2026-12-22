@@ -29,6 +29,9 @@ export function segNumber(id: string): number | null {
   return m ? +m[1] : null;
 }
 
+/** Is this the transcript of a merged note? Its first line says so (MERGED_SPEAKER_NOTE). */
+export const isMergedTranscript = (text: string): boolean => text.startsWith('[merged transcript of ');
+
 export interface RawLine { t: number; label: string; text: string; }
 
 export function parseTranscript(text: string): { lines: RawLine[]; labels: string[] } {
@@ -40,7 +43,7 @@ export function parseTranscript(text: string): { lines: RawLine[]; labels: strin
     if (!line) continue;
     // A merged transcript's `[gap HH:MM–HH:MM]` marker (recordingMerge.ts):
     // not speech, and not a continuation of the line above it.
-    if (GAP_LINE_RE.test(line) || line.startsWith('[merged transcript of ')) continue;
+    if (GAP_LINE_RE.test(line) || isMergedTranscript(line)) continue;
     const m = line.match(re);
     if (!m) {
       // Continuation of the previous speaker's turn (wrapped line).
