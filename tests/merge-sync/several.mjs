@@ -4,7 +4,7 @@
 //
 // The way this is wrong: a recording is missing from every list though no note
 // on Drive holds it, one Mac's note is replaced by another's that came later,
-// or a request to unmerge reaches the wrong Mac. A and B have recordings, C
+// or a merged note is deleted by a Mac that did not make it. A and B have recordings, C
 // only looks. Files on Drive say which Mac wrote them (`mac-A`).
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -27,7 +27,7 @@ const MIN = 60_000;
 {
   // Before the update neither yCal left a mark; Drive has the later one's note.
   reset();
-  const older = async (fn) => { drive.hook = (op, n) => { if (op === 'upsert' && n.startsWith('note-')) throw new Error('0.8.72 knows no marks'); }; await fn(); await sync(); drive.hook = null; };
+  const older = async (fn) => { await fn(); await settle(); await sync(); for (const [n] of marks()) drive.delete(n); };   // 0.8.72 leaves none
   on('A'); const s = [take('0958', 'cal', { size: 1000 }), take('1049', 'meet-a')]; await retry(); await older(() => mergePlain(s));
   on('B'); const t = [take('0959', 'meet-c', { size: 1000 }), take('1050', 'meet-d')]; await retry();
   // …which 0.8.71 still put over the other's
@@ -366,6 +366,92 @@ const cli = (stems) => MR.mergeRecordingsCli(stems, { dryRun: false, force: fals
   let calls = 0; drive.listing = (l) => { calls++; return l.map((f) => (calls <= 2 && old.has(f.name) ? { ...f, modifiedTime: old.get(f.name) } : f)); };
   await MR.resummarizeRecording('cal', path.join(REC, `${s}.m4a`), 'Club', 'acct'); drive.listing = null;
   check('…nor is this Mac\'s own structured note taken for another Mac\'s when Drive lists it late', !pendings().length, pendings());
+}
+
+// ── a merged note is not replaced, nor deleted, by a Mac that did not make it ──
+const audioOf = (id) => path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${id}.m4a`)));
+for (const cutAt of ['meet__cal.summary.md', 'meet__cal.meta.json', 'quit']) for (const gone of [false, true]) {
+  // A's merged note is up, B's bigger recording waits. A re-summarizes, and only the transcript gets through.
+  reset(); on('A'); const s = [take('1000', 'meet-a', { size: 1000 }), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal'); await settle(); await sync();
+  on('B'); take('1001', 'cal', { size: 9000 }); await retry(); const held = pendings().length;
+  if (gone) time.off += 50 * 60 * MIN;   // the mark is two days old by then
+  on('A'); let cut = false, before = null;
+  drive.hook = (op, n) => { if (op === 'upsert' && n === 'meet__cal.transcript.txt') before = marks().map(([, b]) => JSON.parse(b).ready); if (cut || (op === 'upsert' && n === cutAt)) { cut = true; throw new Error('offline'); } };
+  if (cutAt === 'quit') drive.after = (n) => { if (n === 'meet__cal.transcript.txt') cut = true; };
+  await MR.resummarizeRecording('cal', audioOf('cal'), 'Club', 'acct'); await settle(); drive.hook = drive.after = null;
+  on('B'); await retry(); const then = [from('transcript.txt'), joined(), pendings().length];
+  time.off += 60 * MIN; on('A'); await retry(); await sync(); on('B'); await retry();
+  check(`a merged note is made again${gone ? ' two days later' : ''} and its upload is cut (${cutAt === 'quit' ? 'right after the transcript' : cutAt}): another Mac's bigger recording goes on waiting, and the note is made whole`,
+    held === 1 && cut && before?.join() === 'false' && then.join('|') === 'mac-A|meet-a,meet-b|1' && whole() === 'mac-A' && joined() === 'meet-a,meet-b' && pendings().length === 1 && (await seenByC()) === 'cal' && marks().length === 1 && JSON.parse(marks()[0][1]).ready,
+    { held, cut, before, then, end: whole(), pend: (on('B'), pendings()), marks: marks() });
+}
+{
+  // the first upload of a merged note, days after the merge
+  reset(); on('A'); const s = [take('1000', 'cal', { size: 1000 }), take('1100', 'meet-a')]; await retry(); for (const n of [...drive.keys()]) if (n.includes('cal')) drive.delete(n);
+  drive.hook = (op, n) => { if (op === 'upsert' && n.startsWith('meet__')) throw new Error('503'); }; await mergePlain(s); await sync();
+  time.off += 50 * 60 * MIN; let cut = false; drive.hook = () => { if (cut) throw new Error('offline'); }; drive.after = (n) => { if (n === 'meet__cal.transcript.txt') cut = true; }; await retry(); drive.hook = drive.after = null;
+  on('B'); take('1001', 'cal', { size: 9000 }); await retry();
+  check('…the same for a merged note that goes up for the first time, days after the merge', cut && joined() === 'cal,meet-a' && pendings().length === 1, { cut, there: joined(), pend: pendings() });
+}
+{
+  // the mark can't be written: nothing of the note goes up without it
+  reset(); on('A'); const s = [take('1000', 'meet-a'), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal'); await settle(); await sync(); const was = body('meet__cal.summary.md'), at0 = drive.get('meet__cal.transcript.txt').at;
+  drive.hook = (op, n) => { if (op === 'upsert' && n.startsWith('note-')) throw new Error('503'); }; await MR.resummarizeRecording('cal', audioOf('cal'), 'Club', 'acct'); await settle(); drive.hook = null;
+  const kept = drive.get('meet__cal.transcript.txt').at === at0 && body('meet__cal.summary.md') === was, pend = pendings().length; await retry(); await sync();
+  check('the mark can\'t be written before a merged note goes up: the note there is not touched, and it goes up later', kept && pend === 1 && !pendings().length && JSON.parse(marks()[0][1]).ready, { kept, pend, now: pendings(), marks: marks() });
+}
+{
+  // the ten-minute sync is just then writing that the note is whole
+  reset(); on('A'); const s = [take('1000', 'meet-a', { size: 1000 }), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal'); await settle(); await sync();
+  on('B'); take('1001', 'cal', { size: 9000 }); await retry();
+  on('A'); const [name, b] = marks()[0]; drive.put(name, JSON.stringify({ ...JSON.parse(b), ready: false, hides: [] }));
+  let slow = true, cut = false; drive.hook = async (op, n) => { if (cut) throw new Error('offline'); if (slow && op === 'upsert' && n === name) { slow = false; await new Promise((r) => setTimeout(r, 1500)); } }; drive.after = (n) => { if (n === 'meet__cal.transcript.txt') cut = true; };
+  const running = MR.syncMergeMarks(); await MR.resummarizeRecording('cal', audioOf('cal'), 'Club', 'acct'); await running; await settle(); drive.hook = drive.after = null; const ready = JSON.parse(body(name)).ready;
+  on('B'); await retry();
+  check('…also when a sync was just writing that the note is whole', !slow && cut && ready === false && joined() === 'meet-a,meet-b' && pendings().length === 1, { slow, cut, ready, there: joined(), pend: pendings() });
+}
+for (const mark of ['a claim', 'a claim that ran out', 'none']) for (const metaOf of ['A', 'B']) {
+  // The merged note is there; its Mac's mark never got past the claim, or that yCal knows no marks. With B's metadata still beside it, the upload was cut short.
+  reset(); on('A'); OV.deleteNoteOverlay('cal'); const s = [take('1000', 'meet-a', { size: 1000 }), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal'); await settle(); await sync();
+  const [name, b] = marks()[0], { ready, noteAt, ...m } = JSON.parse(b); drive.delete(name); if (mark !== 'none') drive.put(name, JSON.stringify({ ...m, ready: false, hides: [], claimedAt: Date.now() }));
+  on('B'); const own = take('1001', 'cal', { size: 900, pending: false });
+  if (metaOf === 'B') { const x = JSON.parse(body('meet__cal.meta.json')), t = body('meet__cal.transcript.txt'); drive.put('meet__cal.meta.json', JSON.stringify({ ...x, hostname: 'mac-B', deviceId: '22222222-2222-4222-8222-222222222222', audioBytes: 900 })); time.off += MIN; drive.put('meet__cal.transcript.txt', t); }
+  if (mark === 'a claim that ran out') time.off += 40 * MIN;
+  const d = await N.deleteNote('cal', 'acct');
+  check(`another Mac's merged note, its mark ${mark === 'none' ? 'missing' : mark}${metaOf === 'B' ? ', not all of it up yet' : ''}: deleting this Mac's own recording leaves it there`,
+    d.ok && d.driveDeleted === 0 && d.keptOn === (metaOf === 'A' ? 'mac-A' : 'another Mac') && joined() === 'meet-a,meet-b' && !fs.existsSync(path.join(REC, `${own}.m4a`)), { d, there: joined() });
+}
+{
+  // …but a claim alone is not a merged note, and this Mac's own merged one left on Drive is its own to delete
+  reset(); on('B'); take('1001', 'cal', { size: 900 }); await retry(); drive.put('note-merge.cal.11111111-1111-4111-8111-111111111111.json', JSON.stringify({ v: 1, eventId: 'cal', mergeId: 'claim', deviceId: '11111111-1111-4111-8111-111111111111', hostname: 'mac-A', ready: false, hides: [], claimedAt: Date.now() }));
+  const d = await N.deleteNote('cal', 'acct'), a = [d.driveDeleted > 0, joined()].join();
+  reset(); on('A'); const s = [take('1000', 'meet-a'), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal'); await settle(); await sync(); for (const n of fs.readdirSync(REC)) if (n.includes('__cal.')) fs.rmSync(path.join(REC, n)); for (const [n] of marks()) drive.delete(n);
+  take('1200', 'cal', { pending: false }); const e = await N.deleteNote('cal', 'acct');
+  check('…while another Mac has only said it is about to merge, or the merged note there is this Mac\'s own, deleting works as before', a === 'true,' && !d.keptOn && e.driveDeleted > 0 && !e.keptOn && joined() === '', { d, e, there: joined() });
+}
+for (const same of [true, false]) {
+  // A merged and never got its note up; days later B merged into the same event, and its note is there. A unmerges.
+  reset(); if (same) names.A = names.B = 'MacBook-Pro.local'; on('A'); const s = [take('1000', 'meet-a'), take('1100', 'meet-b')]; await retry();
+  let off = false; drive.hook = (op, n) => { if (n === 'meet__cal.transcript.txt' && op === 'upsert') off = true; if (off) throw new Error('offline'); }; const r = await mergeInto(s, 'cal'); await settle(); await sync(); drive.hook = null;
+  time.off += 25 * 60 * MIN; on('B'); const t = [take('1001', 'meet-c'), take('1101', 'meet-d')]; await retry(); const q = await mergeInto(t, 'cal'); await settle(); await sync(); const was = joined();
+  on('A'); await sync(); await retry(); const u = await undo('cal'); await sync(); on('B'); await sync(); await retry();
+  check(`${same ? 'two Macs with one name' : 'two Macs'}: unmerging on one leaves the other's merged note on Drive`, r.ok && q.ok && was === 'meet-c,meet-d' && u.ok && joined() === was && (await seenByC()) === 'cal,meet-a,meet-b', { r: r.text, q: q.text, u, was, there: joined() });
+}
+for (const how of ['merged on A', 'A uploads it meanwhile', 'offline', 'its own', 'nobody merged']) {
+  // `ycal recorder rehome` on B: the event is acct2's, a copy is in acct
+  reset(); signed.A = signed.B = signed.C = ['acct', 'acct2']; const there = (a) => body(a === 'acct' ? 'meet__cal.transcript.txt' : `${a}|meet__cal.transcript.txt`), late = how === 'A uploads it meanwhile';
+  const mergeOn = async (m) => { on(m); const s = [take('1000', 'meet-a'), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal', 'acct'); await settle(); await sync(); };
+  if (how === 'its own') await mergeOn('B'); else if (how !== 'nobody merged') await mergeOn('A');
+  const files = [...drive].filter(([n]) => n.startsWith('meet__cal.') || n.startsWith('note-merge.cal.'));
+  on('B'); if (how !== 'its own') take('1001', 'cal', { size: 9000, pending: false });
+  if (late || how === 'nobody merged') { for (const [n] of files) drive.delete(n); await AR.uploadMeetingArtifacts({ eventId: 'cal', title: 'Club', accountId: 'acct', startedAt: at('10:01'), audioFile: audioOf('cal'), transcriptFile: audioOf('cal').replace('.m4a', '.transcript.txt'), summaryFile: audioOf('cal').replace('.m4a', '.summary.md'), uploadAudio: false }); }
+  drive.owner = () => 'acct2'; let swapped = false;
+  drive.after = (n) => { if (late && !swapped && n === 'meet__cal.meta.json' && drive.has('acct2|meet__cal.meta.json')) { swapped = true; for (const [k, v] of files) drive.set(k, v); } };
+  if (how === 'offline') drive.hook = (op, n) => { if (op === 'read' && n === 'meet__cal.transcript.txt') throw new Error('timeout'); };
+  const [plan] = await MR.rehomeArchives(['cal']); await settle(); await settle(); drive.hook = drive.after = null; delete drive.owner;
+  const kept = there('acct').startsWith('[merged'), moved = there('acct2') !== '(none)';
+  check(`rehome, ${how}: ${how === 'its own' || how === 'nobody merged' ? 'moved as before' : 'the other Mac\'s merged note is not deleted'}`, how === 'its own' || how === 'nobody merged' ? plan.action === 'move' && moved && there('acct') === '(none)'
+    : late ? swapped && plan.action === 'move' && moved && kept : kept && !moved && plan.action === (how === 'offline' ? 'could-not-check' : 'merged-elsewhere') && (how === 'offline' || plan.mergedOn === 'mac-A'), { plan, acct: there('acct').slice(0, 60), acct2: there('acct2').slice(0, 60), swapped });
 }
 
 cleanup();

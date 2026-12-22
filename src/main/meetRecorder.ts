@@ -37,13 +37,13 @@ import type { CalendarEvent, RecentRecording, RecorderRoomTab, RecordingStatus, 
 import { dedupEvents } from '@shared/dedup';
 import { getUiSettings } from './settings';
 import { getCaptureMic, getCaptureVoiceProcessing, getDeviceId, peekDeviceId } from './device';
-import { claimMerge, mergedNoteOfAnother, otherMacsMerge, syncMerges } from './mergeSync';
+import { claimMerge, markGoingUp, mergedNoteOfAnother, otherMacsMerge, syncMerges } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
 import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady } from './recorderSetup';
-import { archivedTranscriptName, archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, NobodysNote, otherMacsNote, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { archivedTranscriptName, archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, NobodysNote, otherMacsMergedNote, otherMacsNote, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { isMeetImportTake } from './meetImport';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 import { listAccounts } from './tokenStore';
@@ -727,7 +727,7 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
   // Same for summaries that failed (claude timeout, login, rate limit).
   setTimeout(() => { void retryPendingSummaries(); }, 3 * 60_000);
   summaryRetryTimer = setInterval(() => { void retryPendingSummaries(); }, SUMMARY_RETRY_SWEEP_MS);
-  // What other Macs show of the merges made here, and what they asked for.
+  // What other Macs show of the merges made here.
   setTimeout(() => { if (peekDeviceId() || localMerges(recordingsDir()).length > 0) void syncMergeMarks(); }, 4 * 60_000);
   mergeSyncTimer = setInterval(() => { if (mergeSyncOwed || localMerges(recordingsDir()).length > 0) void syncMergeMarks(); }, MERGE_SYNC_MS);
   // First tick after 2s — gives the window time to paint and the user
@@ -3253,7 +3253,7 @@ const intoDrive: ArchiveDrive = {
   accountIds: () => listAccounts().map((a) => a.id),
   archive: async (eventId, accountId) => {
     const arch = await listMeetingArchive(eventId, accountId);
-    return arch ? { has: arch.has, meta: arch.meta ? { hostname: arch.meta.hostname, uploadedAt: arch.meta.uploadedAt } : null, modifiedAt: arch.modifiedAt } : null;
+    return arch ? { has: arch.has, meta: arch.meta ? { hostname: arch.meta.hostname, deviceId: arch.meta.deviceId, uploadedAt: arch.meta.uploadedAt } : null, modifiedAt: arch.modifiedAt } : null;
   },
   transcript: async (eventId, accountId) => fs.readFileSync(await fetchMeetingArtifact(eventId, accountId, 'transcript'), 'utf8'),
   writtenSince: archiveWrittenSince,
@@ -3442,15 +3442,15 @@ export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boo
       // Still merged here until the files below change: a note taken off Drive
       // (all of it, or part) is owed again until then, and goes back up by
       // itself if this stops. Not when Drive holds another recording's.
-      const drive = await removeMergedArchive(dropArchive, intoDrive, os.hostname(), plan.mergedTranscript ?? null, (accountId, modifiedAt) => {
+      const drive = await removeMergedArchive(dropArchive, intoDrive, { hostname: os.hostname(), deviceId: peekDeviceId() }, plan.mergedTranscript ?? null, (accountId, modifiedAt) => {
         noteRemoving(primary.base, accountId, modifiedAt);
         markUploadPending(artifactsInputFor(primary.audioFile, { eventId: primary.eventId, title: primary.title, accountId }), 'an unmerge began removing its Drive note');
       }, removingFrom(primary.base));
       rlog(`unmerge(cli) ${primaryId}: ${drive.line}`);
       if (!drive.ok) {
         // Part of the note may be gone: the other Macs show the recordings until
-        // it is back. (Asked by a sync, that one goes on to say so itself.)
-        if (!mergeSyncRun) void syncMergeMarks();
+        // it is back.
+        void syncMergeMarks();
         return { ok: false, text: `REFUSED: ${drive.line}\n` };
       }
       text += `${drive.line}\n`;
@@ -3515,6 +3515,25 @@ export function syncMergeMarks(): Promise<void> {
     } while (mergeSyncAgain);
   })().catch((e) => { rlog('merge sync failed — tried again later:', e); }).finally(() => { mergeSyncRun = null; });
   return mergeSyncRun;
+}
+
+// A merged note is about to go up (markGoingUp). A run of syncMerges that read
+// this Mac's merges before the upload was marked pending could still write
+// `ready` after it: that one ends first.
+async function sayGoingUp(eventId: string, audioFile: string, accountId: string): Promise<void> {
+  if (isAdHocId(eventId)) return;   // an id only this Mac made: nobody else uploads to it
+  const m = localMerges(recordingsDir()).find((x) => x.eventId === eventId && x.mergeId.startsWith(`${path.basename(audioFile, '.m4a')}@`));
+  if (!m) return;
+  while (mergeSyncRun) await mergeSyncRun;
+  await markGoingUp(m, accountId, { drive: syncDrive, deviceId: getDeviceId(), hostname: os.hostname().replace(/\.local$/, ''), now: Date.now });
+}
+
+/** The Mac whose merged note that account holds for the event, when another one made it, told by the note itself. Throws when it can't be asked. */
+export async function mergedNoteThere(eventId: string, accountId: string, audioFile: string): Promise<string | null> {
+  let audioBytes: number | undefined;
+  try { audioBytes = fs.statSync(audioFile).size; } catch { /* its transcripts tell */ }
+  const other = await otherMacsMergedNote(eventId, accountId, { audioBytes, transcripts: ownTranscripts(audioFile) });
+  return other && (other.hostname?.replace(/\.local$/, '') || 'another Mac');
 }
 
 /** The Mac whose merged note Drive has for this event, when that is another one: only there can it be unmerged. */
@@ -4477,6 +4496,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
   // transcript there with one recording's summary, and nothing to finish it.
   if (merged && !fs.existsSync(pendingMarkerPath(input.audioFile))) markUploadPending({ ...input, accountId }, 'upload in progress');
 
+  const account = accountId;
   try {
     if (input.transcriptFile && fs.existsSync(input.transcriptFile)) rememberSent(input.audioFile, fs.readFileSync(input.transcriptFile, 'utf8'));
     const res = await uploadMeetingArtifacts({
@@ -4496,6 +4516,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       mergeRun: input.mergeRun,
       owed: input.owed,
       ownTranscripts: ownTranscripts(input.audioFile),
+      ...(merged ? { beforeFirst: () => sayGoingUp(input.eventId, input.audioFile, account) } : {}),
       ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
     if (res.skipped) {
@@ -4795,7 +4816,9 @@ export interface RehomePlan {
   eventId: string;
   owner: string | null;        // owning account email, null if unresolved
   misplacedIn: string[];       // account emails holding a copy that shouldn't
-  action: 'move' | 'already-home' | 'owner-unknown' | 'no-local-copy';
+  // 'merged-elsewhere': a copy that would go is another Mac's merged note (`mergedOn`), so only that Mac can move it.
+  action: 'move' | 'already-home' | 'owner-unknown' | 'no-local-copy' | 'merged-elsewhere' | 'could-not-check';
+  mergedOn?: string;
 }
 
 // Move an event's archive to the account that owns the event: upload the
@@ -4820,6 +4843,15 @@ export async function rehomeArchives(eventIds: string[], opts: { dryRun?: boolea
       misplacedIn: misplaced.map(emailOf),
       action: !owner ? 'owner-unknown' : misplaced.length === 0 ? 'already-home' : !take ? 'no-local-copy' : 'move',
     };
+    if (plan.action === 'move' && take) {
+      try {
+        for (const acct of misplaced) plan.mergedOn ??= await mergedNoteThere(eventId, acct, take.audioFile) ?? undefined;
+        if (plan.mergedOn) plan.action = 'merged-elsewhere';
+      } catch (e) {
+        rlog(`rehome(${eventId}) could not check the copies to remove: ${e instanceof Error ? e.message : String(e)}`);
+        plan.action = 'could-not-check';
+      }
+    }
     plans.push(plan);
     if (opts.dryRun || plan.action !== 'move' || !owner || !take) continue;
     const input = { ...artifactsInputFor(take.audioFile, { eventId, title: titleFromAudioFile(take.audioFile), accountId: owner }), force: true };
@@ -4831,6 +4863,9 @@ export async function rehomeArchives(eventIds: string[], opts: { dryRun?: boolea
         return;
       }
       for (const acct of misplaced) {
+        // Asked again: the upload may have taken minutes, or waited its turn for hours.
+        const why = await mergedNoteThere(eventId, acct, take.audioFile).then((m) => m && `it is a merged note from ${m}`, () => 'Drive did not answer');
+        if (why) { rlog(`rehome(${eventId}) kept the copy in ${emailOf(acct)} — ${why}`); continue; }
         const res = await deleteMeetingArchive(eventId, acct);
         rlog(`rehome(${eventId}) removed ${res.driveDeleted} file(s) from ${emailOf(acct)}${res.error ? ` (error: ${res.error})` : ''}`);
       }

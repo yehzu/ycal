@@ -1349,7 +1349,7 @@ export interface IntoDrive {
   /** The archive for this event in that account's appdata, null if none. Throws when Drive can't be asked. */
   archive(eventId: string, accountId: string): Promise<{
     has: { transcript: boolean; summary: boolean };
-    meta: { hostname?: string; uploadedAt?: string } | null;
+    meta: { hostname?: string; deviceId?: string; uploadedAt?: string } | null;
     /** Drive's own time (ISO) for the newest of its files. */
     modifiedAt?: string | null;
   } | null>;
@@ -1459,9 +1459,11 @@ export interface ArchiveDrive extends IntoDrive {
  * for the newest file then: what is left there and not written since is the
  * rest of that same note. Written since, the metadata may still be the old
  * note's (it goes up last), so this Mac's name in it proves nothing: not ok.
+ * `self` = this Mac, known by its install id: two can share a name, which only
+ * counts for a note from before 0.8.73, whose metadata has no id.
  */
 export async function removeMergedArchive(
-  eventId: string, drive: ArchiveDrive, localHostname: string, own: string | null, beforeRemoving?: (accountId: string, modifiedAt: string) => void, begun: Readonly<Record<string, string>> = {},
+  eventId: string, drive: ArchiveDrive, self: { hostname: string; deviceId: string | null }, own: string | null, beforeRemoving?: (accountId: string, modifiedAt: string) => void, begun: Readonly<Record<string, string>> = {},
 ): Promise<{ ok: boolean; removed: number; kept: number; line: string }> {
   let started = false;
   let advice = 'try again when online';
@@ -1482,12 +1484,13 @@ export async function removeMergedArchive(
       const at = arch.modifiedAt ?? '';
       const text = arch.has.transcript ? await drive.transcript(eventId, id) : null;
       const merged = !!text?.startsWith('[merged transcript of ');
-      const host = arch.meta?.hostname;
+      const by = arch.meta;
+      const mine = by?.deviceId ? by.deviceId === self.deviceId : by?.hostname === self.hostname;
       const rest = tried && at !== '' && at <= begun[id];
-      if (tried && !rest && !(merged && text === own) && (merged || !text) && (!host || host === localHostname)) {
+      if (tried && !rest && !(merged && text === own) && (merged || !text) && (mine || !(by?.deviceId || by?.hostname))) {
         throw unsure('its files changed since the last try, and nothing on Drive says which Mac they are from');
       }
-      if (rest || (merged && (text === own || host === localHostname))) ours.push({ id, modifiedAt: at }); else if (holds) kept++;
+      if (rest || (merged && (text === own || mine))) ours.push({ id, modifiedAt: at }); else if (holds) kept++;
     }
     for (const { id, modifiedAt } of ours) {
       if (modifiedAt && await drive.writtenSince(eventId, id, modifiedAt)) throw unsure('its files changed just now');

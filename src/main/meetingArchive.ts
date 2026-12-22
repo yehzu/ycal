@@ -54,6 +54,7 @@ import { type MergeFiles, readMergeFiles } from './mergeSync';
 import { rlog } from './recorderLog';
 import { getDeviceId, peekDeviceId } from './device';
 import { textHash } from './textHash';
+import { isMergedTranscript } from '@shared/noteTranscript';
 import { isDiarizationSkipped, parseSpeakerSidecar } from '@shared/diarizationStatus';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 
@@ -477,6 +478,8 @@ export interface UploadInput {
   // The transcripts this Mac may have uploaded for the event (textHash): they tell its own
   // files there from another Mac's when the metadata does not.
   ownTranscripts?: string[];
+  // Run once nothing speaks against this upload, before its first file. Throws = nothing is sent.
+  beforeFirst?: () => Promise<void>;
   // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
   // has no capture of its own: no audioBytes is recorded, so the overwrite
   // guard never protects it from a real recording uploaded later.
@@ -534,6 +537,19 @@ export async function otherMacsNote(
   if (transcript && own.transcripts?.includes(textHash((await api.read(transcript.id)).toString('utf-8')))) return null;
   if (!meta || mineByMeta || imported) return { hostname: null, uploadedAt: null, known: false };
   return { hostname: meta.hostname ?? null, uploadedAt: meta.hostname ? meta.uploadedAt ?? null : null, known: true };
+}
+
+/**
+ * The merged note Drive holds for this event, when another Mac made it. Told
+ * by the note itself: that Mac's mark may be missing, or still the claim it
+ * began with. Throws when Drive can't be asked.
+ */
+export async function otherMacsMergedNote(eventId: string, accountId: string, own: { audioBytes?: number; transcripts?: string[] }): Promise<OtherMacsNote | null> {
+  const other = await otherMacsNote(eventId, accountId, own);
+  if (!other) return null;
+  const api = await apiFor(accountId);
+  const transcript = await api.file(nameFor(eventId, 'transcript'));
+  return transcript && isMergedTranscript((await api.read(transcript.id)).toString('utf-8')) ? other : null;
 }
 
 // Allowance before a smaller take counts as "a different, shorter take"
@@ -689,6 +705,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
     errors: {},
   };
 
+  await input.beforeFirst?.();
   // Provenance before any artifact (see ORIGIN_SUFFIX). An import that
   // cannot write it uploads nothing — the caller keeps it pending. A real
   // recording clears a stale one, best-effort, before its own files.
