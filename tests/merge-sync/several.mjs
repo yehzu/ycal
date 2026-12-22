@@ -241,6 +241,16 @@ const auto = (ids, hideSegments = false) => M.mergeSegmentsFor({ dir: REC, event
   check('a merged note that takes in one more recording keeps its place on Drive until the new one is up: another Mac\'s bigger recording goes on waiting, and every recording is listed meanwhile',
     held === 1 && plan.written && mid.join('|') === 'mac-A|cal,meet-a|1' && ids === 'cal,meet-a,meet-a2' && joined() === 'cal,meet-a,meet-a2' && pendings().length === 1, { held, plan: plan.refused, mid, ids, end: joined(), pend: pendings() });
 }
+for (const again of [false, true]) {
+  // the merged note is half-way up (its transcript is there, the rest is not) when another Mac deletes its own recording
+  reset(); on('A'); OV.deleteNoteOverlay('cal'); const s = [take('1000', 'meet-a', { size: 1000 }), take('1100', 'meet-b')]; await retry();
+  if (again) { await mergeInto(s, 'cal'); await settle(); await sync(); }
+  let cut = false; drive.hook = (op, n) => { if (cut || (op === 'upsert' && n === 'meet__cal.summary.md')) { cut = true; throw new Error('offline'); } };
+  if (again) await MR.resummarizeRecording('cal', path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith('__cal.m4a'))), 'Club', 'acct'); else await mergeInto(s, 'cal');
+  await settle(); drive.hook = null; const half = joined();
+  on('B'); take('1001', 'cal', { size: 900, pending: false }); const d = await N.deleteNote('cal', 'acct');
+  check(`another Mac deletes its own recording while the merged note is ${again ? 'going up again' : 'going up'}: nothing of it is taken away`, cut && half === 'meet-a,meet-b' && d.ok && d.driveDeleted === 0 && d.keptOn === 'mac-A' && joined() === half, { cut, half, d, there: joined(), marks: marks() });
+}
 {
   // …and yCal quits with the new summary made, nothing of it sent
   reset(); on('A'); const s = [take('1000', 'cal', { size: 1000 }), take('1030', 'meet-a')]; await retry(); auto(s, true);

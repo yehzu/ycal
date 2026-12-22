@@ -213,8 +213,9 @@ export async function otherMacsMerge(eventId: string, accountId: string, merged:
   return marks.find((m) => m.mark.deviceId !== deps.deviceId && markHolds(m, deps.now()))?.mark ?? null;
 }
 
-/** Is the note there for this event another Mac's merged one? Throws when the account can't be asked. */
+/** Which other Mac merged this event: the one whose note is there, else one with a merge of it (its note may be going up just now). Throws when the account can't be asked. */
 export async function mergedNoteOfAnother(eventId: string, accountId: string, deps: OneDrive): Promise<MergeMark | null> {
   const marks = await marksFor(eventId, deps.transcriptName(eventId), await deps.drive.list(accountId), (id) => deps.drive.read(accountId, id));
-  return marks.find((m) => m.mark.deviceId !== deps.deviceId && m.there)?.mark ?? null;
+  const others = marks.filter((m) => m.mark.deviceId !== deps.deviceId && m.mark.claimedAt === undefined);
+  return (others.find((m) => m.there) ?? others[0])?.mark ?? null;
 }
