@@ -95,6 +95,7 @@ export async function fetchMeetingArtifact() { globalThis.__ycalDrive.whileAsked
 export async function listAllMeetingArchives() { return []; }
 export async function deleteMeetingArchive() { if (globalThis.__ycalDrive?.half) { delete globalThis.__ycalDrive.archive.transcript; return { driveDeleted: 1, failed: 1 }; } if (globalThis.__ycalDrive) { globalThis.__ycalDrive.archive = null; globalThis.__ycalDrive.onDeleted?.(); } return { driveDeleted: 1 }; }
 export async function archiveWrittenSince() { return false; }
+export async function otherMacsNote() { return null; }
 export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `);
 

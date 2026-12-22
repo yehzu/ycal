@@ -196,6 +196,7 @@ export async function fetchMeetingArtifact() { throw new Error('none'); }
 export async function listAllMeetingArchives() { return []; }
 export async function deleteMeetingArchive() { return { driveDeleted: 0 }; }
 export async function archiveWrittenSince() { return false; }
+export async function otherMacsNote() { return null; }
 export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `);
   const built = await esbuild.build({

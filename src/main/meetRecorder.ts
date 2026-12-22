@@ -41,7 +41,7 @@ import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalen
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady } from './recorderSetup';
-import { archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, otherMacsNote, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { isMeetImportTake } from './meetImport';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 import { listAccounts } from './tokenStore';
@@ -98,7 +98,7 @@ import { isAdHocId,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
+import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, isPlainMerge, ownTranscripts, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareEditedSummary, prepareMergedSummary } from './mergeEditsStore';
 
@@ -3295,6 +3295,20 @@ export function mergeCandidatesFor(eventId: string): MergeCandidate[] {
   return mergeCandidates(recordingsDir(), eventId, getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>);
 }
 
+// Another Mac's note on Drive that a merge into this recording would replace.
+// Not known (offline, no account found) = null: the upload asks again, and
+// waits until it has an answer.
+async function othersNoteFor(primary: { eventId: string; audioFile: string }, accountId?: string): Promise<{ hostname: string | null; uploadedAt: string | null } | null> {
+  if (isAdHocId(primary.eventId)) return null;   // an id only this Mac made
+  try {
+    const owner = accountId ?? readUploadPending(primary.audioFile)?.accountId ?? await findEventAccount(primary.eventId);
+    return owner ? await otherMacsNote(primary.eventId, owner, { audioBytes: fs.statSync(primary.audioFile).size, transcripts: ownTranscripts(primary.audioFile) }) : null;
+  } catch (e) {
+    rlog(`merge: could not check Drive for another Mac's note of ${primary.eventId} — its upload will: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
+}
+
 /**
  * `ycal recordings merge <id...> [--dry-run] [--force]` (cli.ts), and the
  * app's Merge dialog: `background` returns once the files are merged and
@@ -3326,7 +3340,7 @@ export async function mergeRecordingsCli(
     into: opts.into ? { eventId: opts.into, title: opts.title } : undefined,
     overlayNotes: getNotesOverlayFile().notes as unknown as Record<string, Record<string, unknown>>,
     notes: notesPort, hideSegments: opts.hideSegments,
-  }, { drive: intoDrive, localHostname: os.hostname(), log: (line) => rlog(line), intents: intentsPort });
+  }, { drive: intoDrive, othersNote: (primary) => othersNoteFor(primary, opts.accountId), localHostname: os.hostname(), log: (line) => rlog(line), intents: intentsPort });
   let text = accountLine + res.text;
   const plan = res.plan;
   if (opts.background && plan?.written && plan.primary) {
@@ -3467,6 +3481,9 @@ async function postProcess(
   // and noteSummaryFailure notifies once if the last attempt fails.
   background = false,
 ): Promise<void> {
+  // The merged summary a merge asked for, resumed after a quit included: it
+  // comes as `explicit`, but nobody asked to replace another Mac's note.
+  const mergeRun = mergedSummaryMissing(audioFile);
   // A background summary retry leaves no post-pending marker: its
   // summary-pending marker already guarantees another try, and a resume at
   // the next launch would run it as a foreground job, notifications and all.
@@ -3743,6 +3760,7 @@ async function postProcess(
       startedAt: status?.startedAt ?? Date.now(),
       endsAt: status?.endsAt,
       force: explicit,
+      mergeRun: mergeRun || mergedSummaryMissing(audioFile),
     }) : [];
 
     // Quiet-failure guard: if speaker separation was requested but the
@@ -3824,6 +3842,7 @@ async function postProcess(
       startedAt: status?.startedAt ?? resolveOriginalStartedAt(eventId, audioFile),
       endsAt: status?.endsAt,
       force: explicit,
+      mergeRun: mergeRun || mergedSummaryMissing(audioFile),
     });
     if (status) { status.uploadedKinds = uploaded; pushStatus(); }
   } finally {
@@ -4188,6 +4207,8 @@ type UploadArtifactsInput = {
   /// When the user asked for this recording (Reprocess / Re-summarize): if the
   /// upload fails, the retry still replaces what was on Drive then.
   asked?: string;
+  /// ...or it was a merge that did, for its merged note: not over another Mac's.
+  mergeRun?: boolean;
 };
 
 // `<base>.upload-pending.json` beside the audio marks a recording whose
@@ -4199,9 +4220,10 @@ type UploadArtifactsInput = {
 // again since, longer: carriesEventNote), `after` = not before that
 // merge's record is gone (the unmerge was cut short: run again, it finishes).
 // `asked` = the user's own Reprocess / Re-summarize, and when: any later
-// failure keeps it, only an upload that ends the marker drops it.
+// failure keeps it, only an upload that ends the marker drops it. `mergeRun`
+// goes with it: a merge's summary run asked, not the user.
 const pendingMarkerPath = uploadPendingPath;
-interface UploadPendingMarker { eventId?: string; title?: string; accountId?: string | null; startedAt?: number; endsAt?: number | null; force?: boolean; after?: string; asked?: string }
+interface UploadPendingMarker { eventId?: string; title?: string; accountId?: string | null; startedAt?: number; endsAt?: number | null; force?: boolean; after?: string; asked?: string; mergeRun?: boolean }
 function readUploadPending(audioFile: string): UploadPendingMarker | null {
   try { return JSON.parse(fs.readFileSync(pendingMarkerPath(audioFile), 'utf-8')) as UploadPendingMarker; } catch { return null; }
 }
@@ -4212,7 +4234,7 @@ const unmerging = new Set<string>();
 const uploadsRunning = new Map<string, number>();
 
 function markUploadPending(input: UploadArtifactsInput, error: string): void {
-  const asked = input.asked ?? readUploadPending(input.audioFile)?.asked;
+  const { asked, mergeRun } = input.asked ? input : readUploadPending(input.audioFile) ?? {};
   try {
     fs.writeFileSync(pendingMarkerPath(input.audioFile), JSON.stringify({
       eventId: input.eventId,
@@ -4222,6 +4244,7 @@ function markUploadPending(input: UploadArtifactsInput, error: string): void {
       endsAt: input.endsAt ?? null,
       ...(input.owed ? { force: true } : {}),
       ...(asked ? { asked } : {}),
+      ...(asked && mergeRun ? { mergeRun } : {}),
       error,
       failedAt: new Date().toISOString(),
     }, null, 2));
@@ -4262,7 +4285,9 @@ function waitsBesideMerge(audioFile: string): boolean {
 async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audio' | 'transcript' | 'summary'>> {
   uploadsRunning.set(input.eventId, (uploadsRunning.get(input.eventId) ?? 0) + 1);
   // Before the first request, not when it fails: a note another Mac uploads meanwhile is newer.
-  try { return await sendArtifacts(input.force ? { ...input, asked: new Date().toISOString() } : input); }
+  // An unmerge that had to make the summary first comes as `force`: its marker tells.
+  const owed = input.owed || readUploadPending(input.audioFile)?.force === true;
+  try { return await sendArtifacts({ ...input, owed, ...(input.force ? { asked: new Date().toISOString() } : {}) }); }
   finally {
     const left = (uploadsRunning.get(input.eventId) ?? 1) - 1;
     if (left > 0) uploadsRunning.set(input.eventId, left); else uploadsRunning.delete(input.eventId);
@@ -4360,11 +4385,18 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       force: input.force || (input.owed && stillCarriesNote(input.audioFile)),
       outranked: outranked(input.audioFile),
       asked: input.asked,
+      ...(isPlainMerge(input.audioFile) ? { merged: true, mergeRun: input.mergeRun } : {}),
+      owed: input.owed,
+      ownTranscripts: ownTranscripts(input.audioFile),
       ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
     if (res.skipped) {
       // A deliberate refusal, not a failure: don't retry it forever.
       clearUploadPending(input.audioFile);
+      if (res.otherMac) {
+        notify('yCal · merged note kept on this Mac',
+          `${input.title || 'Meeting'} — Drive already has a note for this event from another Mac${res.otherMac.hostname ? ` (${res.otherMac.hostname})` : ''}, so the merged one was not uploaded. To replace it, open the merged note and choose Re-summarize.`);
+      }
       return [];
     }
     // Push the structured note.json sidecar (the Notes view's source of
@@ -4412,7 +4444,7 @@ async function uploadPending(audioFile: string): Promise<Array<'audio' | 'transc
       endsAt: m.endsAt ?? undefined,
     }),
     ...(m.force === true ? { owed: true } : {}),
-    ...(m.asked ? { asked: m.asked } : {}),
+    ...(m.asked ? { asked: m.asked, mergeRun: m.mergeRun === true } : {}),
   });
 }
 

@@ -455,6 +455,18 @@ export interface UploadInput {
   // The user asked for this file at this time (ISO) and the upload failed:
   // as `force`, unless the archive was written again since.
   asked?: string;
+  // The note of recordings merged on this Mac (not filed under another event,
+  // `--into`, which checks before it merges): it never replaces another Mac's
+  // note, unless the user asked for this note itself (`force` / `asked`)...
+  merged?: boolean;
+  // ...and the merge's own summary run is not that, though it comes as `force`.
+  mergeRun?: boolean;
+  // Forced because an unmerge left it owing: over the merged note, whatever the
+  // size, but another Mac's note there is not that one (the size decides).
+  owed?: boolean;
+  // The transcripts this Mac may have uploaded for the event, when Drive has no
+  // metadata to say whose its files are.
+  ownTranscripts?: string[];
   // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
   // has no capture of its own: no audioBytes is recorded, so the overwrite
   // guard never protects it from a real recording uploaded later.
@@ -467,6 +479,38 @@ export interface UploadResult {
   errors: Partial<Record<ArtifactKind | 'meta', string>>;
   // Set when the overwrite guard refused the upload (nothing was written).
   skipped?: string;
+  // ...because the note there is another Mac's (`merged`).
+  otherMac?: OtherMacsNote;
+}
+
+export interface OtherMacsNote {
+  hostname: string | null;
+  uploadedAt: string | null;
+  // false = its files have no metadata (yet), so nobody knows whose they are.
+  known: boolean;
+}
+
+/**
+ * The note Drive holds for this event, if it is not this Mac's. Ours = our name
+ * in its metadata, or the size of this very recording (a Mac's name changes
+ * with the network). Throws when Drive can't be asked: never read as "none".
+ */
+export async function otherMacsNote(
+  eventId: string, accountId: string, own: { audioBytes?: number; transcripts?: string[] },
+): Promise<OtherMacsNote | null> {
+  const api = await apiFor(accountId);
+  const metaFile = await api.file(metaNameFor(eventId));
+  const transcript = await api.file(nameFor(eventId, 'transcript'));
+  if (!transcript && !(await api.file(nameFor(eventId, 'summary')))) return null;
+  if (metaFile) {
+    const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
+    if (meta.hostname === os.hostname()) return null;
+    if (own.audioBytes !== undefined && meta.audioBytes === own.audioBytes) return null;
+    if (meta.hostname) return { hostname: meta.hostname, uploadedAt: meta.uploadedAt ?? null, known: true };
+  }
+  // No metadata, or some from before it named the Mac.
+  if (transcript && own.transcripts?.length && own.transcripts.includes((await api.read(transcript.id)).toString('utf-8'))) return null;
+  return { hostname: null, uploadedAt: null, known: !!metaFile };
 }
 
 // Allowance before a smaller take counts as "a different, shorter take"
@@ -502,6 +546,16 @@ async function archivedAfter(api: DriveAppDataAPI, eventId: string, at: string, 
   } catch { return false; }
 }
 
+const refusal = (input: UploadInput, reason: string): UploadResult => ({
+  uploaded: {},
+  meta: {
+    eventId: input.eventId, title: input.title, startedAt: input.startedAt,
+    accountId: input.accountId, uploadedAt: new Date().toISOString(), sizes: {},
+  },
+  errors: {},
+  skipped: reason,
+});
+
 // Upload whichever of {audio, transcript, summary} are present on disk
 // to the event-owning account's appdata. Best-effort: a failure on one
 // kind doesn't block the others. Writes meta.json last so a partial run
@@ -517,21 +571,24 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
   try {
     if (input.audioFile && !input.origin) localAudioBytes = fs.statSync(input.audioFile).size;
   } catch { /* missing audio → no guard basis */ }
-  const forced = input.force || (!!input.asked && !(await archivedAfter(api, input.eventId, input.asked, localAudioBytes)));
+  let forced = input.force || (!!input.asked && !(await archivedAfter(api, input.eventId, input.asked, localAudioBytes)));
+  const others = (): Promise<OtherMacsNote | null> => otherMacsNote(input.eventId, input.accountId, { audioBytes: localAudioBytes, transcripts: input.ownTranscripts });
+  if (forced && input.owed && !input.merged && (await others())?.known) forced = false;
+  if (input.merged && (!forced || input.mergeRun)) {
+    const other = await others();
+    if (other && !other.known) throw new Error('Drive holds files for this event that do not say which Mac they are from');
+    if (other) {
+      const reason = `the note on Drive is another Mac's (${other.hostname ?? 'unknown'}) and this one is a merged note`;
+      rlog(`upload(${input.eventId}) skipped — ${reason}`);
+      return { ...refusal(input, reason), otherMac: other };
+    }
+  }
   if (!forced && localAudioBytes !== undefined) {
     const archived = await archivedCaptureBytes(api, input.eventId);
     if (archived !== null && archived > localAudioBytes * (input.outranked ? 1 : OVERWRITE_GUARD_RATIO)) {
       const reason = `archive already holds a bigger take (${archived} B > ${localAudioBytes} B)`;
       rlog(`upload(${input.eventId}) skipped — ${reason}`);
-      return {
-        uploaded: {},
-        meta: {
-          eventId: input.eventId, title: input.title, startedAt: input.startedAt,
-          accountId: input.accountId, uploadedAt: new Date().toISOString(), sizes: {},
-        },
-        errors: {},
-        skipped: reason,
-      };
+      return refusal(input, reason);
     }
   }
   // Preserve the real meeting start across reprocesses. The filename stamp is
