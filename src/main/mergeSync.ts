@@ -204,13 +204,21 @@ export async function claimMerge(eventId: string, accountId: string, deps: OneDr
  * Drive keeps one note per event and account. Asked before this Mac uploads
  * its own to that account: has another Mac's merge the place (or is about to)?
  * Then a recording here waits until it is undone. `merged` = what goes up is a
- * merge made here: it waits only for one that was first. Throws when the
- * account can't be asked: the upload could not go there either.
+ * merge made here: it waits only for one that was first. `mergedThere` = is
+ * the note there another Mac's merged one, by its own words? Asked when a mark
+ * no longer holds: a Mac that went offline half-way through sending its note
+ * again can't say so, however long it is away. (No mark = that merge was
+ * undone.) Throws when the account can't be asked: the upload could not go
+ * there either.
  */
-export async function otherMacsMerge(eventId: string, accountId: string, merged: boolean, deps: OneDrive): Promise<MergeMark | null> {
+export async function otherMacsMerge(eventId: string, accountId: string, merged: boolean, deps: OneDrive, mergedThere?: () => Promise<boolean>): Promise<MergeMark | null> {
   const marks = await marksFor(eventId, deps.transcriptName(eventId), await deps.drive.list(accountId), (id) => deps.drive.read(accountId, id));
   if (merged) return mergeRival(marks, deps.deviceId ?? '', deps.now());
-  return marks.find((m) => m.mark.deviceId !== deps.deviceId && markHolds(m, deps.now()))?.mark ?? null;
+  const others = marks.filter((m) => m.mark.deviceId !== deps.deviceId);
+  const holds = others.find((m) => markHolds(m, deps.now()));
+  if (holds) return holds.mark;
+  const past = others.find((m) => m.mark.claimedAt === undefined);
+  return past && await mergedThere?.() ? past.mark : null;
 }
 
 /**
