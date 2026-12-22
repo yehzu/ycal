@@ -116,9 +116,16 @@ Add more accounts via the **+** in the account stack. Each account's calendars a
 - **Merging recordings of one meeting.** A note's *Merge with…* joins recordings
   of the same day into one note, optionally filed under a calendar event. Your
   edits come along — speaker names, corrected lines, confirmed terms — and a new
-  summary is written from the corrected transcripts and notes. *Unmerge* gives
-  every recording its own note and edits back. Works on the Mac that has the
-  recordings; the other Macs still list the separate ones.
+  summary is written from the corrected transcripts and notes. Works on the Mac
+  that has the recordings; the other Macs still list the separate ones.
+  Known limits, to be fixed in a later version:
+  - A merged note can't be split again in the app yet. The recordings and your
+    edits from before the merge are kept; `ycal recordings unmerge` can do it.
+  - Recording the same event again after merging replaces the merged note on
+    Drive with the new recording's, so other Macs show that one. On this Mac the
+    merged note stays, and the new recording is on disk but not listed in Notes.
+  - Merging two recordings of the same event leaves only the first one's audio
+    on Drive. The merged transcript has both, and this Mac keeps both audio files.
 - **Notes from Google Meet recordings.** A meeting nobody recorded with yCal
   whose calendar event later carries a Meet recording (Meet attaches it
   minutes to hours after the call) is downloaded once, transcribed and
