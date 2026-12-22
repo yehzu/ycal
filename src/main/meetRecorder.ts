@@ -3448,7 +3448,7 @@ export async function unmergeRecordingCli(primaryId: string, opts: { dryRun: boo
   } finally { unmerging.delete(primary.eventId); }
   if (plan.resummarize) {
     try {
-      await resummarizeRecording(plan.resummarize.eventId, plan.resummarize.audioFile, plan.resummarize.title, readUploadPending(plan.resummarize.audioFile)?.accountId ?? undefined, notesPort.overlay(plan.resummarize.eventId)?.reprocessContext);
+      await resummarizeRecording(plan.resummarize.eventId, plan.resummarize.audioFile, plan.resummarize.title, readUploadPending(plan.resummarize.audioFile)?.accountId ?? undefined, notesPort.overlay(plan.resummarize.eventId)?.reprocessContext, true);
       const st = recordings.get(plan.resummarize.eventId);
       if (st?.state === 'failed') throw new Error(st.error ?? 'summary failed');
       text += 'summary of the restored recording done\n';
@@ -3483,8 +3483,8 @@ async function postProcess(
   // "transcription failed" five times over for one expired login. It logs,
   // and noteSummaryFailure notifies once if the last attempt fails.
   background = false,
-  // The merged summary a merge asked for (summarizeMerge), not the user: it is
-  // `explicit` too, but nobody asked to replace another Mac's note.
+  // The summary a merge (summarizeMerge) or an unmerge needs, not one the user
+  // pressed for: `explicit` too, but nobody asked to replace another Mac's note.
   mergeRun = false,
 ): Promise<void> {
   // A background summary retry leaves no post-pending marker: its
@@ -4210,7 +4210,7 @@ type UploadArtifactsInput = {
   /// When the user asked for this recording (Reprocess / Re-summarize): if the
   /// upload fails, the retry still replaces what was on Drive then.
   asked?: string;
-  /// ...or it was a merge that did, for its merged note: not over another Mac's.
+  /// ...or it was a merge or an unmerge that did: not over another Mac's.
   mergeRun?: boolean;
 };
 
@@ -4224,7 +4224,7 @@ type UploadArtifactsInput = {
 // merge's record is gone (the unmerge was cut short: run again, it finishes).
 // `asked` = the user's own Reprocess / Re-summarize, and when: any later
 // failure keeps it, only an upload that ends the marker drops it. `mergeRun`
-// goes with it: a merge's summary run asked, not the user.
+// goes with it: a merge's or an unmerge's summary run asked, not the user.
 const pendingMarkerPath = uploadPendingPath;
 interface UploadPendingMarker { eventId?: string; title?: string; accountId?: string | null; startedAt?: number; endsAt?: number | null; force?: boolean; after?: string; asked?: string; mergeRun?: boolean }
 function readUploadPending(audioFile: string): UploadPendingMarker | null {
@@ -4288,8 +4288,9 @@ function waitsBesideMerge(audioFile: string): boolean {
 async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audio' | 'transcript' | 'summary'>> {
   uploadsRunning.set(input.eventId, (uploadsRunning.get(input.eventId) ?? 0) + 1);
   // Before the first request, not when it fails: a note another Mac uploads meanwhile is newer.
-  // An unmerge that had to make the summary first comes as `force`: its marker tells.
-  const owed = input.owed || readUploadPending(input.audioFile)?.force === true;
+  // An unmerge that had to make the summary first still only pays what it owes.
+  // The user's own Re-summarize meanwhile is theirs, and replaces that debt.
+  const owed = input.owed || (input.mergeRun === true && readUploadPending(input.audioFile)?.force === true);
   try { return await sendArtifacts({ ...input, owed, ...(input.force ? { asked: new Date().toISOString() } : {}) }); }
   finally {
     const left = (uploadsRunning.get(input.eventId) ?? 1) - 1;

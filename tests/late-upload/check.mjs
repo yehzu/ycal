@@ -241,6 +241,17 @@ for (const [own, theirs] of [[true, 5000], [false, 5000], [true, 10]]) {
   check(`…and unmerged again${own ? '' : ' (its own summary made first)'}: the other Mac's ${theirs > 1000 ? 'bigger note stays' : 'smaller note gives way, as to any bigger recording'}`,
     r.ok && kept && u.unmerged && onDrive() === (theirs > 1000 ? '0900,0900' : '1000,1000') && !pendingOf(b[0]), { r, u, now: onDrive() });
 }
+for (const away of [false, true]) {
+  // The unmerge still owes its upload, and the user presses Re-summarize (which fails once more, or not).
+  fresh();
+  const [a, l] = pair(); air();
+  await merge([a, l], { force: true });
+  await MR.unmergeRecordingCli(path.basename(a), { dryRun: false });
+  const owes = JSON.parse(fs.readFileSync(`${a}.upload-pending.json`)).force === true;
+  drive.down = away; await MR.resummarizeRecording(EV, `${a}.m4a`, 'Weekly', 'acct'); drive.down = false;
+  await MR.retryPendingUploads();
+  check(`the user re-summarizes a recording whose unmerge still waits to upload${away ? ', Drive away' : ''}: it replaces the other Mac's note, as asked`, owes && onDrive() === '1000,1000' && !pendingOf(a), { owes, now: onDrive() });
+}
 {
   fresh();
   const b = pair(); await merge(b);
