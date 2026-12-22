@@ -4183,6 +4183,9 @@ type UploadArtifactsInput = {
   /// What an unmerge owes Drive (its marker says `force`): still so if it fails
   /// again, but it only replaces what is there while Notes shows this recording.
   owed?: boolean;
+  /// When the user asked for this recording (Reprocess / Re-summarize) and its
+  /// upload failed: the retry still replaces what was on Drive then.
+  asked?: string;
 };
 
 // `<base>.upload-pending.json` beside the audio marks a recording whose
@@ -4193,8 +4196,10 @@ type UploadArtifactsInput = {
 // replaces the merged note whatever its size (unless the event was recorded
 // again since, longer: carriesEventNote), `after` = not before that
 // merge's record is gone (the unmerge was cut short: run again, it finishes).
+// `asked` = the user's own Reprocess / Re-summarize, and when: any later
+// failure keeps it, only an upload that ends the marker drops it.
 const pendingMarkerPath = uploadPendingPath;
-interface UploadPendingMarker { eventId?: string; title?: string; accountId?: string | null; startedAt?: number; endsAt?: number | null; force?: boolean; after?: string }
+interface UploadPendingMarker { eventId?: string; title?: string; accountId?: string | null; startedAt?: number; endsAt?: number | null; force?: boolean; after?: string; asked?: string }
 function readUploadPending(audioFile: string): UploadPendingMarker | null {
   try { return JSON.parse(fs.readFileSync(pendingMarkerPath(audioFile), 'utf-8')) as UploadPendingMarker; } catch { return null; }
 }
@@ -4205,6 +4210,7 @@ const unmerging = new Set<string>();
 const uploadsRunning = new Map<string, number>();
 
 function markUploadPending(input: UploadArtifactsInput, error: string): void {
+  const asked = input.force ? new Date().toISOString() : input.asked ?? readUploadPending(input.audioFile)?.asked;
   try {
     fs.writeFileSync(pendingMarkerPath(input.audioFile), JSON.stringify({
       eventId: input.eventId,
@@ -4213,6 +4219,7 @@ function markUploadPending(input: UploadArtifactsInput, error: string): void {
       startedAt: input.startedAt,
       endsAt: input.endsAt ?? null,
       ...(input.owed ? { force: true } : {}),
+      ...(asked ? { asked } : {}),
       error,
       failedAt: new Date().toISOString(),
     }, null, 2));
@@ -4349,6 +4356,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       uploadAudio,
       force: input.force || (input.owed && stillCarriesNote(input.audioFile)),
       outranked: outranked(input.audioFile),
+      asked: input.asked,
       ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
     if (res.skipped) {
@@ -4401,6 +4409,7 @@ async function uploadPending(audioFile: string): Promise<Array<'audio' | 'transc
       endsAt: m.endsAt ?? undefined,
     }),
     ...(m.force === true ? { owed: true } : {}),
+    ...(m.asked ? { asked: m.asked } : {}),
   });
 }
 

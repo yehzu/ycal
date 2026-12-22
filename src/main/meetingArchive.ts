@@ -452,6 +452,9 @@ export interface UploadInput {
   // This Mac has a bigger recording of the event, the one whose note Notes
   // shows: a different take for certain, so the guard makes no allowance.
   outranked?: boolean;
+  // The user asked for this file at this time (ISO) and the upload failed:
+  // as `force`, unless the archive was written again since.
+  asked?: string;
   // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
   // has no capture of its own: no audioBytes is recorded, so the overwrite
   // guard never protects it from a real recording uploaded later.
@@ -487,6 +490,16 @@ async function archivedCaptureBytes(api: DriveAppDataAPI, eventId: string): Prom
   }
 }
 
+// Was this event's note uploaded after `at`? Drive can't say = no, as above.
+async function archivedAfter(api: DriveAppDataAPI, eventId: string, at: string): Promise<boolean> {
+  try {
+    const metaFile = await api.file(metaNameFor(eventId));
+    if (!metaFile) return false;
+    const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta>;
+    return typeof meta.uploadedAt === 'string' && meta.uploadedAt > at;
+  } catch { return false; }
+}
+
 // Upload whichever of {audio, transcript, summary} are present on disk
 // to the event-owning account's appdata. Best-effort: a failure on one
 // kind doesn't block the others. Writes meta.json last so a partial run
@@ -502,7 +515,8 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
   try {
     if (input.audioFile && !input.origin) localAudioBytes = fs.statSync(input.audioFile).size;
   } catch { /* missing audio → no guard basis */ }
-  if (!input.force && localAudioBytes !== undefined) {
+  const forced = input.force || (!!input.asked && !(await archivedAfter(api, input.eventId, input.asked)));
+  if (!forced && localAudioBytes !== undefined) {
     const archived = await archivedCaptureBytes(api, input.eventId);
     if (archived !== null && archived > localAudioBytes * (input.outranked ? 1 : OVERWRITE_GUARD_RATIO)) {
       const reason = `archive already holds a bigger take (${archived} B > ${localAudioBytes} B)`;

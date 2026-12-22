@@ -52,7 +52,7 @@ const stubs = {
     async file(name) { return d.has(name) ? { id: name, name, size: String(d.get(name).length), modifiedTime: d.at.get(name) } : null; }
     async modifiedTime(id) { return d.at.get(id); }
     async read(id) { return d.get(id); }
-    async upsert(name, body) { d.put(name, body); return name; }
+    async upsert(name, body) { if (d.down) throw new Error('offline'); d.put(name, body); return name; }
     async delete(id) { if (d.stuck?.test(id)) throw new Error('503'); d.delete(id); }
   }`,
 };
@@ -103,6 +103,20 @@ const sent = async (b) => { owed(b); await MR.retryPendingUploads(); return onDr
   check('…nor one an unmerge left owing, now that another recording is shown', onDrive() === '1000,1000', onDrive());
   await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct');
   check('the user re-summarizes the smaller one: it goes up, as asked', onDrive() === '1100,1100', onDrive());
+}
+for (const since of [false, true]) {
+  fresh();
+  const a = take('1000', 1000), l = take('1100', 900);
+  await sent(a);
+  drive.down = true;
+  await MR.resummarizeRecording(EV, `${l}.m4a`, 'Weekly', 'acct');
+  await MR.retryPendingUploads();   // fails once more
+  drive.down = false;
+  const waits = fs.existsSync(`${l}.upload-pending.json`) && onDrive() === '1000,1000';
+  if (since) { await new Promise((r) => setTimeout(r, 5)); const m = fs.readFileSync(`${l}.upload-pending.json`); fs.rmSync(`${l}.upload-pending.json`); await sent(a); fs.writeFileSync(`${l}.upload-pending.json`, m); }
+  await MR.retryPendingUploads();
+  check(`the user re-summarizes the smaller one while Drive is away: ${since ? 'the bigger one was uploaded again since, so that one stays' : 'it goes up on a later try'}`,
+    waits && onDrive() === (since ? '1000,1000' : '1100,1100') && !fs.existsSync(`${l}.upload-pending.json`), { waits, now: onDrive() });
 }
 {
   fresh();

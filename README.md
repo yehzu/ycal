@@ -491,7 +491,24 @@ guessed (an ad-hoc Meet with no calendar event goes to the first account). An up
 meeting already in Drive (a short retake or the other Mac's stray capture).
 When this Mac has a bigger recording of the event, the one Notes shows, even a
 slightly bigger one in Drive stays.
-Reprocess from the Notes view is the explicit way to replace it.
+Reprocess from the Notes view is the explicit way to replace it; if that upload
+fails, the retry replaces it too, unless the note in Drive was uploaded again
+in the meantime.
+
+**Known limits: Unmerge when another Mac recorded the same event.** They need
+Drive to fail halfway through an Unmerge, so that yCal puts the merged note
+back on Drive before you unmerge again. The other Mac's note can then be
+missing from Drive afterwards:
+
+- The other Mac's own upload was tried while the merged note was back, and its
+  recording is more than 5% smaller than the merged note's. It is skipped and
+  not tried again.
+- The other Mac uploaded its whole note before the merged one was put back,
+  and its recording is not more than 5% bigger. The merged note replaces it,
+  and Unmerge then removes that one.
+
+Nothing is lost on the Mac that recorded it. Run `ycal recorder backfill`
+there, or Reprocess the note, to put it on Drive again.
 
 ### Exit codes
 
