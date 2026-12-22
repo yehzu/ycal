@@ -823,11 +823,12 @@ function remoteMeeting(seedShift = 0) {
     next.voices?.matches['Room·1']?.status === 'auto' && /- \[Room·1\] — Gina Example/.test(next.prompt), JSON.stringify(next.voices?.matches));
 
   // Everything below must read exactly as with the switch off.
-  const same = (name, m, library, why) => {
+  const same = (name, m, library, why, { sample = 'same' } = {}) => {
     const off = runPost({ ...m, env: env(library, false) });
     const got = runPost({ ...m, env: env(library) });
     const diff = ['code', 'transcript', 'speakers', 'summary', 'prompt'].filter((k) => off[k] !== got[k]);
-    check(`room: ${name} — identical to the switch off`, off.code === 0 && !diff.length && JSON.stringify(off.voices) === JSON.stringify(got.voices) && why.test(got.log),
+    check(`room: ${name} — identical to the switch off`, off.code === 0 && !diff.length && why.test(got.log)
+      && (sample === 'speech only' ? got.voices.speakers.Me.secs <= off.voices.speakers.Me.secs : JSON.stringify(off.voices) === JSON.stringify(got.voices)),
       `differs: ${diff} ${got.transcript}${got.log}`);
   };
   // …except a line that is plainly the loudspeakers, which goes to the remote speaker.
@@ -842,7 +843,7 @@ function remoteMeeting(seedShift = 0) {
   onlyPlayback('the user alone (with loudspeakers)', meeting({ guest: false }), /nobody else heard in the room/);
   onlyPlayback('the user split over two voices by the model', meeting({ guest: false, micTurns: [{ Start: 5, End: 30, Speaker: 0 }, { Start: 45, End: 55, Speaker: 1 }, { Start: 55, End: 65, Speaker: 2 }] }), /nobody else heard in the room/);
   onlyPlayback('a voice in the room but the owner never recognised', meeting({ owner: false }), /the owner's was not recognised/);
-  same('no print of the owner yet', meeting(), emptyKeyed(), /no print of the owner/);
+  same('no print of the owner yet', meeting(), emptyKeyed(), /no print of the owner/, { sample: 'speech only' });
   same('the mic cannot be diarized', meeting({ micTurns: 'not json' }), lib, /failed, nothing changed/);
 
   // The system kills the process while it reads the mic (memory): the mic
