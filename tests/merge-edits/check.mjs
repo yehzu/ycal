@@ -971,6 +971,9 @@ for (const into of [null, INTO]) {
   check('10: …transcript.txt is left alone, and without the new variables the prompt reads it', read(path.join(dir, 'a.transcript.txt')).includes('kwami') && plain.includes('kwami') && !plain.includes('PARTS NOTES'), plain);
   // a word added to the dictionary since: in the rest of the transcript, never in a line the user wrote
   const rules = put('f', '{"from":"kwami","to":"Kwame"}\n{"from":"nemo","to":"Nemo"}\n');
+  const named = prompt({ YCAL_TRANSCRIPT_FILTER: rules, YCAL_MERGE_CONTEXT: put('c', 'x\n'), YCAL_SUMMARY_HAND_LINES: put('h', ''),
+    YCAL_SUMMARY_TRANSCRIPT: put('t', '[00:01] kwami: hello kwami\n[1:00:02] Me: kwami\n') });
+  check('10: the dictionary changes what was said, never the name a line was given to', named.includes('[00:01] kwami: hello Kwame\n[1:00:02] Me: Kwame\n'), named.slice(-400));
   const dict = prompt({ YCAL_TRANSCRIPT_FILTER: rules, YCAL_MERGE_CONTEXT: put('c', 'x\n'), YCAL_SUMMARY_HAND_LINES: put('h', '3'),
     YCAL_SUMMARY_TRANSCRIPT: put('t', '[merged transcript of 2 segments — x]\n[00:01] S1·SPK1: kwami said\n[00:02] S1·SPK1: my nemo, my kwami\n[00:03] S2·SPK1: nemo too\n') });
   check('10: a new dictionary word reaches the merged summary the first time, the user\'s own lines stay as written',

@@ -1245,12 +1245,17 @@ import json, re, sys
 filter_path, src_path, dst_path, hand_path = sys.argv[1:5]
 with open(src_path, "r", encoding="utf-8") as f:
     text = f.read()
-hand = {}
+hand, labels = {}, []
 if hand_path:
     with open(hand_path, "r", encoding="utf-8") as f:
         numbers = [int(x) for x in f.read().split()]
     before = text.split("\n")
     hand = {n - 1: before[n - 1] for n in numbers if 0 < n <= len(before)}
+    # A corrected transcript's labels can be names the user typed: the
+    # dictionary is for what was said, not for who said it.
+    split = [re.match(r"(\[\d+:\d+(?::\d+)?\]\s*[^:]+?:)?(.*)", x, re.S).groups() for x in before]
+    labels = [label or "" for label, _ in split]
+    text = "\n".join(said for _, said in split)
 applied = 0
 with open(filter_path, "r", encoding="utf-8") as f:
     for line in f:
@@ -1275,8 +1280,8 @@ with open(filter_path, "r", encoding="utf-8") as f:
         if n > 0:
             applied += n
         text = new_text
-if hand:
-    after = text.split("\n")
+if hand_path:
+    after = [label + said for label, said in zip(labels, text.split("\n"))]
     for i, line in hand.items():
         after[i] = line
     text = "\n".join(after)
