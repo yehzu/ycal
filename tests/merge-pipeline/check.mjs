@@ -383,6 +383,7 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   const dry = await go({ dryRun: true });
   check('20: the dry run names the account', dry.ok && /^account  a@example\.com$/m.test(dry.text) && all() === before, dry.text);
   const r = await go({});
+  check('20: the answer says what was merged, so the CLI can say it is done and not to run it again', r.plan?.written === true && r.eventId === ev && /if \(res\.ok && res\.plan\?\.written\) \{\s*io\.out\.write\(`\\nMerged\./.test(read(path.join(ROOT, 'src/main/cli.ts'))));
   const again = await go({});   // "did not answer in time" used to suggest exactly this
   check('20: run again while its summary is being written: nothing to do, nothing changed', r.ok && again.ok && again.plan.upToDate === true && !again.plan.written, again.text);
   const rec = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${ev}.merge.json`)).replace('.merge.json', ''));

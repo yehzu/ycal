@@ -104,10 +104,10 @@ for (const [name, run, want] of CASES) {
   const ACC = [{ id: 'work', email: 'me@corp.com' }, { id: 'home', email: 'me@gmail.com' }];
   const cals = (...rows) => [['work', 'primary'], ['home', 'primary'], ...rows].map(([accountId, id, accessRole = 'owner']) => ({ accountId, id, accessRole, primary: id === 'primary' }));
   // has: "account/calendar" → organizer; down: the ones that can't be asked
-  const run = async (has, calendars, down = []) => {
+  const run = async (has, calendars, down = [], accounts = ACC, slow = null) => {
     const asked = [];
-    const r = await resolveEventAccount({ accounts: ACC, calendars: async () => { if (!calendars) throw new Error('offline'); return calendars; },
-      get: async (a, c) => { const k = `${a}/${c}`; asked.push(k); if (down.includes(k)) throw new Error('timeout'); return k in has ? { organizer: has[k] } : null; } });
+    const r = await resolveEventAccount({ accounts, calendars: async () => { if (!calendars) throw new Error('offline'); return calendars; },
+      get: async (a, c) => { const k = `${a}/${c}`; asked.push(k); if (k === slow) await new Promise((ok) => setTimeout(ok, 5)); if (down.includes(k)) throw new Error('timeout'); return k in has ? { organizer: has[k] } : null; } });
     return { r, asked };
   };
   const is = (name, got, want) => {
@@ -126,6 +126,10 @@ for (const [name, run, want] of CASES) {
   is('…nor when its primary calendar failed', (await run({ 'work/family': 'a@b.c' }, shared, ['home/primary'])).r, null);
   is('event account: only one account subscribes to it → that one', (await run({ 'home/club': 'x@club.org' }, cals(['home', 'club', 'reader']))).r, 'home');
   is('event account: two readers, nothing to tell them apart → not known', (await run({ 'work/club': 'x@club.org', 'home/club': 'x@club.org' }, cals(['work', 'club', 'reader'], ['home', 'club', 'reader']))).r, null);
+  const TWO = [{ id: 'g1', email: 'me@gmail.com' }, { id: 'g2', email: 'me2@gmail.com' }], club = [['g1', 'primary'], ['g2', 'primary'], ['g1', 'club', 'reader'], ['g2', 'club', 'reader']].map(([accountId, id, accessRole = 'owner']) => ({ accountId, id, accessRole, primary: id === 'primary' }));
+  const seen = { 'g1/club': 'host@gmail.com', 'g2/club': 'host@gmail.com' };
+  is('…two accounts of the organizer\'s own domain → not known either, whichever answers first', [(await run(seen, club, [], TWO, 'g1/club')).r, (await run(seen, club, [], TWO, 'g2/club')).r], [null, null]);
+  is('…one of two readers in the organizer\'s domain → that one', (await run({ 'work/club': 'x@corp.com', 'home/club': 'x@corp.com' }, cals(['work', 'club', 'reader'], ['home', 'club', 'reader']))).r, 'work');
   is('event account: nowhere / offline → not known', [(await run({}, shared)).r, (await run({}, null)).r], [null, null]);
   const many = cals(...Array.from({ length: 40 }, (_, i) => ['home', `c${i}`, 'owner']));
   is('event account: every calendar is looked at', (await run({ 'home/c39': 'x@y.z' }, many)).r, 'home');

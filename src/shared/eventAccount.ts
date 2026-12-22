@@ -60,8 +60,12 @@ export async function resolveEventAccount(deps: EventAccountDeps): Promise<strin
     if (found.length === 0) continue;
     // Only owning it is certain while somebody else could not be asked.
     if (role !== 'owner' && !complete) return null;
-    if (new Set(found.map((h) => h.accountId)).size === 1) return found[0].accountId;
-    return inOrganizerDomain(found)?.accountId ?? null;   // still a tie: not ours to guess
+    const ids = (list: readonly Hit[]): string[] => [...new Set(list.map((h) => h.accountId))];
+    if (ids(found).length === 1) return found[0].accountId;
+    // Two accounts of one domain are still a tie, and which lookup came back
+    // first says nothing: not ours to guess.
+    const near = ids(found.filter((h) => h.organizer && domain(h.email) === domain(h.organizer)));
+    return near.length === 1 ? near[0] : null;
   }
   return null;
 }

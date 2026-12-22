@@ -3210,7 +3210,7 @@ export async function mergeRecordingsCli(
   if (opts.background && plan?.written && plan.primary) {
     const p = plan.primary;
     void summarizeMerge(p, accountId).catch((e) => rlog(`merge(app) summary of ${p.eventId} failed — retried later: ${e instanceof Error ? e.message : String(e)}`));
-    return { ok: true, text, eventId: p.eventId };
+    return { ok: true, text, plan, eventId: p.eventId };
   }
   if (plan?.written && plan.primary) {
     text += `\nmerged transcript written to ${plan.primary.base}.transcript.txt; summarizing (one summary-only run)…\n`;
