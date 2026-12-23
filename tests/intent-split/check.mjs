@@ -78,7 +78,11 @@ check('without the note’s text the same filed parts are known (map counts)', M
 
 // ── answers that can't be trusted ─────────────────────────────────────────
 const read = (o) => M.readSplitAnswer(typeof o === 'string' ? o : JSON.stringify(o), prompt, L, ctx, 1);
-check('no JSON / not the asked shape / nothing usable = no split', read('sorry') === null && read({ x: 1 }) === null && read('{"parts": [') === null && read({ parts: [] }) === null && read({ parts: [{ heading: 'x', intent: 'ai', lines: ['z9'] }] }) === null);
+check('no JSON / not the asked shape / nothing usable = no split', read('sorry') === null && read({ x: 1 }) === null && read('{"parts": [') === null && read({ parts: [{ heading: 'x', intent: 'ai', lines: ['z9'] }] }) === null);
+{
+  const r = read({ parts: [] });
+  check('"no parts" is an answer: every line is there, not sorted', r?.segs.length === 0 && M.splitView({ record: r, failed: null, corrections: [] }, ctx, L).parts.length === L.length && M.splitView({ record: r, failed: null, corrections: [] }, ctx, L).parts.every((p) => p.to === null));
+}
 check('JSON inside a code fence is read', read('```json\n' + good + '\n```').segs.length === 3);
 {
   const r = read({ parts: [
@@ -146,10 +150,10 @@ check('garbage in the file is left out, not thrown on', M.indexSplits({ entries:
 // ── the splitter ──────────────────────────────────────────────────────────
 const filed = { ...st, assign: M.applyLwwOps(M.emptyLww(), [{ key: 's|series_R20261112T023000', value: { ids: ['fmt'] } }, { key: 'e|goal-1', value: { ids: ['ai'] } }, { key: 'e|series_20261210T023000Z', value: { ids: ['ops'] } }], 1) };
 function rig(o = {}) {
-  const r = { on: true, asked: 0, file: M.emptyLww(), log: [], now: 10_000, saves: true, note: NOTE, answer: () => ({ ok: true, text: good, usage: { inputTokens: 10, outputTokens: 2, costUsd: null } }), ...o };
+  const r = { on: true, asked: 0, writable: true, state: filed, file: M.emptyLww(), log: [], now: 10_000, saves: true, note: NOTE, answer: () => ({ ok: true, text: good, usage: { inputTokens: 10, outputTokens: 2, costUsd: null } }), ...o };
   r.s = new M.IntentSplitter({
-    enabled: () => r.on, state: () => filed, series: (id) => (id.startsWith('series_') ? 'series_R20261112T023000' : null), loadNote: async () => (r.note ? { title: 'Daily', lists: r.note } : null),
-    ask: async (p) => { r.asked++; r.prompt = p; return r.answer(p); }, file: () => r.file,
+    enabled: () => r.on, state: () => r.state, series: (id) => (id.startsWith('series_') ? 'series_R20261112T023000' : null), loadNote: async () => (r.note ? { title: 'Daily', lists: r.note } : null),
+    ask: async (p) => { r.asked++; r.prompt = p; return r.answer(p); }, file: () => r.file, canSave: () => r.writable,
     commit: (ops) => { if (!r.saves) return false; r.file = M.applySplitOps(r.file, ops, r.now); return true; },
     now: () => ++r.now, changed: () => {}, log: (l) => r.log.push(l),
   });
@@ -197,6 +201,31 @@ for (const [name, answer, why] of [['timeout', () => ({ ok: false, why: 'timeout
   const bad = during((y) => { y.note = NEW; void y.s.split(EV, true); throw new Error('boom'); });
   await bad.s.split(EV, true);
   check('…also when the first call failed', bad.asked === 2 && bad.status() !== 'failed' && M.indexSplits(bad.file).get(EV).record.lines.join() === keys(NEW));
+}
+{
+  // What a background retry, a merge or a Re-summarize tells the splitter: the note is ready (again).
+  const r = rig();
+  check('note ready, never split: asked', (await r.s.split(EV, 'if-changed')).result === 'split' && r.asked === 1);
+  const same = await r.s.split(EV, 'if-changed');
+  check('note ready again with the same lines: not asked', same.why === 'unchanged' && r.asked === 1);
+  r.note = { ...NOTE, decisions: ['Something else'] };
+  check('…with other lines: asked', (await r.s.split(EV, 'if-changed')).result === 'split' && r.asked === 2);
+  r.answer = () => ({ ok: false, why: 'timeout', detail: '' }); r.note = NOTE; await r.s.split(EV, 'if-changed');
+  r.answer = rig().answer;
+  check('…and again after a failure, though nothing changed since', r.asked === 3 && (await r.s.split(EV, 'if-changed')).result === 'split' && r.asked === 4);
+  check('the user’s own Split again always asks', (await r.s.split(EV, true)).result === 'split' && r.asked === 5);
+  const [, byHand] = await Promise.all([r.s.split(EV, 'if-changed'), r.s.split(EV, true)]);
+  check('…also while the automatic one is waiting', byHand.result === 'split' && r.asked === 6);
+}
+{
+  const r = rig({ writable: false });
+  const x = await r.s.split(EV, true);
+  check('the file can’t be written yet: said before asking, no call wasted', x.result === 'failed' && x.why === 'save' && r.asked === 0);
+  const none = { ...filed, intents: M.applyLwwOps(filed.intents, ['ai', 'ops'].map((id) => ({ key: `i|${id}|archived`, value: true })), 9e12) };
+  const n = rig({ state: none });
+  check('no intent to file under: not asked, and no failure is written', (await n.s.split(EV, true)).why === 'no-intents' && n.asked === 0 && Object.keys(n.file.entries).length === 0);
+  const e = rig({ answer: () => ({ ok: true, text: '{"parts":[]}', usage: null }) });
+  check('the model finds no parts: "nothing", not a failure', (await e.s.split(EV, true)).result === 'split' && e.status() === 'nothing');
 }
 {
   const r = rig({ note: null });

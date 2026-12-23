@@ -64,6 +64,8 @@ import { getNotesOverlayFile } from './notesOverlayStore';
 import { meetImportRequest, meetImportScanStart, meetImportStatus } from './meetImportRunner';
 import type { MeetImportStatus } from '@shared/meetImport';
 import { peekIntentState } from './intentsStore';
+import { splitTargets } from '@shared/intentSegments';
+import { intentsFromFile } from '@shared/intents';
 import { intentSplitOn } from './intentSegmentsStore';
 import { splitter } from './intentSplitRunner';
 import { noteOnlyEvents } from '@shared/noteEvent';
@@ -2092,13 +2094,19 @@ async function cmdIntents(args: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 // `ycal intents split`: split notes that already exist. The only writer here,
-// and it writes intent-segments.json alone.
+// and it writes intent-segments.json alone. Each note is a model call, so a
+// range takes at most --limit of them, says so first, and stops when the
+// caller is gone.
+const SPLIT_LIMIT = 5;
 async function cmdIntentsSplit(args: ParsedArgs, io: CliIo): Promise<number> {
   const format = getFormat(args);
   if (!intentSplitOn()) throw new CliError('splitting notes is off — turn it on with `ycal config set intentSplit.enabled true`');
   const named = args.positional.slice(1);
   const ranged = args.flags.from !== undefined || args.flags.to !== undefined;
-  if (named.length ? ranged : !ranged) throw new CliError('usage: ycal intents split <event-id>... | --from <when> [--to <when>]  [--dry-run] [--force]');
+  if (named.length ? ranged : !ranged) throw new CliError('usage: ycal intents split <event-id>... | --from <when> [--to <when>]  [--limit <n>] [--dry-run] [--force]');
+  const limit = typeof args.flags.limit === 'string' ? Number(args.flags.limit) : args.flags.limit === undefined ? SPLIT_LIMIT : NaN;
+  if (!Number.isInteger(limit) || limit < 1) throw new CliError(`--limit must be a positive integer, got ${String(args.flags.limit)}`);
+  if (!splitTargets(intentsFromFile(peekIntentState().intents)).length) throw new CliError('there is no other intent to file the parts of a note under');
   const force = args.flags.force === true, dryRun = args.flags['dry-run'] === true;
   const notes = new Map((await listNotes()).map((n) => [n.eventId, n]));
   let ids = [...new Set(named)];
@@ -2107,18 +2115,31 @@ async function cmdIntentsSplit(args: ParsedArgs, io: CliIo): Promise<number> {
     const { range } = readQueryOptions(args, { from: startOfDay(addDays(now, -30)), to: endOfDay(now) });
     // A range is every format meeting in it, not every note.
     ids = [...notes.values()].filter((n) => n.startedAt !== null && n.startedAt >= range.from.getTime() && n.startedAt <= range.to.getTime()
-      && splitter.refusal(n.eventId, true) === null).sort((a, b) => a.startedAt! - b.startedAt!).map((n) => n.eventId);
+      && splitter.refusal(n.eventId, true) === null).sort((a, b) => b.startedAt! - a.startedAt!).map((n) => n.eventId);
   }
+  const asks = ids.filter((id) => splitter.refusal(id, force) === null && notes.get(id)?.hasSummary);
+  const taken = new Set(ranged ? asks.slice(0, limit) : asks);
+  const left = asks.length - taken.size;
+  const say = (line: string): void => { if (io.note) io.note(`${line}\n`); else io.err.write(`${line}\n`); };
+  say(`${dryRun ? 'Would split' : 'Splitting'} ${taken.size} note${taken.size === 1 ? '' : 's'}, one claude call each${left ? ` (newest first; ${left} more in this range — raise --limit to take them)` : ''}.`);
+  let nth = 0, stopped = false;
   const meetings: Array<{ eventId: string; title: string | null } & Record<string, unknown>> = [];
   for (const eventId of ids) {
     const n = notes.get(eventId);
+    if (asks.includes(eventId) && !taken.has(eventId)) continue;
+    if (!dryRun && taken.has(eventId)) {
+      say(`${++nth}/${taken.size} ${n?.title ?? eventId}`);
+      // The line above is what tells the server that nobody is listening any more.
+      await new Promise((r) => setTimeout(r, 50));
+      if (io.signal?.aborted) { stopped = true; break; }
+    }
     const head = { eventId, title: n?.title ?? null };
     const why = splitter.refusal(eventId, force);
     if (dryRun) meetings.push({ ...head, ...(why ? { result: 'skipped', why } : !n?.hasSummary ? { result: 'skipped', why: 'no-note' } : { result: 'would-split' }) });
     else { const { eventId: _id, ...r } = await splitter.split(eventId, force); meetings.push({ ...head, ...r }); }
   }
   emit(
-    { command: 'intents split', dryRun, count: meetings.length, meetings },
+    { command: 'intents split', dryRun, count: meetings.length, left, stopped, meetings },
     format,
     () => (meetings.length ? meetings.map((m) => {
       const u = m.usage as { inputTokens: number; outputTokens: number } | null | undefined;
@@ -2271,8 +2292,9 @@ COMMANDS
   intents split <event-id>...
                             Split the notes of format meetings by intent (one
                             claude call each). Or a range: --from <when>
-                            [--to <when>]. Already split = skipped unless
-                            --force; your own corrections always stay.
+                            [--to <when>], newest first, at most --limit
+                            (default 5) of them. Already split = skipped
+                            unless --force; your own corrections always stay.
                             --dry-run lists them without asking claude.
   voiceprint list           記住講者的聲音: who the voiceprint library knows.
   voiceprint clear --yes    Delete every voiceprint (library + per-meeting

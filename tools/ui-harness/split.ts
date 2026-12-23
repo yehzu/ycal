@@ -40,6 +40,7 @@ function answer(prompt: string): string {
 export async function harnessSplit(data: Json, get: () => IntentState, set: (s: IntentState) => void): Promise<Record<string, (...a: never[]) => unknown>> {
   let file: LwwFile = data.splitFile ?? emptyLww();
   let fail: 'timeout' | 'model' | null = null;
+  let reply: string | null = null, blocked = false;
   let enabled = true;
   const listeners = new Set<(s: IntentSplitState) => void>();
   const state = (): IntentSplitState => (enabled ? structuredClone({ enabled: true as const, file, running: splitter.running() }) : { enabled: false });
@@ -51,9 +52,10 @@ export async function harnessSplit(data: Json, get: () => IntentState, set: (s: 
     ask: async (prompt) => {
       await new Promise((r) => setTimeout(r, 250));
       if (fail) { const why = fail; fail = null; return { ok: false, why, detail: 'harness' }; }
-      return { ok: true, text: answer(prompt), usage: null };
+      const text = reply ?? answer(prompt); reply = null;
+      return { ok: true, text, usage: null };
     },
-    file: () => file, commit: (ops) => { file = applySplitOps(file, ops, Date.now()); return true; },
+    file: () => file, canSave: () => !blocked, commit: (ops) => { file = applySplitOps(file, ops, Date.now()); return true; },
     now: Date.now, changed, log: () => undefined,
   });
   if (!data.splitFile) {
@@ -75,7 +77,7 @@ export async function harnessSplit(data: Json, get: () => IntentState, set: (s: 
     fail = 'timeout'; await splitter.split('standup_16', true);
   }
   (window as unknown as Json).__split = {
-    failNext: (why: 'timeout' | 'model') => { fail = why; }, file: () => file, index: () => indexSplits(file),
+    failNext: (why: 'timeout' | 'model') => { fail = why; }, answerNext: (text: string) => { reply = text; }, block: (on: boolean) => { blocked = on; }, file: () => file, index: () => indexSplits(file),
     move: (id: string, heading: string, to: string) => {
       const s = indexSplits(file).get(id)?.record?.segs.find((x) => x.heading === heading);
       if (s) splitter.command({ type: 'move', eventId: id, refs: s.refs, heading, to, texts: s.refs.map(() => heading) });

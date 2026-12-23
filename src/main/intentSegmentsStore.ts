@@ -19,9 +19,12 @@ export const intentSplitOn = (): boolean => getUiSettings().intentSplit?.enabled
 
 export const getIntentSegments = (): LwwFile => (intentSplitOn() ? store.get() : emptyLww());
 
-/** False: off, or the file is there but can't be read yet (iCloud) — nothing was written. */
+/** False while off, or while the file is there but can't be read yet (iCloud). */
+export const canSaveIntentSegments = (): boolean => intentSplitOn() && !store.isBlocked();
+
+/** False: as above — nothing was written. */
 export function commitIntentSegments(ops: readonly LwwOp[], now = Date.now()): boolean {
-  if (!intentSplitOn() || store.isBlocked()) return false;
+  if (!canSaveIntentSegments()) return false;
   if (ops.length) store.commit(applySplitOps(store.get(), ops, now));
   return true;
 }

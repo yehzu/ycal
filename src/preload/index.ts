@@ -448,7 +448,7 @@ const api = {
   },
   intentSplitCommand: (cmd: SplitCommand): Promise<Result<object>> => ipcRenderer.invoke(IPC.IntentSplitCommand, cmd),
   /** Resolves when it is over; the result itself arrives through onIntentSplitChanged. */
-  intentSplitRun: (eventId: string): Promise<unknown> => ipcRenderer.invoke(IPC.IntentSplitRun, eventId),
+  intentSplitRun: (eventId: string): Promise<{ result: string; why?: string } | null> => ipcRenderer.invoke(IPC.IntentSplitRun, eventId),
   connectorsDisconnect: (source: string): Promise<Result<object>> => ipcRenderer.invoke(IPC.ConnectorsDisconnect, source),
   onNotesOverlayChanged: (handler: (next: NotesOverlayFile) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: NotesOverlayFile): void =>

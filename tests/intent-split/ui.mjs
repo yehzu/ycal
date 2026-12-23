@@ -105,6 +105,18 @@ try {
   check('Dismiss: only then is it gone', !(await r.texts('.c-split.bad')).some((t) => /You had filed/.test(t)));
   await r.close();
 
+  // Neither is a failure: no red line, no Try again.
+  const z = await open('?split=on');
+  await z.evaluate(() => { window.__split.answerNext('{"parts":[]}'); return window.ycal.intentSplitRun('standup_16'); });
+  await z.page('Standups'); await z.shot('page-nothing');
+  check('the model finds no parts: said plainly, no Try again', (await z.texts('.c-split')).some((t) => /^Split: no part is about one of your other intents\. Changed them since\? Split again$/.test(t)) && !(await z.texts('.c-split')).some((t) => /Try again|couldn’t/.test(t)), await z.texts('.c-split'));
+  await z.evaluate(() => window.__split.block(true)); await z.click2('.c-split .f-lnk', 'Split again');
+  check('its file can’t be written yet: says so', (await z.texts('.c-x-toast')).some((t) => /still syncing/.test(t)), await z.texts('.c-x-toast'));
+  await z.evaluate(async () => { window.__split.block(false); const ids = (await window.ycal.intentsGet()).intents; const all = [...new Set(Object.keys(ids.entries).filter((k) => k.startsWith('i|')).map((k) => k.split('|')[1]))].filter((id) => id !== 'standups'); await window.ycal.intentsCommand({ type: 'move', id: 'standups', parent: null }); for (const id of all) await window.ycal.intentsCommand({ type: 'archive', id, archived: true }); });
+  await sleep(600); await z.shot('page-no-intents');
+  check('no other intent: says that, and offers nothing to press', (await z.texts('.c-split')).length > 0 && (await z.texts('.c-split')).every((t) => t === 'Not split by intent: there is no other intent to file its parts under yet.'), await z.texts('.c-split'));
+  await z.close();
+
   if (process.env.SHOTS) { const d = await open('?split=on&theme=dark'); await d.page('Standups'); await d.shot('page-format-dark'); await d.close(); }
 } finally { await browser.close(); await server.close(); }
 console.log(`\n${pass} passed, ${fail} failed`);

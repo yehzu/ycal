@@ -201,11 +201,13 @@ function SplitLine({ cx, store, eventId, parts: v }: { cx: SplitStore; store: In
   return (
     <>
       {v.status === 'failed' && <div className="c-split bad" role="alert">This note couldn’t be split: {v.why}. {again('Try again')}</div>}
+      {v.status === 'no-intents' && <div className="c-split">Not split by intent: there is no other intent to file its parts under yet.</div>}
       {v.status === 'none' && <div className="c-split">Not split by intent yet. {again('Split notes')}</div>}
-      {v.parts.length > 0 && (
+      {v.parts.length > 0 && v.status !== 'no-intents' && (
         <div className="c-split">
           {count.size > 0 ? <>Split into {tags}{un > 0 && <span>· {un} not sorted</span>}</> : <span>Split: no part is about one of your other intents.</span>}
-          {v.stale ? <span>· the note has changed since. {again('Split again')}</span> : v.status !== 'failed' && again('Split again')}
+          {v.stale ? <span>· the note has changed since. {again('Split again')}</span>
+            : v.status === 'nothing' ? <span>Changed them since? {again('Split again')}</span> : v.status !== 'failed' && again('Split again')}
         </div>
       )}
       {v.lost.map((l) => (

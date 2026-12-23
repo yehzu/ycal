@@ -6,7 +6,7 @@
 import { createSerialQueue } from '@shared/backToBack';
 import { intentsFromFile, resolveAssignment, type IntentState, type LwwFile, type LwwOp } from '@shared/intents';
 import {
-  buildSplitPrompt, correctionOps, indexSplits, noteLines, readSplitAnswer, splitDoneOps, splitFailedOps, splitTargets,
+  buildSplitPrompt, correctionOps, indexSplits, noteLines, readSplitAnswer, splitDoneOps, splitFailedOps, splitIsStale, splitTargets,
   type NoteLists, type SplitCommand, type SplitFailure, type TargetContext,
 } from '@shared/intentSegments';
 
@@ -24,6 +24,8 @@ export interface SplitterDeps {
   loadNote(eventId: string): Promise<{ title: string; lists: NoteLists } | null>;
   ask(prompt: string): Promise<AskResult>;
   file(): LwwFile;
+  /** False while the file can't be written (still syncing): asked before the model is. */
+  canSave(): boolean;
   commit(ops: readonly LwwOp[]): boolean;
   now(): number;
   changed(): void;
@@ -33,7 +35,9 @@ export interface SplitterDeps {
 export type SplitOutcome =
   | { eventId: string; result: 'split'; parts: number; filed: number; usage: AskUsage | null }
   | { eventId: string; result: 'failed'; why: SplitFailure | 'save'; usage: AskUsage | null }
-  | { eventId: string; result: 'skipped'; why: 'off' | 'not-a-format' | 'no-note' | 'already-split' };
+  | { eventId: string; result: 'skipped'; why: Refusal | 'no-note' | 'unchanged' };
+/** `no-intents`: there is no intent a part could go to. */
+export type Refusal = 'off' | 'not-a-format' | 'no-intents' | 'already-split';
 
 /** The meeting is filed (itself or by its series) under a live format intent. */
 export function isFormatMeeting(state: IntentState, eventId: string, seriesId: string | null): boolean {
@@ -43,8 +47,11 @@ export function isFormatMeeting(state: IntentState, eventId: string, seriesId: s
   return a.ids.some((id) => formats.has(id));
 }
 
-/** `asked`: the lines the last attempt read. `again`: wanted once more since. */
-interface Job { done: Promise<SplitOutcome>; asked?: string; again: boolean }
+/**
+ * `asked`: the lines the model was last given. `again`: wanted once more since.
+ * `force`: somebody asked for it, so it is split even when the note is as it was.
+ */
+interface Job { done: Promise<SplitOutcome>; asked?: string; again: boolean; force: boolean }
 const linesKey = (lines: ReadonlyArray<{ key: string }>): string => lines.map((l) => l.key).join();
 
 export class IntentSplitter {
@@ -56,9 +63,10 @@ export class IntentSplitter {
   running(): string[] { return [...this.waiting.keys()]; }
 
   /** Why this meeting would not be split; null = it would. */
-  refusal(eventId: string, again: boolean): 'off' | 'not-a-format' | 'already-split' | null {
+  refusal(eventId: string, again: boolean): Refusal | null {
     if (!this.deps.enabled()) return 'off';
     if (!isFormatMeeting(this.deps.state(), eventId, this.deps.series(eventId))) return 'not-a-format';
+    if (!splitTargets(this.context().intents).length) return 'no-intents';
     if (!again) {
       const m = indexSplits(this.deps.file()).get(eventId);
       if (m?.record && (!m.failed || m.failed.at < m.record.at)) return 'already-split';
@@ -67,16 +75,21 @@ export class IntentSplitter {
   }
 
   /**
-   * `again`: also when it has been split already. Never throws. Asked again
+   * `again`: also when it has been split already; 'if-changed' = only when the
+   * note has other lines than the ones that were split. Never throws. Asked again
    * while it is under way: the same job, which looks at the note once
    * more before it ends and splits it again if it has other lines by then.
    */
-  split(eventId: string, again: boolean): Promise<SplitOutcome> {
-    const why = this.refusal(eventId, again);
+  split(eventId: string, again: boolean | 'if-changed'): Promise<SplitOutcome> {
+    const why = this.refusal(eventId, again !== false);
     if (why) return Promise.resolve({ eventId, result: 'skipped', why });
     const same = this.waiting.get(eventId);
-    if (same) { if (again) same.again = true; return same.done; }
-    const job = { again: false } as Job;
+    if (same) {
+      if (again) same.again = true;
+      if (again === true) same.force = true;
+      return same.done;
+    }
+    const job = { again: false, force: again !== 'if-changed' } as Job;
     job.done = this.queue.run(async () => {
       try {
         let out = await this.attempt(eventId, job);
@@ -122,12 +135,17 @@ export class IntentSplitter {
     if (why) return { eventId, result: 'skipped', why };
     const note = await this.deps.loadNote(eventId);
     const lines = note ? noteLines(note.lists) : [];
-    job.asked = linesKey(lines);
     if (!note || !lines.length) return { eventId, result: 'skipped', why: 'no-note' };
+    const known = indexSplits(this.deps.file()).get(eventId);
+    if (!job.force && known?.record && !splitIsStale(known.record, lines)) return { eventId, result: 'skipped', why: 'unchanged' };
+    if (!this.deps.canSave()) {
+      this.deps.log(`split(${eventId}) not asked: the file is still syncing`);
+      return { eventId, result: 'failed', why: 'save', usage: null };
+    }
+    job.asked = linesKey(lines);
     const ctx = this.context();
-    const p = buildSplitPrompt(note.title, lines, ctx, indexSplits(this.deps.file()).get(eventId)?.corrections);
-    // Nothing to file under: no reason to ask.
-    const res: AskResult = splitTargets(ctx.intents).length ? await this.deps.ask(p.prompt) : { ok: true, text: '{"parts":[{"heading":"","intent":null,"lines":["s1"]}]}', usage: null };
+    const p = buildSplitPrompt(note.title, lines, ctx, known?.corrections);
+    const res = await this.deps.ask(p.prompt);
     if (!res.ok) {
       this.deps.log(`split(${eventId}) failed (${res.why}): ${res.detail.slice(0, 200)}`);
       return this.fail(eventId, res.why, null);

@@ -8,7 +8,7 @@ import type { SplitCommand } from '@shared/intentSegments';
 import { IPC, type IntentSplitState } from '@shared/types';
 import { knownEventSeries } from './calendar';
 import { askClaude } from './claudeAsk';
-import { commitIntentSegments, getIntentSegments, intentSplitOn, onRemoteIntentSegments } from './intentSegmentsStore';
+import { canSaveIntentSegments, commitIntentSegments, getIntentSegments, intentSplitOn, onRemoteIntentSegments } from './intentSegmentsStore';
 import { IntentSplitter } from './intentSplitter';
 import { peekIntentState } from './intentsStore';
 import { buildScriptEnv, onNoteReady } from './meetRecorder';
@@ -50,6 +50,7 @@ export const splitter: IntentSplitter = new IntentSplitter({
   },
   ask: (prompt) => askClaude(prompt, { env: buildScriptEnv() }),
   file: getIntentSegments,
+  canSave: canSaveIntentSegments,
   commit: (ops) => commitIntentSegments(ops),
   now: Date.now,
   changed: intentSplitChanged,
@@ -64,6 +65,7 @@ export function registerIntentSplit(): void {
   ipcMain.handle(IPC.IntentSplitRun, (_e, eventId: unknown) => (typeof eventId === 'string' && eventId ? splitter.split(eventId, true) : null));
   onRemoteIntentSegments(intentSplitChanged);
   // This Mac has just made (or made again) a note. Only it splits the note:
-  // the others get the result, not a second model call.
-  onNoteReady((eventId) => { if (intentSplitOn()) void splitter.split(eventId, true); });
+  // the others get the result, not a second model call. A retry, a merge or a
+  // Re-summarize that left the lines as they were asks nothing.
+  onNoteReady((eventId) => { if (intentSplitOn()) void splitter.split(eventId, 'if-changed'); });
 }

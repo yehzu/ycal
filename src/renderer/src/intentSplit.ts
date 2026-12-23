@@ -5,7 +5,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { CalendarEvent, IntentSplitState, MeetingNote, MeetingNoteSummary, NoteOverlay } from '@shared/types';
 import {
-  indexSplits, noteLines, splitIsStale, splitStatus, splitView,
+  indexSplits, noteLines, splitIsStale, splitStatus, splitTargets, splitView,
   type MeetingSplit, type NoteLine, type SplitCommand, type SplitIndex, type SplitPart, type SplitStatus, type SplitView, type TargetContext,
 } from '@shared/intentSegments';
 import { noteFixes, ownActionList, ownList } from '@shared/noteActions';
@@ -57,7 +57,8 @@ export function useIntentSplit(): SplitStore | null {
   return useMemo(() => (state.enabled ? {
     index,
     running: new Set(state.running),
-    split: (eventId) => { void window.ycal.intentSplitRun(eventId); },
+    // Every other failure is written down and shown on the meeting's row.
+    split: (eventId) => { void window.ycal.intentSplitRun(eventId).then((r) => { if (r?.result === 'failed' && r.why === 'save') setNotice({ text: 'Not split: its file is still syncing. Try again in a moment.', undo: null }); }); },
     move: (p, to, said) => {
       const back: SplitCommand = { type: 'move', eventId: p.eventId, refs: p.refs, heading: p.heading, to: p.to, texts: p.raw };
       const heading = p.heading || p.pieces[0]?.text.replace(/[*_`]/g, '').slice(0, 60) || '';
@@ -83,7 +84,8 @@ export interface ShownPart extends SplitPart {
   /** The note's own words, kept with a correction. */
   raw: string[];
 }
-export interface MeetingParts { eventId: string; status: SplitStatus; why: string | null; stale: boolean; parts: ShownPart[]; lost: SplitView['lost'] }
+/** `no-intents`: the tree has no intent a part could go to, so splitting makes no sense yet. */
+export interface MeetingParts { eventId: string; status: SplitStatus | 'no-intents'; why: string | null; stale: boolean; parts: ShownPart[]; lost: SplitView['lost'] }
 
 /** The lines as main split them: the user's own lists win, word fixes are not in them. */
 function linesOf(base: MeetingNote, ov: NoteOverlay | undefined): { lines: NoteLine[]; fixes: TextFix[] } {
@@ -111,7 +113,7 @@ export function meetingParts(eventId: string, m: MeetingSplit | undefined, ctx: 
   const nameOf = (o: string): string => o.replace(/\[?(SPK\d+)\]?/g, (m, label: string) => names.get(label) || m);
   return {
     eventId,
-    status: splitStatus(m, view),
+    status: splitTargets(ctx.intents).length ? splitStatus(m, view) : 'no-intents',
     why: m?.failed ? WHY[m.failed.why] : null,
     stale: !!m?.record && splitIsStale(m.record, lines),
     lost: view.lost,

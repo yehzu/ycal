@@ -451,8 +451,9 @@ export function readSplitAnswer(answer: string, p: SplitPrompt, lines: readonly 
     }
     if (refs.length) segs.push({ heading: cleanHeading(x.heading), to: typeof x.intent === 'string' && ok.has(x.intent) ? x.intent : null, refs });
   }
-  // Something was answered and none of it could be used: not "nothing to split".
-  if (!segs.length && lines.length) return null;
+  // Parts were answered and none could be used: a failure. No parts at all is
+  // an answer ("nothing here is about an intent"), and every line is not sorted.
+  if (!segs.length && parts.length) return null;
   keepJoints(segs, lines);
   return { at, lines: lines.map((l) => l.key), segs };
 }
