@@ -46,7 +46,7 @@ export function createFakeConnector(o: { id?: string; name?: string; clock?: () 
     erase(mid) { said.splice(said.findIndex((m) => m.id === mid), 1); },
     failNextSend(e, landed = false) { failure = { e, landed }; },
     clock: () => ({ now: (o.clock ?? Date.now)(), within: 1000 }),
-    async check(k) { if (k === undefined) use('check'); else if (f.down) throw f.down; return { workspace: 'W1', workspaceName: 'Northwind', userName: 'me', missing: [] }; },
+    async check(k) { if (k === undefined) use('check'); else if (f.down) throw f.down; return { workspace: 'W1', workspaceName: 'Northwind', user: FAKE_ME, userName: 'me', missing: [] }; },
     async send(chat, text, x) {
       use('send');
       const fail = failure; failure = null;

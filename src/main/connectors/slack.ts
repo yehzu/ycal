@@ -186,7 +186,7 @@ export function createSlackConnector(ports: SlackPorts): Connector {
     if (key === undefined) my.me = { user: String(body.user_id), url };
     const has = scopes === null ? null : new Set(scopes.split(',').map((s) => s.trim()));
     return {
-      workspace: String(body.team_id), workspaceName: String(body.team ?? ''), userName: String(body.user ?? ''),
+      workspace: String(body.team_id), workspaceName: String(body.team ?? ''), user: String(body.user_id), userName: String(body.user ?? ''),
       missing: has ? SLACK_SCOPES.filter((s) => !has.has(s)) : [],
     };
   }

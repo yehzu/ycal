@@ -189,6 +189,12 @@ try {
     await p.keyboard.press('Enter'); await sleep(300); check('…a new press of Enter sends', (await mine(p)).length === n + 1);
     check('no errors in the console', p.errors.length === 0, p.errors); await p.close();
   }
+  { // the account while a message is being checked
+    const p = await open('?connectors=new'); await compose(p, 'jon', 'Is Friday fine?');
+    await p.evaluate(() => { window.__cx.fail('offline', { sent: 'unknown' }); window.__cx.fake.findSent = async () => { throw new Error('x'); }; }); await send(p); await p.press('Close');
+    await p.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true }))); await p.waitForSelector('.prefs-tabs'); await p.press('Connectors'); await sleep(150); await p.press('Disconnect this Mac'); await sleep(150);
+    check('Disconnect while a message is being checked: says why not, and stays connected', await p.has('A message is still being sent or checked') && await p.evaluate(() => window.__cx.fake.hasKey())); await shot(p, '11-pending'); await p.close();
+  }
   { const p = await open('?connectors=on&theme=dark'); await p.click('.cx-tt'); await sleep(200); await p.press('Reply'); await sleep(200); await shot(p, '10-dark'); check('dark mode draws', p.errors.length === 0, p.errors); await p.close(); }
 } finally { await browser.close(); await server.close(); fs.rmSync(profile, { recursive: true, force: true }); }
 done();

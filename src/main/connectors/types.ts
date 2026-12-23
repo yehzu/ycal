@@ -15,6 +15,8 @@ export interface ConnectorAccount {
   /** The source's id of the workspace / account space. Part of every key. */
   workspace: string;
   workspaceName: string;
+  /** The source's id of the person the key belongs to. With `workspace`: the account. */
+  user: string;
   userName: string;
   /** Permissions the key lacks. Empty = everything works. */
   missing: string[];

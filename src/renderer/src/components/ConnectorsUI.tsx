@@ -379,6 +379,12 @@ export function ConnectorsSettings({ cx }: { cx: ConnectorsStore }) {
   );
 }
 
+/** Why the account can't change right now (ConnectorService.underWay). */
+const PENDING: Record<string, (name: string) => string> = {
+  pending: (name) => `A message is still being sent or checked. Until that is done, only a new key of the same ${name} account can be connected. Wait a minute, or discard that message on its page.`,
+  'pending-unchecked': (name) => `Not saved: ${name} can’t be reached to check whose key this is, and a message is still being checked. Try again once you’re online.`,
+};
+
 function SourcePrefs({ s }: { s: ConnectorSourceView }) {
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
@@ -389,7 +395,11 @@ function SourcePrefs({ s }: { s: ConnectorSourceView }) {
     setBusy(true); setErr(null);
     const r = await window.ycal.connectorsConnect(s.id, key);
     setBusy(false); setKey('');
-    if (!r.ok) setErr(r.error === 'refused' ? `${s.name} refused this key.` : r.error === 'offline' ? `Saved, but ${s.name} can’t be reached to check it.` : `Couldn’t check the key (${r.error}).`);
+    if (!r.ok) setErr(PENDING[r.error] ? PENDING[r.error](s.name) : r.error === 'refused' ? `${s.name} refused this key.` : r.error === 'offline' ? `Saved, but ${s.name} can’t be reached to check it.` : `Couldn’t check the key (${r.error}).`);
+  };
+  const disconnect = async (): Promise<void> => {
+    const r = await window.ycal.connectorsDisconnect(s.id);
+    setErr(r.ok ? null : PENDING[r.error] ? PENDING[r.error](s.name) : `Couldn’t disconnect: ${r.error}`);
   };
   const state = !s.connected ? 'Not connected' : s.problem === 'scope' ? 'Missing a permission' : s.problem === 'auth' ? 'Signed out' : s.problem === 'offline' ? `Can’t reach ${s.name}` : s.problem === 'rate' ? 'Waiting' : s.problem ? 'Not answering' : 'Connected';
   return (
@@ -404,7 +414,7 @@ function SourcePrefs({ s }: { s: ConnectorSourceView }) {
         </form>
       )}
       {err && <p className="cx-err" role="alert">{err}</p>}
-      {s.connected && <button className="pref-btn" onClick={() => void window.ycal.connectorsDisconnect(s.id)}>Disconnect this Mac</button>}
+      {s.connected && <button className="pref-btn" onClick={() => void disconnect()}>Disconnect this Mac</button>}
     </div>
   );
 }

@@ -10,7 +10,8 @@ import type { LwwOp } from '@shared/intents';
 import type { ConnectorChat } from './connectors/types';
 
 export interface Attempt {
-  source: string; workspace: string; chat: ConnectorChat; thread: string | null;
+  /** `user`: who it was sent as. Only the same account can tell whether it is there. */
+  source: string; workspace: string; user: string; chat: ConnectorChat; thread: string | null;
   since: number;
   /** The first time the source could be asked and didn't have it: `at` by this Mac's clock; what comes after `until` (the source's) is something else. */
   looked?: { at: number; until: number };

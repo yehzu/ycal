@@ -191,7 +191,8 @@ const drafts = (m) => m.service.view().drafts;
 }
 { // quit while sending, and this Mac can't look for it any more (second review, 3)
   for (const [name, broke] of [['no key', (m) => m.connector.setKey(null)], ['the chat is gone', (m) => { m.connector.findSent = async () => { throw E('rejected'); }; }],
-    ['another workspace', (m) => { m.connector.check = async () => ({ workspace: 'W2', workspaceName: '', userName: '', missing: [] }); }]]) {
+    ['another workspace', (m) => { m.connector.check = async () => ({ workspace: 'W2', workspaceName: '', userName: '', missing: [] }); }],
+    ['another person in the same workspace', (m) => { m.connector.check = async () => ({ workspace: 'W1', workspaceName: '', user: 'U9', userName: '', missing: [] }); m.connector.findSent = async () => null; }]]) {
     const m = mac(); const d = draft({ target: PRIYA, text: 'Quit' }); m.service.saveDraft(d); m.connector.send = () => new Promise(() => {}); void press(m, d); await new Promise((r) => setTimeout(r, 5));
     check(`${name}: while it is being sent it can't be let go`, drafts(m)[0].state === 'sending' && !m.service.discardDraft(d.id).ok);
     const n = restart(m); broke(n); for (let k = 0; k < 3; k++) { n.now.t += HOUR; await n.service.tick(); }
@@ -237,19 +238,39 @@ const drafts = (m) => m.service.view().drafts;
     check('…on again: it goes on from there', landed ? drafts(m).length === 0 && rows(m).length === 1 : drafts(m)[0].state === 'not-sent', drafts(m));
   }
 }
-{ // another key while a message is being prepared, or looked for (automated review)
-  const other = async () => ({ workspace: 'W2', workspaceName: '', userName: 'other', missing: [] });
-  const m = mac(); const d = draft({ target: PRIYA, text: 'As me' }); m.service.saveDraft(d); const open = m.connector.open;
-  m.connector.open = async (t) => { m.connector.check = other; await m.service.connect('slack', 'another'); return open(t); };
-  const r = await press(m, d); m.connector.open = open;
-  check('the connection changes while a message is being prepared: it does not go out, the draft stays', !r.ok && mine(m).length === 0 && rows(m).length === 0 && drafts(m)[0].state === 'draft' && drafts(m)[0].text === 'As me', r);
-  check('…and can be sent again, once', (await press(m, d)).ok && mine(m).length === 1 && rows(m)[0].key.includes('|W2|'));
-  const n = mac(); const e = draft({ target: PRIYA, text: 'Out there' }); n.service.saveDraft(e); n.connector.failNextSend(E('error', { sent: 'unknown' }), true);
-  const find = n.connector.findSent, back = n.connector.check; n.connector.findSent = async () => { throw E('offline'); }; await press(n, e); n.now.t += 2 * MIN;
-  n.connector.findSent = async () => { n.connector.check = other; await n.service.connect('slack', 'another'); return null; }; await n.service.tick();
-  check('…while one is being looked for: still checking, not "not sent"', drafts(n)[0]?.state === 'checking', drafts(n));
-  n.connector.findSent = find; n.connector.check = back; await n.service.connect('slack', 'mine'); await n.service.tick();
-  check('…and found with the right one', drafts(n).length === 0 && rows(n).length === 1 && mine(n).length === 1);
+{ // the account stays while a message is being sent or checked
+  const as = (workspace, user) => async () => ({ workspace, workspaceName: '', user, userName: user, missing: [] });
+  const lost = async (o = {}) => { // sent, the answer lost, and Slack can't be asked yet
+    const m = mac(); const d = draft({ target: OFFICE, text: 'As me', ...o }); m.service.saveDraft(d); m.connector.failNextSend(E('error', { sent: 'unknown' }), true);
+    const find = m.connector.findSent; m.connector.findSent = async () => { throw E('error'); }; await press(m, d); m.connector.findSent = find; return { m, d };
+  };
+  const key = (m) => { let k = 'mine'; const set = m.connector.setKey; m.connector.setKey = (x) => { k = x; set(x); }; return () => k; };
+  for (const [name, theirs] of [['another workspace', as('W2', 'U0ME')], ['another person in the same workspace', as('W1', 'U9')]]) {
+    const { m, d } = await lost(); const now = key(m), mine_ = m.connector.check; m.connector.check = theirs;
+    const r = await m.service.connect('slack', 'theirs');
+    check(`${name}, while a message is being checked: refused, and the key stays`, !r.ok && r.error === 'pending' && now() === 'mine' && m.service.disconnect('slack').error === 'pending' && m.connector.hasKey(), r);
+    m.connector.check = mine_; m.now.t += 2 * MIN; await m.service.tick();
+    check('…it is found, and then the account can change', drafts(m).length === 0 && rows(m).length === 1 && (m.connector.check = theirs, (await m.service.connect('slack', 'theirs')).ok) && now() === 'theirs' && m.service.disconnect('slack').ok);
+    const g = await lost(); g.m.connector.check = theirs; g.m.service.discardDraft(g.d.id); check('…or once it is let go', (await g.m.service.connect('slack', 'theirs')).ok);
+  }
+  { const { m } = await lost(); const now = key(m), find = m.connector.findSent; m.connector.findSent = async (...x) => { if (now() === 'mine') throw E('auth'); return find(...x); };
+    m.now.t += 2 * MIN; await m.service.tick(); const stuck = drafts(m)[0]?.state; const r = await m.service.connect('slack', 'renewed'); m.now.t += 2 * MIN; await m.service.tick();
+    check('a dead key is replaced by a new one of the same account: allowed, and the check ends', stuck === 'checking' && r.ok && now() === 'renewed' && drafts(m).length === 0 && mine(m).length === 1); }
+  { const { m } = await lost(); const now = key(m), ok = m.connector.check; m.connector.check = async (k) => { if (k !== undefined) throw E('offline'); return ok(); };
+    const r = await m.service.connect('slack', 'whose'); check('offline, nobody can say whose key it is: not kept', !r.ok && r.error === 'pending-unchecked' && now() === 'mine'); }
+  { const { m } = await lost({ intentId: 'hiring' }); m.intents.delete('hiring'); m.connector.check = as('W2', 'U9');
+    check('a message no page shows any more does not keep the account for good', (await m.service.connect('slack', 'theirs')).ok); m.connector.findSent = async () => null;
+    for (let k = 0; k < 5; k++) { m.now.t += HOUR; await m.service.tick(); } check('…and the other account never calls it "not sent"', drafts(m)[0].state === 'checking'); }
+  // while it is being prepared or on its way
+  for (const what of ['open', 'send']) {
+    const m = mac(); const d = draft({ target: PRIYA, text: 'On its way' }); m.service.saveDraft(d); await m.service.targets(); const real = m.connector[what], ok = m.connector.check; let r, off;
+    m.connector[what] = async (...a) => { m.connector.check = as('W2', 'U9'); r = await m.service.connect('slack', 'theirs'); off = m.service.disconnect('slack'); m.connector.check = ok; return real(...a); };
+    const sent = await press(m, d); check(`another account during ${what}: refused, and it goes out as you, once`, r.error === 'pending' && off.error === 'pending' && sent.ok && mine(m).length === 1 && rows(m)[0].key.includes('|W1|'), [r, off, sent]);
+  }
+  const n = mac(); const e = draft({ target: PRIYA, text: 'Prepared' }); n.service.saveDraft(e); await n.service.targets(); const open = n.connector.open;
+  n.connector.open = async (t) => { n.connector.open = open; await n.service.connect('slack', 'renewed'); return open(t); }; const r = await press(n, e);
+  check('a new key of the same account while it is being prepared: it does not go out, the draft stays', !r.ok && mine(n).length === 0 && drafts(n)[0].text === 'Prepared' && drafts(n)[0].state === 'draft', r);
+  check('…and can be sent again, once', (await press(n, e)).ok && mine(n).length === 1);
 }
 { // a wait that is over is not shown for ever
   const m = mac(); const list = m.connector.targets; m.connector.targets = async () => { throw E('rate', { retryAfterMs: 1000 }); }; await m.service.targets();

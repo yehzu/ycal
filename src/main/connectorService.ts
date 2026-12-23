@@ -138,12 +138,17 @@ export class ConnectorService {
       const k = key.trim();
       if (!k) return { ok: false, error: 'refused' };
       let error: ConnectorProblem | null = null;
-      try { await c.check(k); } catch (e) {
+      let who: ConnectorAccount | null = null;
+      try { who = await c.check(k); } catch (e) {
         error = asConnectorError(e).kind;
         // A key the source refuses is not kept, and the one before it is.
         if (error === 'auth') return { ok: false, error: 'refused' };
       }
       if (!this.p.enabled()) return { ok: false, error: 'connectors are off' };
+      // Asked now, with no wait before the key changes.
+      const under = this.underWay(sourceId);
+      if (under.length && !who) return { ok: false, error: 'pending-unchecked' };
+      if (under.some((a) => !a || !sameAccount(a, who!))) return { ok: false, error: 'pending' };
       c.setKey(k);
       this.startOver(sourceId);
       if (!error) await this.account(c).catch(() => undefined);
@@ -155,12 +160,33 @@ export class ConnectorService {
   disconnect(sourceId: string): Done {
     if (!this.p.enabled()) return { ok: false, error: 'connectors are off' };
     try {
+      if (this.underWay(sourceId).length) return { ok: false, error: 'pending' };
       this.source(sourceId).setKey(null);
       this.startOver(sourceId);
       this.p.changed();
       return { ok: true };
     } catch (e) { return { ok: false, error: asConnectorError(e).message }; }
   }
+  /**
+   * The accounts messages of this source are being sent or checked with; null
+   * = not known. While there are any, the account stays: with another one the
+   * message would be looked for where it isn't, called "not sent", and sent
+   * again. A new key of the SAME account is fine, and with a dead key the only
+   * way for the check to end. A draft no page shows any more doesn't count: it
+   * can't be let go by hand, and `settle` leaves it to its own account.
+   */
+  private underWay(sourceId: string): Array<{ workspace: string; user: string } | null> {
+    const live = this.p.liveIntents(), rows = this.rows();
+    return this.p.drafts.all()
+      .filter((d) => {
+        const row = d.row === null ? null : rows.find((r) => r.key === d.row);
+        if ((d.attempt?.source ?? row?.source ?? d.target?.source) !== sourceId) return false;
+        if (this.sending.has(d.id)) return true;
+        return !!d.attempt && !d.sent && (d.row === null ? live(d.intentId) : !!row && live(row.intentId));
+      })
+      .map((d) => d.attempt ?? this.st(sourceId).account);
+  }
+
   /** Another key: nothing known through the last one is shown any more. */
   private startOver(sourceId: string): void {
     this.state.delete(sourceId);
@@ -305,7 +331,7 @@ export class ConnectorService {
       const thread = row && row.scope === 'thread' ? row.messages.find((m) => m.key === row.key)!.id : null;
       // By the source's clock, so that looking for it later starts where it can be.
       const t = c.clock();
-      attempt = { source: c.id, workspace: acc.workspace, chat, thread, since: Math.min(t.now - t.within, d.tried && sameAsTried(d) ? d.tried.since : Infinity) };
+      attempt = { source: c.id, workspace: acc.workspace, user: acc.user, chat, thread, since: Math.min(t.now - t.within, d.tried && sameAsTried(d) ? d.tried.since : Infinity) };
     } catch (e) { return this.notSent(d, asConnectorError(e), s); }
     if (!this.p.enabled()) return no('connectors are off', d);
     // Another key meanwhile: it would go out as whoever that is, to a chat looked up as somebody else.
@@ -379,7 +405,7 @@ export class ConnectorService {
     const a = d.tried!;
     const c = this.source(a.source);
     const s = this.st(c.id);
-    if ((await this.account(c)).workspace !== a.workspace) throw new ConnectorError('rejected', 'another workspace is connected on this Mac');
+    if (!sameAccount(await this.account(c), a)) throw new ConnectorError('rejected', 'another account is connected on this Mac');
     const hit = await c.findSent(a.chat, a.text, { thread: a.thread, since: a.since, until: a.looked!.until, known: this.knownIn(a, d.id) });
     const no = (error: string, x: StoredDraft): SendResult => ({ ok: false, error, draft: draftView(x) });
     if (!this.p.enabled()) return no('connectors are off', d);
@@ -413,7 +439,7 @@ export class ConnectorService {
       const c = this.source(a.source);
       s = this.st(c.id);
       const acc = await this.account(c);
-      if (acc.workspace !== a.workspace) return checking(); // only the right one can tell
+      if (!sameAccount(acc, a)) return checking(); // only the right one can tell
       const t = c.clock();
       const until = a.looked?.until ?? t.now + t.within + LATE_MS;
       const hit = await c.findSent(a.chat, d.text, { thread: a.thread, since: a.since, until, known: this.knownIn(a, d.id) });
@@ -619,6 +645,8 @@ export class ConnectorService {
     }
   }
 }
+
+const sameAccount = (a: { workspace: string; user: string }, b: { workspace: string; user: string }): boolean => a.workspace === b.workspace && a.user === b.user;
 
 const sameAsTried = (d: StoredDraft): boolean => d.text.trim() === d.tried!.text
   && (d.row !== null || (d.target?.id === d.tried!.target?.id && d.target?.source === d.tried!.target?.source));
