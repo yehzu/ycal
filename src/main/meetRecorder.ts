@@ -101,7 +101,7 @@ import { isAdHocId,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import {
-  MIC_ONLY_MEAN_DB_THRESHOLD, SYSTEM_AUDIO_GAP_MIN_MS, gapsOfRecording, judgeMicOnlyNotice, parseSystemAudioLog, systemAudioMarks, type AudioGap,
+  MIC_ONLY_MEAN_DB_THRESHOLD, STOPPED_NOTICE_MS, SYSTEM_AUDIO_GAP_MIN_MS, gapsOfRecording, judgeMicOnlyNotice, parseSystemAudioLog, systemAudioMarks, type AudioGap,
 } from '@shared/systemAudioGap';
 import { remapCutTranscriptFile } from './gapCutFiles';
 import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, keepsOffOthers, localMerges, noteMergeAccount, ownTranscripts, rememberSent, replacesOthers, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedNoteIsUp, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
@@ -559,14 +559,15 @@ let powerHandlersBound = false;
 // it so concurrent recordings (rare but possible) only release the
 // hold once all are stopped. 'prevent-app-suspension' stops App Nap /
 // low-power throttling. The display may still sleep, and then there is no
-// system audio to capture; recorderKeepDisplayOn (default off) keeps it on.
+// system audio to capture; recorderKeepDisplayOn (default on) keeps it on. macOS
+// drops the hold with the process, so a crash leaves nothing behind.
 let powerSaveBlockerId: number | null = null;
 let powerSaveRefcount = 0;
 function acquirePowerSaveBlocker(): void {
   powerSaveRefcount += 1;
   if (powerSaveBlockerId !== null) return;
   try {
-    const keepDisplayOn = getUiSettings().recorderKeepDisplayOn?.enabled === true;
+    const keepDisplayOn = getUiSettings().recorderKeepDisplayOn?.enabled !== false;
     powerSaveBlockerId = powerSaveBlocker.start(keepDisplayOn ? 'prevent-display-sleep' : 'prevent-app-suspension');
     rlog(`powerSaveBlocker.start → id=${powerSaveBlockerId} (Low Power Mode mitigation${keepDisplayOn ? ', display kept on' : ''})`);
   } catch (e) {
@@ -641,10 +642,14 @@ async function checkSilence(eventId: string, audioFile: string): Promise<void> {
   if (levelsInFlight.has(eventId)) return;
   levelsInFlight.add(eventId);
   try {
-    const cfg = resolveContinuous(getUiSettings().recorderContinuous);
+    const settings = resolveContinuous(getUiSettings().recorderContinuous);
     const { micDb, sysDb } = await measureTailLevels(audioFile);
     const status = recordings.get(eventId);
     if (!status || status.state !== 'recording') return;
+    // While system audio is missing the microphone is all there is: a quiet
+    // one is not a silent meeting (the floor the finished file gets, too).
+    const cfg = status.systemAudioLostSince === undefined ? settings
+      : { ...settings, silenceDb: Math.min(settings.silenceDb, MIC_ONLY_MEAN_DB_THRESHOLD) };
     const facts = sessionFacts(status, roomSessions.get(eventId)?.eventEndsAt);
     const verdict = nextSilence({ facts, micDb, sysDb, silentMin: silenceRun.get(eventId) ?? 0, settings: cfg, now: Date.now() });
     if (!verdict.measure) return;
@@ -1334,6 +1339,12 @@ function recoverInFlightRecordings(): void {
       originalEndsAt: recoveredOriginalEndsAt({ room, eventEndsAt: roomSessions.get(eventId)?.eventEndsAt }),
     };
     recordings.set(eventId, status);
+    // Watched like any other: system audio going missing, ffmpeg dying. The
+    // display hold ends with the recording, so it must not outlive ffmpeg.
+    if (audioFile) {
+      acquirePowerSaveBlocker();
+      startHealthMonitor(eventId);
+    }
     console.log(`[yCal recorder] adopted in-flight recording ${eventId} (pid ${pid})`);
   }
   if (recordings.size > 0) pushStatus();
@@ -2907,10 +2918,12 @@ const screenLocked = (): boolean => {
 };
 
 // A notification with sound. macOS holds one back while the screen is locked
-// and then shows it silently, so it is sent when the screen is unlocked.
-function notifyAloud(title: string, body: string): void {
-  if (!screenLocked()) { notify(title, body, undefined, true); return; }
-  powerMonitor.once('unlock-screen', () => { notify(title, body, undefined, true); });
+// and then shows it silently, so it is sent — with what is true by then —
+// when the screen is unlocked.
+function notifyAloud(title: string, body: () => string): void {
+  const send = (): void => notify(title, body(), undefined, true);
+  if (screenLocked()) powerMonitor.once('unlock-screen', send);
+  else send();
 }
 
 const clockTime = (ms: number): string => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
@@ -3054,8 +3067,10 @@ async function stopRecording(
   status.silentSeconds = undefined;
   status.systemAudioLostSince = undefined;
   if (reason === 'ffmpeg-exited') {
-    status.stoppedItselfAt = Date.now();
-    notifyAloud('yCal · recording stopped', `${status.title || 'Meeting'} — it stopped by itself at ${clockTime(status.stoppedItselfAt)}. Check whether it should be started again.`);
+    const at = Date.now();
+    status.stoppedItselfAt = at;
+    notifyAloud('yCal · recording stopped', () => `${status.title || 'Meeting'} — it stopped by itself at ${clockTime(at)}. ${
+      [...recordings.values()].some((r) => r.state === 'recording') ? 'yCal is recording again.' : 'Check whether it should be started again.'}`);
   }
   pushStatus();
   skipped.add(eventId);
@@ -4034,6 +4049,8 @@ function pruneFinished(): void {
   let changed = false;
   for (const [id, s] of recordings) {
     if (s.state !== 'done' && s.state !== 'failed') continue;
+    // The menu bar says for a while that it stopped by itself.
+    if (s.stoppedItselfAt !== undefined && Date.now() - s.stoppedItselfAt < STOPPED_NOTICE_MS) continue;
     if (s.startedAt < cutoff) {
       recordings.delete(id);
       changed = true;
@@ -4122,25 +4139,26 @@ function startHealthMonitor(eventId: string): void {
   let ticks = 0;            // HEALTH_TICK_MS ticks since start (for cadence)
   let lastFreezeSnapAt = 0; // throttle the forensic snapshot while frozen
   let ffmpegDeadBeats = 0;  // consecutive heartbeats that found ffmpeg gone
-  let micOnlySent = false;  // "only the microphone" was said, once per recording
   let micOnlySeenOn = false;
   const timer = setInterval(() => {
     ticks++;
     const status = recordings.get(eventId);
     if (!status || status.state !== 'recording' || !status.audioFile) return;
-    const { lostSince } = parseSystemAudioLog(readSystemAudioLog(eventId));
+    const systemAudio = readSystemAudioLog(eventId);
+    const { lostSince } = parseSystemAudioLog(systemAudio);
     const missingSince = lostSince !== null && Date.now() - lostSince >= SYSTEM_AUDIO_GAP_MIN_MS ? lostSince : undefined;
     if (status.systemAudioLostSince !== missingSince) {
       status.systemAudioLostSince = missingSince;
       pushStatus();
     }
     const notice = judgeMicOnlyNotice({
-      lostSince, now: Date.now(), sent: micOnlySent, seenOnBefore: micOnlySeenOn,
+      lostSince, now: Date.now(), sent: /^told$/m.test(systemAudio), seenOnBefore: micOnlySeenOn,
       screenOff: lostSince !== null && (screenLocked() || tapLogTail(eventId, 6).includes('no display available')),
     });
     micOnlySeenOn = notice.seenOn;
     if (notice.notify && lostSince !== null) {
-      micOnlySent = true;
+      // Once per recording, a relaunch included: noted where the loss is.
+      try { fs.appendFileSync(path.join(STATE_DIR, `${eventId}.system-audio.log`), 'told\n'); } catch { /* told again at worst */ }
       rlog(`systemAudio(${eventId}) missing since ${clockTime(lostSince)} — telling the user`);
       notify('yCal · recording the microphone only', `${status.title || 'Meeting'} — no system audio since ${clockTime(lostSince)}. Your microphone is still being recorded.`, undefined, true);
     }

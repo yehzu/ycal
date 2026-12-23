@@ -22,8 +22,9 @@ export default async function rest({ T, ROOT, SELF, RECORD, RECORD_BEFORE, POST,
   const back = 'audio flowing — restart counter reset';
   same('scan: a new loss is dated from what the tap says', scan(1000, 0, 0, ['restart 2/10 (retry in 2s)', dead(3), dead(6)]), ['lost 994', 'state 994 6']);
   same('scan: still missing says nothing new', scan(1010, 994, 6, [dead(12), dead(15)]), ['state 994 15']);
-  same('scan: back', scan(1080, 994, 82, [dead(85), 'capture started', back]), ['gap 994 1079', 'state 0 0']);
-  same('scan: back and lost again between two looks', scan(1090, 994, 82, [dead(85), back, 'restart 1/10 (retry in 1s)', dead(3)]), ['gap 994 1079', 'lost 1087', 'state 1087 3']);
+  same('scan: back', scan(1080, 994, 82, [dead(85), 'capture started', back]), ['gap 994 1080', 'state 0 0']);
+  same('scan: a loss just over 20 s is not measured short', scan(1003, 0, 0, [dead(19), back]), ['gap 984 1003', 'state 0 0']);
+  same('scan: back and lost again between two looks', scan(1090, 994, 82, [dead(85), back, 'restart 1/10 (retry in 1s)', dead(3)]), ['gap 994 1082', 'lost 1087', 'state 1087 3']);
   same('scan: a restart that recovers at once is no loss', scan(1000, 0, 0, ['restart 1/10 (retry in 1s)', 'capture started', back]), ['state 0 0']);
 
   // The captured logs, looked at every 10 s of their own time.
@@ -66,6 +67,11 @@ export default async function rest({ T, ROOT, SELF, RECORD, RECORD_BEFORE, POST,
   const seg = (a, b) => ({ eventId: 'e', title: 't', meetCode: null, startedAt: a, endedAt: b });
   const merged = C.mergeTranscripts([{ segment: seg(at(11, 4), at(12, 0)), text: marked }, { segment: seg(at(12, 5), at(12, 9)), text: '[gap 12:06–12:07]\n[00:01] Me: three\n' }], 0);
   check('a merge keeps the marks, and still drops plain gap lines of the parts', merged.includes('[gap 11:15–11:16] system audio missing, mic only\n') && !merged.includes('12:06') && merged.includes('[gap 12:00–12:05]\n'), merged);
+
+  const E = await load('src/shared/mergeEdits.ts');
+  const ends = C.mergeTranscripts([{ segment: seg(at(11, 4), at(12, 30)), text: '[00:01] Me: one\n[gap 11:19–12:30] system audio missing, mic only\n' }, { segment: seg(at(12, 40), at(12, 50)), text: '[00:01] Me: two\n' }], 0);
+  check('adding a recording to a merged note keeps a mark at the end of what was there',
+    E.firstLines(ends, 1).endsWith('[gap 11:19–12:30] system audio missing, mic only'), E.firstLines(ends, 1));
 
   const J = (o) => G.judgeMicOnlyNotice({ lostSince: 0, now: 60_000, screenOff: false, sent: false, seenOnBefore: true, ...o });
   same('notice: missing for 20 s, the screen on at two looks', [J({}).notify, J({ seenOnBefore: false }), J({ now: 19_000 }).notify], [true, { notify: false, seenOn: true }, false]);
@@ -143,6 +149,11 @@ J
   check('the model is told not to read it as silence', /Do not read it as silence/.test(m.prompt) && !/Do not read it as silence/.test(plain.prompt));
   const again = notes(POST, { YCAL_SUMMARY_ONLY: '1' }, m.dir);
   same('Re-summarize: said again, once; the transcript untouched', [again.summary, again.transcript], [m.summary, m.transcript]);
+
+  const rules = path.join(T, 'rules.jsonl');
+  fs.writeFileSync(rules, '{"from":"mic","to":"MIC"}\n{"from":"started","to":"begun"}\n{"from":"morning","to":"evening"}\n');
+  const words = notes(POST, { YCAL_SUMMARY_ONLY: '1', YCAL_TRANSCRIPT_FILTER: rules }, m.dir);
+  same('a dictionary word leaves the marks alone, and the note keeps its line', [words.summary, words.transcript], [m.summary, m.transcript.replace('morning', 'evening')]);
 
   // ── 4. the real recorder ───────────────────────────────────────────────
   const { SCENARIOS } = await import('./recorder.mjs');

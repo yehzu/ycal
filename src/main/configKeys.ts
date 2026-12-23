@@ -251,7 +251,7 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
   {
     key: 'recorderKeepDisplayOn.enabled',
     type: 'boolean',
-    default: false,
+    default: true,
     description: 'Keep the display on while recording: with it asleep macOS gives no system audio, only the microphone is recorded. Costs battery, and the Mac does not lock by itself during a recording (closing the lid or locking it by hand still does). Applies from the next recording.',
     read: (s) => s.ui.recorderKeepDisplayOn?.enabled,
     patch: (_s, v) => ({ ui: { recorderKeepDisplayOn: { enabled: v as boolean } } }),

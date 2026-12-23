@@ -1280,6 +1280,8 @@ filter_path, src_path, dst_path, hand_path = sys.argv[1:5]
 with open(src_path, "r", encoding="utf-8") as f:
     text = f.read()
 hand, labels = {}, []
+# yCal's own words about the recording are not something that was said.
+marks = {i: x for i, x in enumerate(text.split("\n")) if x.startswith("[gap ") and x.endswith("] system audio missing, mic only")}
 if hand_path:
     with open(hand_path, "r", encoding="utf-8") as f:
         numbers = [int(x) for x in f.read().split()]
@@ -1318,6 +1320,11 @@ with open(filter_path, "r", encoding="utf-8") as f:
 if hand_path:
     after = [label + said for label, said in zip(labels, text.split("\n"))]
     for i, line in hand.items():
+        after[i] = line
+    text = "\n".join(after)
+if marks:
+    after = text.split("\n")
+    for i, line in marks.items():
         after[i] = line
     text = "\n".join(after)
 with open(dst_path, "w", encoding="utf-8") as f:

@@ -323,8 +323,8 @@ export interface UiSettings {
     enabled: boolean;
   };
   // Keep the display on while recording: macOS gives no system audio while it
-  // sleeps. Off unless switched on (`ycal config set
-  // recorderKeepDisplayOn.enabled true`): it costs battery, and the Mac does
+  // sleeps. On unless switched off (`ycal config set
+  // recorderKeepDisplayOn.enabled false`): it costs battery, and the Mac does
   // not lock itself during a meeting.
   recorderKeepDisplayOn?: {
     enabled: boolean;

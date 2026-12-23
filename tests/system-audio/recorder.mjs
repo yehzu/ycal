@@ -24,14 +24,24 @@ export const SCENARIOS = {
   ] },
   quiet: { expect: (r) => [
     ['-53 dB and nothing missing: not transcribed, as before', [r.end, r.marks, r.left], ['failed', null, []]],
-    ['the display is left alone by default', r.blocker, ['prevent-app-suspension']],
+    ['the display is kept on while recording, and let go with the recording', [r.blocker, r.held], [['prevent-display-sleep'], 0]],
   ] },
   noise: { expect: (r) => [['-65 dB with a gap: still not transcribed', [r.end, r.marks], ['failed', null]]] },
-  display: { expect: (r) => [['recorderKeepDisplayOn: the display stays on', r.blocker, ['prevent-display-sleep']]] },
+  display: { expect: (r) => [['recorderKeepDisplayOn off: the display is left alone', r.blocker, ['prevent-app-suspension']]] },
   exited: { expect: (r) => [
     ['ffmpeg died behind a locked screen: nobody is told yet', r.toldLocked, []],
     ['unlocked: told once, with sound', r.toldUnlocked, [{ title: STOPPED, silent: false }]],
     ['the menu bar says it stopped', r.bar, '✗ Rec stopped · Weekly'],
+    ['…an hour-long recording too, once its notes are done, for half an hour', [r.barLater, r.barGone], ['✗ Rec stopped · Weekly', null]],
+  ] },
+  longLoss: { expect: (r) => [
+    ['an hour without system audio, the mic at -53 dB: past the meeting\'s end it still records', [r.state, r.why, r.looks > 62, r.state === 'recording' ? '' : r.log], ['recording', [], true, '']],
+  ] },
+  longQuiet: { expect: (r) => [['the same with system audio there and silent: ends as before', r.why, ['silence-timeout']]] },
+  relaunch: { expect: (r) => [
+    ['a relaunch adopts the recording: the display kept on, the menu bar right', [r.blocker, r.look], [['prevent-display-sleep'], { state: 'recording', since: true, bar: '⚠ mic only · Weekly' }]],
+    ['told before the relaunch: not told again', r.told, []],
+    ['its ffmpeg dies: noticed, and the display let go', [r.after, r.held], [[STOPPED], 0]],
   ] },
 };
 
@@ -42,7 +52,7 @@ export async function child(sc) {
   for (const d of [USERDATA, REC, STATE, path.join(HOME, '.ycal/bin'), BIN, STUB]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
   fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: {
-    autoRecordMeetings: false, recordingUploadAudio: false, ...(sc === 'display' ? { recorderKeepDisplayOn: { enabled: true } } : {}),
+    autoRecordMeetings: sc.startsWith('long'), recordingTrigger: 'activeMeet', recordingUploadAudio: false, ...(sc === 'display' ? { recorderKeepDisplayOn: { enabled: false } } : {}),
   } }));
   const PID = path.join(HOME, 'capture.pid'), MARKS = path.join(HOME, 'marks.txt');
   const exe = (f, b) => fs.writeFileSync(f, b, { mode: 0o755 });
@@ -73,7 +83,7 @@ echo '[Parsed_volumedetect_2 @ 0x2] mean_volume: ${db}.0 dB' >&2
 const noop = () => {}; const g = globalThis;
 export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
 export class Notification { constructor(o) { this.o = o; } show() { g.__notes.push({ title: this.o.title, silent: this.o.silent }); } on() {} close() {} static isSupported() { return true; } }
-export const powerSaveBlocker = { start: (t) => { g.__blocker.push(t); return 1; }, stop: noop, isStarted: () => false };
+export const powerSaveBlocker = { start: (t) => { g.__blocker.push(t); g.__held = (g.__held ?? 0) + 1; return 1; }, stop: () => { g.__held--; }, isStarted: () => false };
 export const powerMonitor = { on: noop, once: (e, f) => { (g.__power[e] ||= []).push(f); }, removeListener: noop, getSystemIdleState: () => g.__idle, getSystemIdleTime: () => 0 };
 export const shell = { openPath: async () => '', openExternal: async () => {} };
 export class BrowserWindow { static getAllWindows() { return []; } }
@@ -126,10 +136,33 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
   if (MR.recordingsDir() !== REC) { console.error('STOP: recordings folder not switched'); process.exit(2); }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (c) => { for (let i = 0; i < 400 && !c(); i++) await sleep(25); return !!c(); };
-  const ID = 'evt-weekly';
+  const ID = sc.startsWith('long') ? 'meet-2026-12-23T11-04-00-000Z' : 'evt-weekly';
   const row = () => MR.listRecordings().find((x) => x.eventId === ID);
   const now0 = Date.now();
-  void MR.startRecordingManual({ id: ID, calendarId: 'cal-1', accountId: 'acc-1', title: 'Weekly', start: new Date(now0 - 60_000).toISOString(), end: new Date(now0 + 3_600_000).toISOString(),
+  if (sc === 'relaunch') {
+    const f = path.join(REC, `2026-12-23_1104__Weekly__${ID}.m4a`);
+    fs.writeFileSync(f, Buffer.alloc(3_000_000));
+    const { spawn } = await import('node:child_process');
+    const cap = spawn('sleep', ['100'], { stdio: 'ignore' });
+    fs.writeFileSync(PID, String(cap.pid)); fs.writeFileSync(path.join(STATE, `${ID}.pid`), String(cap.pid));
+    fs.writeFileSync(path.join(STATE, `${ID}.file`), f);
+    fs.writeFileSync(path.join(STATE, `${ID}.meta.json`), JSON.stringify({ title: 'Weekly', startedAt: now0 - 600_000, endsAt: now0 + 3_600_000, manual: true }));
+    fs.writeFileSync(path.join(STATE, `${ID}.system-audio.log`), `lost ${Math.floor(now0 / 1000) - 300}\ntold\n`);
+    MR.startMeetRecorder({ isDestroyed: () => true, webContents: { send() {} } });
+    await until(() => row());
+  } else if (sc === 'longLoss' || sc === 'longQuiet') {
+    // Not manual (those are never stopped by silence): the calendar's own start.
+    const f = path.join(REC, `2026-12-23_1104__Weekly__${ID}.m4a`);
+    fs.writeFileSync(f, Buffer.alloc(3_000_000));
+    const { spawn } = await import('node:child_process');
+    const cap = spawn('sleep', ['100'], { stdio: 'ignore' });
+    fs.writeFileSync(PID, String(cap.pid)); fs.writeFileSync(path.join(STATE, `${ID}.pid`), String(cap.pid));
+    fs.writeFileSync(path.join(STATE, `${ID}.file`), f);
+    // An ad-hoc Meet: silence may end it at any time.
+    fs.writeFileSync(path.join(STATE, `${ID}.meta.json`), JSON.stringify({ title: 'Weekly', startedAt: now0 - 600_000, endsAt: now0 + 8 * 3_600_000 }));
+    MR.startMeetRecorder({ isDestroyed: () => true, webContents: { send() {} } });
+    await until(() => row());
+  } else void MR.startRecordingManual({ id: ID, calendarId: 'cal-1', accountId: 'acc-1', title: 'Weekly', start: new Date(now0 - 60_000).toISOString(), end: new Date(now0 + 3_600_000).toISOString(),
     allDay: false, location: null, description: null, color: '#000', colorId: null, htmlLink: null, status: 'confirmed', eventType: 'default', rsvp: 'accepted', meetUrl: null, attendees: [] });
   await until(() => row()?.audioFile);
   const sys = path.join(STATE, `${ID}.system-audio.log`), tap = path.join(STATE, `${ID}.tap.log`);
@@ -142,7 +175,7 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     ahead += 120_000;
     await MR.stopRecordingManual(ID);
     await until(() => ['done', 'failed'].includes(row()?.state));
-    out.end = row()?.state;
+    out.end = row()?.state; out.held = g.__held;
     out.marks = fs.existsSync(MARKS) ? fs.readFileSync(MARKS, 'utf8').trim().split('\n') : null;
     out.left = fs.readdirSync(REC).filter((f) => f.includes('system-audio')).map((f) => f.split('evt-weekly.')[1]);
   };
@@ -163,6 +196,20 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     fs.unlinkSync(MARKS);
     await MR.reprocessRecording(ID, row().audioFile, 'Weekly', 'acc-1');
     out.marksAgain = fs.existsSync(MARKS) ? fs.readFileSync(MARKS, 'utf8').trim().split('\n') : null;
+  } else if (sc === 'relaunch') {
+    beat(6); out.look = look(); out.told = told();
+    process.kill(+fs.readFileSync(PID, 'utf8')); await sleep(200);
+    beat(12); await until(() => row()?.state !== 'recording');
+    out.after = told().map((n) => n.title); out.held = g.__held;
+  } else if (sc.startsWith('long')) {
+    if (sc === 'longLoss') lose();
+    // One look at the levels a minute; each is waited for, however busy this Mac is.
+    const looks = () => (fs.readFileSync(path.join(HOME, 'Library/Logs/yCal/recorder.log'), 'utf8').match(/ levels\([^)]+\) micDb/g) ?? []).length;
+    for (let i = 0; i < 70 && row()?.state === 'recording'; i++) { const n = i === 0 ? 0 : looks(); beat(4); if (i > 0) await until(() => looks() > n || row()?.state !== 'recording'); else await sleep(200); }
+    out.looks = looks();
+    out.state = row()?.state;
+    out.why = (fs.readFileSync(path.join(HOME, 'Library/Logs/yCal/recorder.log'), 'utf8').match(/stopRecording\([^,]+, reason=[\w-]+/g) ?? []).map((l) => l.split('=')[1]);
+    out.log = fs.readFileSync(path.join(HOME, 'Library/Logs/yCal/recorder.log'), 'utf8').split('\n').filter((l) => /levels|stop/.test(l)).slice(-6);
   } else if (sc === 'noise') { lose(); beat(4); await finish(); }
   else if (sc === 'quiet') { beat(2); await finish(); }
   else if (sc === 'exited') {
@@ -173,6 +220,10 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     g.__idle = 'active'; for (const f of g.__power['unlock-screen'] ?? []) f();
     out.toldUnlocked = told(); out.bar = bar();
     await until(() => ['done', 'failed'].includes(row()?.state));
+    row().startedAt -= 3_600_000;
+    MR.startMeetRecorder({ isDestroyed: () => true, webContents: { send() {} } });   // its tick prunes
+    await sleep(2_600); out.barLater = bar();
+    ahead += 31 * 60_000; out.barGone = bar();
   }
   fs.writeFileSync(path.join(HOME, 'result.json'), JSON.stringify(out));
   process.exit(0);

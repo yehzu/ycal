@@ -522,7 +522,8 @@ feeder_backoff_secs() {
 #   lost <since>        it went missing
 #   gap <since> <to>    it was missing and is back
 #   state <since> <n>   what to pass in next time (always the last line)
-# The tap's lines carry no time of day, only "no system samples for Ns".
+# The tap's lines carry no time of day, only "no system samples for Ns", one
+# every 3 s: it can have been back for that long after the last of them.
 sys_audio_scan() {
   awk -v now="$1" -v since="$2" -v n="$3" '
     /dead audio .* for [0-9]+s/ {
@@ -530,7 +531,7 @@ sys_audio_scan() {
     }
     /audio flowing/ {
       if (since == 0 && missing) since = now - n
-      if (since > 0) { to = since + n; if (to > now) to = now; print "gap", since, to }
+      if (since > 0) { to = since + n + 3; if (to > now) to = now; print "gap", since, to }
       since = 0; n = 0; missing = 0
     }
     END {

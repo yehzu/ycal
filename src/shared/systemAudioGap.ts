@@ -39,6 +39,9 @@ export function gapsOfRecording(text: string, startedAt: number, stoppedAt: numb
 /** What follows `[gap HH:MM–HH:MM]` in the transcript. post-meet.sh looks for these words too. */
 export const SYSTEM_AUDIO_MARK = 'system audio missing, mic only';
 
+/** How the line above such a note begins (post-meet.sh writes it). */
+export const SYSTEM_AUDIO_NOTICE = '> ⚠ System audio missing ';
+
 const MARK_RE = new RegExp(`^\\[gap \\d{2}:\\d{2}[–-]\\d{2}:\\d{2}\\] ${SYSTEM_AUDIO_MARK}$`);
 export const isSystemAudioMark = (line: string): boolean => MARK_RE.test(line);
 

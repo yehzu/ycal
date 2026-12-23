@@ -347,7 +347,9 @@ async function refresh(): Promise<void> {
     const menu = Menu.buildFromTemplate(template);
     // Opening the menu is how the user has seen "✗ Rec stopped".
     menu.on('menu-will-show', () => { menuOpenedAt = Date.now(); });
-    menu.on('menu-will-close', () => { void refresh(); });
+    // Not at once: the click on an item arrives after this, and a new menu
+    // would take the item away from under it.
+    menu.on('menu-will-close', () => { setTimeout(() => { void refresh(); }, 500); });
     tray.setContextMenu(menu);
   }
   scheduleNotifications(events);
