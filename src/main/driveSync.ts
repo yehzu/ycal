@@ -35,6 +35,7 @@ import {
 import { ingestRemoteOverlay } from './tasksStore';
 import { ingestRemoteNotesOverlay, NOTES_OVERLAY_FILE } from './notesOverlayStore';
 import { EVENT_INTENTS_FILE, INTENTS_FILE, ingestRemoteIntents } from './intentsStore';
+import { CONNECTOR_REFS_FILE, connectorsOn, ingestRemoteConnectorRefs } from './connectorRefsStore';
 import {
   ingestRemoteMeetingVoices, ingestRemoteVoiceprints, MEETING_VOICES_FILE, VOICEPRINTS_FILE,
 } from './voiceprintStore';
@@ -149,6 +150,7 @@ async function pushFile(filename: string, body: string): Promise<void> {
   // Same 0-byte guard as queuePush, in case a caller (pushAllNow, future
   // direct invokers) bypasses the queue.
   if (!body) return;
+  if (filename === CONNECTOR_REFS_FILE && !connectorsOn()) return;
   if (lastSeen.get(filename) === body) return;
   pushing += 1;
   notify();
@@ -194,6 +196,8 @@ async function pullAll(): Promise<void> {
       ingestPeerDirFile(entry.dir, entry.name, body);
     }
     for (const f of CLOUD_FILES) {
+      // Before lastSeen: once it is switched on, the same body is still to be taken in.
+      if (f === CONNECTOR_REFS_FILE && !connectorsOn()) continue;
       const file = remote.find((r) => r.name === f);
       if (!file?.id) continue;
       let bodyBuf: Buffer;
@@ -243,6 +247,12 @@ async function pullAll(): Promise<void> {
       // snapshot cannot revert a filing, rename or archive made here.
       if (f === INTENTS_FILE || f === EVENT_INTENTS_FILE) {
         const { file: merged, changed } = ingestRemoteIntents(f, body);
+        if (changed) schedulePush(f, JSON.stringify(merged, null, 2));
+        continue;
+      }
+      // Connector refs: the same per-entry merge (connectorRefsStore).
+      if (f === CONNECTOR_REFS_FILE) {
+        const { file: merged, changed } = ingestRemoteConnectorRefs(body);
         if (changed) schedulePush(f, JSON.stringify(merged, null, 2));
         continue;
       }

@@ -63,6 +63,8 @@ import {
   onRemoteIntents, redoIntentOp, runIntentCommand, seedIntentsIfAbsent, undoIntentOp,
 } from './intentsStore';
 import { demoIntentSeed, demoUi, isDemoMode } from './demoData';
+import { ingestRemoteConnectorRefs } from './connectorRefsStore';
+import { registerConnectorsIpc, startConnectors } from './connectorsRunner';
 import type { IntentCommand } from '@shared/intents';
 import {
   clearAllVoiceprints, deleteVoicePerson, ingestRemoteMeetingVoices, ingestRemoteVoiceprints,
@@ -1063,6 +1065,7 @@ function registerIpc() {
   ipcMain.handle(IPC.IntentsHistory, () => {
     try { return { ok: true as const, history: getIntentHistory() }; } catch (e) { return intentErr(e); }
   });
+  registerConnectorsIpc(isDemoMode());
   ipcMain.handle(IPC.VoiceprintList, () => {
     try { return { ok: true as const, people: listVoicePeople() }; }
     catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
@@ -1227,6 +1230,7 @@ if (isCliInvocation(process.argv)) {
     startTray(win);
     if (!demo) startMeetRecorder(win);
     if (!demo) startMeetImport(win);
+    startConnectors();
     bindRecorderSetup(win);
     // First run of the installed app registers it as a login item, once.
     // After that only the Settings switch does. /Applications builds only.
@@ -1399,6 +1403,10 @@ function startCloudSync(win: BrowserWindow): void {
           // Per-entry merge against main's copy; the store announces a
           // change that moved local content (onRemoteIntents above).
           ingestRemoteIntents(filename, body);
+          break;
+        case 'connector-refs.json':
+          if (!isParseableJsonObject(body)) return;
+          ingestRemoteConnectorRefs(body);
           break;
         case 'meeting-notes.json': {
           if (!isParseableJsonObject(body)) return;

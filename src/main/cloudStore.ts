@@ -332,6 +332,10 @@ export const CLOUD_FILES = [
   // 30 days of per-meeting speaker vectors. Both merged per key with
   // tombstones, like meeting-notes.json; neither exists until the setting
   // is turned on.
+  // Which messages belong to which intent (connectorRefsStore) — ids and
+  // links only, never a message's text. Merged per entry, like intents.json;
+  // doesn't exist until the first message is sent.
+  'connector-refs.json',
   'voiceprints.json',
   'meeting-voices.json',
 ];

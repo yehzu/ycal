@@ -9,6 +9,7 @@ import type { CalendarEvent, MeetingNoteSummary } from '@shared/types';
 import {
   INTENT_DESCRIPTION_MAX, INTENT_GOAL_MAX, ancestorIds, descendantIds, type Intent,
 } from '@shared/intents';
+import { messageCount, rowsOf, useConnectorsStore } from '../connectors';
 import type { IntentsStore } from '../intents';
 import { MONTH_SHORT } from '../dates';
 import { handleFieldKey, panelCounts } from '../intentPanelState';
@@ -117,6 +118,8 @@ export function IntentSidePanel({
     return panelCounts([...events, ...olderEvents], (e) => { const a = resolve(e); return a.state === 'filed' ? a.ids : null; }, intent.id, sub);
   }, [events, olderEvents, resolve, intents, intent.id]);
   const hours = counts.ownMin / 60;
+  const cx = useConnectorsStore();
+  const messages = useMemo(() => (cx ? messageCount(rowsOf(cx, new Set([intent.id]), store.state.alias)) : 0), [cx, intent.id, store.state]);
   const noteIds = useMemo(() => new Set(notes.map((n) => n.eventId)), [notes]);
   const crumb = ancestorIds(intents, intent.id).map((id) => byId.get(id)?.name).filter(Boolean) as string[];
   const md = (iso: string): string => { const d = new Date(iso); return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`; };
@@ -144,6 +147,7 @@ export function IntentSidePanel({
       </div>
       <h3 className="isp-name"><i />{intent.name}{intent.archived && <span className="isp-arch">archived</span>}</h3>
       <div className="isp-chips"><span className="isp-chip" title="Meetings filed directly under this intent (as on the map)">{counts.own} event{counts.own === 1 ? '' : 's'}{Math.round(hours) >= 1 ? ` · ${Math.round(hours)}h` : ''}</span>
+        {messages > 0 && <span className="isp-chip" title="Sent from this intent, and the replies">{messages} message{messages === 1 ? '' : 's'}</span>}
         {counts.withSub > counts.own && <span className="isp-chip sub" title="Including meetings filed under child intents">{counts.withSub} with sub-intents</span>}
         {readOnly && <span className="isp-chip ro">Read-only while viewing history</span>}</div>
       <div className="isp-body">

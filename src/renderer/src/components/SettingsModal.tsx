@@ -21,10 +21,12 @@ import { type CalRole, type CalRoles, ROLE_OPTIONS } from '../calRoles';
 import { avatarBg, initials } from './MacTitleBar';
 import { fmtDate } from '../dates';
 import { formatRhythmTime, resolveDefault } from '../rhythm';
+import { useConnectorsStore } from '../connectors';
+import { ConnectorsSettings } from './ConnectorsUI';
 
 type TabId =
   | 'general' | 'tasks' | 'rhythm' | 'sync'
-  | 'weather' | 'accounts' | 'recording' | 'shortcuts' | 'updates' | 'intents';
+  | 'weather' | 'accounts' | 'recording' | 'shortcuts' | 'updates' | 'intents' | 'connectors';
 
 interface Props {
   onClose: () => void;
@@ -132,10 +134,12 @@ const TAB_TITLES: Record<TabId, string> = {
   shortcuts: 'Shortcuts',
   updates: 'Updates',
   intents: 'Intents',
+  connectors: 'Connectors',
 };
 
 export function SettingsModal(props: Props) {
   const [tab, setTab] = useState<TabId>('general');
+  const connectors = useConnectorsStore(); // null while the setting is off: no tab
 
   useEffect(() => {
     const prev = document.body.style.overflow;
@@ -173,7 +177,7 @@ export function SettingsModal(props: Props) {
         <div className="prefs-body">
           <nav className="prefs-tabs" aria-label="Settings categories">
             {(props.intents?.hasIntents
-              ? [...TABS.slice(0, 4), { id: 'intents' as TabId, label: 'Intents' }, ...TABS.slice(4)]
+              ? [...TABS.slice(0, 4), { id: 'intents' as TabId, label: 'Intents' }, ...(connectors ? [{ id: 'connectors' as TabId, label: 'Connectors' }] : []), ...TABS.slice(4)]
               : TABS).map((t) => (
               <button
                 key={t.id}
@@ -289,6 +293,7 @@ export function SettingsModal(props: Props) {
             {tab === 'recording' && <MeetImportPrefs onSignInAgain={props.onAddAccount} />}
             {tab === 'shortcuts' && <PrefsShortcuts />}
             {tab === 'updates' && <PrefsUpdates />}
+            {tab === 'connectors' && connectors && <ConnectorsSettings cx={connectors} />}
             {tab === 'intents' && props.intents && <IntentsSettings store={props.intents} />}
           </div>
         </div>

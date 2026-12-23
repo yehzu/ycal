@@ -341,6 +341,15 @@ async function boot(): Promise<void> {
     updateGetStatus: () => Promise.resolve({ state: 'idle' }),
   };
 
+  // ?connectors=on|new|nokey: messages from an intent (connectors.ts), filed
+  // under the demo's "Agent pipeline".
+  const connectors = new URLSearchParams(location.search).get('connectors');
+  if (connectors) {
+    const { harnessConnectors } = await import('./connectors');
+    const at = (data.intentsDemo.intents as Json[]).find((x) => x.name === 'Agent pipeline') ?? data.intentsDemo.intents[0];
+    Object.assign(impl, await harnessConnectors(connectors, at.id));
+  }
+
   // tests/offline/ui.mjs: the calendar calls go to the real main-side code.
   const backend = (window as unknown as { __ycalBackend?: (m: string, ...a: Json[]) => Promise<unknown> }).__ycalBackend;
   if (backend) {
