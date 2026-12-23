@@ -35,6 +35,7 @@ import {
 import { ingestRemoteOverlay } from './tasksStore';
 import { ingestRemoteNotesOverlay, NOTES_OVERLAY_FILE } from './notesOverlayStore';
 import { EVENT_INTENTS_FILE, INTENTS_FILE, ingestRemoteIntents } from './intentsStore';
+import { CONNECTOR_REFS_FILE, ingestRemoteConnectorRefs } from './connectorRefsStore';
 import {
   ingestRemoteMeetingVoices, ingestRemoteVoiceprints, MEETING_VOICES_FILE, VOICEPRINTS_FILE,
 } from './voiceprintStore';
@@ -243,6 +244,12 @@ async function pullAll(): Promise<void> {
       // snapshot cannot revert a filing, rename or archive made here.
       if (f === INTENTS_FILE || f === EVENT_INTENTS_FILE) {
         const { file: merged, changed } = ingestRemoteIntents(f, body);
+        if (changed) schedulePush(f, JSON.stringify(merged, null, 2));
+        continue;
+      }
+      // Connector refs: the same per-entry merge (connectorRefsStore).
+      if (f === CONNECTOR_REFS_FILE) {
+        const { file: merged, changed } = ingestRemoteConnectorRefs(body);
         if (changed) schedulePush(f, JSON.stringify(merged, null, 2));
         continue;
       }

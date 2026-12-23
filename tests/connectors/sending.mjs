@@ -1,0 +1,141 @@
+// One press of Send is at most one message, and a draft is never lost.
+//   npm run test:connectors
+import { HOUR, M, MIN, OFFICE, PRIYA, checker, draft, mac, restart, rows, texts, write, readNow } from './harness.mjs';
+
+const { check, done } = checker();
+const E = (kind, o) => new M.ConnectorError(kind, kind, o);
+const mine = (m) => m.connector.said.filter((x) => x.by === M.FAKE_ME);
+const press = (m, d) => m.service.send(d.id, { text: d.text, target: d.target, row: d.row });
+const drafts = (m) => m.service.view().drafts;
+
+{ // pressing twice
+  const m = mac(); const d = draft({ target: OFFICE, text: 'Once' });
+  m.service.saveDraft(d);
+  const two = await Promise.all([press(m, d), press(m, d)]);
+  const third = await press(m, d);
+  check('a double click, and a click after it went out, send one message', mine(m).length === 1 && two.every((r) => r.ok) && third.ok && third.row === two[0].row);
+  check('the draft is gone and the row is filed under the intent', drafts(m).length === 0 && rows(m)[0].intentId === 'office' && texts(rows(m)[0])[0] === 'Once');
+  m.service.saveDraft(d);
+  check('an autosave that arrives late does not bring it back', drafts(m).length === 0);
+  const again = await press(restart(m), d);
+  check('…nor does pressing it again after a restart', mine(m).length === 1 && again.ok);
+}
+{ // looked over first
+  const m = mac(); const d = draft({ target: OFFICE, text: 'v1' });
+  m.service.saveDraft(d); m.service.saveDraft({ ...d, text: 'v2' });
+  check('a text other than the one looked over is not sent', !(await press(m, d)).ok && mine(m).length === 0);
+  m.service.saveDraft({ ...d, target: PRIYA });
+  check('…nor to anybody else', !(await press(m, d)).ok && mine(m).length === 0);
+}
+{ // on disk before it goes
+  const m = mac(); const d = draft({ target: OFFICE });
+  m.service.saveDraft(d);
+  let onDisk = null; const send = m.connector.send;
+  m.connector.send = async (...a) => { onDisk = JSON.parse(m.disk.drafts).drafts[0].state; return send(...a); };
+  await press(m, d);
+  check('it is on disk as "sending" before the source is asked', onDisk === 'sending');
+  const f = mac(); const d2 = draft({ target: OFFICE }); f.service.saveDraft(d2); f.draftsFail = true;
+  check('it is not sent when that can\'t be written', !(await press(f, d2)).ok && mine(f).length === 0);
+}
+{ // clearly refused
+  for (const [kind, o] of [['auth'], ['scope', { needed: ['chat:write'] }], ['rate', { retryAfterMs: 30_000 }], ['rejected'], ['offline']]) {
+    const m = mac(); const d = draft({ target: OFFICE, text: 'Keep me' });
+    m.service.saveDraft(d); m.connector.failNextSend(E(kind, o));
+    const r = await press(m, d);
+    const v = drafts(restart(m))[0];
+    check(`${kind}: not sent, the draft stays (after a restart too) and says why`, !r.ok && mine(m).length === 0 && v.text === 'Keep me' && v.state === 'not-sent' && v.problem.kind === kind
+      && (kind !== 'scope' || v.problem.needed[0] === 'chat:write') && (kind !== 'rate' || v.problem.retryAt === m.now() + 30_000), v);
+    const again = await press(m, d);
+    check(`${kind}: sending it again by hand works, once`, again.ok && mine(m).length === 1);
+  }
+}
+{ // no answer, but it went out
+  const m = mac(); const d = draft({ target: OFFICE, text: 'Did it?' });
+  m.service.saveDraft(d); m.connector.failNextSend(E('offline', { sent: 'unknown' }), true);
+  const r = await press(m, d);
+  check('no answer, but it went out: found at the source, not sent again', r.ok && mine(m).length === 1 && drafts(m).length === 0 && rows(m).length === 1);
+}
+{ // no answer, and the source can't be asked either
+  const m = mac(); const d = draft({ target: OFFICE, text: 'Did it?' });
+  m.service.saveDraft(d); m.connector.failNextSend(E('offline', { sent: 'unknown' }), true);
+  const find = m.connector.findSent; m.connector.findSent = async () => { throw E('offline'); };
+  await press(m, d);
+  check('can\'t tell: it says it is checking', drafts(m)[0].state === 'checking');
+  await press(m, d); m.now.t += 2 * MIN; await m.service.tick();
+  check('…and never sends by itself, nor when pressed', mine(m).length === 1 && drafts(m)[0].state === 'checking');
+  m.connector.findSent = find; m.now.t += 2 * MIN; await m.service.tick();
+  check('…and finds it once the source answers', drafts(m).length === 0 && rows(m).length === 1 && mine(m).length === 1);
+}
+{ // no answer, and it did not go out
+  const m = mac(); const d = draft({ target: OFFICE, text: 'Lost' });
+  m.service.saveDraft(d); m.connector.failNextSend(E('offline', { sent: 'unknown' }));
+  await press(m, d);
+  check('not there yet is not "not sent": it may be on its way', drafts(m)[0].state === 'checking');
+  m.now.t += 2 * MIN; await m.service.tick();
+  check('…after a minute it is, and the text is still here', drafts(m)[0].state === 'not-sent' && drafts(m)[0].problem.kind === 'not-found' && drafts(m)[0].text === 'Lost' && mine(m).length === 0);
+}
+{ // yCal quits in the middle
+  for (const landed of [true, false]) {
+    const m = mac(); const d = draft({ target: PRIYA, text: 'Quit' });
+    m.service.saveDraft(d);
+    m.connector.send = () => new Promise(() => {});
+    void press(m, d); await new Promise((r) => setTimeout(r, 5));
+    if (landed) { m.now.t += 500; m.connector.say('DU1', 'Quit', { by: M.FAKE_ME }); }
+    const next = restart(m); let asked = 0; m.connector.send = async () => { asked++; throw E('error'); };
+    m.now.t += 2 * MIN; await next.service.tick();
+    check(`quit while sending, it ${landed ? 'had gone out: filed after the restart' : 'had not: says so after the restart'}; never sent again`,
+      asked === 0 && (landed ? drafts(next).length === 0 && rows(next).length === 1 : drafts(next)[0].state === 'not-sent'), drafts(next));
+  }
+}
+{ // an old message with the same words is not taken for this one
+  const m = mac(); await write(m, { target: OFFICE, text: 'Ping' });
+  m.now.t += 30_000; const d = draft({ target: OFFICE, text: 'Ping' });
+  m.service.saveDraft(d); m.connector.failNextSend(E('error', { sent: 'unknown' })); await press(m, d);
+  m.now.t += 2 * MIN; await m.service.tick();
+  check('the same words sent just before are not taken for this one', drafts(m)[0]?.state === 'not-sent' && rows(m).length === 1);
+}
+{ // sent, but the synced file or the draft can't be written
+  const m = mac(); const d = draft({ target: OFFICE, text: 'Filed late' });
+  m.service.saveDraft(d); m.blocked = true;
+  check('sent while the synced file is unreadable', (await press(m, d)).ok && rows(m).length === 0 && drafts(m).length === 0);
+  const next = restart(m); next.blocked = false; await next.service.tick();
+  check('…it is filed later, after a restart too', rows(next).length === 1 && mine(m).length === 1 && next.disk.drafts.includes('"drafts":[]'));
+  const f = mac(); const d2 = draft({ target: OFFICE, text: 'Not cleared' }); f.service.saveDraft(d2);
+  const send = f.connector.send; f.connector.send = async (...a) => { const r = await send(...a); f.draftsFail = true; return r; };
+  await press(f, d2);
+  const g = restart(f); g.now.t += 5 * MIN; await g.service.tick();
+  check('a sent draft that could not be cleared is never called "not sent"', drafts(g).length === 0 && mine(f).length === 1, drafts(g));
+}
+{ // replies
+  const m = mac(); await write(m, { target: OFFICE, text: 'Root' });
+  const key = rows(m)[0].key; m.now.t += MIN;
+  await write(m, { row: key, text: 'Follow-up' });
+  check('channel: a reply goes into the thread', m.connector.said[1].thread === m.connector.said[0].id && rows(m)[0].messages.length === 2);
+  const d = draft({ row: key, text: 'Too late' }); m.service.saveDraft(d); m.service.command({ type: 'unfile', row: key });
+  check('a reply to a conversation taken off meanwhile is not sent', !(await press(m, d)).ok && mine(m).length === 2 && drafts(m)[0].text === 'Too late');
+  const gone = draft({ target: OFFICE, intentId: 'deleted' }); m.service.saveDraft(gone);
+  check('nor a message for an intent that is gone', !(await press(m, gone)).ok && mine(m).length === 2);
+  const long = draft({ target: OFFICE, text: 'x'.repeat(M.MESSAGE_MAX + 1) }); m.service.saveDraft(long);
+  check('nor one the source would split', !(await press(m, long)).ok && mine(m).length === 2);
+}
+{ // drafts
+  const m = mac(); m.service.saveDraft(draft({ target: PRIYA, text: 'half a sen' }));
+  check('a draft is there after a restart', drafts(restart(m))[0].text === 'half a sen');
+  const b = mac(); b.disk.drafts = '{"drafts":[{"text":"SECRET'; const errs = []; const ce = console.error; console.error = (...a) => errs.push(a.join(' '));
+  const v = b.service.view(); console.error = ce;
+  check('a broken drafts file is put aside, not written over, and not quoted', b.disk.aside === 1 && v.drafts.length === 0 && !errs.join().includes('SECRET'));
+  const d = draft({ target: OFFICE, text: 'stuck' }); const s = mac(); s.service.saveDraft(d); s.connector.failNextSend(E('error', { sent: 'unknown' })); await press(s, d);
+  check('one it can\'t settle can be let go', s.service.discardDraft(d.id).ok && drafts(s).length === 0);
+}
+{ // connecting
+  const m = mac({ connector: M.createFakeConnector({ connected: false }) });
+  const d = draft({ target: OFFICE, text: 'No key' }); m.service.saveDraft(d); const r = await press(m, d);
+  check('no key on this Mac: not sent, draft kept, says so', !r.ok && r.draft.problem.kind === 'not-connected' && drafts(m).length === 1);
+  check('connect, then it can be sent', (await m.service.connect('slack', 'k')).ok && (await press(m, d)).ok);
+  const bad = mac({ connector: M.createFakeConnector({ connected: false }) }); bad.connector.check = async () => { throw E('auth'); };
+  check('a key the source refuses is not kept', !(await bad.service.connect('slack', 'k')).ok && !bad.connector.hasKey());
+  const a = mac(); await write(a, { target: OFFICE }); a.connector.down = E('auth'); await readNow(a);
+  a.connector.calls.length = 0; for (let k = 0; k < 5; k++) { a.now.t += HOUR; await a.service.tick(); }
+  check('a refused key is shown and not tried over and over', a.service.view().sources[0].problem === 'auth' && a.connector.calls.length === 0);
+}
+done();

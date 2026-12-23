@@ -1,0 +1,198 @@
+// Which replies come in, and that three Macs agree on it.
+//   npm run test:connectors
+import { DAY, HOUR, JONAS, M, MIN, OFFICE, PRIYA, checker, mac, readNow, rows, sync, texts, write } from './harness.mjs';
+
+const { check, done } = checker();
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+{ // a channel: the thread only
+  const m = mac(); const c = m.connector;
+  await write(m, { target: OFFICE, text: 'Can the movers do Saturday?' });
+  const root = c.said[0].id;
+  m.now.t += HOUR;
+  c.say('C1', 'Yes, January 9 works.', { thread: root });
+  c.say('C1', 'Lunch anyone?');
+  c.say('C1', 'I typed this in Slack', { thread: root, by: M.FAKE_ME });
+  await readNow(m);
+  check('channel: a reply in the thread comes in; the rest of the channel does not', same(texts(rows(m)[0]), ['Can the movers do Saturday?', 'Yes, January 9 works.']), rows(m));
+  check('what you type in Slack yourself stays there', !JSON.stringify(rows(m)).includes('I typed this'));
+  const at = rows(m)[0].at;
+  m.now.t += 40 * DAY;
+  c.say('C1', 'Much later', { thread: root });
+  await readNow(m);
+  check('channel: no time limit in a thread', texts(rows(m)[0]).includes('Much later'));
+  check('the row keeps the time of its first message', rows(m)[0].at === at && at === Number(root));
+}
+{ // a direct chat: a day after each message sent
+  const m = mac(); const c = m.connector;
+  await write(m, { target: PRIYA, text: 'Free on Monday?' });
+  const sent = c.said[0].at;
+  c.say('DU1', 'last thing inside', { at: sent + DAY });
+  c.say('DU1', 'first thing outside', { at: sent + DAY + 1 });
+  m.now.t += DAY + HOUR;
+  await readNow(m);
+  check('direct chat: exactly a day, by the source\'s clock', same(texts(rows(m)[0]), ['Free on Monday?', 'last thing inside']), texts(rows(m)[0]));
+  m.now.t += 2 * DAY;
+  const row = rows(m)[0].key;
+  const r = await write(m, { row, text: 'And Tuesday?' });
+  check('replying keeps the row, and in a direct chat opens no thread', r.result.ok && rows(m).length === 1 && c.said.at(-1).thread === null);
+  m.now.t += HOUR;
+  c.say('DU1', 'Tuesday is fine');
+  await readNow(m);
+  check('direct chat: sending again takes replies in for another day', texts(rows(m)[0]).at(-1) === 'Tuesday is fine');
+  check('…but not what was said between the two', !texts(rows(m)[0]).includes('first thing outside'));
+  c.say('DU1', 'in the thread', { thread: c.said[0].id, at: m.now() });
+  await readNow(m);
+  check('direct chat: a reply typed in the thread under your message counts', texts(rows(m)[0]).includes('in the thread'));
+}
+{ // one person, two intents
+  const m = mac(); const c = m.connector;
+  await write(m, { target: PRIYA, text: 'About the move' });
+  m.now.t += HOUR;
+  c.say('DU1', 'answer to the first');
+  m.now.t += HOUR;
+  await write(m, { target: PRIYA, intentId: 'hiring', text: 'About the interview' });
+  m.now.t += HOUR;
+  c.say('DU1', 'answer after both');
+  await readNow(m);
+  const by = Object.fromEntries(rows(m).map((r) => [r.intentId, texts(r)]));
+  check('two intents, one person: the reply goes only to the one sent last before it',
+    same(by, { hiring: ['About the interview', 'answer after both'], office: ['About the move', 'answer to the first'] }), by);
+  c.say('DU1', 'about the first one', { thread: c.said[0].id });
+  await readNow(m);
+  check('…unless it is typed in the thread of the other one', texts(rows(m).find((r) => r.intentId === 'office')).includes('about the first one'));
+}
+{ // taken off
+  const m = mac(), peer = mac({ now: m.now, connector: m.connector }); const c = m.connector;
+  await write(m, { target: PRIYA, text: 'Plate number?' });
+  m.now.t += MIN;
+  c.say('DU1', 'ABC-1234'); c.say('DU1', 'Thanks for the cookies');
+  await readNow(m);
+  const cookies = rows(m)[0].messages.find((x) => x.text === 'Thanks for the cookies').key;
+  const own = rows(m)[0].messages[0].key;
+  // The peer has the sent message, not the replies: it will find them itself, later.
+  peer.disk.refs = M.mergeLww(peer.disk.refs, { version: 1, updatedAt: 0, entries: Object.fromEntries(Object.entries(m.disk.refs.entries).filter(([k]) => k === own || k.startsWith('r|'))) });
+  check('remove takes a reply off', m.service.command({ type: 'remove', message: cookies }).ok && !texts(rows(m)[0]).includes('Thanks for the cookies'));
+  await readNow(m); await readNow(m);
+  check('…and reading again does not bring it back', same(texts(rows(m)[0]), ['Plate number?', 'ABC-1234']));
+  m.now.t += HOUR;
+  await readNow(peer);
+  check('(the other Mac has found it by itself, later)', texts(rows(peer)[0]).includes('Thanks for the cookies'));
+  sync(m, peer);
+  check('…nor does another Mac that found it after it was removed', !rows(m)[0].messages.some((x) => x.key === cookies) && !rows(peer)[0].messages.some((x) => x.key === cookies));
+  await readNow(peer); sync(m, peer);
+  check('…nor its next read', !rows(m)[0].messages.some((x) => x.key === cookies));
+  check('your own message can\'t be removed by itself', !m.service.command({ type: 'remove', message: own }).ok);
+}
+{ // Stop
+  const m = mac(); const c = m.connector;
+  await write(m, { target: PRIYA, text: 'One' });
+  m.now.t += MIN; c.say('DU1', 'before'); await readNow(m);
+  const key = rows(m)[0].key;
+  m.service.command({ type: 'stop', row: key });
+  m.now.t += MIN; c.say('DU1', 'after stop'); await readNow(m);
+  check('Stop: nothing said after it comes in; what is there stays', same(texts(rows(m)[0]), ['One', 'before']) && rows(m)[0].stopped);
+  m.now.t += MIN; await write(m, { row: key, text: 'Two' });
+  m.now.t += MIN; c.say('DU1', 'again'); await readNow(m);
+  check('…until you send again', same(texts(rows(m)[0]), ['One', 'before', 'Two', 'again']) && !rows(m)[0].stopped, texts(rows(m)[0]));
+}
+{ // three Macs
+  const now = mac().now; const a = mac({ now }); const macs = [a, mac({ now, connector: a.connector }), mac({ now, connector: a.connector })];
+  const c = a.connector;
+  await write(macs[0], { target: PRIYA, text: 'from A' });
+  now.t += MIN; await write(macs[1], { target: OFFICE, text: 'from B' });
+  now.t += MIN; c.say('DU1', 'reply 1'); c.say('C1', 'reply 2', { thread: c.said[1].id });
+  const meet = () => { for (let k = 0; k < 2; k++) for (const x of macs) for (const y of macs) if (x !== y) sync(x, y); };
+  meet();
+  for (const x of macs) await readNow(x);
+  meet();
+  const sig = macs.map((x) => M.lwwSignature(x.disk.refs));
+  check('three Macs that read the same replies hold the same file', new Set(sig).size === 1);
+  check('…each message once', Object.keys(a.disk.refs.entries).filter((k) => k.startsWith('m|')).length === 4 && rows(a).every((r) => new Set(r.messages.map((x) => x.key)).size === r.messages.length));
+  const writes = macs.map((x) => x.refWrites);
+  for (const x of macs) { await readNow(x); await readNow(x); }
+  check('reading again writes nothing: no endless syncing', same(writes, macs.map((x) => x.refWrites)));
+  macs[0].service.command({ type: 'stop', row: rows(a).find((r) => r.scope === 'day').key });
+  now.t += 1; macs[1].service.command({ type: 'unfile', row: rows(a).find((r) => r.scope === 'thread').key });
+  meet();
+  check('changes made at once on two Macs both stay', macs.every((x) => rows(x).length === 1 && rows(x)[0].stopped));
+}
+{ // no text in the synced file
+  const m = mac(); const c = m.connector;
+  await write(m, { target: PRIYA, text: 'SECRET-OUT' });
+  m.now.t += MIN; c.say('DU1', 'SECRET-IN'); await readNow(m);
+  m.service.command({ type: 'seen', row: rows(m)[0].key });
+  const body = JSON.stringify(m.disk.refs);
+  check('synced file: no text, no names', texts(rows(m)[0]).includes('SECRET-IN') && !/SECRET|Priya|office-move/.test(body), body);
+  const allowed = new Set(['dir', 'scope', 'at', 'link', 'thread', 'by', 'row', 'draft', 'id', 'none']);
+  check('synced file: only the known fields', Object.values(m.disk.refs.entries).every((e) => typeof e.v !== 'object' || Object.keys(e.v).every((k) => allowed.has(k))));
+  check('…and none on this Mac\'s disk once sent', !/SECRET/.test(m.disk.drafts ?? ''));
+}
+{ // what a Mac without the source sees; edits and deletes
+  const m = mac(); const c = m.connector;
+  await write(m, { target: PRIYA, text: 'Hi' });
+  m.now.t += MIN; const id = c.say('DU1', 'first wording'); await readNow(m);
+  check('new replies are counted until seen', rows(m)[0].unseen === 1 && (m.service.command({ type: 'seen', row: rows(m)[0].key }), rows(m)[0].unseen === 0));
+  c.edit(id, 'second wording'); await readNow(m);
+  check('an edited message reads as it does at the source', texts(rows(m)[0])[1] === 'second wording');
+  c.erase(id); await readNow(m);
+  check('a deleted one says so, and its text is gone', rows(m)[0].messages[1].deleted && texts(rows(m)[0])[1] === null);
+  const other = mac({ now: m.now, connector: M.createFakeConnector({ clock: m.now, connected: false }) });
+  other.disk.refs = structuredClone(m.disk.refs);
+  await readNow(other);
+  const v = other.service.view();
+  check('no key on this Mac: the row is there with times and links, no text', v.rows.length === 1 && v.rows[0].messages.every((x) => x.text === null && !x.deleted && x.link.startsWith('https://')) && v.sources[0].problem === 'not-connected');
+  const off = mac({ now: m.now }); off.connector.down = new M.ConnectorError('offline', 'x');
+  off.disk.refs = structuredClone(m.disk.refs); await readNow(off);
+  check('offline: same, and nothing is taken for deleted', off.service.view().sources[0].problem === 'offline' && rows(off)[0].messages.every((x) => x.text === null && !x.deleted));
+  off.connector.down = null; off.connector.said.push(...c.said); off.now.t += 2 * MIN; await readNow(off);
+  check('…and back online it reads by itself', off.service.view().sources[0].problem === null && texts(rows(off)[0])[0] === 'Hi');
+}
+{ // catching up, and how often
+  const m = mac(); const c = m.connector;
+  await write(m, { target: PRIYA, text: 'Hi' });
+  c.say('DU1', 'while yCal was closed', { at: m.now() + HOUR });
+  m.now.t += 5 * DAY;
+  await readNow(m);
+  check('a reply from while yCal was closed is found, days later', texts(rows(m)[0]).includes('while yCal was closed'));
+  const row = (ageMs, scope) => ({ stopped: false, until: scope === 'day' ? DAY - ageMs : null, messages: [{ at: -ageMs }] });
+  check('read again: often on screen, less in the background, not at all once over',
+    M.readEvery(row(HOUR, 'thread'), true, 0) === 30_000 && M.readEvery(row(HOUR, 'thread'), false, 0) === 5 * MIN && M.readEvery(row(3 * DAY, 'thread'), false, 0) === 30 * MIN
+    && M.readEvery(row(15 * DAY, 'thread'), true, 0) === null && M.readEvery(row(DAY + 3 * MIN, 'day'), true, 0) === null);
+  const busy = mac(); for (let k = 0; k < 20; k++) { await write(busy, { target: OFFICE, text: `m${k}` }); busy.now.t += 1000; }
+  busy.connector.calls.length = 0; busy.now.t += MIN; await busy.service.tick();
+  check('one round never reads more than 8 rows', busy.connector.calls.filter((x) => x === 'fetchReplies').length === 8);
+}
+{ // hostile or broken synced data
+  const bad = M.emptyLww();
+  const k = M.messageKey('slack', 'W1', 'C1', '5');
+  bad.entries = {
+    [k]: { c: 1, v: { dir: 'out', scope: 'thread', at: 5, link: 'javascript:alert(1)', row: k } }, [`r|${k}|intent`]: { c: 1, v: { id: 'office' } },
+    'm|slack|W1|C1|7': { c: 1, v: { dir: 'out', scope: 'thread', at: 7, link: 'https://a.b', row: 'm|slack|W1|C1|missing' } }, 'm|junk': { c: 1, v: 3 }, 'x|': { c: 1, v: true },
+    'm|slack|W1|C1|8': { c: 1, v: null }, 'm|slack|W1|C1|%E0%A4%A': { c: 1, v: { dir: 'in', scope: 'day', at: 1 } },
+  };
+  const r = M.connectorRows(M.indexRefs(bad));
+  check('a broken or hostile entry is skipped, and only https links are kept', r.length === 1 && r[0].messages.length === 1 && r[0].messages[0].link === '', r);
+}
+{ // off
+  const m = mac({ on: false });
+  const calls = [m.service.saveDraft({ id: 'x', intentId: 'office', row: null, target: PRIYA, text: 'x' }).ok, (await m.service.send('x', { text: 'x', target: PRIYA, row: null })).ok,
+    m.service.command({ type: 'stop', row: 'x' }).ok, (await m.service.targets()).ok, (await m.service.connect('slack', 'k')).ok];
+  m.service.focus(['x']); await m.service.tick();
+  check('off: nothing is asked, read or written, and the view is empty', calls.every((x) => !x) && m.connector.calls.length === 0 && m.disk.drafts === null && m.refWrites === 0 && JSON.stringify(m.service.view()) === JSON.stringify(M.CONNECTORS_OFF));
+}
+{ // off, with conversations and an unfinished send already here
+  const m = mac(); await write(m, { target: OFFICE, text: 'Hi' });
+  const d = { id: 'u', intentId: 'office', row: null, target: OFFICE, text: 'unsure' };
+  m.service.saveDraft(d); m.connector.failNextSend(new M.ConnectorError('offline', 'x', { sent: 'unknown' })); await m.service.send('u', { text: 'unsure', target: OFFICE, row: null });
+  const before = JSON.stringify(m.disk); m.on = false; m.connector.calls.length = 0;
+  for (let k = 0; k < 4; k++) { m.now.t += HOUR; m.service.focus(['x', String(k)]); await m.service.tick(); }
+  check('switched off later: the source is left alone, the files too', m.connector.calls.length === 0 && JSON.stringify(m.disk) === before, m.connector.calls);
+}
+{ // the rule itself, whatever a source hands over
+  const m = mac(); await write(m, { target: OFFICE, text: 'Hi' });
+  const loose = { source: 'slack', workspace: 'W1', chat: 'C1', at: m.now() + MIN, thread: null };
+  check('a channel message outside the thread belongs to no row', M.rowForReply(M.indexRefs(m.disk.refs), loose) === null);
+}
+void JONAS;
+done();
