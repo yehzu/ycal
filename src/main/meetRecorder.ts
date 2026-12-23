@@ -42,7 +42,8 @@ import { syncDrive } from './mergeSyncDrive';
 import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
-import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady } from './recorderSetup';
+import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady, noteRecorderFfmpeg } from './recorderSetup';
+import { readRecorderFfmpegLine, recorderFfmpegNotice } from '@shared/recorderFfmpeg';
 import { archivedTranscriptName, archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, NobodysNote, otherMacsMergedNote, otherMacsNote, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { isMeetImportTake } from './meetImport';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
@@ -168,6 +169,9 @@ const POST_SH = path.join(SCRIPT_DIR, 'post-meet.sh');
 const DIARIZE_PY = path.join(SCRIPT_DIR, 'diarize.py');
 const TAP_BIN = path.join(SCRIPT_DIR, 'bin', 'coreaudio-tap');
 const VPIO_BIN = path.join(SCRIPT_DIR, 'bin', 'voiceproc-mic');
+// The ffmpeg record-meet.sh records with (native/recorder-ffmpeg). Everything
+// else here keeps using the one on PATH.
+const REC_FFMPEG_BIN = path.join(SCRIPT_DIR, 'bin', 'ycal-ffmpeg');
 
 // Locate a bundled asset across dev + packaged layouts. In dev we sit at
 // <repo>/out/main/index.js, so build/<name> is two dirs up. In packaged
@@ -217,6 +221,7 @@ function ensureHelpersInstalled(): void {
   const pairs: Array<[string | null, string, string]> = [
     [resolveBundled('native', 'coreaudio-tap'), TAP_BIN, 'coreaudio-tap'],
     [resolveBundled('native', 'voiceproc-mic'), VPIO_BIN, 'voiceproc-mic'],
+    [resolveBundled('native', 'ycal-ffmpeg'), REC_FFMPEG_BIN, 'ycal-ffmpeg'],
     [resolveBundled('native', 'mic-usage'), MIC_USAGE_BIN, 'mic-usage'],
     [scriptSource('record-meet.sh'), RECORD_SH, 'record-meet.sh'],
     [scriptSource('post-meet.sh'), POST_SH, 'post-meet.sh'],
@@ -248,8 +253,12 @@ function ensureHelpersInstalled(): void {
         }
       }
       if (copy) {
-        fs.copyFileSync(src, dst);
-        fs.chmodSync(dst, 0o755);
+        // Rename into place: writing over a binary that is running, or has run,
+        // makes macOS kill it for a signature that no longer matches.
+        const tmp = `${dst}.new`;
+        fs.copyFileSync(src, tmp);
+        fs.chmodSync(tmp, 0o755);
+        fs.renameSync(tmp, dst);
         console.log(`[yCal recorder] synced ${label}: ${src} → ${dst}`);
       }
     } catch (e) {
@@ -721,6 +730,28 @@ async function prepareTranscribeCopy(
 }
 const healthSamples = new Map<string, Array<{ atMs: number; size: number }>>();
 
+/** Ask record-meet.sh which ffmpeg records, and keep the answer for the setup status. */
+export async function checkRecorderFfmpeg(): Promise<string> {
+  let line: string;
+  try { line = (await execScript([RECORD_SH, 'which-ffmpeg'], { timeoutMs: 20_000 })).trim(); }
+  catch (e) { line = `which-ffmpeg failed: ${e instanceof Error ? e.message : String(e)}`; }
+  noteRecorderFfmpeg(readRecorderFfmpegLine(line));
+  return line;
+}
+
+/** The same for the recording that just started, from what its start printed; tell the user when it is not our own. */
+function noteStartedFfmpeg(stderr: string): void {
+  const line = /^\[record-meet\] ((?:WARNING )?recording with .+)$/m.exec(stderr)?.[1];
+  if (!line) return;
+  const state = readRecorderFfmpegLine(line);
+  noteRecorderFfmpeg(state);
+  const notice = recorderFfmpegNotice(state);
+  if (!notice || (notice.once && toldInstalledFfmpeg)) return;
+  if (notice.once) toldInstalledFfmpeg = true;
+  notify(notice.title, notice.body);
+}
+let toldInstalledFfmpeg = false;           // this launch
+
 export function startMeetRecorder(mainWindow: BrowserWindow): void {
   // The whole pipeline assumes macOS — ScreenCaptureKit, avfoundation,
   // and the bundled coreaudio-tap binary are all darwin-only.
@@ -729,6 +760,7 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
   mainWindowRef = mainWindow;
   ensureHelpersInstalled();
   void refreshAudioInputDevices(true);   // warm the menubar Capture list
+  void checkRecorderFfmpeg().then((line) => rlog(`launch: ${line}`));
   recallFromDisk();
   recoverInFlightRecordings();
   // A minute in, so launch isn't spent transcribing.
@@ -2775,9 +2807,10 @@ async function startRecording(
     const captureMic = getCaptureMic();
     if (captureMic) startEnv.YCAL_MIC_NAME = captureMic;
     rlog(`startRecording capture: mic=${captureMic ?? 'system-default'} voiceProc=${useVoiceProc}`);
+    let startStderr = '';
     const stdout = await execScript(
       [RECORD_SH, 'start', ev.id, ev.title, String(maxSecs)],
-      Object.keys(startEnv).length > 0 ? { envExtras: startEnv } : {},
+      { ...(Object.keys(startEnv).length > 0 ? { envExtras: startEnv } : {}), onStderr: (text) => { startStderr = text; } },
     );
     status.audioFile = stdout.trim() || undefined;
     pushStatus();
@@ -2799,6 +2832,7 @@ async function startRecording(
     // from where it announces itself.
     if (opts.room === 'tab') notifyRoomMode(status);
     else notify('yCal · recording', ev.title || 'Meeting');
+    noteStartedFfmpeg(startStderr);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     console.error('[yCal recorder] start failed', message);
@@ -4275,10 +4309,12 @@ const HOMEBREW_BIN_DIRS = [
 export function buildScriptEnv(envExtras?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const bundledTap = resolveBundled('native', 'coreaudio-tap');
   const bundledVpio = resolveBundled('native', 'voiceproc-mic');
+  const bundledFfmpeg = resolveBundled('native', 'ycal-ffmpeg');
   return {
     ...process.env,
     ...(bundledTap ? { YCAL_COREAUDIO_TAP: bundledTap } : {}),
     ...(bundledVpio ? { YCAL_VPIO_BIN: bundledVpio } : {}),
+    ...(bundledFfmpeg ? { YCAL_RECORDER_FFMPEG: bundledFfmpeg } : {}),
     ...(envExtras ?? {}),
     PATH: [
       ...HOMEBREW_BIN_DIRS,
@@ -4359,7 +4395,8 @@ function channelMeanDb(file: string, filter: string): number | null {
 
 function execScript(
   argv: string[],
-  opts: { timeoutMs?: number; envExtras?: NodeJS.ProcessEnv; cwd?: string } = {},
+  // onStderr: what a script that succeeded wrote there; otherwise it is dropped.
+  opts: { timeoutMs?: number; envExtras?: NodeJS.ProcessEnv; cwd?: string; onStderr?: (text: string) => void } = {},
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const [cmd, ...args] = argv;
@@ -4380,7 +4417,7 @@ function execScript(
     proc.on('exit', (code) => {
       if (timer) clearTimeout(timer);
       if (timedOut) return reject(new Error('script timed out'));
-      if (code === 0) return resolve(stdout);
+      if (code === 0) { opts.onStderr?.(stderr); return resolve(stdout); }
       reject(new Error(stderr.trim() || `exit ${code}`));
     });
   });

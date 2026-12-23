@@ -1,6 +1,6 @@
 {
   "name": "ycal",
-  "version": "0.8.80",
+  "version": "0.8.81",
   "description": "An editorial-styled macOS calendar with multi-Google-account support and per-event colors.",
   "main": "out/main/index.js",
   "author": "yCal",
@@ -11,14 +11,15 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "package": "electron-vite build && electron-builder --mac --dir",
-    "dist": "electron-vite build && electron-builder --mac",
+    "package": "npm run build:native:ffmpeg -- --if-needed && electron-vite build && electron-builder --mac --dir",
+    "dist": "npm run build:native:ffmpeg -- --if-needed && electron-vite build && electron-builder --mac",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "build:native:calendar": "sh native/apple-calendar-sync/build.sh",
     "build:native:tap": "sh native/coreaudio-tap/build.sh",
     "build:native:mic-usage": "sh native/mic-usage/build.sh",
+    "build:native:ffmpeg": "bash native/recorder-ffmpeg/build.sh",
     "ycal": "electron . --cli",
     "release": "sh scripts/release.sh",
     "test:targets": "node tests/targets/check.mjs",
@@ -31,6 +32,7 @@
     "test:speakers": "node tests/speakers/check.mjs",
     "test:watch": "sh scripts/watch-check.sh",
     "test:recorder": "node tests/recorder/check.mjs",
+    "test:audio-loss": "node tests/audio-loss/check.mjs",
     "test:summary-retry": "node tests/summary-retry/check.mjs",
     "test:merge-pipeline": "node tests/merge-pipeline/check.mjs",
     "test:late-upload": "node tests/late-upload/check.mjs && node tests/late-upload/check.mjs audio",
@@ -88,6 +90,7 @@
       "output": "release",
       "buildResources": "build"
     },
+    "afterPack": "scripts/after-pack.cjs",
     "files": [
       "out/**/*",
       "package.json"
@@ -111,7 +114,10 @@
           "coreaudio-tap",
           "voiceproc-mic",
           "mic-usage",
-          "apple-calendar-sync"
+          "apple-calendar-sync",
+          "ycal-ffmpeg",
+          "LICENSE.FFmpeg.txt",
+          "ATTRIBUTION.md"
         ]
       },
       {

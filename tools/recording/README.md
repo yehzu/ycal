@@ -12,7 +12,7 @@ yCal main process
   ▼
 ~/.ycal/record-meet.sh start <event_id> "<title>" <max_seconds>
   ├─ ~/.ycal/bin/coreaudio-tap     (ScreenCaptureKit → 16 kHz mono PCM → FIFO)
-  ├─ ffmpeg                        (FIFO + default input device → stereo m4a:
+  ├─ ~/.ycal/bin/ycal-ffmpeg       (FIFO + default input device → stereo m4a:
   │                                 L = mic, R = system)
   │  → ~/Recordings/yCal/2026-05-19_1400__sync__<id>.m4a
   └─ watcher                       (ends the recording if the output stays frozen)
@@ -240,6 +240,12 @@ before every meeting.
 - **"ffmpeg died on startup"** — check `~/.ycal/recordings/<id>.ffmpeg.log`.
   Usually mic permission wasn't granted, or the device index shifted
   because of a USB unplug.
+- **Words missing, or transcript times too early** — run
+  `measure-audio-loss.sh <file.m4a>`. Recordings made up to 0.8.80 lost
+  10-20%, and that sound is gone. A newer one should lose nothing; if it
+  does, look for `WARNING recording with …` in
+  `~/Library/Logs/yCal/recorder.log`: yCal's own `ycal-ffmpeg` was missing
+  and an ffmpeg older than 9.1 recorded instead.
 - **Wrong microphone** — `~/Library/Logs/yCal/recorder.log` has one
   `record-meet(<id>) mic: "<name>" [avfoundation :N] via …` line per
   recording: `system-default` is the input selected in macOS Sound
