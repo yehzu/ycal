@@ -113,10 +113,11 @@ export function usePageSplit(p: {
   const meetings = useSplitMeetings(cx, store, notes.summaries);
   const ctx = useMemo(() => targetContext(store), [store]);
   const notesById = useMemo(() => new Map(notes.summaries.map((n) => [n.eventId, n])), [notes.summaries]);
-  // Meetings with a part for this page: known from the split alone, so only
-  // those notes are read.
+  // Meetings that may have a part for this page: known from the split alone, so
+  // only those notes are read. A correction that looks lost may still have its
+  // line; the note tells.
   const here = useMemo(() => meetings.filter((m) => (m.note.startedAt ?? 0) >= p.since
-    && splitView(m.split, ctx).parts.some((x) => x.to && scope.has(x.to))), [meetings, ctx, scope, p.since]);
+    && (({ parts, lost }) => [...parts, ...lost].some((x) => x.to && scope.has(x.to)))(splitView(m.split, ctx))), [meetings, ctx, scope, p.since]);
   const { bases, ensureNote } = notes;
   const tried = useRef(new Set<string>());
   const key = here.map((m) => m.note.id).join('|');

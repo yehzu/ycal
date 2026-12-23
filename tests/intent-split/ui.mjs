@@ -105,6 +105,17 @@ try {
   check('Dismiss: only then is it gone', !(await r.texts('.c-split.bad')).some((t) => /You had filed/.test(t)));
   await r.close();
 
+  const n = await open('?split=on');
+  await n.evaluate(() => window.__split.add('standup_18', 'Call the GoNexus landlord'));
+  await n.page('Standups');
+  await n.evaluate(() => [...document.querySelectorAll('.c-un li')].find((e) => e.textContent.includes('landlord')).querySelector('button').click()); await sleep(300);
+  await n.click2('.f-menu-it', 'Reporting to CEO');
+  await n.click2('.f-back'); await n.node('Reporting to CEO');
+  check('a line added after the split, filed by hand: on the panel…', (await n.texts('.isp-chip.xc')).join() === '¶ 1 excerpt', await n.texts('.isp-chip'));
+  await n.click2('.isp-open'); await sleep(500);
+  check('…and on the page it was filed to', (await n.texts('.c-x')).some((t) => /landlord/.test(t)), await n.texts('.c-x'));
+  await n.close();
+
   // Neither is a failure: no red line, no Try again.
   const z = await open('?split=on');
   await z.evaluate(() => { window.__split.answerNext('{"parts":[]}'); return window.ycal.intentSplitRun('standup_16'); });

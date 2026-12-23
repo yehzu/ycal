@@ -227,8 +227,11 @@ function cut(x: Paint, by: { from: number; to: number }): Paint[] {
 export function splitView(m: MeetingSplit, ctx: TargetContext, lines?: readonly NoteLine[]): SplitView {
   const rec = m.record;
   const byKey = lines ? new Map(lines.map((l) => [l.key, l])) : null;
-  const known = byKey ? new Set(byKey.keys()) : new Set(rec?.lines ?? []);
-  const order = lines ? lines.map((l) => l.key) : rec?.lines ?? [];
+  // Without the note: the lines that were split, and those filed by hand since
+  // (they were in the note then, though the split never saw them).
+  const order = lines ? lines.map((l) => l.key)
+    : [...new Set([...(rec?.lines ?? []), ...m.corrections.filter((c) => c.clock > (rec?.at ?? 0)).map((c) => c.ref.line)])];
+  const known = new Set(order);
   const spans = new Map<string, Paint[]>();
   const ai = new Map<string, Paint[]>();
   rec?.segs.forEach((s, i) => {

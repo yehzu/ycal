@@ -83,6 +83,7 @@ export async function harnessSplit(data: Json, get: () => IntentState, set: (s: 
       if (s) splitter.command({ type: 'move', eventId: id, refs: s.refs, heading, to, texts: s.refs.map(() => heading) });
     },
     turn: (on: boolean) => { enabled = on; changed(); },
+    add: (id: string, line: string) => { const n = data.noteBodies[id]; data.noteBodies[id] = { ...n, followups: [...n.followups, line] }; },
     reword: (id: string, from: string, to: string) => { const n = data.noteBodies[id]; data.noteBodies[id] = { ...n, summary: n.summary.map((s: string) => s.replace(from, to)), actions: n.actions.map((a: Json) => ({ ...a, text: a.text.replace(from, to) })) }; },
   };
   return {

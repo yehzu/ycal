@@ -203,6 +203,17 @@ for (const [name, answer, why] of [['timeout', () => ({ ok: false, why: 'timeout
   check('…also when the first call failed', bad.asked === 2 && bad.status() !== 'failed' && M.indexSplits(bad.file).get(EV).record.lines.join() === keys(NEW));
 }
 {
+  // A line written after the split, filed by hand: known without the note's text too (map, panel, which notes a page reads).
+  const L3 = M.noteLines({ ...NOTE, followups: ['Call the landlord'] }), k = L3.at(-1).key;
+  const base = M.applySplitOps(M.emptyLww(), M.splitDoneOps(EV, rec), 5000);
+  const mv = M.correctionOps(ctx, { type: 'move', eventId: EV, refs: [{ line: k, from: 0, to: 17 }], heading: 'Landlord', to: 'ops', texts: ['Call the landlord'] }).ops;
+  const seen = (f, lines) => { const v = M.splitView(M.indexSplits(f).get(EV), ctx, lines); return { n: v.parts.filter((p) => p.heading === 'Landlord' && p.to === 'ops').length, lost: v.lost.length }; };
+  const f = M.applySplitOps(base, mv, 6000);
+  check('a line newer than the split, filed by hand: there with the note and without it', JSON.stringify([seen(f, L3), seen(f)]) === '[{"n":1,"lost":0},{"n":1,"lost":0}]', [seen(f, L3), seen(f)]);
+  const later = M.applySplitOps(f, M.splitDoneOps(EV, { ...rec, at: 9000 }), 9000);
+  check('…gone from the note by the next split: lost, not counted', JSON.stringify([seen(later, L), seen(later)]) === '[{"n":0,"lost":1},{"n":0,"lost":1}]', [seen(later, L), seen(later)]);
+}
+{
   // What a background retry, a merge or a Re-summarize tells the splitter: the note is ready (again).
   const r = rig();
   check('note ready, never split: asked', (await r.s.split(EV, 'if-changed')).result === 'split' && r.asked === 1);
