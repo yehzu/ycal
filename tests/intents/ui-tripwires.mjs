@@ -131,8 +131,8 @@ const nv = src('src/renderer/src/components/NotesView.tsx');
 check('batch: main wires the batch to the SUMMARY-ONLY entry (resummarizeRecording), never reprocessRecording',
   /createResummarizeBatch\(\{\s*resummarize: \(it\) => resummarizeRecording\(/.test(rec) && !/createResummarizeBatch\(\{[\s\S]{0,300}reprocessRecording/.test(rec));
 check('batch: the intent page queues through the main batch, not per-meeting IPC calls', /recorderResummarizeBatch\(p\.run\)/.test(ui) && !/recorderResummarize\(m\)/.test(ui));
-check('to-do: effectiveNote applies actionDone (no frozen list); both tick paths use toggleActionDone',
-  /applyActionDone\(base\.actions, e\.actionDone\)/.test(nv) && /toggleActionDone\(c, base\.actions, a\)/.test(nv) && /toggleActionDone\(c, base\.actions, t\.a\)/.test(ui));
+check('to-do: effectiveNote shows the ticked list (no frozen list); both tick paths use toggleShown (behaviour in tests/notes-markdown)',
+  /actions: shownActions\(base, e\)/.test(nv) && /toggleShown\(c, a\)/.test(nv) && /toggleShown\(c, t\.a\)/.test(ui));
 const harness = src('tools/ui-harness/harness.ts');
 check('harness matches main: goal / description edits are not recorded as history', /c\.type !== 'goal' && c\.type !== 'description'\) record\(/.test(harness));
 // Side panel (intents tab): single click selects + opens it; double-click /

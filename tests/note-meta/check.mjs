@@ -127,6 +127,33 @@ function stub(o = {}) {
   check('…any other recording without one still shows what Drive has', (await N.getNote(EVENT, 'acct')).summary, ['s']);
 }
 
+{
+  // The full text (summary.md) comes along only when asked for.
+  const drive = (kinds) => { const asked = []; stub(); const s = globalThis.__stub; s.fetchMeetingArtifact = async (_e, _a, kind) => { asked.push(kind); if (!kinds.includes(kind)) throw new Error('none'); const p = path.join(tmp, `${kind}.txt`); fs.writeFileSync(p, kind === 'summary' ? '## TL;DR\nfull text\n' : '[00:05] SPK1: hello'); return p; }; return asked; };
+  let asked = drive(['transcript', 'summary']);
+  const plain = await N.getNote(EVENT, 'acct');
+  check('not asked → no markdown, and no extra Drive read (`ycal note` is unchanged)', ['markdown' in plain, asked], [false, ['transcript']]);
+  asked = drive(['transcript', 'summary']);
+  const full = await N.getNote(EVENT, 'acct', { markdown: true });
+  check('asked → summary.md as written, the rest of the note the same', [full.markdown, asked, JSON.stringify({ ...full, markdown: undefined, glossaryFixes: undefined }) === JSON.stringify(plain)], ['## TL;DR\nfull text\n', ['transcript', 'summary'], true]);
+  globalThis.__stub.fetchMeetingNoteSidecar = async () => JSON.stringify({ summary: ['Akme ships, akme too'], decisions: [], actions: [{ text: 'ask bobb', owner: null }], terms: [{ heard: 'akme', suggestion: null }] });
+  globalThis.__stub.getEffectiveEntries = () => [{ id: '1', canonical: 'Acme', aliases: ['Akme', 'Ackme'] }, { id: '2', canonical: 'Bob', aliases: ['bobb'] }];
+  check('…with what the glossary corrects in it, a flagged word in another case included, and nothing else', (await N.getNote(EVENT, 'acct', { markdown: true })).glossaryFixes, [{ heard: 'Akme', correct: 'Acme' }, { heard: 'bobb', correct: 'Bob' }, { heard: 'akme', correct: 'Acme' }]);
+  check('…not when not asked', ['glossaryFixes', 'meName'].filter((k) => k in plain), []);
+  // `ycal note` prints a fixed set of fields, from a getNote that doesn't ask for the window's extras.
+  const cli = fs.readFileSync(path.join(ROOT, 'src/main/cli.ts'), 'utf8');
+  const cmd = cli.slice(cli.indexOf('async function cmdNote('), cli.indexOf('\n}\n', cli.indexOf('async function cmdNote(')));
+  const printed = cmd.slice(cmd.indexOf("command: 'note'"), cmd.indexOf('format,', cmd.indexOf("command: 'note'")));
+  check('`ycal note` asks for no extras', [...cmd.matchAll(/getNote\(([^)]*)\)/g)].map((m) => m[1]), ['eventId, accountId']);
+  check('…and prints the fields it always did', [...printed.matchAll(/^ {6}(\w+)[:,]/gm)].map((m) => m[1]), ['eventId', 'accountId', 'title', 'date', 'startedAt', 'durationMinutes', 'source', 'has', 'summary', 'decisions', 'actions', 'openQuestions', 'followups', 'speakers', 'termsToConfirm']);
+  check('…with a to-do of three', /actions: note\.actions\.map\(\(a\) => \(\{ text: a\.text, owner: a\.owner, done: a\.done \}\)\)/.test(printed), true);
+  drive(['transcript']);
+  const none = await N.getNote(EVENT, 'acct', { markdown: true });
+  check('no summary.md anywhere → the note as before, no error', ['markdown' in none, none.summary, none.source], [false, ['s'], 'note-json']);
+  stub({ recents: [{ eventId: EVENT, baseName: 'x', audioFile: path.join(tmp, 'x.m4a'), transcriptFile: null, summaryFile: path.join(tmp, 'summary.txt'), hasTranscript: false, hasSummary: true }], unsummarized: true });
+  check('a merge still waiting for its summary → none, not one part\'s', 'markdown' in await N.getNote(EVENT, 'acct', { markdown: true }), false);
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -30,6 +30,7 @@
 import type { NoteAction, NoteOverlay } from './types';
 import { GAP_LINE_RE } from './continuousRecording';
 import { applyActionDone } from './noteActionDone';
+import { applyTextFixes } from './noteMarkdown';
 import { htmlToPlainText } from './htmlText';
 import { parseTranscript, segIdOf, segNumber, type RawLine } from './noteTranscript';
 import { isNumberedSpeaker } from './continuousRecording';
@@ -258,15 +259,22 @@ interface BaseNote {
 
 /** The lists Notes shows for a note: the overlay's, else (empty = no edit) the base's. */
 export function effectiveLists(base: BaseNote | null, overlay: NoteOverlay | undefined): Pick<PartNote, 'summary' | 'decisions' | 'actions'> {
-  const pick = (over: string[] | undefined, own: string[] | undefined): string[] => (over?.length ? over : own ?? []).filter(Boolean);
+  // Word fixes are kept apart from the lists (overlay `textFixes`): the summary
+  // of a merge must read the corrected words.
+  const fix = (s: string): string => applyTextFixes(s, overlay?.textFixes);
+  // An empty list is no edit, unless it is marked as one: emptied on purpose.
+  const pick = (k: 'summary' | 'decisions'): string[] => {
+    const over = overlay?.[k];
+    return (over && (over.length || overlay?.[`${k}Own`]) ? over : (base?.[k] ?? []).map(fix)).filter(Boolean);
+  };
   const own: NoteAction[] = (base?.actions ?? [])
     .map((a, i) => ({ id: 'a-' + i, text: (a.text ?? '').trim(), owner: a.owner || null, done: false }))
     .filter((a) => a.text);
-  const actions = overlay?.actions?.length ? overlay.actions : applyActionDone(own, overlay?.actionDone);
+  const actions = overlay?.actions && (overlay.actions.length || overlay.actionsOwn) ? overlay.actions : applyActionDone(own, overlay?.actionDone).map((a) => ({ ...a, text: fix(a.text) }));
   return {
-    summary: pick(overlay?.summary, base?.summary),
-    decisions: pick(overlay?.decisions, base?.decisions),
-    actions: actions.map((a) => ({ text: a.text, owner: a.owner ?? null, done: a.done === true })),
+    summary: pick('summary'),
+    decisions: pick('decisions'),
+    actions: actions.map((a) => ({ text: a.due ? `${a.text} (due ${a.due})` : a.text, owner: a.owner ?? null, done: a.done === true })),
   };
 }
 

@@ -197,6 +197,15 @@ function glossaryLookup(entries: GlossaryEntry[], heard: string): string | null 
   return null;
 }
 
+/** What the glossary corrects in these texts: its aliases as written, and a flagged word it knows in another case. */
+function glossaryFixesFor(texts: string[], terms: NoteTerm[], entries: GlossaryEntry[]): Array<{ heard: string; correct: string }> {
+  const all = [
+    ...entries.flatMap((e) => e.aliases.map((a) => ({ heard: a, correct: e.canonical }))),
+    ...terms.flatMap((t) => { const c = glossaryLookup(entries, t.heard); return c ? [{ heard: t.heard, correct: c }] : []; }),
+  ];
+  return all.filter((f) => f.heard && f.heard !== f.correct && texts.some((t) => t.includes(f.heard)));
+}
+
 // Wrap every flagged `heard` occurrence in a low-confidence span so the
 // transcript surfaces it for fixing. Operates on already-escaped text and
 // only injects our own markup.
@@ -574,8 +583,12 @@ export async function deleteNote(
 
 // Build a full structured note for one event. Reads local files first,
 // then falls back to the Drive archive. Throws only on truly nothing-found.
+//
+// `markdown: true` (the Notes window) also brings summary.md along, which for
+// a Drive-only note is one more download the first time; without it the
+// answer is what it always was (the CLI's `ycal note`).
 export async function getNote(
-  eventId: string, accountIdHint?: string | null,
+  eventId: string, accountIdHint?: string | null, opts: { markdown?: boolean } = {},
 ): Promise<MeetingNote> {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
   if (isDemoMode()) {
@@ -611,7 +624,7 @@ export async function getNote(
   if (!noteBody && accountId && !unsummarized && !driveBehind) {
     noteBody = await fetchMeetingNoteSidecar(eventId, accountId);
   }
-  if (!noteBody && !summaryMd && accountId && !unsummarized) {
+  if ((!noteBody || opts.markdown) && !summaryMd && accountId && !unsummarized) {
     try { summaryMd = readFileSafe(await fetchMeetingArtifact(eventId, accountId, 'summary')); }
     catch { /* none on Drive */ }
   }
@@ -723,6 +736,9 @@ export async function getNote(
     modelVer: noteJson?.modelVer || (source === 'note-json' ? 'note-json' : 'asr · note'),
     correctedBy: null,
     source,
+    ...(opts.markdown && summaryMd?.trim() ? { markdown: summaryMd } : {}),
+    ...(opts.markdown ? { glossaryFixes: glossaryFixesFor([...summary, ...decisions, ...actions.map((a) => a.text)], terms, entries) } : {}),
+    ...(opts.markdown && meName ? { meName } : {}),
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
     ...(merged ? { merged } : {}),
     ...(outside.length ? { outside, outsideCount: outside.length } : {}),

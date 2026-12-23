@@ -703,7 +703,8 @@ export function overlayHasEdits(overlay: Record<string, unknown> | null | undefi
     return true;
   };
   for (const k of ['title', 'summary', 'decisions', 'actions', 'speakerNames', 'segSpeakers', 'segHtml', 'resolvedTermIds']) {
-    if (nonEmpty(overlay[k])) edited.push(k);
+    // `…Own` = the user's list even when emptied (NoteOverlay).
+    if (nonEmpty(overlay[k]) || (Array.isArray(overlay[k]) && overlay[`${k}Own`] === true)) edited.push(k);
   }
   if (typeof overlay.transcriptTouchedAt === 'number' && overlay.transcriptTouchedAt > 0) edited.push('transcriptTouchedAt');
   return edited;

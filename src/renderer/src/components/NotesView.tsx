@@ -26,7 +26,11 @@ import { useGlossary, type GlossaryStore } from '../glossary';
 import { mdInline } from '../mdInline';
 import { MergeDialog } from './MergeDialog';
 import { OutsideBadge } from './OutsideBadge';
-import { applyActionDone, toggleActionDone } from '@shared/noteActionDone';
+import { ActionGroups } from './NoteActions';
+import { NoteMarkdown } from './NoteMarkdown';
+import { asOwnList, dropCopies, noteFixes, ownActionList, ownActions, ownList, shownActions, toggleShown, type ShownAction } from '@shared/noteActions';
+import { addTextFixes, applyTextFixes, listToSection, readActionTable, sectionToList, splitSections, type NoteSection } from '@shared/noteMarkdown';
+import { groupByOwner, type MeIdentity, type OwnerGroup } from '@shared/noteOwner';
 import { ADDED_NAME_MAX, addedSpeakers, speakerForName } from '@shared/addedSpeaker';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
@@ -78,12 +82,6 @@ function initialsOf(name: string): string {
 
 function spkColor(hue: number): string {
   return `oklch(0.53 0.10 ${hue})`;
-}
-
-function ntReplaceAll(str: string, list: Fix[]): string {
-  let s = str;
-  list.forEach(({ heard, correct }) => { s = s.split(heard).join(correct); });
-  return s;
 }
 
 function stripHtml(html: string): string {
@@ -171,7 +169,8 @@ function newGlossaryId(): string {
 
 // ── effective (base + overlay) merge ─────────────────────────────────────
 interface EffSegment { id: string; speakerId: string; t: number; html: string }
-interface EffNote extends Omit<MeetingNote, 'segments' | 'speakers'> {
+export interface EffNote extends Omit<MeetingNote, 'segments' | 'speakers' | 'actions'> {
+  actions: ShownAction[];
   speakers: NoteSpeaker[];
   segments: EffSegment[];
   resolvedTermIds: string[];
@@ -187,12 +186,19 @@ interface EffNote extends Omit<MeetingNote, 'segments' | 'speakers'> {
 // empty override as "no edit" both repairs those notes and is the intuitive
 // rule (the user can still edit individual points away). The write side
 // (applyFixes / applyManualFix) also stops persisting empty arrays.
-function pickArr<T>(over: T[] | undefined, base: T[]): T[] {
-  return over && over.length ? over : base;
+//
+// Nor does one that only copies the summary's own list (ownList): up to
+// 0.8.76 every term fix stored such a copy.
+
+/** The note's action items by person, the user's own first (@shared/noteOwner). */
+export function actionGroups(note: EffNote, ov: NoteOverlay | undefined, me: MeIdentity): OwnerGroup<ShownAction>[] {
+  return groupByOwner(note.actions, { me, meName: note.meName, speakers: note.speakers, manualNames: ov?.speakerNames });
 }
 
 export function effectiveNote(base: MeetingNote, ov: NoteOverlay | undefined): EffNote {
   const e = ov ?? {};
+  const fixes = noteFixes(base, e);
+  const fix = (s: string): string => applyTextFixes(s, fixes);
   const names = e.speakerNames ?? {};
   const speakers: NoteSpeaker[] = base.speakers.map((s) => {
     const nm = names[s.id];
@@ -213,9 +219,9 @@ export function effectiveNote(base: MeetingNote, ov: NoteOverlay | undefined): E
     ...base,
     title: e.title ?? base.title,
     status: e.status ?? base.status,
-    summary: pickArr(e.summary, base.summary),
-    decisions: pickArr(e.decisions, base.decisions),
-    actions: e.actions && e.actions.length ? e.actions : applyActionDone(base.actions, e.actionDone),
+    summary: ownList(base, e, 'summary') ?? base.summary.map(fix),
+    decisions: ownList(base, e, 'decisions') ?? base.decisions.map(fix),
+    actions: shownActions(base, e),
     speakers,
     segments,
     terms: base.terms,
@@ -288,8 +294,9 @@ function Editable({
 
 // ── top-level view ───────────────────────────────────────────────────────
 export function NotesView({
-  selectedId, onSelectId, store: extStore, hideList = false, eventsBetween,
+  selectedId, onSelectId, store: extStore, hideList = false, eventsBetween, me,
 }: {
+  me: MeIdentity;
   // Timed events of the visible calendars, for filing a merged note.
   eventsBetween: (from: number, to: number) => Promise<CalendarEvent[]>;
   selectedId: string | null;
@@ -427,6 +434,7 @@ export function NotesView({
           onDelete={handleDelete}
           onReload={() => { void store.reloadNote(base.id, base.accountId ?? null); }}
           eventsBetween={eventsBetween}
+          me={me}
           onMerged={(id, gone) => { void store.recordingsChanged(id, gone).then(() => onSelectId(id)); }}
           onUnmerged={() => { void store.recordingsChanged(base.id, [base.id]); }}
           mergedOn={selSummary?.mergedOn}
@@ -610,8 +618,9 @@ function MergedParts({ parts }: { parts: MergedPart[] }) {
 // ── right document ──────────────────────────────────────────────────────
 function NoteDoc({
   base, overlay, recStatus, patchOverlay, glossary, savedTick, flash, onDelete, onReload,
-  eventsBetween, onMerged, onUnmerged, mergedOn,
+  eventsBetween, onMerged, onUnmerged, mergedOn, me,
 }: {
+  me: MeIdentity;
   mergedOn: MeetingNoteSummary['mergedOn'];
   eventsBetween: (from: number, to: number) => Promise<CalendarEvent[]>;
   onMerged: (eventId: string, gone: string[]) => void;
@@ -641,16 +650,33 @@ function NoteDoc({
   }, [patchOverlay, base.id, flash]);
   const setField = <K extends keyof NoteOverlay>(k: K, v: NoteOverlay[K]): void =>
     P((c) => ({ ...c, [k]: v }));
+  // A list the user changed, marked as theirs.
+  const setOwn = (k: 'summary' | 'decisions' | 'actions', v: string[] | NoteAction[]): void =>
+    P((c) => ({ ...c, [k]: v, [`${k}Own`]: true }));
   const setListItem = (k: 'summary' | 'decisions', i: number, v: string): void => {
-    const a = [...note[k]]; a[i] = v; setField(k, a);
+    const a = [...note[k]]; a[i] = v; setOwn(k, a);
   };
   const addListItem = (k: 'summary' | 'decisions', v: string): void =>
-    setField(k, [...note[k], v]);
+    setOwn(k, [...note[k], v]);
   const removeListItem = (k: 'summary' | 'decisions', i: number): void =>
-    setField(k, note[k].filter((_, j) => j !== i));
-  const setActions = (arr: NoteAction[]): void => setField('actions', arr);
-  // A tick records only the done state (@shared/noteActionDone).
-  const toggleDone = (a: NoteAction): void => P((c) => toggleActionDone(c, base.actions, a));
+    setOwn(k, note[k].filter((_, j) => j !== i));
+  const setActions = (arr: ShownAction[]): void => setOwn('actions', asOwnList(arr));
+  // A tick records only the done state (@shared/noteActions).
+  const toggleDone = (a: ShownAction): void => P((c) => toggleShown(c, a));
+  const groups = useMemo(() => actionGroups(note, overlay, me), [note, overlay, me]);
+  const openMine = groups.filter((g) => g.mine).flatMap((g) => g.items).filter((a) => !a.done).length;
+  // The full text (summary.md), section by section; null = this note has none
+  // and is shown from its lists.
+  const sections = useMemo(() => (base.markdown
+    ? noteLayout(applyTextFixes(base.markdown, noteFixes(base, overlay)), !!ownList(base, overlay, 'summary')) : null), [base, overlay]);
+  // Sections whose own version was replaced by the user's, shown as written.
+  const [asWritten, setAsWritten] = useState<Partial<Record<SectionId, boolean>>>({});
+  const [editingSec, setEditingSec] = useState<'summary' | 'decisions' | null>(null);
+  // undefined = drop the user's version, back to the note's own.
+  const setSection = (k: 'summary' | 'decisions', md: string | undefined): void => {
+    if (md !== undefined) { setOwn(k, sectionToList(md)); return; }
+    P((c) => { const next = { ...c }; delete next[k]; delete next[`${k}Own`]; return next; });
+  };
 
   const setSegHtml = (segId: string, html: string): void =>
     P((c) => ({
@@ -764,17 +790,20 @@ function NoteDoc({
   const suggestionFor = (t: NoteTerm): string | null => t.suggestion || dictFixFor(t.heard);
 
   // ── term fixes (instant, local — rewrites the overlay) ──
+  // The words are recorded and corrected wherever the note's own text is
+  // shown; only a list the user wrote is rewritten itself.
+  const fixWords = (c: NoteOverlay, list: Fix[]): Partial<NoteOverlay> => ({
+    textFixes: addTextFixes(c.textFixes, list),
+    ...(ownList(base, c, 'summary') ? { summary: c.summary!.map((s) => applyTextFixes(s, list)) } : {}),
+    ...(ownList(base, c, 'decisions') ? { decisions: c.decisions!.map((s) => applyTextFixes(s, list)) } : {}),
+    ...(ownActionList(base, c) ? { actions: c.actions!.map((a) => ({ ...a, text: applyTextFixes(a.text, list) })) } : {}),
+  });
   const applyFixes = (list: Fix[]): void => {
     if (!list.length) return;
     const segPatch = ntApplyToSegments(note.segments, list);
     P((c) => ({
       ...c,
-      // Only persist note-body arrays when they have content — writing an
-      // empty array while the note is still processing would clobber the
-      // base summary once it lands (see pickArr / effectiveNote).
-      ...(note.summary.length ? { summary: note.summary.map((s) => ntReplaceAll(s, list)) } : {}),
-      ...(note.decisions.length ? { decisions: note.decisions.map((s) => ntReplaceAll(s, list)) } : {}),
-      ...(note.actions.length ? { actions: note.actions.map((a) => ({ ...a, text: ntReplaceAll(a.text, list) })) } : {}),
+      ...fixWords(c, list),
       segHtml: { ...(c.segHtml || {}), ...segPatch },
       resolvedTermIds: Array.from(new Set([
         ...(c.resolvedTermIds || []),
@@ -833,6 +862,8 @@ function NoteDoc({
   const kickReprocess = async (
     kind: 'note' | 'transcript' | 'all', contextOverride?: string,
   ): Promise<void> => {
+    // Every kind ends in a new summary.
+    if (fromMeet || base.audioFile) patchOverlay(base.id, (c) => dropCopies(base, c));
     if (fromMeet) {
       setReproc({ kind });
       const extraContext = (contextOverride ?? note.reprocessContext).trim() || undefined;
@@ -974,9 +1005,7 @@ function NoteDoc({
     const segPatch = ntReplaceTextInSegments(note.segments, token, correct);
     P((c) => ({
       ...c,
-      ...(note.summary.length ? { summary: note.summary.map((s) => ntReplaceAll(s, list)) } : {}),
-      ...(note.decisions.length ? { decisions: note.decisions.map((s) => ntReplaceAll(s, list)) } : {}),
-      ...(note.actions.length ? { actions: note.actions.map((a) => ({ ...a, text: ntReplaceAll(a.text, list) })) } : {}),
+      ...fixWords(c, list),
       segHtml: { ...(c.segHtml || {}), ...segPatch },
       transcriptTouchedAt: Date.now(),
     }));
@@ -1052,9 +1081,73 @@ function NoteDoc({
   const timeLabel = note.startedAt ? formatTime(new Date(note.startedAt)) : 'Recorded';
   const showSaved = !!savedTick && (Date.now() - savedTick < 1600);
   const speakerById: Record<string, NoteSpeaker> = Object.fromEntries(note.speakers.map((s) => [s.id, s]));
-  const counts = {
-    summary: note.summary.length, decisions: note.decisions.length,
-    actions: note.actions.length, transcript: note.segments.length,
+  // Decisions of the full text are its top-level bullets; Actions counts only
+  // the user's own that are still open.
+  const counts: Record<string, number | null> = {
+    summary: sections ? null : note.summary.length,
+    decisions: sections && !ownList(base, overlay, 'decisions')
+      ? sectionToList(sections.find((s) => s.key === 'decisions')?.body ?? '').length : note.decisions.length,
+    actions: openMine, transcript: note.segments.length,
+  };
+
+  const actionSection = (head: string, body: string | null): JSX.Element => {
+    const mine = ownActionList(base, overlay);
+    const table = body === null ? null : readActionTable(body);
+    // An action section that isn't the usual table is shown as written.
+    const plainText = body !== null && !table && !!body.trim() && !mine;
+    const written = !!asWritten.actions && !!mine && !!body?.trim();
+    return (
+      <section key="actions" className="nt-section" data-section="actions" ref={(el) => { secRefs.current.actions = el; }}>
+        <div className="nt-section-h">
+          <span>{head}</span>
+          <span className="nt-section-tools">
+            {mine && !!body?.trim() && <VersionToggle full={written} onChange={(v) => setAsWritten({ ...asWritten, actions: v })} />}
+            {!written && <button className="add" onClick={() => setActions([...note.actions, { id: 'a' + Date.now(), text: 'New action…', owner: 'Me', done: false }])}>+ action</button>}
+          </span>
+        </div>
+        {written ? <NoteMarkdown text={body!} id="actions" /> : plainText ? <>
+          <NoteMarkdown text={body!} id="actions" />
+          <ActionGroups groups={groups.filter((g) => g.mine)} onToggle={toggleDone} />
+        </> : <>
+          {!mine && table?.before && <NoteMarkdown text={table.before} id="actions.before" />}
+          <ActionGroups groups={groups} onToggle={toggleDone}
+            onText={(a, v) => setActions(v ? note.actions.map((x) => (x.id === a.id ? { ...x, text: v } : x)) : note.actions.filter((x) => x.id !== a.id))}
+            onOwner={(a, v) => setActions(note.actions.map((x) => (x.id === a.id ? { ...x, owner: v || null } : x)))}
+            onRemove={(a) => setActions(note.actions.filter((x) => x.id !== a.id))} />
+          {note.actions.length === 0 && <div className="nt-none">No action items.</div>}
+          {!mine && table?.after && <NoteMarkdown text={table.after} id="actions.after" />}
+        </>}
+      </section>
+    );
+  };
+
+  const textSection = (s: NoteSection, i: number): JSX.Element => {
+    const k = s.key === 'summary' || s.key === 'decisions' ? s.key : null;
+    const mine = k && ownList(base, overlay, k);
+    const written = !!k && !!asWritten[k] && !!s.body.trim();
+    const text = mine && !written ? listToSection(mine) : s.body;
+    const id = s.key === 'other' ? `other-${i}` : s.key;
+    return (
+      <section key={id} className="nt-section" data-section={id} ref={k ? (el) => { secRefs.current[k] = el; } : undefined}>
+        {s.level > 0 && (
+          <div className="nt-section-h">
+            <span>{s.head}</span>
+            {k && editingSec !== k && (
+              <span className="nt-section-tools">
+                {mine && !!s.body.trim() && <VersionToggle full={written} onChange={(v) => setAsWritten({ ...asWritten, [k]: v })} />}
+                {!(mine && written) && <button className="add" onClick={() => setEditingSec(k)}>Edit</button>}
+              </span>
+            )}
+          </div>
+        )}
+        {k && editingSec === k
+          ? <SectionEditor text={text} edited={!!mine} onCancel={() => setEditingSec(null)}
+              onRestore={() => { setEditingSec(null); setSection(k, undefined); }}
+              onSave={(v) => { setEditingSec(null); if (v.trim() !== text.trim()) setSection(k, v); }} />
+          : text.trim() ? <NoteMarkdown text={text} id={id} />
+          : s.level > 0 && k ? <div className="nt-none">{k === 'summary' ? 'No summary yet.' : 'No decisions recorded.'}</div> : null}
+      </section>
+    );
   };
 
   // Locate the recording on disk (Finder). For a Drive-only note we fetch
@@ -1190,7 +1283,7 @@ function NoteDoc({
           {([['summary', 'Summary'], ['decisions', 'Decisions'], ['actions', 'Actions'], ['transcript', 'Transcript']] as const).map(
             ([k, lbl]) => (
               <button key={k} className={activeSec === k ? 'active' : ''} onClick={() => jump(k)}>
-                {lbl}<span className="n">{counts[k]}</span>
+                {lbl}{counts[k] !== null && <span className="n" title={k === 'actions' ? 'Your open action items' : undefined}>{counts[k]}</span>}
               </button>
             ))}
         </div>
@@ -1214,6 +1307,8 @@ function NoteDoc({
           </div>
         )}
 
+        {/* THE NOTE — the full text, or (no summary.md) its lists */}
+        {sections ? sections.map((s, i) => (s.key === 'actions' ? actionSection(s.head, s.body) : textSection(s, i))) : <>
         {/* SUMMARY */}
         <section className="nt-section" ref={(el) => { secRefs.current.summary = el; }}>
           <div className="nt-section-h">
@@ -1256,32 +1351,8 @@ function NoteDoc({
           </ul>
         </section>
 
-        {/* ACTIONS */}
-        <section className="nt-section" ref={(el) => { secRefs.current.actions = el; }}>
-          <div className="nt-section-h">
-            <span>Action items</span>
-            <button className="add" onClick={() => setActions([...note.actions, { id: 'a' + Date.now(), text: 'New action…', owner: '', done: false }])}>+ action</button>
-          </div>
-          <ul className="nt-actions">
-            {note.actions.map((a) => (
-              <li key={a.id} className={'nt-action' + (a.done ? ' done' : '')}>
-                <button className={'nt-checkbox' + (a.done ? ' on' : '')} aria-label="Toggle done"
-                  onClick={() => toggleDone(a)} />
-                <Editable className="tx" html={mdInline(a.text)} placeholder="Action…"
-                  onCommit={(v) => { const t = htmlToInline(v); setActions(t ? note.actions.map((x) => x.id === a.id ? { ...x, text: t } : x) : note.actions.filter((x) => x.id !== a.id)); }} />
-                <Editable className="nt-owner" text={a.owner || ''} placeholder="unassigned" singleLine
-                  onCommit={(v) => {
-                    const o = v.replace(/\s+/g, ' ').trim();
-                    setActions(note.actions.map((x) => x.id === a.id ? { ...x, owner: o || null } : x));
-                  }} />
-                <button className="del" title="Remove" onClick={() => setActions(note.actions.filter((x) => x.id !== a.id))}>×</button>
-              </li>
-            ))}
-            {note.actions.length === 0 && (
-              <li className="nt-action"><span /><span className="tx" style={{ fontStyle: 'italic', color: 'var(--ink-faint)' }}>No action items.</span><span /><span /></li>
-            )}
-          </ul>
-        </section>
+        {actionSection('Action items', null)}
+        </>}
 
         {/* TRANSCRIPT — collapsed by default */}
         <section className="nt-section" ref={(el) => { secRefs.current.transcript = el; }}>
@@ -1377,6 +1448,90 @@ function NoteDoc({
           onClose={() => setFixPop(null)}
           onSave={(correct, scopeGlobal) => void saveCorrection(fixPop.token, correct, scopeGlobal)} />
       )}
+    </div>
+  );
+}
+
+// ── the same note in the calendar's side panel: read only, ticks aside ──────
+export function NoteDigest({ base, overlay, note, me, onToggle }: {
+  base: MeetingNote; overlay: NoteOverlay | undefined; note: EffNote; me: MeIdentity; onToggle: (a: ShownAction) => void;
+}) {
+  const groups = useMemo(() => actionGroups(note, overlay, me), [note, overlay, me]);
+  const sections = useMemo(() => (base.markdown
+    ? noteLayout(applyTextFixes(base.markdown, noteFixes(base, overlay)), !!ownList(base, overlay, 'summary'))
+    : ([['summary', 'Summary', note.summary], ['decisions', 'Decisions', note.decisions], ['actions', 'Action items', []]] as const)
+      .map(([key, head, list]): NoteSection => ({ key, head, level: 2, body: list.map((s) => '- ' + s).join('\n') }))), [base, overlay, note]);
+  const shown = sections.map((s, i) => {
+    const id = s.key === 'other' ? `other-${i}` : s.key;
+    let body: JSX.Element | null = null;
+    if (s.key === 'actions') {
+      const table = ownActionList(base, overlay) ? null : readActionTable(s.body);
+      const plainText = !table && !ownActionList(base, overlay) && !!s.body.trim();
+      const list = plainText ? groups.filter((g) => g.mine) : groups;
+      if (plainText || list.length || table?.before || table?.after) body = <>
+        {(plainText || table?.before) && <NoteMarkdown text={plainText ? s.body : table!.before} id="actions.before" />}
+        <ActionGroups groups={list} onToggle={onToggle} />
+        {table?.after && <NoteMarkdown text={table.after} id="actions.after" />}
+      </>;
+    } else {
+      const own = s.key === 'summary' || s.key === 'decisions' ? ownList(base, overlay, s.key) : null;
+      const text = own ? listToSection(own) : s.body;
+      if (text.trim()) body = <NoteMarkdown text={text} id={id} />;
+    }
+    return body && <section key={id}>{s.level > 0 && <h4>{s.head}</h4>}{body}</section>;
+  }).filter(Boolean);
+  return shown.length ? <div className="nt-digest">{shown}</div> : <div className="b-nb-empty">No summary yet.</div>;
+}
+
+// ── the full text's sections ────────────────────────────────────────────────
+type SectionId = 'summary' | 'decisions' | 'actions';
+
+/** The note's sections as shown: Decisions and Action items always have a place, to add to. */
+function noteLayout(md: string, ownSummary: boolean): NoteSection[] {
+  const out = splitSections(md);
+  const at = (k: NoteSection['key']): number => out.findIndex((s) => s.key === k);
+  if (ownSummary && at('summary') < 0) out.unshift({ key: 'summary', level: 2, head: 'Summary', body: '' });
+  if (at('decisions') < 0) {
+    const a = at('actions');
+    const next = at('summary') >= 0 ? at('summary') + 1 : a >= 0 ? a : out.length;
+    out.splice(next, 0, { key: 'decisions', level: 2, head: 'Decisions', body: '' });
+  }
+  if (at('actions') < 0) {
+    const next = Math.max(at('decisions'), at('speakers')) + 1;
+    out.splice(next, 0, { key: 'actions', level: 2, head: 'Action items', body: '' });
+  }
+  return out;
+}
+
+function VersionToggle({ full, onChange }: { full: boolean; onChange: (full: boolean) => void }) {
+  return (
+    <span className="nt-version">
+      {full ? 'As generated' : 'Edited by you'}
+      <button className="add" onClick={() => onChange(!full)}>{full ? 'Show your version' : 'Show full version'}</button>
+    </span>
+  );
+}
+
+function SectionEditor({ text, edited, onSave, onCancel, onRestore }: {
+  text: string; edited: boolean; onSave: (v: string) => void; onCancel: () => void; onRestore: () => void;
+}) {
+  const [draft, setDraft] = useState(text);
+  return (
+    <div className="nt-sec-edit">
+      <textarea autoFocus aria-label="Section text (markdown)" value={draft}
+        rows={Math.min(24, Math.max(5, draft.split('\n').length + 2))}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;   // the input method's own Enter / Esc
+          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); }
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSave(draft); }
+        }} />
+      <div className="nt-sec-edit-b">
+        <span>Markdown. The note’s own text is kept.</span>
+        {edited && <button className="nt-btn" onClick={onRestore}>Restore original</button>}
+        <button className="nt-btn" onClick={onCancel}>Cancel</button>
+        <button className="nt-btn primary" onClick={() => onSave(draft)}>Save</button>
+      </div>
     </div>
   );
 }

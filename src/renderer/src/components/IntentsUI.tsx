@@ -8,7 +8,7 @@
 // clicked); otherwise every shortcut keeps its 0.8.57 meaning.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { CalendarEvent, MeetingNoteSummary, NoteAction } from '@shared/types';
+import type { CalendarEvent, MeetingNoteSummary } from '@shared/types';
 import {
   INTENT_BACKFILL_DAYS, INTENT_DESCRIPTION_MAX, INTENT_GOAL_MAX, ancestorIds, rowOptions, descendantIds,
   flattenIntentTree, isInboxCandidate, isIntentArchived,
@@ -17,11 +17,12 @@ import {
 import { INTENT_WINDOW_DAYS, type IntentRowView, type IntentsStore } from '../intents';
 import type { NotesStore } from '../notes';
 import { DOW_SHORT, MONTH_SHORT, formatTime, sameYMD } from '../dates';
-import { effectiveNote } from './NotesView';
-import { mdInline } from '../mdInline';
+import { actionGroups, effectiveNote } from './NotesView';
+import { NoteInline, NoteMarkdown } from './NoteMarkdown';
+import { dropCopies, ownActionList, ownList, toggleShown, type ShownAction } from '@shared/noteActions';
+import type { MeIdentity } from '@shared/noteOwner';
 import { planIntentResummarize, type ResumPlan } from '../intentResummarize';
 import type { ResummarizeBatchStatus } from '@shared/resummarizeBatch';
-import { legacyActionDone, toggleActionDone } from '@shared/noteActionDone';
 import { isAdhocRecordingId, noteAsEvent } from '@shared/noteEvent';
 import { OutsideBadge } from './OutsideBadge';
 
@@ -583,10 +584,11 @@ export function IntentInbox({
 const minutes = (e: CalendarEvent): number => Math.max(0, (Date.parse(e.end) - Date.parse(e.start)) / 60000);
 
 export function IntentPage({
-  store, notes, intentId, backLabel, onBack, onOpenNote, onOpenEvent, now,
+  store, notes, me, intentId, backLabel, onBack, onOpenNote, onOpenEvent, now,
 }: {
   store: IntentsStore;
   notes: NotesStore;
+  me: MeIdentity;
   intentId: string;
   backLabel: string;
   onBack: () => void;
@@ -636,19 +638,21 @@ export function IntentPage({
   // way), so each decision / to-do can be traced back to its note.
   const { decisionGroups, todoGroups } = useMemo(() => {
     const decisionGroups: Array<{ e: CalendarEvent; items: string[] }> = [];
-    const todoGroups: Array<{ e: CalendarEvent; items: Array<{ a: NoteAction; noteId: string; all: NoteAction[] }> }> = [];
+    const todoGroups: Array<{ e: CalendarEvent; items: Array<{ a: ShownAction; noteId: string }> }> = [];
     for (const e of past) {
       const n = notesById.get(e.id);
       const base = n ? bases[n.id] : undefined;
       if (!n || !base) continue;
       const eff = effectiveNote(base, overlayNotes[n.id]);
       if (eff.decisions.length > 0) decisionGroups.push({ e, items: [...eff.decisions] });
-      if (eff.actions.length > 0) {
-        todoGroups.push({ e, items: eff.actions.map((a) => ({ a, noteId: n.id, all: eff.actions })) });
+      // Only the user's own: other people's items stay in the note.
+      const mine = actionGroups(eff, overlayNotes[n.id], me).filter((g) => g.mine).flatMap((g) => g.items);
+      if (mine.length > 0) {
+        todoGroups.push({ e, items: mine.map((a) => ({ a, noteId: n.id })) });
       }
     }
     return { decisionGroups, todoGroups };
-  }, [past, notesById, bases, overlayNotes]);
+  }, [past, notesById, bases, overlayNotes, me]);
 
   if (!intent) {
     return (
@@ -663,10 +667,9 @@ export function IntentPage({
   const kids = store.intents.filter((i) => i.parent === intent.id && !i.archived);
   const md = (iso: string): string => { const d = new Date(iso); return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`; };
   const toggleTodo = (t: (typeof todoGroups)[number]['items'][number]): void => {
-    // Only the done state is recorded (@shared/noteActionDone): the list
+    // Only the done state is recorded (@shared/noteActions): the list
     // itself stays the summary's, so a re-summary still updates To do.
-    const base = notes.bases[t.noteId];
-    if (base) notes.patchOverlay(t.noteId, (c) => toggleActionDone(c, base.actions, t.a));
+    notes.patchOverlay(t.noteId, (c) => toggleShown(c, t.a));
   };
   const open = (id: string): void => ui?.openIntent(id);
   return (
@@ -729,7 +732,7 @@ export function IntentPage({
                     <button className="c-src-h" title="Open note" onClick={() => onOpenNote(g.e.id)}>
                       <span className="c-src-t">{g.e.title}</span> · {md(g.e.start)}
                     </button>
-                    <ul>{g.items.map((d, n) => <li key={n} dangerouslySetInnerHTML={{ __html: mdInline(d) }} />)}</ul>
+                    <ul>{g.items.map((d, n) => <li key={n}>{d.includes('\n') ? <NoteMarkdown text={d} id={`decisions.${n}`} /> : <NoteInline text={d} />}</li>)}</ul>
                   </div>
                 ))}
               </>
@@ -746,7 +749,7 @@ export function IntentPage({
                       {g.items.map((t) => (
                         <li key={t.noteId + t.a.id} className={t.a.done ? 'done' : ''}>
                           <input type="checkbox" checked={t.a.done} onChange={() => toggleTodo(t)} />
-                          <span><span dangerouslySetInnerHTML={{ __html: mdInline(t.a.text) }} />{t.a.owner ? <em>{t.a.owner}</em> : null}</span>
+                          <span><NoteInline text={t.a.text} />{t.a.due ? <em>{t.a.due}</em> : null}</span>
                         </li>
                       ))}
                     </ul>
@@ -895,13 +898,17 @@ function ResummarizeIntent({ past, notesById, notes, isChild, olderIds }: {
       const eff = effectiveNote(base, ov);
       return {
         audioFile: base.audioFile, title: eff.title, extraContext: eff.reprocessContext,
-        // A legacy list frozen by ticks alone is unfrozen on load, so it isn't "hand-edited".
-        handEdited: !!(ov?.decisions?.length || (ov?.actions?.length && !legacyActionDone(ov.actions, base.actions))),
+        // A list older builds only copied isn't "hand-edited" (dropped in `go`).
+        handEdited: !!(ownList(base, ov, 'decisions') || ownActionList(base, ov)),
       };
     }, { isChild, isOlder: (id) => olderIds.has(id) }));
   };
   const go = async (p: ResumPlan): Promise<void> => {
     setPlan(null);
+    for (const m of p.run) {
+      const base = notes.bases[m.eventId];
+      if (base) notes.patchOverlay(m.eventId, (c) => dropCopies(base, c));
+    }
     const r = await window.ycal.recorderResummarizeBatch(p.run);
     if (!r.ok) setErr(r.error);
   };

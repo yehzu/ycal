@@ -19,6 +19,7 @@
 import fs from 'node:fs';
 import type { GlossaryEntry, MergedPart, MergeKept, NoteOverlay, NoteOverlayOp } from '@shared/types';
 import { overlayHasEdits } from '@shared/continuousRecording';
+import { addTextFixes, applyTextFixes } from '@shared/noteMarkdown';
 import { diffNoteOverlay } from '@shared/notesOverlayMerge';
 import { deriveTermsFromGlossary, termsFromNoteJson } from '@shared/noteTranscript';
 import {
@@ -121,7 +122,7 @@ function partNote(take: CarryTake, overlay: NoteOverlay | undefined, shape: Part
     key: take.key, title: overlay?.title ?? take.title, startedAt: take.startedAt, endedAt: take.endedAt,
     edited: overlayHasEdits(overlay as Record<string, unknown> | undefined),
     ...effectiveLists(note, overlay),
-    ...(md?.trim() ? { markdown: md } : {}),
+    ...(md?.trim() ? { markdown: applyTextFixes(md, overlay?.textFixes) } : {}),
     ...(Object.keys(guesses).length ? { guesses } : {}),
   };
 }
@@ -181,6 +182,9 @@ export function planCarry(input: {
   if (context.length) after.reprocessContext = context.join('\n');
   const done = Object.assign({}, ...sources.map((s) => s.actionDone ?? {})) as Record<string, boolean>;
   if (Object.keys(done).length) after.actionDone = done;
+  // By the words too, so they fit the merged summary as well.
+  const fixes = addTextFixes(undefined, sources.flatMap((s) => s.textFixes ?? []));
+  if (fixes.length) after.textFixes = fixes;
 
   const kept: MergeKept[] = [];
   for (const p of parts) {
@@ -258,7 +262,8 @@ function putOverlay(notes: NotesPort, eventId: string, want: NoteOverlay | null)
 }
 
 // Bookkeeping, not something the user wrote.
-const NOT_EDITS = new Set(['noteAt', 'transcriptTouchedAt']);
+// (`…Own` only goes with its list, which counts.)
+const NOT_EDITS = new Set(['noteAt', 'transcriptTouchedAt', 'summaryOwn', 'decisionsOwn', 'actionsOwn']);
 
 /**
  * Before an unmerge: is the record readable, and what did the user change on
@@ -281,7 +286,7 @@ export function editedSinceMerge(base: string, notes: NotesPort): { problem: str
 }
 
 // Fields of a merged note's entry that mean nothing on its first recording.
-// Not `actionDone`: a tick goes by the to-do's own words, so one that is not
+// Not `actionDone` or `textFixes`: a tick goes by the to-do's own words, so one that is not
 // that recording's matches nothing there, and one made before the merge is its own.
 const MERGED_ONLY = ['summary', 'decisions', 'actions', 'speakerNames', 'segSpeakers', 'segHtml', 'resolvedTermIds'];
 

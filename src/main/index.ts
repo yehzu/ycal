@@ -998,7 +998,7 @@ function registerIpc() {
     _e, payload: { eventId: string; accountId?: string | null },
   ) => {
     try {
-      const note = await getNote(payload.eventId, payload.accountId ?? null);
+      const note = await getNote(payload.eventId, payload.accountId ?? null, { markdown: true });
       // A legacy frozen to-do list that only differs in ticks is unfrozen
       // (backed up first); the renderer hears the overlay change.
       const unfrozen = unfreezeLegacyActions(payload.eventId, note.actions);

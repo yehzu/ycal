@@ -12,7 +12,9 @@ import type { NotesStore } from '../notes';
 import { avatarBg, initials } from './MacTitleBar';
 import { CalListPrefsMenu } from './CalListPrefsMenu';
 import { Icon } from './Icon';
-import { effectiveNote } from './NotesView';
+import { NoteDigest, effectiveNote } from './NotesView';
+import { toggleShown } from '@shared/noteActions';
+import type { MeIdentity } from '@shared/noteOwner';
 import type { IntentsStore } from '../intents';
 import { AddIntentEntry, IntentInbox } from './IntentsUI';
 import { monthGridRows, monthGridStart, startOfWeekOn, weekdayOrder } from '@shared/weekStart';
@@ -41,6 +43,7 @@ interface Props {
   events: CalendarEvent[];
   weekStart: number;
   notes: NotesStore;
+  me: MeIdentity;
   // Lower half content: in the notes view it's the meeting list that drives
   // the document on the right; elsewhere it follows the selected event.
   mode: 'calendar' | 'notes';
@@ -89,6 +92,7 @@ export function LeftColumn(p: Props) {
           <EventNotePane
             event={p.selectedEvent}
             notes={p.notes}
+            me={p.me}
             onClose={p.onClearEvent}
             onExpand={() => p.onOpenNotes(p.selectedEvent!.id)}
           />
@@ -335,8 +339,9 @@ function mmss(sec: number): string {
 }
 
 function EventNotePane({
-  event, notes, onClose, onExpand,
+  event, notes, me, onClose, onExpand,
 }: {
+  me: MeIdentity;
   event: CalendarEvent;
   notes: NotesStore;
   onClose: () => void;
@@ -488,23 +493,7 @@ function EventNotePane({
           <div className="b-nb-empty">Loading the minutes…</div>
         ) : tab === 'notes' ? (
           <>
-            {note.summary.length > 0 && (
-              <section><h4>Summary</h4>{note.summary.map((t, i) => <p key={i}>{t}</p>)}</section>
-            )}
-            {note.decisions.length > 0 && (
-              <section><h4>Decisions</h4><ul>{note.decisions.map((t, i) => <li key={i}>{t}</li>)}</ul></section>
-            )}
-            {note.actions.length > 0 && (
-              <section>
-                <h4>Action items</h4>
-                <ul>{note.actions.map((a) => (
-                  <li key={a.id} className={a.done ? 'done' : ''}>{a.owner ? `${a.owner}: ` : ''}{a.text}</li>
-                ))}</ul>
-              </section>
-            )}
-            {note.summary.length + note.decisions.length + note.actions.length === 0 && (
-              <div className="b-nb-empty">No summary yet.</div>
-            )}
+            <NoteDigest base={base!} overlay={ov} note={note} me={me} onToggle={(a) => notes.patchOverlay(base!.id, (c) => toggleShown(c, a))} />
             {note.segments.length > 0 && (
               <section>
                 <h4>Transcript</h4>

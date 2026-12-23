@@ -249,6 +249,16 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     patch: (_s, v) => ({ ui: { recorderRelabelPlayback: { enabled: v as boolean } } }),
   },
   {
+    // The one list here: a few plain names, always written whole.
+    key: 'myAliases',
+    type: 'string',
+    nullable: true,
+    default: null,
+    description: 'Other names you go by in meeting notes, separated by commas: action items they own count as yours. Empty string clears them.',
+    read: (s) => (s.ui.myAliases?.length ? s.ui.myAliases.join(', ') : undefined),
+    patch: (_s, v) => ({ ui: { myAliases: String(v ?? '').split(/[,，、;；]/) } }),
+  },
+  {
     key: 'recorderMeetImport.enabled',
     type: 'boolean',
     default: true,

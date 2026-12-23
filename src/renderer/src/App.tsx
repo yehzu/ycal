@@ -19,6 +19,7 @@ import { LeftColumn } from './components/LeftColumn';
 import { dedupEvents } from '@shared/dedup';
 import { calKey } from './store';
 import { useMeetingNotes } from './notes';
+import type { MeIdentity } from '@shared/noteOwner';
 import { type WeekStartPref, monthGridRows, monthGridStart, startOfWeekOn, weekStartDay } from '@shared/weekStart';
 import type { Coverage } from '@shared/eventsSnapshot';
 import { MonthGrid } from './components/MonthGrid';
@@ -34,6 +35,8 @@ import { useIntents } from './intents';
 import { stripIntentsPlaceholder } from '@shared/recorderPrompt';
 import { FreshCtx, IntentCtx, IntentPage } from './components/IntentsUI';
 import { isFullyReadOnlyEvent, presentForVisibleCalendars } from './calRoles';
+
+const NO_ALIASES: string[] = [];
 
 const DEFAULT_SECTION_ORDER: SidebarSectionKey[] = [
   'almanac', 'agenda', 'calendars',
@@ -172,6 +175,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   const [recorderVoiceprint, setRecorderVoiceprint] = useState<{ enabled: boolean } | undefined>(
     () => initialUi.recorderVoiceprint,
   );
+  // Names that mean me (@shared/noteOwner). Undefined until set, like above.
+  const [myAliases, setMyAliases] = useState<string[] | undefined>(() => initialUi.myAliases);
   const [loadWindow, setLoadWindow] = useState<LoadWindowSettings>(
     () => ({ ...DEFAULT_LOAD_WINDOW, ...(initialUi.loadWindow ?? {}) }),
   );
@@ -315,6 +320,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
         });
       }
       if (raw.recorderVoiceprint !== undefined) setRecorderVoiceprint({ enabled: raw.recorderVoiceprint.enabled === true });
+      if (raw.myAliases !== undefined) setMyAliases(raw.myAliases);
       if (raw.loadWindow !== undefined) setLoadWindow({ ...DEFAULT_LOAD_WINDOW, ...raw.loadWindow });
       if (raw.loadBands !== undefined) setLoadBands({ ...DEFAULT_LOAD_BANDS, ...raw.loadBands });
       if (raw.customTagSuggestions !== undefined) setCustomTagSuggestions(raw.customTagSuggestions);
@@ -454,6 +460,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       recordingVoiceProcessing,
       recorderDiarize,
       ...(recorderVoiceprint !== undefined ? { recorderVoiceprint } : {}),
+      ...(myAliases !== undefined ? { myAliases } : {}),
       loadWindow,
       loadBands,
       customTagSuggestions,
@@ -464,9 +471,14 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     mergeCriteria, showWeekNums, showWeather, units, hideReadOnly, hideDisabledCals, weekStartPref,
     autoRolloverPastTasks, autoRecordMeetings, recordingConfirmBeforeStart,
     recordingTrigger, recordingWhisperModel, recordingSummaryPrompt,
-    recordingUploadAudio, recordingVoiceProcessing, recorderDiarize, recorderVoiceprint,
+    recordingUploadAudio, recordingVoiceProcessing, recorderDiarize, recorderVoiceprint, myAliases,
     loadWindow, loadBands, customTagSuggestions, theme,
   ]);
+
+  // Whose action items are the user's own.
+  const me = useMemo<MeIdentity>(() => ({
+    accounts: store.accounts.map((a) => ({ name: a.name, email: a.email })), aliases: myAliases ?? NO_ALIASES,
+  }), [store.accounts, myAliases]);
 
   const goToDayView = useCallback((d: Date) => {
     setAnchor(d);
@@ -871,6 +883,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
             onPickNote={pickNote}
             onOpenNotes={openNotesFor}
             intents={intents}
+            me={me}
             keysSuspended={!!popover || settingsOpen || searchOpen || !!dayModal}
           />
 
@@ -896,6 +909,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
               <IntentPage
                 store={intents}
                 notes={notesStore}
+                me={me}
                 intentId={intentPage.id}
                 backLabel={({ month: 'Month', week: 'Week', day: 'Day', notes: 'Notes', intents: 'Intents' } as Record<string, string>)[view] ?? 'Back'}
                 onBack={() => setIntentPage(null)}
@@ -908,6 +922,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
                 selectedId={notesNoteId}
                 onSelectId={setNotesNoteId}
                 store={notesStore}
+                me={me}
                 hideList
                 eventsBetween={eventsBetween}
               />
@@ -1040,6 +1055,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           setRecorderDiarize={setRecorderDiarize}
           recorderVoiceprint={recorderVoiceprint?.enabled === true}
           setRecorderVoiceprint={(v: boolean) => setRecorderVoiceprint({ enabled: v })}
+          myAliases={myAliases ?? NO_ALIASES}
+          setMyAliases={setMyAliases}
           loadWindow={loadWindow}
           setLoadWindow={setLoadWindow}
           loadBands={loadBands}
