@@ -143,6 +143,12 @@ export async function buildMain({ also = '', extra = {} } = {}) {
         b.onLoad({ filter: /main\/calendar\.ts$/ }, (a) => ({
           contents: fs.readFileSync(a.path, 'utf8').replace('SAVE_DELAY_MS = 1000', 'SAVE_DELAY_MS = 50'), loader: 'ts',
         }));
+        b.onLoad({ filter: /main\/calendarWrite\.ts$/ }, (a) => {
+          const src = fs.readFileSync(a.path, 'utf8');
+          const cut = src.replace('[1_000, 2_000, 4_000]', '[10, 20, 40]');
+          if (cut === src) throw new Error('calendarWrite.ts: BACKOFF_MS not found');
+          return { contents: cut, loader: 'ts' };
+        });
         b.onLoad({ filter: /networkTimeout\.ts$/ }, (a) => {
           const src = fs.readFileSync(a.path, 'utf8');
           const cut = src.replace('10_000', String(TIMEOUT_MS));

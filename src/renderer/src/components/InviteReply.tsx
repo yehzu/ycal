@@ -1,8 +1,8 @@
 // Replying to an invite: the buttons in the event popover, the list of what
 // still needs a reply, and the bar that waits before anything is sent.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CalendarEvent } from '@shared/types';
-import { ANSWER_WORD, type InviteAnswer } from '@shared/calendarWrite';
+import { ANSWER_WORD, type InviteAnswer, type ReplyScope } from '@shared/calendarWrite';
 import { UNDO_MS, about, eventKey, isAbout, useWrite, type CalendarWrite, type ReplyError } from '../calendarWrite';
 import { DOW_SHORT, MONTH_SHORT, formatTime } from '../dates';
 
@@ -26,6 +26,28 @@ function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?:
   );
 }
 
+/** Which dates of a series? Too many to answer one by one: this one, or all. */
+function WhichDates({ event, answer, go }: { event: CalendarEvent; answer: InviteAnswer; go: (scope: ReplyScope) => void }) {
+  const w = useWrite()!;
+  const [follow, setFollow] = useState<boolean | null>(null);
+  const { canFollow } = w;
+  useEffect(() => {
+    let on = true;
+    void canFollow(event, answer).then((v) => { if (on) setFollow(v); });
+    return () => { on = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [event.accountId, event.id, answer]);
+  return (
+    <div className="wr-ask">
+      <span>{ANSWER_WORD[answer]} to</span>
+      <button onClick={() => go('this')}>This event</button>
+      {follow === false
+        ? <button onClick={() => go('all')}>All events</button>
+        : <button disabled={follow === null} onClick={() => go('following')}>This and following</button>}
+    </div>
+  );
+}
+
 export function PopoverReply({ event }: { event: CalendarEvent }) {
   const w = useWrite();
   const [ask, setAsk] = useState<InviteAnswer | null>(null);
@@ -39,7 +61,7 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
     );
   }
   const waiting = waitingFor(w, event);
-  const go = (a: InviteAnswer, scope: 'this' | 'following'): void => { setAsk(null); w.reply(event, a, scope); };
+  const go = (a: InviteAnswer, scope: ReplyScope): void => { setAsk(null); w.reply(event, a, scope); };
   return (
     <div className="wr-reply">
       <ReplyProblem err={about(w.errors, event)} />
@@ -51,15 +73,11 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
             aria-pressed={event.rsvp === a}
             className={(event.rsvp === a ? 'on' : '') + (ask === a ? ' ask' : '')}
             onClick={() => { if (event.recurringEventId) setAsk(ask === a ? null : a); else go(a, 'this'); }}
-          >{waiting === a ? 'Sending…' : ANSWER_WORD[a]}</button>
+          >{waiting !== a ? ANSWER_WORD[a] : about(w.sending, event) ? 'Sending…' : 'Waiting…'}</button>
         ))}
       </div>
       {ask && !waiting && (
-        <div className="wr-ask">
-          <span>{ANSWER_WORD[ask]} to</span>
-          <button onClick={() => go(ask, 'this')}>This event</button>
-          <button onClick={() => go(ask, 'following')}>This and following</button>
-        </div>
+        <WhichDates key={ask} event={event} answer={ask} go={(scope) => go(ask, scope)} />
       )}
     </div>
   );
@@ -81,33 +99,45 @@ export function InviteList({ onOpen }: { onOpen: (e: CalendarEvent) => void }) {
           <ReplyProblem err={x} dismiss />
         </div>
       ))}
-      {w.invites.map((e) => {
-        const d = new Date(e.start);
-        const waiting = waitingFor(w, e);
-        return (
-          <div key={eventKey(e)} className="wr-ir">
-            <div className="wr-ir1">
-              <i style={{ background: e.color }} />
-              <button className="wr-irt" onClick={() => onOpen(e)}>
-                <span>{e.title}</span>
-                <small>{DOW_SHORT[d.getDay()]}, {MONTH_SHORT[d.getMonth()]} {d.getDate()}{e.allDay ? '' : ` · ${formatTime(d)}`}{e.recurringEventId ? ' and following' : ''}</small>
-              </button>
-              {w.mayWrite(e.accountId) && (
-                <span className="wr-irb">
-                  {ANSWERS.map((a) => (
-                    <button
-                      key={a} className="tip" data-tip={ANSWER_WORD[a]} aria-label={`${ANSWER_WORD[a]}: ${e.title}`} disabled={!!waiting}
-                      onClick={() => w.reply(e, a, e.recurringEventId ? 'following' : 'this')}
-                    >{waiting === a ? '…' : MARK[a]}</button>
-                  ))}
-                </span>
-              )}
-            </div>
-            <ReplyProblem err={about(w.errors, e)} />
-          </div>
-        );
-      })}
+      {w.invites.map((e) => <Invite key={eventKey(e)} e={e} onOpen={onOpen} />)}
     </section>
+  );
+}
+
+function Invite({ e, onOpen }: { e: CalendarEvent; onOpen: (e: CalendarEvent) => void }) {
+  const w = useWrite()!;
+  const [asking, setAsking] = useState<InviteAnswer | null>(null);   // Google, whether "following" can be done
+  const [ask, setAsk] = useState<InviteAnswer | null>(null);
+  const d = new Date(e.start);
+  const waiting = waitingFor(w, e) ?? asking;
+  const go = (a: InviteAnswer): void => {
+    setAsk(null);
+    if (!e.recurringEventId) { w.reply(e, a, 'this'); return; }
+    setAsking(a);
+    void w.canFollow(e, a).then((can) => { setAsking(null); if (can) w.reply(e, a, 'following'); else setAsk(a); });
+  };
+  return (
+    <div className="wr-ir">
+      <div className="wr-ir1">
+        <i style={{ background: e.color }} />
+        <button className="wr-irt" onClick={() => onOpen(e)}>
+          <span>{e.title}</span>
+          <small>{DOW_SHORT[d.getDay()]}, {MONTH_SHORT[d.getMonth()]} {d.getDate()}{e.allDay ? '' : ` · ${formatTime(d)}`}{e.recurringEventId ? ' and following' : ''}</small>
+        </button>
+        {w.mayWrite(e.accountId) && (
+          <span className="wr-irb">
+            {ANSWERS.map((a) => (
+              <button
+                key={a} className="tip" data-tip={ANSWER_WORD[a]} aria-label={`${ANSWER_WORD[a]}: ${e.title}`} disabled={!!waiting}
+                onClick={() => go(a)}
+              >{waiting === a ? '…' : MARK[a]}</button>
+            ))}
+          </span>
+        )}
+      </div>
+      {ask && !waiting && <WhichDates key={ask} event={e} answer={ask} go={(scope) => { setAsk(null); w.reply(e, ask, scope); }} />}
+      <ReplyProblem err={about(w.errors, e)} />
+    </div>
   );
 }
 
@@ -121,17 +151,19 @@ export function WriteBar() {
 function Waiting({ w }: { w: CalendarWrite }) {
   const [note, setNote] = useState('');
   const x = w.pending!;
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (x.held > 0) input.current?.focus(); }, [x.held]);
   return (
     <div className="wr-toast wr-wait" role="status" onKeyDown={(e) => e.stopPropagation()}>
       <div className="wr-w1">
-        <span>Sending {x.label}</span>
+        <span>{x.held > 0 ? 'Send or undo this one first: ' : 'Sending '}{x.label}</span>
         {x.answer !== 'accepted' && !x.noting && <button onClick={w.startNote}>Add a note</button>}
         <button onClick={w.undoReply}>Undo</button>
       </div>
       {x.noting ? (
         <div className="wr-w2">
           <input
-            autoFocus placeholder="Note to the organizer" aria-label="Note to the organizer" maxLength={500} value={note}
+            ref={input} autoFocus placeholder="Note to the organizer" aria-label="Note to the organizer" maxLength={500} value={note}
             onChange={(e) => setNote(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;

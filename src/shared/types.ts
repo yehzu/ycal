@@ -963,6 +963,7 @@ export const IPC = {
   ListEvents: 'ycal:listEvents',
   CalendarWriteStatus: 'ycal:calendarWriteStatus',
   CalendarReply: 'ycal:calendarReply',
+  CalendarCanFollow: 'ycal:calendarCanFollow',
   CalendarCreate: 'ycal:calendarCreate',
   CalendarGuests: 'ycal:calendarGuests',
   GetColors: 'ycal:getColors',

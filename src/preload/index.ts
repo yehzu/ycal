@@ -78,6 +78,7 @@ const api = {
     ipcRenderer.invoke(IPC.ListEvents, req),
   calendarWriteStatus: (): Promise<WriteStatus> => ipcRenderer.invoke(IPC.CalendarWriteStatus),
   calendarReply: (req: ReplyRequest): Promise<WriteResult> => ipcRenderer.invoke(IPC.CalendarReply, req),
+  calendarCanFollow: (req: Pick<ReplyRequest, 'accountId' | 'eventId' | 'answer'>): Promise<boolean> => ipcRenderer.invoke(IPC.CalendarCanFollow, req),
   calendarCreate: (req: CreateRequest): Promise<WriteResult> => ipcRenderer.invoke(IPC.CalendarCreate, req),
   calendarGuests: (): Promise<GuestSuggestion[]> => ipcRenderer.invoke(IPC.CalendarGuests),
   getColors: (): Promise<Result<{ colors: GoogleColors }>> =>

@@ -1101,7 +1101,9 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           recorderVoiceprint={recorderVoiceprint?.enabled === true}
           setRecorderVoiceprint={(v: boolean) => setRecorderVoiceprint({ enabled: v })}
           calendarWrite={calendarWrite?.enabled === true}
-          setCalendarWrite={(v: boolean) => setCalendarWrite({ enabled: v })}
+          // Saved first: the window then asks main what each sign-in may do, and
+          // main answers nothing while the setting it holds is off.
+          setCalendarWrite={(v: boolean) => { void window.ycal.setUiSettings({ calendarWrite: { enabled: v } }).catch(() => undefined).then(() => setCalendarWrite({ enabled: v })); }}
           myAliases={myAliases ?? NO_ALIASES}
           setMyAliases={setMyAliases}
           loadWindow={loadWindow}

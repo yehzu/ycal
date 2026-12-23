@@ -361,7 +361,9 @@ async function boot(): Promise<void> {
   const backend = (window as unknown as { __ycalBackend?: (m: string, ...a: Json[]) => Promise<unknown> }).__ycalBackend;
   if (backend) {
     ui = { ...ui, ...(await backend('ui')) as Json };
-    for (const m of ['listAccounts', 'listCalendars', 'listEvents', 'calendarWriteStatus', 'calendarReply', 'calendarCreate', 'calendarGuests']) impl[m] = (...a) => backend(m, ...a);
+    for (const m of ['listAccounts', 'listCalendars', 'listEvents', 'calendarWriteStatus', 'calendarReply', 'calendarCanFollow', 'calendarCreate', 'calendarGuests']) impl[m] = (...a) => backend(m, ...a);
+    const keep = impl.setUiSettings;
+    impl.setUiSettings = async (next) => { await backend('setUiSettings', next); return keep(next); };
   }
 
   const stub = new Proxy(impl, {

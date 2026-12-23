@@ -58,7 +58,8 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
   const G = await writableGoogle();
   seed(G);
   // One launch at a time: a main side takes its Mac from a global while it loads.
-  const main = await (launching = launching.then(() => launch({ ...newMac(G.base), write, scopes }, bundle)));
+  let mac;
+  const main = await (launching = launching.then(async () => { const m = await launch({ ...newMac(G.base), write, scopes }, bundle); mac = globalThis.__offline; return m; }));
   const ctx = await browser.createBrowserContext();
   const page = await ctx.newPage();
   const errors = [];
@@ -74,6 +75,8 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
         calRoles: { 'home-acct|holidays': 'holiday' }, ...(write ? { calendarWrite: write } : {}),
       };
     }
+    if (method === 'setUiSettings') { if (req.calendarWrite) mac.write = req.calendarWrite; return null; }
+    if (method === 'calendarCanFollow') return main.canAnswerFollowing(req);
     if (method === 'listAccounts') return main.listAccountSummaries();
     if (method === 'calendarWriteStatus') return main.calendarWriteStatus();
     if (method === 'calendarReply') return main.replyToInvite(req);
@@ -222,6 +225,63 @@ const scenarios = {
     await u.click('Dismiss', '.wr-ir button');
     await u.until(() => !document.querySelector('.wr-inv'));
     check('… and can be put away, sending nothing', [await u.page.$('.wr-inv'), u.G.mine('a').responseStatus], [null, 'tentative']);
+  },
+
+  async tooMany() {
+    const u = await open({ seed: (G) => G.weekly('d', 'Daily check', at(-3, 13), 120, (k) => (k < 4 ? 'accepted' : 'needsAction'), 1) });
+    await u.page.waitForSelector('.wr-ir');
+    await u.page.evaluate(() => document.querySelector('[aria-label="No: Daily check"]').click());
+    await u.page.waitForSelector('.wr-ir .wr-ask', { timeout: 9000 }).catch(() => {});
+    check('a long series from the list: asks, this one or all', [await u.all('.wr-ir .wr-ask button'), await u.page.$('.wr-wait')], [['This event', 'All events'], null]);
+    await u.shot('11-too-many');
+    // Its last date this week: before the first one nothing was answered.
+    await u.page.evaluate(() => [...document.querySelectorAll('.tv-event[title="Daily check"]')].at(-1).click());
+    await u.page.waitForSelector('.b-pop');
+    await u.click('No', '.b-pop .wr-btns button');
+    await u.until(() => /All events/.test(document.querySelector('.b-pop .wr-ask')?.innerText));
+    check('… and so does its popover', await u.all('.b-pop .wr-ask button'), ['This event', 'All events']);
+    await u.click('All events', '.b-pop .wr-ask button');
+    check('… said while it waits, on the button too', [/Daily check · all events/.test(await u.text('.wr-wait')), (await u.all('.b-pop .wr-btns button'))[2]], [true, 'Waiting…']);
+    await u.toast();
+    check('all events: one write', PATCHES(u.G).map((x) => [x.eventId, x.sendUpdates]), [['d', 'all']]);
+    check('too many: no errors', u.errors, []);
+  },
+
+  async switchedOn() {
+    const u = await open({ write: { enabled: false }, scopes: () => ['openid'], seed: (G) => G.invite('a', 'Board review', at(0, 13)) });
+    await u.page.click('[aria-label="Settings"]');
+    await u.click('Accounts', '.prefs-tab');
+    await u.page.click('.pref-write [role="switch"], .pref-write button, .pref-write input');
+    await u.page.waitForSelector('.pref-write .wr-perm', { timeout: 5000 }).catch(() => {});
+    check('just switched on: Settings says at once who has to sign in', await u.text('.pref-write .wr-perm span'), 'Not allowed yet on this Mac: work@example.com, home@example.com');
+    await u.page.keyboard.press('Escape');
+    await u.event('Board review');
+    check('… and no reply buttons that could not work', [await u.page.$('.wr-btns'), await u.page.$('.wr-irb'), !!(await u.page.$('.b-pop .wr-perm'))], [null, null, true]);
+  },
+
+  async noteHeld() {
+    const u = await open({ seed: (G) => { G.invite('a', 'Board review', at(1, 8)); G.invite('b', 'Late review', at(1, 10)); G.invite('c', 'Third review', at(1, 12)); } });
+    await u.page.waitForSelector('.wr-ir');
+    const press = (label) => u.page.evaluate((l) => document.querySelector(`[aria-label="${l}"]`).click(), label);
+    await press('No: Board review');
+    await u.page.waitForSelector('.wr-wait');
+    await u.click('Add a note', '.wr-wait button');
+    await u.page.waitForSelector('.wr-w2 input');
+    await u.page.type('.wr-w2 input', 'I can’t make');
+    await press('Yes: Late review');
+    await sleep(300);
+    check('another reply while a note is half written: held, nothing sent, the note kept', [u.G.writes.length, await u.page.$eval('.wr-w2 input', (e) => [e.value, document.activeElement === e]), /^Send or undo this one first: No · Board review/.test(await u.text('.wr-wait'))], [0, ['I can’t make', true], true]);
+    await u.shot('12-note-held');
+    await u.page.keyboard.type(' it');
+    await u.page.keyboard.press('Enter');
+    await u.toast();
+    check('… then the note goes out whole, and the other stays unanswered', [u.G.mine('a').comment, u.G.mine('b').responseStatus, u.G.writes.length], ['I can’t make it', 'needsAction', 1]);
+    await press('No: Late review');
+    await u.page.waitForSelector('.wr-wait');
+    await press('Yes: Third review');
+    await u.until(() => /Third review/.test(document.querySelector('.wr-wait')?.innerText));
+    await sleep(400);
+    check('no note being written: the first goes out at once, as asked for', [u.G.mine('b').responseStatus, u.G.mine('c').responseStatus], ['declined', 'needsAction']);
   },
 
   async openFromList() {

@@ -11,6 +11,7 @@
 .wr-btns button:disabled, .wr-go:disabled, .wr-cancel:disabled { opacity: .5; cursor: default; }
 .wr-ask { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: var(--ink-soft); font-size: 12px; white-space: nowrap; }
 .wr-ask button { flex: 1 1 auto; height: 28px; font-size: 12px; padding: 0 8px; }
+.wr-ask button:disabled { opacity: .5; cursor: default; }
 .wr-perm { display: flex; align-items: center; gap: 10px; color: var(--ink-soft); font: 400 12px/1.45 var(--b-font); }
 .wr-perm span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .wr-perm.in { padding: 10px 18px 14px; }

@@ -72,10 +72,10 @@ export async function writableGoogle() {
       G.data.events.push(e);
       return e;
     },
-    weekly(id, title, first, n, answer = () => 'needsAction') {
+    weekly(id, title, first, n, answer = () => 'needsAction', every = 7) {
       series.set(id, { calendarId: WORK, id, summary: title, status: 'confirmed', recurrence: ['RRULE:FREQ=WEEKLY'], ...at(first), attendees: guests(answer(0)) });
       return Array.from({ length: n }, (_, k) => {
-        const ms = first + k * 7 * DAY;
+        const ms = first + k * every * DAY;
         const e = { calendarId: WORK, id: `${id}_${k}`, recurringEventId: id, originalStartTime: { dateTime: new Date(ms).toISOString() }, summary: title, status: 'confirmed', eventType: 'default', ...at(ms), attendees: guests(answer(k)) };
         G.data.events.push(e);
         return e;

@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { AccountSummary, CalendarEvent, CalendarSummary } from '@shared/types';
 import {
   ANSWER_WORD, canAnswer, unansweredInvites,
-  type CreateRequest, type GuestSuggestion, type InviteAnswer, type WriteResult, type WriteStatus,
+  type CreateRequest, type GuestSuggestion, type InviteAnswer, type ReplyScope, type Told, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import { MONTH_SHORT, fmtDate } from './dates';
 
@@ -25,19 +25,21 @@ export interface Draft {
 export interface PendingReply {
   event: CalendarEvent;
   answer: InviteAnswer;
-  scope: 'this' | 'following';
+  scope: ReplyScope;
   label: string;
   /** Stopped while a note is being written. */
   noting: boolean;
+  /** Times another reply was asked for meanwhile. */
+  held: number;
 }
 export interface ReplyError {
   text: string;
   /** What was answered: trying again starts from it, wherever this is shown. */
   event: CalendarEvent;
   answer: InviteAnswer;
-  scope: 'this' | 'following';
+  scope: ReplyScope;
   note: string;
-  told: boolean;
+  told?: Told;
   permission: boolean;
 }
 
@@ -51,7 +53,9 @@ export interface CalendarWrite {
   pending: PendingReply | null;
   sending: ReadonlyMap<string, InviteAnswer>;
   errors: ReadonlyMap<string, ReplyError>;
-  reply: (e: CalendarEvent, answer: InviteAnswer, scope: 'this' | 'following') => void;
+  reply: (e: CalendarEvent, answer: InviteAnswer, scope: ReplyScope) => void;
+  /** May "this and following" be offered for this one? */
+  canFollow: (e: CalendarEvent, answer: InviteAnswer) => Promise<boolean>;
   tryAgain: (x: ReplyError) => void;
   dismiss: (x: ReplyError) => void;
   undoReply: () => void;
@@ -73,14 +77,14 @@ export const useWrite = (): CalendarWrite | null => useContext(CalendarWriteCtx)
 export const eventKey = (e: Pick<CalendarEvent, 'accountId' | 'id'>): string => `${e.accountId}|${e.id}`;
 const seriesKey = (e: CalendarEvent): string => `${e.accountId}|${e.recurringEventId ?? e.id}`;
 /** What a reply is about: one date, or the series, which other dates stand for as well. */
-const replyKey = (x: { event: CalendarEvent; scope: 'this' | 'following' }): string => (x.scope === 'following' ? seriesKey(x.event) : eventKey(x.event));
+const replyKey = (x: { event: CalendarEvent; scope: ReplyScope }): string => (x.scope === 'this' ? eventKey(x.event) : seriesKey(x.event));
 /** Kept under `replyKey`, asked for by any event it is about. */
 export const about = <V,>(m: ReadonlyMap<string, V>, e: CalendarEvent): V | undefined => m.get(eventKey(e)) ?? m.get(seriesKey(e));
-export const isAbout = (x: { event: CalendarEvent; scope: 'this' | 'following' }, e: CalendarEvent): boolean => [eventKey(e), seriesKey(e)].includes(replyKey(x));
+export const isAbout = (x: { event: CalendarEvent; scope: ReplyScope }, e: CalendarEvent): boolean => [eventKey(e), seriesKey(e)].includes(replyKey(x));
 
-const asked = (event: CalendarEvent, answer: InviteAnswer, scope: 'this' | 'following'): PendingReply => {
-  const span = event.recurringEventId ? (scope === 'following' ? ' · this and following' : ' · this event') : '';
-  return { event, answer, scope, label: `${ANSWER_WORD[answer]} · ${event.title}${span}`, noting: false };
+const asked = (event: CalendarEvent, answer: InviteAnswer, scope: ReplyScope): PendingReply => {
+  const span = event.recurringEventId ? { this: ' · this event', following: ' · this and following', all: ' · all events' }[scope] : '';
+  return { event, answer, scope, label: `${ANSWER_WORD[answer]} · ${event.title}${span}`, noting: false, held: 0 };
 };
 const failed = (message: string): WriteResult => ({ ok: false, reason: 'unknown', message });
 
@@ -106,14 +110,13 @@ export function useCalendarWrite(p: {
   const pendingRef = useRef<PendingReply | null>(null);
 
   const readStatus = useCallback(async () => { setStatus(await window.ycal.calendarWriteStatus()); }, []);
-  const accountIds = accounts.map((a) => a.id).join();
   useEffect(() => {
     if (enabled) { void readStatus(); return; }
     // Switched off (here or on another Mac): what is waiting is not sent.
     clearTimeout(timer.current);
     pendingRef.current = null;
     setPending(null); setErrors(new Map()); setDraftState(null); setStatus(null); setToast(null);
-  }, [enabled, accountIds, readStatus]);
+  }, [enabled, accounts, readStatus]);
   useEffect(() => () => { clearTimeout(timer.current); clearTimeout(toastTimer.current); }, []);
 
   const say = useCallback((text: string) => {
@@ -131,7 +134,7 @@ export function useCalendarWrite(p: {
     if (!r.ok && r.reason === 'permission') void readStatus();
   }, [applyWritten, refreshEvents, readStatus]);
 
-  const send = useCallback(async (x: PendingReply, note: string, told = false) => {
+  const send = useCallback(async (x: PendingReply, note: string, told?: Told) => {
     const k = replyKey(x);
     change(setSending, k, x.answer);
     const r = await window.ycal.calendarReply({ accountId: x.event.accountId, eventId: x.event.id, answer: x.answer, scope: x.scope, note, told })
@@ -146,7 +149,7 @@ export function useCalendarWrite(p: {
     const still = x.event.rsvp && x.event.rsvp !== 'needsAction' ? `Your reply is still ${ANSWER_WORD[x.event.rsvp]}.` : 'You haven’t replied yet.';
     change(setErrors, k, {
       text: r.reason === 'partial' ? r.message : r.reason === 'unknown' ? r.message : `Not sent. ${r.message} ${still}`,
-      event: x.event, answer: x.answer, scope: x.scope, note, told: told || r.told === true, permission: r.reason === 'permission',
+      event: x.event, answer: x.answer, scope: x.scope, note, told: r.told ?? told, permission: r.reason === 'permission',
     });
   }, [say, settle]);
 
@@ -159,8 +162,14 @@ export function useCalendarWrite(p: {
   }, []);
   const sendReply = useCallback((note: string) => { const x = take(); if (x) void send(x, note); }, [send, take]);
 
-  const reply = useCallback((event: CalendarEvent, answer: InviteAnswer, scope: 'this' | 'following') => {
-    // One waits at a time; the one before it goes out now.
+  const reply = useCallback((event: CalendarEvent, answer: InviteAnswer, scope: ReplyScope) => {
+    // One waits at a time; the one before it goes out now, as it was asked for.
+    // Not with a note half written: that can't be taken back from the organizer.
+    if (pendingRef.current?.noting) {
+      pendingRef.current = { ...pendingRef.current, held: pendingRef.current.held + 1 };
+      setPending(pendingRef.current);
+      return;
+    }
     sendReply('');
     change(setErrors, eventKey(event), null);
     change(setErrors, seriesKey(event), null);
@@ -200,7 +209,9 @@ export function useCalendarWrite(p: {
     mayWrite: (id) => status?.accounts[id] !== false,
     canAnswer: (e) => canAnswer(e, calendars),
     signInAgain: () => { void signIn().then(readStatus); },
-    pending, sending, errors, reply, tryAgain, dismiss, undoReply: () => { take(); }, startNote, sendReply,
+    pending, sending, errors, reply, tryAgain, dismiss,
+    canFollow: (e, answer) => window.ycal.calendarCanFollow({ accountId: e.accountId, eventId: e.id, answer }).catch(() => true),
+    undoReply: () => { take(); }, startNote, sendReply,
     invites, toast, draft,
     openDraft: (d) => setDraftState({ ...d, title: '', requestId: crypto.randomUUID() }),
     setDraft: (patch) => setDraftState((d) => (d ? { ...d, ...patch } : d)),

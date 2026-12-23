@@ -13,16 +13,20 @@ import { getUiSettings } from './settings';
 import { getAccount, listAccounts } from './tokenStore';
 import {
   CALENDAR_WRITE_SCOPE, isEmail,
-  type CreateRequest, type InviteAnswer, type ReplyRequest, type WriteFailure, type WriteResult, type WriteStatus,
+  type CreateRequest, type InviteAnswer, type ReplyRequest, type ReplyScope, type Told, type WriteFailure, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import type { CalendarEvent } from '@shared/types';
 
 type GEvent = calendar_v3.Schema$Event;
 
-// "This and following" has no API of its own. A series answered from its first
-// date is answered as a whole; otherwise date by date, this far ahead.
+// "This and following" has no API of its own. A series with nothing answered
+// before that date is answered as a whole; otherwise date by date, this far
+// ahead, and only when that is not too many writes.
 const FOLLOWING_DAYS = 366;
+const MAX_DATES = 60;
 const AT_ONCE = 4;
+/** Waits before a write Google turned away for coming too fast is sent again. */
+const BACKOFF_MS = [1_000, 2_000, 4_000];
 
 // The library tries a request again by itself; a write is ours to repeat.
 const ONCE = { retry: false };
@@ -30,7 +34,7 @@ const ONCE = { retry: false };
 export const calendarWriteEnabled = (): boolean => getUiSettings().calendarWrite?.enabled === true;
 
 class Failed extends Error {
-  constructor(readonly reason: WriteFailure, message: string) { super(message); }
+  constructor(readonly reason: WriteFailure, message: string, readonly tooFast = false) { super(message); }
 }
 
 const OFFLINE = 'You’re offline.';
@@ -46,7 +50,9 @@ function failure(e: unknown): Failed {
   const reasons = (detail?.errors ?? []).map((r) => r.reason ?? '');
   if (status === 403 && (reasons.includes('insufficientPermissions') || /insufficient.*scope/i.test(detail?.message ?? ''))) return new Failed('permission', NO_PERMISSION);
   if (status === 404 || status === 410) return new Failed('gone', 'This event isn’t on your calendar any more.');
-  if (status === 429 || reasons.some((r) => /limit|quota/i.test(r))) return new Failed('refused', 'Google is getting too many requests. Wait a minute.');
+  if (status === 429 || reasons.some((r) => /limit|quota/i.test(r))) {
+    return new Failed('refused', 'Google is getting too many requests. Wait a minute.', status === 429 || reasons.some((r) => /^(user)?rateLimitExceeded$/i.test(r)));
+  }
   if (status !== undefined && status >= 500) return new Failed('unknown', 'Google had a problem.');
   if (status !== undefined) return new Failed('refused', `Google refused it${detail?.message ? `: ${detail.message}` : ''}.`);
   // Could not even reach Google: nothing was sent.
@@ -98,13 +104,19 @@ async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, no
   if (!ev.id || !self?.email || ev.status === 'cancelled') throw new Failed('gone', 'You’re not on this event’s guest list any more.');
   const id = ev.id;
   const took = (x: GEvent): boolean => selfOf(x)?.responseStatus === answer;
-  let sent: GEvent | null = null;
-  try {
-    sent = (await onCalendar(accountId, 'events.patch', (c, o) => c.events.patch({
+  const send = async (): Promise<GEvent> => (await onCalendar(accountId, 'events.patch', (c, o) => c.events.patch({
       calendarId: 'primary', eventId: id, sendUpdates: notify,
       // attendeesOmitted: this is one guest's own answer, not the guest list.
       requestBody: { attendeesOmitted: true, attendees: [{ email: self.email, responseStatus: answer, ...(note ? { comment: note } : {}) }] },
     }, { ...o, ...ONCE }))).data;
+  let sent: GEvent;
+  try {
+    for (let n = 0; ; n++) {
+      try { sent = await send(); break; } catch (e) {
+        if (n >= BACKOFF_MS.length || !failure(e).tooFast) throw e;
+        await new Promise((r) => setTimeout(r, BACKOFF_MS[n] * (1 + Math.random() / 2)));
+      }
+    }
   } catch (e) {
     const f = failure(e);
     if (f.reason !== 'unknown') throw f;
@@ -132,38 +144,70 @@ async function instances(accountId: string, seriesId: string, range: { timeMin?:
   return out;
 }
 
-async function answerFollowing(accountId: string, first: GEvent, answer: InviteAnswer, note: string, toldBefore: boolean): Promise<WriteResult> {
-  const seriesId = first.recurringEventId!;
-  const from = Date.parse(startOf(first));
-  const horizon = new Date(from + FOLLOWING_DAYS * 86_400_000).toISOString();
-  const earlier = (await instances(accountId, seriesId, { timeMax: new Date(from).toISOString() }, 5)).some((e) => Date.parse(startOf(e)) < from);
-  // The organizer hears of it once, not of fifty dates, nor again on a retry.
-  let told = toldBefore;
-  const answerIt = async (e: GEvent): Promise<GEvent> => {
-    const quiet = told;
-    const got = await answerOne(accountId, e, answer, quiet ? '' : note, quiet ? 'none' : 'all');
-    told = true;
-    return got;
-  };
-  // Its first date: the series as a whole.
-  if (!earlier) await answerIt(await getEvent(accountId, seriesId));
-  const sentButUnchecked = (f: Failed): WriteResult =>
-    ({ ok: false, reason: 'partial', message: `Your reply was sent, but yCal couldn’t check every date. ${f.message}`, told });
-  // Dates with an answer of their own keep it through that; and without it,
-  // every date is answered here.
-  let listed: GEvent[];
-  try { listed = await instances(accountId, seriesId, { timeMin: new Date(from).toISOString(), timeMax: horizon }); } catch (e) {
-    if (earlier) throw e;
-    return sentButUnchecked(failure(e));
-  }
-  const dates = listed
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+/** Has the user answered none of the series' dates before `from`? */
+async function untouchedBefore(accountId: string, seriesId: string, from: number): Promise<boolean> {
+  return (await instances(accountId, seriesId, { timeMax: iso(from) }))
+    .filter((e) => Date.parse(startOf(e)) < from && e.status !== 'cancelled')
+    .every((e) => (selfOf(e)?.responseStatus ?? 'needsAction') === 'needsAction');
+}
+
+/** The series' dates from `from` on that the user is invited to, in order. */
+async function datesFrom(accountId: string, seriesId: string, from: number): Promise<GEvent[]> {
+  return (await instances(accountId, seriesId, { timeMin: iso(from), timeMax: iso(from + FOLLOWING_DAYS * 86_400_000) }))
     .filter((e) => Date.parse(startOf(e)) >= from && e.status !== 'cancelled' && selfOf(e))
     .sort((a, b) => Date.parse(startOf(a)) - Date.parse(startOf(b)));
-  const rows = dates.filter((e) => selfOf(e)?.responseStatus === answer);
-  const todo = dates.filter((e) => selfOf(e)?.responseStatus !== answer);
+}
+
+const without = (dates: GEvent[], answer: InviteAnswer): GEvent[] => dates.filter((e) => selfOf(e)?.responseStatus !== answer);
+
+/** May "this and following" be offered? When it can't be told, yes: sending says what is wrong. */
+export async function canAnswerFollowing(req: Pick<ReplyRequest, 'accountId' | 'eventId' | 'answer'>): Promise<boolean> {
+  try {
+    await allowed(req.accountId);
+    const ev = await getEvent(req.accountId, req.eventId);
+    if (!ev.recurringEventId) return true;
+    const from = Date.parse(startOf(ev));
+    return await untouchedBefore(req.accountId, ev.recurringEventId, from)
+      || without(await datesFrom(req.accountId, ev.recurringEventId, from), req.answer).length <= MAX_DATES;
+  } catch { return true; }
+}
+
+async function answerSeries(
+  accountId: string, first: GEvent, answer: InviteAnswer, note: string, scope: ReplyScope, toldBefore: Told | undefined,
+): Promise<WriteResult> {
+  const seriesId = first.recurringEventId!;
+  const from = Date.parse(startOf(first));
+  // The organizer hears of it once, not of fifty dates, nor again on a retry.
+  let told = toldBefore;
+  const whole = told ? told === 'series' : scope === 'all' || await untouchedBefore(accountId, seriesId, from);
+  if (whole && !told) {
+    await answerOne(accountId, await getEvent(accountId, seriesId), answer, note, 'all');
+    told = 'series';
+  }
+  const partial = (message: string, events?: CalendarEvent[]): WriteResult => ({ ok: false, reason: 'partial', message, events, told });
+  const sentBut = (what: string): WriteResult => partial(`Your reply was sent, but ${what}`);
+  // Dates with an answer of their own keep it through that; and without it,
+  // every date is answered here.
+  let dates: GEvent[];
+  try { dates = await datesFrom(accountId, seriesId, from); } catch (e) {
+    if (!whole) throw e;
+    return sentBut(`yCal couldn’t check every date. ${failure(e).message}`);
+  }
+  const todo = without(dates, answer);
+  if (todo.length > MAX_DATES) {
+    if (whole) return sentBut(`${todo.length} dates still show another answer.`);
+    throw new Failed('refused', 'This series has too many dates to answer from here on. Open it to answer this event or all events.');
+  }
+  const rows = dates.filter((e) => !todo.includes(e));
   let failed: Failed | null = null;
   const one = async (e: GEvent): Promise<void> => {
-    try { rows.push(await answerIt(e)); } catch (x) { failed ??= failure(x); }
+    const quiet = !!told;
+    try {
+      rows.push(await answerOne(accountId, e, answer, quiet ? '' : note, quiet ? 'none' : 'all'));
+      told ??= 'dates';
+    } catch (x) { failed ??= failure(x); }
   };
   // The first by itself: it is the one the organizer hears of.
   if (todo.length > 0) await one(todo.shift()!);
@@ -173,11 +217,12 @@ async function answerFollowing(accountId: string, first: GEvent, answer: InviteA
   recordReplies(events);
   if (failed) {
     const f = failed as Failed;
-    if (rows.length === 0 && earlier) throw f;
-    if (rows.length === 0) return sentButUnchecked(f);
-    return { ok: false, reason: 'partial', message: `${rows.length} of ${dates.length} dates answered, then it stopped. ${f.message}`, events, told };
+    if (rows.length > 0) return partial(`${rows.length} of ${dates.length} dates answered, then it stopped. ${f.message}`, events);
+    if (!whole) throw f;
+    return sentBut(`yCal couldn’t check every date. ${f.message}`);
   }
-  const more = earlier && (await instances(accountId, seriesId, { timeMin: horizon }, 1).catch(() => [])).length > 0;
+  const horizon = iso(from + FOLLOWING_DAYS * 86_400_000);
+  const more = !whole && (await instances(accountId, seriesId, { timeMin: horizon }, 1).catch(() => [])).length > 0;
   return { ok: true, events, ...(more ? { until: horizon } : {}) };
 }
 
@@ -193,7 +238,8 @@ export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
       const f = failure(e);
       throw f.reason === 'unknown' ? new Failed('offline', 'Google can’t be reached.') : f;     // nothing was sent yet
     });
-    if (req.scope === 'following' && ev.recurringEventId) return answerFollowing(req.accountId, ev, req.answer, note, req.told === true);
+    if (selfOf(ev)?.organizer || ev.organizer?.self) throw new Failed('refused', 'You’re the organizer of this event.');
+    if (req.scope !== 'this' && ev.recurringEventId) return answerSeries(req.accountId, ev, req.answer, note, req.scope, req.told);
     const events = shaped(req.accountId, [await answerOne(req.accountId, ev, req.answer, note, 'all')]);
     recordReplies(events);
     return { ok: true, events };

@@ -83,7 +83,7 @@ import {
   bindRecorderSetup, getRecorderSetupStatus, runDiarizeSetup, runRecorderSetup,
 } from './recorderSetup';
 import { loadPeopleText, parsePeople, savePeopleText } from './peopleStore';
-import { calendarWriteEnabled, calendarWriteStatus, createCalendarEvent, replyToInvite } from './calendarWrite';
+import { calendarWriteEnabled, canAnswerFollowing, calendarWriteStatus, createCalendarEvent, replyToInvite } from './calendarWrite';
 import { guestSuggestions, type CreateRequest, type ReplyRequest, type WriteResult } from '@shared/calendarWrite';
 import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
@@ -391,6 +391,7 @@ function registerIpc() {
   // The only channels that change a Google calendar (off by default).
   ipcMain.handle(IPC.CalendarWriteStatus, () => calendarWriteStatus());
   ipcMain.handle(IPC.CalendarReply, async (_e, req: ReplyRequest) => afterWrite(await replyToInvite(req)));
+  ipcMain.handle(IPC.CalendarCanFollow, (_e, req: Parameters<typeof canAnswerFollowing>[0]) => canAnswerFollowing(req));
   ipcMain.handle(IPC.CalendarCreate, async (_e, req: CreateRequest) => afterWrite(await createCalendarEvent(req)));
   ipcMain.handle(IPC.CalendarGuests, () => (calendarWriteEnabled()
     ? guestSuggestions(ownEventsKept(), listAccountSummaries().map((a) => a.email), peopleNames(), Date.now())

@@ -172,7 +172,7 @@ for (const [name, rule, want, sent] of [
   const before = G.writes.length;
   const again = await reply('s_2', 'accepted', 'following', 'Glad to', r.told);
   check('… and trying again does the rest only', [again.ok, G.writes.length - before], [true, 8 - done]);
-  check('… without telling the organizer a second time', [r.told, G.writes.filter((x) => x.sendUpdates === 'all').map((x) => x.eventId), G.writes.some((x) => x.body.attendees[0].comment)], [true, ['s_2'], false]);
+  check('… without telling the organizer a second time', [r.told, G.writes.filter((x) => x.sendUpdates === 'all').map((x) => x.eventId), G.writes.some((x) => x.body.attendees[0].comment)], ['dates', ['s_2'], false]);
 }
 {
   const { G, reply } = await world();
@@ -189,9 +189,55 @@ for (const [name, rule, want, sent] of [
   G.set((q) => { if (q.method === 'PATCH') { patched = true; return 'ok'; } return patched ? 'reset' : 'ok'; });
   const r = await reply('s_0', 'accepted', 'following');
   G.set('ok');
-  check('the whole series answered, then cut off: not called unsent', [r.ok, r.reason, r.told, /^Your reply was sent/.test(r.message)], [false, 'partial', true, true]);
+  check('the whole series answered, then cut off: not called unsent', [r.ok, r.reason, r.told, /^Your reply was sent/.test(r.message)], [false, 'partial', 'series', true]);
   await reply('s_0', 'accepted', 'following', '', r.told);
-  check('… and trying again tells nobody twice', G.writes.map((x) => x.sendUpdates), ['all', 'none']);
+  check('… and trying again writes nothing more', G.writes.map((x) => [x.eventId, x.sendUpdates]), [['s', 'all']]);
+}
+{
+  const { G, main, reply } = await world();
+  const may = (id, answer = 'accepted') => main.canAnswerFollowing({ accountId: 'work-acct', eventId: id, answer });
+  G.weekly('d', 'Daily', T0 - 10 * DAY, 200, undefined, 1);
+  check('nothing answered before it, however long: offered', await may('d_10'), true);
+  const r = await reply('d_10', 'accepted', 'following');
+  check('… and answered as a whole: one write', [r.ok, r.until, G.writes.map((x) => [x.eventId, x.sendUpdates])], [true, undefined, [['d', 'all']]]);
+}
+{
+  const { G, main, reply } = await world();
+  const may = (id, answer) => main.canAnswerFollowing({ accountId: 'work-acct', eventId: id, answer });
+  G.weekly('d', 'Daily', T0 - 10 * DAY, 200, () => 'accepted', 1);
+  G.weekly('w', 'Weekly', T0 - 70 * DAY, 100, () => 'accepted');
+  G.weekly('e', 'Sixty left', T0 - DAY, 61, () => 'accepted', 1);
+  G.weekly('f', 'Sixty-one left', T0 - DAY, 62, () => 'accepted', 1);
+  check('changing the answer mid-series: only up to 60 dates', [await may('d_10', 'declined'), await may('w_10', 'declined'), await may('e_1', 'declined'), await may('f_1', 'declined')], [false, true, true, false]);
+  const r = await reply('d_10', 'declined', 'following');
+  check('… main holds to that by itself, writing nothing', [r.ok, r.reason, /too many dates/.test(r.message), G.writes.length], [false, 'refused', true, 0]);
+  const all = await reply('d_10', 'declined', 'all', 'Moving on');
+  check('all events: one write, the organizer told once', [all.ok, G.writes.map((x) => [x.eventId, x.sendUpdates, x.body.attendees[0].comment])], [true, [['d', 'all', 'Moving on']]]);
+  G.set('reset');
+  check('Google can’t be asked: offered, and sending says what is wrong', await may('d_10', 'accepted'), true);
+}
+{
+  const { G, reply } = await world();
+  G.weekly('s', 'Weekly', T0 - 14 * DAY, 10, (k) => (k < 2 ? 'accepted' : 'needsAction'));
+  // Every third write is turned away once.
+  let n = 0;
+  G.set((q) => (q.method === 'PATCH' && ++n % 3 === 0 ? { status: 403, reason: 'rateLimitExceeded' } : 'ok'));
+  const r = await reply('s_2', 'accepted', 'following');
+  check('Google asks to slow down: waited, then all answered', [r.ok, r.events.length, G.writes.length], [true, 8, 8]);
+}
+for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLimitExceeded every time', { status: 403, reason: 'userRateLimitExceeded' }, 4], ['the day’s quota used up', { status: 403, reason: 'quotaExceeded' }, 1]]) {
+  const { G, reply } = await world();
+  G.weekly('s', 'Weekly', T0 - 14 * DAY, 10, (k) => (k < 2 ? 'accepted' : 'needsAction'));
+  let n = 0;
+  G.set((q) => { if (q.method !== 'PATCH') return 'ok'; n++; return rule; });
+  const r = await reply('s_2', 'accepted', 'following');
+  check(`${name}: ${tries === 1 ? 'not tried again' : 'given up after three more tries'}`, [r.ok, r.reason, /too many requests/.test(r.message), n], [false, 'refused', true, tries]);
+}
+{
+  const { G, reply } = await world();
+  G.invite('mine', 'My own meeting', T0, 'accepted', { attendees: [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted' }, { email: 'ann@example.com', responseStatus: 'accepted' }] });
+  const r = await reply('mine', 'declined');
+  check('an event the user organizes: main refuses, writing nothing', [r.ok, r.reason, G.writes.length], [false, 'refused', 0]);
 }
 {
   const { G, reply } = await world();
