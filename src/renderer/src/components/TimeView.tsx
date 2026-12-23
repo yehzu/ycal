@@ -64,6 +64,10 @@ const MIN_HOUR_HEIGHT = 36;
 const FIRST_VISIBLE_HOUR = 7;
 const LAST_VISIBLE_HOUR = 23;
 const HourCtx = createContext(DEFAULT_HOUR_HEIGHT);
+// An event block stops this many px short of its end time, so two events that
+// meet end-to-start show the grid between them. The 14px minimum still wins:
+// an event too short to give 2px away keeps touching the next one.
+const EVENT_GAP = 2;
 
 function isOvernightTimed(e: CalendarEvent): boolean {
   if (e.allDay) return false;
@@ -716,7 +720,7 @@ function DayColumn({
             style={{
               ['--cal' as never]: e.color,
               top,
-              height: Math.max(height, 14),
+              height: Math.max(height - EVENT_GAP, 14),
               left: `calc(${leftPct}% + 1px)`,
               width: `calc(${widthPct}% - 2px)`,
             }}
