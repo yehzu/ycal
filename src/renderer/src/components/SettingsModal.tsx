@@ -2140,6 +2140,16 @@ function PrefsRecording({
           : 'auto-synced from app bundle on next launch',
       },
       {
+        label: 'ycal-ffmpeg',
+        ok: status.recorderFfmpeg.installed,
+        detail: status.recorderFfmpeg.installed
+          ? status.recorderFfmpeg.path
+          : 'auto-synced from app bundle on next launch',
+        note: status.recorderFfmpeg.installed
+          ? undefined
+          : 'Until then the ffmpeg above records; before 9.1 it loses 10-20% of the sound.',
+      },
+      {
         label: 'helper scripts',
         ok: status.scripts.installed,
         detail: status.scripts.installed

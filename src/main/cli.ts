@@ -1781,6 +1781,7 @@ function renderRecorderStatus(doc: ReturnType<typeof recorderStatusDoc>): string
     `  ${mark(doc.whisperCli.installed)} whisper-cli     ${tildify(doc.whisperCli.path)}`,
     `  ${mark(m.installed)} whisper model   ${m.id}  ${gb(m.sizeBytes)} of ${gb(m.expectedBytes)}  ${tildify(m.path)}`,
     `  ${mark(doc.coreaudioTap.installed)} coreaudio-tap   ${tildify(doc.coreaudioTap.path)}`,
+    `  ${mark(doc.recorderFfmpeg.installed)} ycal-ffmpeg     ${tildify(doc.recorderFfmpeg.path)}   (records the meeting)`,
     `  ${mark(doc.scripts.installed)} scripts         ~/.ycal/record-meet.sh + post-meet.sh`,
     `  ${mark(doc.claude.installed)} claude          ${tildify(doc.claude.path)}   (summaries)`,
     `  ${mark(doc.brew.installed)} brew            ${tildify(doc.brew.path)}   (installer only)`,

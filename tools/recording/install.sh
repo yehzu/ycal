@@ -50,6 +50,24 @@ else
   echo "      copies it from its app bundle on first launch." >&2
 fi
 
+# ycal-ffmpeg — the ffmpeg that records (native/recorder-ffmpeg). Without it
+# record-meet.sh uses the one on PATH, which before 9.1 loses 10-20% of the
+# sound.
+FF_SRC=""
+for candidate in \
+    "$REPO_ROOT/build/native/ycal-ffmpeg" \
+    "/Applications/yCal.app/Contents/Resources/native/ycal-ffmpeg"; do
+  [[ -x "$candidate" ]] && { FF_SRC="$candidate"; break; }
+done
+if [[ -n "$FF_SRC" ]]; then
+  cp "$FF_SRC" "$DST/bin/ycal-ffmpeg.new"
+  chmod +x "$DST/bin/ycal-ffmpeg.new"
+  mv -f "$DST/bin/ycal-ffmpeg.new" "$DST/bin/ycal-ffmpeg"
+  echo "Installed ycal-ffmpeg from $FF_SRC"
+else
+  echo "WARN: ycal-ffmpeg not found — recording with the ffmpeg on PATH" >&2
+fi
+
 pass=0; fail=0
 mark() { if [[ "$1" = ok ]]; then printf '  \033[32m✓\033[0m %s\n' "$2"; ((pass++)) || true
         else                       printf '  \033[31m✗\033[0m %s\n' "$2"; ((fail++)) || true; fi; }

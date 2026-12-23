@@ -34,6 +34,7 @@ import { getUiSettings } from './settings';
 
 const MODELS_DIR = path.join(os.homedir(), '.ycal', 'models');
 const TAP_BIN = path.join(os.homedir(), '.ycal', 'bin', 'coreaudio-tap');
+const REC_FFMPEG_BIN = path.join(os.homedir(), '.ycal', 'bin', 'ycal-ffmpeg');
 const RECORD_SH = path.join(os.homedir(), '.ycal', 'record-meet.sh');
 const POST_SH = path.join(os.homedir(), '.ycal', 'post-meet.sh');
 const DIARIZE_VENV = path.join(os.homedir(), '.ycal', 'diarize-venv');
@@ -265,6 +266,14 @@ export function getRecorderSetupStatus(): RecorderSetupStatus {
       return st.isFile() && (st.mode & 0o111) !== 0;
     } catch { return false; }
   })();
+  // Not part of `ready`: without it record-meet.sh records with the ffmpeg on
+  // PATH, which works but, before 9.1, loses 10-20% of the sound.
+  const recorderFfmpegOk = (() => {
+    try {
+      const st = fs.statSync(REC_FFMPEG_BIN);
+      return st.isFile() && (st.mode & 0o111) !== 0;
+    } catch { return false; }
+  })();
   const scriptsOk = fs.existsSync(RECORD_SH) && fs.existsSync(POST_SH);
   const diarizeOk = diarizeVenvOk();
   // A venv was built but not for the current engine (a pre-Nemotron
@@ -280,6 +289,7 @@ export function getRecorderSetupStatus(): RecorderSetupStatus {
     whisperModel: { installed: modelOk, path: model.path, sizeBytes: modelSize },
     scripts: { installed: scriptsOk },
     coreaudioTap: { installed: tapOk, path: TAP_BIN },
+    recorderFfmpeg: { installed: recorderFfmpegOk, path: REC_FFMPEG_BIN },
     diarizeVenv: {
       installed: diarizeOk,
       venvPath: DIARIZE_VENV,

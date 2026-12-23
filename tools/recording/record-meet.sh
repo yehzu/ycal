@@ -58,6 +58,9 @@
 #                          recording is ended (default 240)
 #   YCAL_WATCH_POLL_SECS   watcher poll interval (default 10; 2 in the
 #                          feeder layout)
+#   YCAL_RECORDER_FFMPEG   the ffmpeg that records (default
+#                          ~/.ycal/bin/ycal-ffmpeg, else `ffmpeg` on PATH;
+#                          one older than 9.1 loses 10-20% of the sound)
 #   YCAL_RECORDER_LOG      where the capture lines go
 #                          (default ~/Library/Logs/yCal/recorder.log)
 #   YCAL_SYSTEM_PROFILER   system_profiler binary used to find the default
@@ -78,6 +81,11 @@ TAP_BIN="${YCAL_COREAUDIO_TAP:-${YCAL_DIR}/bin/coreaudio-tap}"
 # cancels speaker bleed so an open mic (no headphones) doesn't pollute the
 # "you" channel. Falls back to raw avfoundation otherwise.
 VPIO_BIN="${YCAL_VPIO_BIN:-${YCAL_DIR}/bin/voiceproc-mic}"
+# The ffmpeg that opens the mic and writes the recording: yCal's own build
+# (native/recorder-ffmpeg/build.sh says why), not whatever Homebrew has.
+# Falls back to PATH when that one is missing or does not run on this Mac.
+REC_FFMPEG="${YCAL_RECORDER_FFMPEG:-${YCAL_DIR}/bin/ycal-ffmpeg}"
+"$REC_FFMPEG" -version >/dev/null 2>&1 || REC_FFMPEG="ffmpeg"
 RECORDER_LOG="${YCAL_RECORDER_LOG:-${HOME}/Library/Logs/yCal/recorder.log}"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 [[ "${YCAL_RECORD_MEET_LIB:-}" == "1" ]] || mkdir -p "$STATE_DIR" "$OUT_DIR"
@@ -96,14 +104,39 @@ rec_log() {
   } 2>/dev/null || true
 }
 
+# `ffmpeg version X …` → succeeds when X is known to overwrite microphone
+# buffers it has not read yet (every release before 9.1). A development
+# build has no comparable number and is given the benefit of the doubt.
+ffmpeg_drops_mic_audio() {
+  [[ "$1" =~ ^n?([0-9]+)\.([0-9]+) ]] || return 1
+  (( BASH_REMATCH[1] < 9 || (BASH_REMATCH[1] == 9 && BASH_REMATCH[2] < 1) ))
+}
+
+# Say in the log which ffmpeg records, and warn when it is one that loses
+# sound: nothing else shows it, the file is as long as the meeting.
+log_recorder_ffmpeg() {
+  local version
+  version="$("$REC_FFMPEG" -version 2>/dev/null | awk 'NR == 1 { print $3 }')" || true
+  if ffmpeg_drops_mic_audio "$version"; then
+    rec_log "$1" "WARNING recording with ${REC_FFMPEG} ${version}: before 9.1 ffmpeg drops 10-20% of the sound — yCal's own ycal-ffmpeg is missing or does not run"
+  else
+    rec_log "$1" "recording with ${REC_FFMPEG} ${version:-(version unknown)}"
+  fi
+}
+
 list_devices() {
   # ffmpeg exits non-zero when given an empty input — expected. We strip
-  # to just the audio-device lines so callers can grep.
-  { ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 || true; } \
+  # to just the audio-device lines so callers can grep. From 9.1 on a line
+  # ends in `  [uid:…]` (and `[serial:…]` for some devices), which is not
+  # part of the name the pickers compare.
+  { "$REC_FFMPEG" -hide_banner -f avfoundation -list_devices true -i "" 2>&1 || true; } \
     | awk '
         /AVFoundation audio devices:/ { flag=1; next }
         /AVFoundation video devices/  { flag=0; next }
-        flag && /\[[0-9]+\] / { print }
+        flag && /\[[0-9]+\] / {
+          while (sub(/[ \t]+\[(uid|serial):[^]]*\][ \t\r]*$/, "")) { }
+          print
+        }
       '
 }
 
@@ -446,7 +479,7 @@ start_mic_feeder() {
     # -ac 1 / -ar 48000 are OUTPUT options here (the avfoundation indev
     # rejects them as input options). -flush_packets 1 keeps the FIFO fed
     # packet by packet instead of in 32 KB bursts.
-    nohup ffmpeg -hide_banner -nostdin -loglevel warning \
+    nohup "$REC_FFMPEG" -hide_banner -nostdin -loglevel warning \
       -f avfoundation -i ":${MIC_IDX}" \
       -vn -ac 1 -ar 48000 -f f32le -flush_packets 1 pipe:1 \
       > "$src_fifo" 2>> "$mic_log" &
@@ -765,6 +798,7 @@ start_once() {
     return 2
   fi
 
+  log_recorder_ffmpeg "$event_id"
   # Decide the mic capture path. VPIO (Apple Voice Processing) routes the
   # mic through a helper that echo-cancels speaker bleed; raw avfoundation
   # opens the hardware device directly. We resolve the raw device index up
@@ -942,7 +976,7 @@ start_once() {
   # "the mux is wedged", so a buffered quiet stretch looked exactly like a
   # stall, and a kill lost whatever sat in the buffer. With the flag the
   # file grows at every fragment, silence included.
-  nohup ffmpeg -hide_banner -y \
+  nohup "$REC_FFMPEG" -hide_banner -y \
     -f f32le -ar 16000 -ac 1 -i "$fifo" \
     "${mic_input[@]}" \
     -filter_complex "[0:a]aresample=48000,aformat=channel_layouts=mono[sys];[1:a]aresample=48000,aformat=channel_layouts=mono[mic];[mic][sys]join=inputs=2:channel_layout=stereo[a]" \
@@ -1090,7 +1124,14 @@ stop() {
       for _ in $(seq 1 50); do
         sleep 0.1; kill -0 "$pid" 2>/dev/null || break
       done
-      kill -TERM "$pid" 2>/dev/null || true
+      if kill -TERM "$pid" 2>/dev/null; then
+        # An ffmpeg blocked on a mic that is gone may ignore both, and
+        # would then hold the device for good.
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          sleep 0.1; kill -0 "$pid" 2>/dev/null || break
+        done
+        kill -KILL "$pid" 2>/dev/null || true
+      fi
     fi
   fi
   # Then stop coreaudio-tap. SIGTERM is what its main.swift handler

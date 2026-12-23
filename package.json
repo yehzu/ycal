@@ -19,6 +19,7 @@
     "build:native:calendar": "sh native/apple-calendar-sync/build.sh",
     "build:native:tap": "sh native/coreaudio-tap/build.sh",
     "build:native:mic-usage": "sh native/mic-usage/build.sh",
+    "build:native:ffmpeg": "bash native/recorder-ffmpeg/build.sh",
     "ycal": "electron . --cli",
     "release": "sh scripts/release.sh",
     "test:targets": "node tests/targets/check.mjs",
@@ -31,6 +32,7 @@
     "test:speakers": "node tests/speakers/check.mjs",
     "test:watch": "sh scripts/watch-check.sh",
     "test:recorder": "node tests/recorder/check.mjs",
+    "test:audio-loss": "node tests/audio-loss/check.mjs",
     "test:summary-retry": "node tests/summary-retry/check.mjs",
     "test:merge-pipeline": "node tests/merge-pipeline/check.mjs",
     "test:late-upload": "node tests/late-upload/check.mjs && node tests/late-upload/check.mjs audio",
@@ -109,7 +111,9 @@
           "coreaudio-tap",
           "voiceproc-mic",
           "mic-usage",
-          "apple-calendar-sync"
+          "apple-calendar-sync",
+          "ycal-ffmpeg",
+          "LICENSE.FFmpeg.txt"
         ]
       },
       {

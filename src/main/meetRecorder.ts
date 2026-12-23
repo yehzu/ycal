@@ -168,6 +168,9 @@ const POST_SH = path.join(SCRIPT_DIR, 'post-meet.sh');
 const DIARIZE_PY = path.join(SCRIPT_DIR, 'diarize.py');
 const TAP_BIN = path.join(SCRIPT_DIR, 'bin', 'coreaudio-tap');
 const VPIO_BIN = path.join(SCRIPT_DIR, 'bin', 'voiceproc-mic');
+// The ffmpeg record-meet.sh records with (native/recorder-ffmpeg). Everything
+// else here keeps using the one on PATH.
+const REC_FFMPEG_BIN = path.join(SCRIPT_DIR, 'bin', 'ycal-ffmpeg');
 
 // Locate a bundled asset across dev + packaged layouts. In dev we sit at
 // <repo>/out/main/index.js, so build/<name> is two dirs up. In packaged
@@ -217,6 +220,7 @@ function ensureHelpersInstalled(): void {
   const pairs: Array<[string | null, string, string]> = [
     [resolveBundled('native', 'coreaudio-tap'), TAP_BIN, 'coreaudio-tap'],
     [resolveBundled('native', 'voiceproc-mic'), VPIO_BIN, 'voiceproc-mic'],
+    [resolveBundled('native', 'ycal-ffmpeg'), REC_FFMPEG_BIN, 'ycal-ffmpeg'],
     [resolveBundled('native', 'mic-usage'), MIC_USAGE_BIN, 'mic-usage'],
     [scriptSource('record-meet.sh'), RECORD_SH, 'record-meet.sh'],
     [scriptSource('post-meet.sh'), POST_SH, 'post-meet.sh'],
@@ -248,8 +252,12 @@ function ensureHelpersInstalled(): void {
         }
       }
       if (copy) {
-        fs.copyFileSync(src, dst);
-        fs.chmodSync(dst, 0o755);
+        // Rename into place: writing over a binary that is running, or has run,
+        // makes macOS kill it for a signature that no longer matches.
+        const tmp = `${dst}.new`;
+        fs.copyFileSync(src, tmp);
+        fs.chmodSync(tmp, 0o755);
+        fs.renameSync(tmp, dst);
         console.log(`[yCal recorder] synced ${label}: ${src} → ${dst}`);
       }
     } catch (e) {
@@ -4275,10 +4283,12 @@ const HOMEBREW_BIN_DIRS = [
 export function buildScriptEnv(envExtras?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const bundledTap = resolveBundled('native', 'coreaudio-tap');
   const bundledVpio = resolveBundled('native', 'voiceproc-mic');
+  const bundledFfmpeg = resolveBundled('native', 'ycal-ffmpeg');
   return {
     ...process.env,
     ...(bundledTap ? { YCAL_COREAUDIO_TAP: bundledTap } : {}),
     ...(bundledVpio ? { YCAL_VPIO_BIN: bundledVpio } : {}),
+    ...(bundledFfmpeg ? { YCAL_RECORDER_FFMPEG: bundledFfmpeg } : {}),
     ...(envExtras ?? {}),
     PATH: [
       ...HOMEBREW_BIN_DIRS,
