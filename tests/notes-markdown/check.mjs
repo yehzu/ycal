@@ -97,6 +97,7 @@ const mineCells = ['Me', '[Me]', '**Me**', '我', '我（小羅）', 'Me（錄�
 eq('the user\'s own', mineCells.filter((_, i) => !rules(mineCells)[i]), []);
 const notMine = [null, '', '—', 'Me?', 'Robin?', '[SPK3]', '[SPK4]', '[SPK9]', 'Ann', '[SPK1]', 'Robin 團隊', 'Team', 'Everyone', '所有成員（含 SPK1、我）', 'Mei', 'James', '未明確（有人說「我來改」）'];
 eq('somebody else, or unsure', notMine.filter((_, i) => rules(notMine)[i]), []);
+eq('a name with an underscore, from the address or the setting; emphasis around one', ['robin_vale', '_r_v_', '__Me__'].map((o) => O.ownerRules({ me: { accounts: [{ name: null, email: 'robin_vale@example.com' }], aliases: ['_r_v'] }, speakers: [], owners: [o] }).isMine(o)), [true, true, true]);
 eq('no alias set → the nickname is somebody else', O.ownerRules({ me: { ...me, aliases: [] }, speakers, owners: ['小羅'] }).isMine('小羅'), false);
 eq('two Robins in the note → the given name alone is nobody\'s, the full name still is', rules(['Robin', 'Robin Vale', 'Robin Ostrom']), [false, true, false]);
 eq('a name given by hand beats the voice', [rules(['[SPK4]'], { manualNames: { 'sp-spk4': 'Robin Vale' } }), rules(['[SPK2]'], { manualNames: { 'sp-spk2': 'Dana' } })], [[true], [false]]);

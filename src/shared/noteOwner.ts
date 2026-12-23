@@ -39,7 +39,8 @@ export interface OwnerGroup<T> { key: string; title: string; mine: boolean; item
 const norm = (s: string): string => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 /** Without markdown marks, outer brackets and trailing remarks: "**我（小羅）**" → "我". */
 const plain = (s: string): string => s
-  .replace(/[*_`]/g, '')
+  .replace(/[*`]/g, '')
+  .replace(/(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])/g, '')   // _Ann_, not robin_vale
   .replace(/[（(][^（()）]*[)）]/g, ' ')
   .replace(/\s+/g, ' ').trim()
   .replace(/^\[([^[\]]*)\]$/, '$1').trim();
@@ -77,7 +78,7 @@ export function ownerRules(ctx: OwnerContext): { isMine: (owner: string | null) 
     const local = norm(a.email.split('@')[0]);
     if (local && !given.has(local)) full.add(local);
   }
-  for (const x of ctx.me.aliases) if (x.trim()) full.add(norm(x));
+  for (const x of ctx.me.aliases) if (x.trim()) full.add(norm(plain(x) || x));
 
   // Somebody else in this note who shares the user's given name.
   const names = [...ctx.speakers.map((s) => unpart(s.name)), ...ctx.owners.flatMap((o) => (o ? ownerParts(o) : []))].map(norm);
