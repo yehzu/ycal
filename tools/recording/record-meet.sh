@@ -511,16 +511,18 @@ my ($real, $sil, $drop, $last_real, $last_state) = (0, 0, 0, 0, 0);
 # off, for the tap back-fills what was missed. A tap that only STARTED late
 # does not: then the queue stays, and once it is full nearly every sample is
 # replaced by silence, for good (seen on an overloaded Mac, tap 9 s late, the
-# file as long as the meeting). So: a queue that never got under LAG in 3 s in
-# which the mux read at normal speed is there to stay. Drop it, and count the
+# file as long as the meeting). So: a queue that never got under LAG, and is as
+# long as 3 s before although the mux read at normal speed, is there to stay.
+# One that grows or shrinks is a mux on a busy Mac. Drop it, and count the
 # time from here — less what the full FIFO holds, which can only be let run out.
-# Only until the queue has run empty once: from then on the tap is known to be
-# running, and a queue that stays is a busy Mac, which the tap makes up for.
-# Cutting there once left the channels seconds apart for good.
+# Only until the queue has been short for a whole 3 s (for a moment it can be
+# at any time): from then on the tap is known to be running, and a queue is a
+# busy Mac, which the tap makes up for. Cutting there once left the channels
+# seconds apart for good.
 my $drained = 0;
 my $LAG = int($RATE * 0.25) * $BPS;
 my $FIFO = int($RATE * 0.3) * $BPS;
-my ($win_t, $win_out, $win_min) = ($t0, 0, $MAXPEND * 2);
+my ($win_t, $win_out, $win_min, $win_max, $min_before) = ($t0, 0, $MAXPEND * 2, 0, 0);
 my $full = 0;
 sub write_state {
   if (open(my $s, '>', "$state.tmp")) {
@@ -577,10 +579,14 @@ while ($run) {
     last;                                            # EAGAIN: the pipe is full
   }
   $win_min = length($pending) if length($pending) < $win_min;
-  $drained = 1 if $win_out > $RATE * $BPS && length($pending) <= $LAG;
+  $win_max = length($pending) if length($pending) > $win_max;
   if ($now - $win_t >= 3) {
     my $speed = $win_out / (($now - $win_t) * $RATE * $BPS);
-    if (!$drained && $win_min > $LAG && $speed > 0.8 && $speed < 1.2) {
+    my $normal = $speed > 0.8 && $speed < 1.2;
+    $drained = 1 if $normal && $win_max <= $LAG;
+    my $steady = abs($win_min - $min_before) <= 0.1 * $RATE * $BPS;
+    $min_before = $win_min;
+    if (!$drained && $normal && $steady && $win_min > $LAG) {
       my $cut = $win_min - $win_min % $BPS;          # whole samples: the first may be half written
       my $behind = $target - $sent - $KEEP; $behind = 0 if $behind < 0;
       substr($pending, 0, $cut, ''); $sent -= $cut; $drop += $cut;
@@ -588,7 +594,7 @@ while ($run) {
       $t0 += ($cut + $behind) / ($RATE * $BPS);
       printf STDERR "pump: system audio runs %.1f s behind the clock, following it\n", ($cut + $behind) / ($RATE * $BPS);
     }
-    ($win_t, $win_out, $win_min) = ($now, 0, $MAXPEND * 2);
+    ($win_t, $win_out, $win_min, $win_max) = ($now, 0, $MAXPEND * 2, 0);
   }
   if (($first && $last_real) || $now - $last_state >= 1) { $last_state = $now; write_state(); }
   # Sleep on the file descriptors, not on the clock alone: wake as soon as
@@ -899,7 +905,7 @@ watch_recording() {
               (( patience < MIC_FREEZE_SECS )) && mic_what=" after ${quiet_for}s without audio, it has left the device list"
             fi
             rec_log "$event_id" "mic: feeder ${verdict}${mic_what} (${mic_restarts}/${MIC_MAX_RESTARTS} of the restart budget) — silence on the mic channel, new feeder in ${wait_s}s"
-            kill_feeder "$feed_pid"; feed_pid=""; rm -f "$mic_pid_file"
+            kill_feeder "$feed_pid"; feed_pid=""; rm -f "$mic_pid_file" "${STATE_DIR}/${event_id}.vpio.pid"
             ;;
           failed-to-open)
             mic_next_try=$now   # the next device at once; none left → below
@@ -907,7 +913,7 @@ watch_recording() {
               mic_absent_logged=1
               rec_log "$event_id" "mic: feeder never delivered audio (could not open the device) — silence on the mic channel, trying the other devices, then all of them again every ${MIC_RETRY_SECS}s; not counted against the restart budget"
             fi
-            kill_feeder "$feed_pid"; feed_pid=""; rm -f "$mic_pid_file"
+            kill_feeder "$feed_pid"; feed_pid=""; rm -f "$mic_pid_file" "${STATE_DIR}/${event_id}.vpio.pid"
             skip_this_mic
             ;;
           *)
@@ -995,7 +1001,7 @@ start() {
   fi
   # Feeder layout only, see start_once.
   local base="${STATE_DIR}/${1:-}"
-  if [[ -f "${base}.starting" ]]; then
+  if [[ "$(cat "${base}.starting" 2>/dev/null)" == "$$" ]]; then
     if [[ $rc -ne 0 ]]; then
       rm -f "${base}.pid" "${base}.tap.pid" "${base}.keep.pid" "${base}.mic.pump.pid" "${base}.mic.pid" \
         "${base}.vpio.pid" "${base}.file" "${base}.mic.state"
@@ -1491,7 +1497,8 @@ stop() {
   rm -f "$pid_file" "$tap_pid_file" "$keep_pid_file" "$watch_pid_file" "$vpio_pid_file" "$audio_marker" "$fifo" "$stdin_fifo" "$mic_fifo" \
     "$mic_pid_file" "$pump_pid_file" "$src_fifo" "${STATE_DIR}/${event_id}.mic.state"
   echo "[record-meet] stopped $event_id" >&2
-  if [[ -n "$file" ]]; then printf '%s\n' "$file"; fi
+  [[ -z "$file" && -n "$start_pid" ]] && return 0   # ended before there was one
+  [[ -n "$file" ]] && printf '%s\n' "$file"
 }
 
 status() {

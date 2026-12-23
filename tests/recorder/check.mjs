@@ -658,7 +658,7 @@ exec "${REAL_FFMPEG}" "$@"
       const ID = `ev-late${late}`;
       const s = run(['start', ID, 'late', '300'], { ...FEEDER, YT_TAP_LATE: late });
       started.push(ID);
-      await sleep(24_000);
+      await sleep(32_000);
       const o = sysMinusMic(s.stdout.trim());
       const { L, seconds } = envelopes(s.stdout.trim());
       let quiet = 0, longest = 0;

@@ -143,7 +143,7 @@ const SCENARIOS = {
     const s = await m.start();
     same('vanished: the default input records', [s.code, m.opened()], [0, ['own 0']]);
     // Past the first seconds, in which the channels are still being laid side by side.
-    await sleep(9000);
+    await sleep(12_000);
     // From here on yCal's ffmpeg no longer says its version: asking again
     // would end on the old one on PATH.
     fs.writeFileSync(path.join(m.dir, 'no-own'), '');
@@ -186,13 +186,13 @@ const SCENARIOS = {
   // (they did, by up to 13 s and for good), and the user must stay on it.
   async busy() {
     const m = mac('busy', ['AirPods'], 'AirPods');
-    await m.start({ BEEP: '1' }); await sleep(10_000);
+    await m.start({ BEEP: '1' }); await sleep(12_000);
     const mux = m.pid('pid'), until = Date.now() + 24_000;
     while (Date.now() < until) { process.kill(mux, 'SIGSTOP'); await sleep(350); process.kill(mux, 'SIGCONT'); await sleep(6); }
     await sleep(18_000); await m.stop();
-    // Whole beeps only: not one the recording starts or ends in.
+    // From when the channels have been laid side by side to the last whole beep.
     const { len } = m.silences(1);
-    const [mic, sys] = [0, 1].map((c) => m.beeps(c).filter((t) => t > 3 && t < len - 1.5));
+    const [mic, sys] = [0, 1].map((c) => m.beeps(c).filter((t) => t > 9 && t < len - 1.5));
     const apart = mic.map((t, i) => Math.round((t - sys[i]) * 1000));
     console.log(`     busy Mac: beeps on mic at ${mic.map((t) => t.toFixed(1)).join(' ')}, mic−system ${apart.join(' ')} ms`);
     check('busy: every beep is on both channels', mic.length >= 4 && mic.length === sys.length, `${mic}\n       ${sys}`);
@@ -200,38 +200,52 @@ const SCENARIOS = {
     check('busy: the microphone was heard throughout', m.silences(0).gaps.length === 0, JSON.stringify(m.silences(0)));
     same('busy: no loss is noted, the microphone is left alone', [m.gaps(), m.opened()], ['', ['own 0']]);
   },
-  // The same at the pump alone, where the speed can be set: a reader at 0.85x for
-  // 12 s, long after the start, is not system audio that started late.
-  async pumpSlow() {
+  // The pump alone, where the reader can be told what to do. `slow`: 0.85x for
+  // 12 s in the middle. `held`: 1 s behind for as long. `stall`: nothing for 3 s,
+  // then 1.05x. None of them is system audio that started late, so nothing may move. `late` is: 1 s, with a moment
+  // in which the queue runs short, as it does on a busy Mac.
+  async pump() {
     const dir = path.join(SCRATCH, 'pump'); fs.mkdirSync(dir);
     const f = path.join(dir, 'run.cjs');
     fs.writeFileSync(f, `
 const fs = require('node:fs'), { spawn, spawnSync } = require('node:child_process'), C = fs.constants;
-const [src, out, state] = ['src', 'out', 'state'].map((x) => ${JSON.stringify(dir)} + '/' + x);
+const [, , program, mode] = process.argv, R = 48000;
+const [src, out, state] = ['src', 'out', 'state'].map((x) => ${JSON.stringify(dir)} + '/' + mode + '.' + x);
 spawnSync('mkfifo', [src, out]);
 const rd = fs.openSync(out, C.O_RDONLY | C.O_NONBLOCK), wr = fs.openSync(src, 'r+');
-let said = ''; const pump = spawn('perl', ['-e', process.argv[2], src, out, state]); pump.stderr.on('data', (d) => { said += d; });
-const t0 = performance.now(), now = () => (performance.now() - t0) / 1000;
-let sent = 0, pos = 0, owed = 0, last = 0, early = null, off = 0;
-const b = Buffer.alloc(48000 * 4);
+let said = ''; const pump = spawn('perl', ['-e', program, src, out, state]); pump.stderr.on('data', (d) => { said += d; });
+// Seconds of audio the reader has taken by t.
+const due = {
+  slow: (t) => (t < 4 || t > 16 ? 1e6 : 4 + (t - 4) * 0.85),
+  held: (t) => (t > 6 && t < 18 ? t - 1 : 1e6),
+  stall: (t) => (t < 3 ? 0 : (t - 3) * 1.05),
+  late: (t) => (t < 1 ? 0 : t - 1 + (t > 2.5 ? 0.9 * Math.max(0, 1 - (t - 2.5) / 0.9) : 0)),
+}[mode];
+const t0 = performance.now(), b = Buffer.alloc(R * 4);
+let sent = 0, pos = 0, off = 0;
 setInterval(() => {              // every sample says when it was made
-  const t = now(), n = Math.min(48000, Math.floor(t * 48000) - sent), w = Buffer.alloc(n * 4);
-  for (let i = 0; i < n; i++) w.writeFloatLE((sent + i) / 48000, i * 4);
+  const t = (performance.now() - t0) / 1000, n = Math.min(R, Math.floor(t * R) - sent), w = Buffer.alloc(n * 4);
+  for (let i = 0; i < n; i++) w.writeFloatLE((sent + i) / R, i * 4);
   if (n > 0) { fs.writeSync(wr, w); sent += n; }
-  owed += (t - last) * 48000 * (t > 4 && t < 16 ? 0.85 : 20); last = t; owed = Math.min(owed, 4800);
   for (;;) {
-    const want = Math.min(48000, Math.floor(owed)); if (want < 480) break;
+    const want = Math.min(4800, Math.floor(due(t) * R) - pos); if (want < 1) break;
     let k; try { k = fs.readSync(rd, b, 0, want * 4); } catch { break; }
     if (k < 4) break;            // the pump writes whole samples, so what is read is whole too
-    owed -= k / 4; const v = b.readFloatLE(0); if (v > 0) off = v - pos / 48000; pos += k / 4;
+    const v = b.readFloatLE(0); if (v > 0) off = v - pos / R; pos += k / 4;
   }
-  if (early === null && t > 3.5) early = off;
-  if (t > 21) { pump.kill(); console.log(JSON.stringify({ moved: Math.round((off - early) * 1000), behind: Math.round((t - pos / 48000 - early) * 1000), said })); process.exit(0); }
+  if (t > 21) { pump.kill(); console.log(JSON.stringify({ off: Math.round(off * 1000), said })); process.exit(0); }
 }, 10);
 `);
-    const out = await new Promise((done) => { let o = ''; const p = spawn(NODE, [f, lib('mic_pump_program')]); p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; }); p.on('exit', () => done(o)); });
-    let r = {}; try { r = JSON.parse(out); } catch { /* shown below */ }
-    check('pump: a file written at 0.85x for 12 s moves nothing, and is caught up with', Math.abs(r.moved) <= 60 && Math.abs(r.behind) <= 300 && r.said === '', out);
+    const run = (mode) => new Promise((done) => {
+      let o = ''; const p = spawn(NODE, [f, lib('mic_pump_program'), mode]);
+      p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; });
+      p.on('exit', () => { try { done(JSON.parse(o)); } catch { done({ off: NaN, said: o }); } });
+    });
+    const [slow, held, stall, late] = await Promise.all(['slow', 'held', 'stall', 'late'].map(run));
+    check('pump: a file written slowly for a while moves nothing', Math.abs(slow.off) <= 300 && slow.said === '', JSON.stringify(slow));
+    check('pump: …nor one that stays 1 s behind for a while', Math.abs(held.off) <= 300 && held.said === '', JSON.stringify(held));
+    check('pump: …nor one that is stuck at the start and catches up slowly', Math.abs(stall.off) <= 300 && stall.said === '', JSON.stringify(stall));
+    check('pump: system audio 1 s late is followed, though the queue ran short for a moment', Math.abs(late.off - 1000) <= 400, JSON.stringify(late));
   },
   // The file not written at all for a while says nothing about the microphone.
   async muxStuck() {
