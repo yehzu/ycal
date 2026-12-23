@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { AccountSummary, CalendarEvent, CalendarSummary } from '@shared/types';
 import {
   ANSWER_WORD, canAnswer, unansweredInvites,
-  type CreateRequest, type GuestSuggestion, type InviteAnswer, type ReplyScope, type Told, type WriteResult, type WriteStatus,
+  type CreateRequest, type GuestSuggestion, type InviteAnswer, type ReplyScope, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import { MONTH_SHORT, fmtDate } from './dates';
 
@@ -39,7 +39,7 @@ export interface ReplyError {
   answer: InviteAnswer;
   scope: ReplyScope;
   note: string;
-  told?: Told;
+  told: boolean;
   permission: boolean;
 }
 
@@ -56,6 +56,9 @@ export interface CalendarWrite {
   reply: (e: CalendarEvent, answer: InviteAnswer, scope: ReplyScope) => void;
   /** May "this and following" be offered for this one? */
   canFollow: (e: CalendarEvent, answer: InviteAnswer) => Promise<boolean>;
+  /** The same, on the way to replying: until it is known nothing else can be answered for that series. */
+  checkFollow: (e: CalendarEvent, answer: InviteAnswer) => Promise<boolean>;
+  checking: ReadonlyMap<string, InviteAnswer>;
   tryAgain: (x: ReplyError) => void;
   dismiss: (x: ReplyError) => void;
   undoReply: () => void;
@@ -102,6 +105,7 @@ export function useCalendarWrite(p: {
   const [status, setStatus] = useState<WriteStatus | null>(null);
   const [pending, setPending] = useState<PendingReply | null>(null);
   const [sending, setSending] = useState<ReadonlyMap<string, InviteAnswer>>(new Map());
+  const [checking, setChecking] = useState<ReadonlyMap<string, InviteAnswer>>(new Map());
   const [errors, setErrors] = useState<ReadonlyMap<string, ReplyError>>(new Map());
   const [toast, setToast] = useState<string | null>(null);
   const [draft, setDraftState] = useState<Draft | null>(null);
@@ -134,7 +138,7 @@ export function useCalendarWrite(p: {
     if (!r.ok && r.reason === 'permission') void readStatus();
   }, [applyWritten, refreshEvents, readStatus]);
 
-  const send = useCallback(async (x: PendingReply, note: string, told?: Told) => {
+  const send = useCallback(async (x: PendingReply, note: string, told = false) => {
     const k = replyKey(x);
     change(setSending, k, x.answer);
     const r = await window.ycal.calendarReply({ accountId: x.event.accountId, eventId: x.event.id, answer: x.answer, scope: x.scope, note, told })
@@ -143,13 +147,13 @@ export function useCalendarWrite(p: {
     settle(r, false);
     if (r.ok) {
       const until = r.until ? new Date(r.until) : null;
-      say(`Replied ${x.label}${until ? ` until ${MONTH_SHORT[until.getMonth()]} ${until.getDate()}, ${until.getFullYear()}` : ''}`);
+      say(`Replied ${x.label}${until ? ` until ${MONTH_SHORT[until.getMonth()]} ${until.getDate()}, ${until.getFullYear()}` : ''}${r.kept ? ` · ${r.kept} ${r.kept === 1 ? 'date' : 'dates'} kept another answer` : ''}`);
       return;
     }
     const still = x.event.rsvp && x.event.rsvp !== 'needsAction' ? `Your reply is still ${ANSWER_WORD[x.event.rsvp]}.` : 'You haven’t replied yet.';
     change(setErrors, k, {
       text: r.reason === 'partial' ? r.message : r.reason === 'unknown' ? r.message : `Not sent. ${r.message} ${still}`,
-      event: x.event, answer: x.answer, scope: x.scope, note, told: r.told ?? told, permission: r.reason === 'permission',
+      event: x.event, answer: x.answer, scope: x.scope, note, told: told || r.told === true, permission: r.reason === 'permission',
     });
   }, [say, settle]);
 
@@ -179,6 +183,13 @@ export function useCalendarWrite(p: {
     setToast(null);
     timer.current = setTimeout(() => sendReply(''), UNDO_MS);
   }, [sendReply]);
+
+  const canFollow = useCallback((e: CalendarEvent, answer: InviteAnswer): Promise<boolean> =>
+    window.ycal.calendarCanFollow({ accountId: e.accountId, eventId: e.id, answer }).catch(() => true), []);
+  const checkFollow = useCallback(async (e: CalendarEvent, answer: InviteAnswer) => {
+    change(setChecking, seriesKey(e), answer);
+    try { return await canFollow(e, answer); } finally { change(setChecking, seriesKey(e), null); }
+  }, [canFollow]);
 
   const dismiss = useCallback((x: ReplyError) => change(setErrors, replyKey(x), null), []);
   // Already thought over: no wait.
@@ -210,7 +221,7 @@ export function useCalendarWrite(p: {
     canAnswer: (e) => canAnswer(e, calendars),
     signInAgain: () => { void signIn().then(readStatus); },
     pending, sending, errors, reply, tryAgain, dismiss,
-    canFollow: (e, answer) => window.ycal.calendarCanFollow({ accountId: e.accountId, eventId: e.id, answer }).catch(() => true),
+    canFollow, checkFollow, checking,
     undoReply: () => { take(); }, startNote, sendReply,
     invites, toast, draft,
     openDraft: (d) => setDraftState({ ...d, title: '', requestId: crypto.randomUUID() }),
@@ -218,7 +229,7 @@ export function useCalendarWrite(p: {
     closeDraft: () => setDraftState(null),
     create,
     guests: () => window.ycal.calendarGuests(),
-  }), [enabled, calendars, accounts, status, signIn, readStatus, pending, sending, errors, reply, tryAgain, dismiss, take, startNote, sendReply, invites, toast, draft, create]);
+  }), [enabled, calendars, accounts, status, signIn, readStatus, pending, sending, checking, errors, reply, tryAgain, dismiss, canFollow, checkFollow, take, startNote, sendReply, invites, toast, draft, create]);
 }
 
 /** A new event on `day`: at the next full hour today, else 9:00. */

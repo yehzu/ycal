@@ -230,6 +230,8 @@ const scenarios = {
   async tooMany() {
     const u = await open({ seed: (G) => G.weekly('d', 'Daily check', at(-3, 13), 120, (k) => (k < 4 ? 'accepted' : 'needsAction'), 1) });
     await u.page.waitForSelector('.wr-ir');
+    // Slow enough to see what is offered before Google could be asked again.
+    u.G.set((q) => (/\/instances$/.test(q.path) ? { delay: 200 } : 'ok'));
     await u.page.evaluate(() => document.querySelector('[aria-label="No: Daily check"]').click());
     await u.page.waitForSelector('.wr-ir .wr-ask', { timeout: 9000 }).catch(() => {});
     check('a long series from the list: asks, this one or all', [await u.all('.wr-ir .wr-ask button'), await u.page.$('.wr-wait')], [['This event', 'All events'], null]);
@@ -245,6 +247,21 @@ const scenarios = {
     await u.toast();
     check('all events: one write', PATCHES(u.G).map((x) => [x.eventId, x.sendUpdates]), [['d', 'all']]);
     check('too many: no errors', u.errors, []);
+  },
+
+  async listAsks() {
+    const u = await open({ seed: (G) => { const d = G.weekly('s', 'Weekly sync', at(1, 13), 5); d[2].own = true; d[2].attendees[1].responseStatus = 'declined'; } });
+    await u.event('Weekly sync');
+    u.G.set((q) => (/\/instances$/.test(q.path) ? { delay: 300 } : 'ok'));
+    await u.page.evaluate(() => document.querySelector('[aria-label="Yes: Weekly sync"]').click());
+    await sleep(100);
+    const off = await u.page.$$eval('.b-pop .wr-btns button', (b) => b.map((x) => x.disabled));
+    check('while the list asks Google, the popover’s buttons are off as well', [off, await u.page.$('.wr-wait')], [[true, true, true], null]);
+    await u.page.waitForSelector('.wr-wait');
+    u.G.set('ok');
+    check('the series answered, a date with its own answer said', await u.toast(), 'Replied Yes · Weekly sync · this and following · 1 date kept another answer');
+    check('… and written once', [u.G.writes.length, u.G.mine('s_2').responseStatus], [1, 'declined']);
+    check('list asks: no errors', u.errors, []);
   },
 
   async switchedOn() {

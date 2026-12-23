@@ -10,7 +10,7 @@ const ANSWERS: InviteAnswer[] = ['accepted', 'tentative', 'declined'];
 const MARK: Record<InviteAnswer, string> = { accepted: '✓', tentative: '?', declined: '✕' };
 
 const waitingFor = (w: CalendarWrite, e: CalendarEvent): InviteAnswer | undefined =>
-  about(w.sending, e) ?? (w.pending && isAbout(w.pending, e) ? w.pending.answer : undefined);
+  about(w.sending, e) ?? about(w.checking, e) ?? (w.pending && isAbout(w.pending, e) ? w.pending.answer : undefined);
 
 function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?: boolean }) {
   const w = useWrite()!;
@@ -26,12 +26,13 @@ function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?:
   );
 }
 
-/** Which dates of a series? Too many to answer one by one: this one, or all. */
-function WhichDates({ event, answer, go }: { event: CalendarEvent; answer: InviteAnswer; go: (scope: ReplyScope) => void }) {
+/** Which dates of a series? Too many to answer one by one (`tooMany`: known already): this one, or all. */
+function WhichDates({ event, answer, go, tooMany }: { event: CalendarEvent; answer: InviteAnswer; go: (scope: ReplyScope) => void; tooMany?: boolean }) {
   const w = useWrite()!;
-  const [follow, setFollow] = useState<boolean | null>(null);
+  const [follow, setFollow] = useState<boolean | null>(tooMany ? false : null);
   const { canFollow } = w;
   useEffect(() => {
+    if (tooMany) return;
     let on = true;
     void canFollow(event, answer).then((v) => { if (on) setFollow(v); });
     return () => { on = false; };
@@ -106,15 +107,13 @@ export function InviteList({ onOpen }: { onOpen: (e: CalendarEvent) => void }) {
 
 function Invite({ e, onOpen }: { e: CalendarEvent; onOpen: (e: CalendarEvent) => void }) {
   const w = useWrite()!;
-  const [asking, setAsking] = useState<InviteAnswer | null>(null);   // Google, whether "following" can be done
   const [ask, setAsk] = useState<InviteAnswer | null>(null);
   const d = new Date(e.start);
-  const waiting = waitingFor(w, e) ?? asking;
+  const waiting = waitingFor(w, e);
   const go = (a: InviteAnswer): void => {
     setAsk(null);
     if (!e.recurringEventId) { w.reply(e, a, 'this'); return; }
-    setAsking(a);
-    void w.canFollow(e, a).then((can) => { setAsking(null); if (can) w.reply(e, a, 'following'); else setAsk(a); });
+    void w.checkFollow(e, a).then((can) => { if (can) w.reply(e, a, 'following'); else setAsk(a); });
   };
   return (
     <div className="wr-ir">
@@ -135,7 +134,7 @@ function Invite({ e, onOpen }: { e: CalendarEvent; onOpen: (e: CalendarEvent) =>
           </span>
         )}
       </div>
-      {ask && !waiting && <WhichDates key={ask} event={e} answer={ask} go={(scope) => { setAsk(null); w.reply(e, ask, scope); }} />}
+      {ask && !waiting && <WhichDates key={ask} event={e} answer={ask} tooMany go={(scope) => { setAsk(null); w.reply(e, ask, scope); }} />}
       <ReplyProblem err={about(w.errors, e)} />
     </div>
   );

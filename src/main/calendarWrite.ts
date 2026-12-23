@@ -13,7 +13,7 @@ import { getUiSettings } from './settings';
 import { getAccount, listAccounts } from './tokenStore';
 import {
   CALENDAR_WRITE_SCOPE, isEmail,
-  type CreateRequest, type InviteAnswer, type ReplyRequest, type ReplyScope, type Told, type WriteFailure, type WriteResult, type WriteStatus,
+  type CreateRequest, type InviteAnswer, type ReplyRequest, type ReplyScope, type WriteFailure, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import type { CalendarEvent } from '@shared/types';
 
@@ -175,38 +175,35 @@ export async function canAnswerFollowing(req: Pick<ReplyRequest, 'accountId' | '
 }
 
 async function answerSeries(
-  accountId: string, first: GEvent, answer: InviteAnswer, note: string, scope: ReplyScope, toldBefore: Told | undefined,
+  accountId: string, first: GEvent, answer: InviteAnswer, note: string, scope: ReplyScope, toldBefore: boolean,
 ): Promise<WriteResult> {
   const seriesId = first.recurringEventId!;
   const from = Date.parse(startOf(first));
+  if (!toldBefore && (scope === 'all' || await untouchedBefore(accountId, seriesId, from))) {
+    const series = await getEvent(accountId, seriesId);
+    const was = selfOf(series)?.responseStatus;
+    await answerOne(accountId, series, answer, note, 'all');
+    // And that is all that is written. A date with an answer of its own keeps
+    // it: "No, on leave that week" must not turn into a yes nobody hears of.
+    // One still showing `was` may just not have caught up: not counted as kept.
+    const now = await datesFrom(accountId, seriesId, from).catch(() => []);
+    const events = shaped(accountId, now.filter((e) => selfOf(e)?.responseStatus === answer));
+    recordReplies(events);
+    const kept = without(now, answer).filter((e) => ![was, 'needsAction'].includes(selfOf(e)?.responseStatus ?? undefined)).length;
+    return { ok: true, events, ...(kept > 0 ? { kept } : {}) };
+  }
+  const dates = await datesFrom(accountId, seriesId, from);
+  const todo = without(dates, answer);
+  if (todo.length > MAX_DATES) throw new Failed('refused', 'This series has too many dates to answer from here on. Open it to answer this event or all events.');
   // The organizer hears of it once, not of fifty dates, nor again on a retry.
   let told = toldBefore;
-  const whole = told ? told === 'series' : scope === 'all' || await untouchedBefore(accountId, seriesId, from);
-  if (whole && !told) {
-    await answerOne(accountId, await getEvent(accountId, seriesId), answer, note, 'all');
-    told = 'series';
-  }
-  const partial = (message: string, events?: CalendarEvent[]): WriteResult => ({ ok: false, reason: 'partial', message, events, told });
-  const sentBut = (what: string): WriteResult => partial(`Your reply was sent, but ${what}`);
-  // Dates with an answer of their own keep it through that; and without it,
-  // every date is answered here.
-  let dates: GEvent[];
-  try { dates = await datesFrom(accountId, seriesId, from); } catch (e) {
-    if (!whole) throw e;
-    return sentBut(`yCal couldn’t check every date. ${failure(e).message}`);
-  }
-  const todo = without(dates, answer);
-  if (todo.length > MAX_DATES) {
-    if (whole) return sentBut(`${todo.length} dates still show another answer.`);
-    throw new Failed('refused', 'This series has too many dates to answer from here on. Open it to answer this event or all events.');
-  }
   const rows = dates.filter((e) => !todo.includes(e));
   let failed: Failed | null = null;
   const one = async (e: GEvent): Promise<void> => {
-    const quiet = !!told;
+    const quiet = told;
     try {
       rows.push(await answerOne(accountId, e, answer, quiet ? '' : note, quiet ? 'none' : 'all'));
-      told ??= 'dates';
+      told = true;
     } catch (x) { failed ??= failure(x); }
   };
   // The first by itself: it is the one the organizer hears of.
@@ -217,12 +214,11 @@ async function answerSeries(
   recordReplies(events);
   if (failed) {
     const f = failed as Failed;
-    if (rows.length > 0) return partial(`${rows.length} of ${dates.length} dates answered, then it stopped. ${f.message}`, events);
-    if (!whole) throw f;
-    return sentBut(`yCal couldn’t check every date. ${f.message}`);
+    if (rows.length === 0) throw f;
+    return { ok: false, reason: 'partial', message: `${rows.length} of ${dates.length} dates answered, then it stopped. ${f.message}`, events, told };
   }
   const horizon = iso(from + FOLLOWING_DAYS * 86_400_000);
-  const more = !whole && (await instances(accountId, seriesId, { timeMin: horizon }, 1).catch(() => [])).length > 0;
+  const more = (await instances(accountId, seriesId, { timeMin: horizon }, 1).catch(() => [])).length > 0;
   return { ok: true, events, ...(more ? { until: horizon } : {}) };
 }
 
@@ -239,7 +235,7 @@ export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
       throw f.reason === 'unknown' ? new Failed('offline', 'Google can’t be reached.') : f;     // nothing was sent yet
     });
     if (selfOf(ev)?.organizer || ev.organizer?.self) throw new Failed('refused', 'You’re the organizer of this event.');
-    if (req.scope !== 'this' && ev.recurringEventId) return answerSeries(req.accountId, ev, req.answer, note, req.scope, req.told);
+    if (req.scope !== 'this' && ev.recurringEventId) return answerSeries(req.accountId, ev, req.answer, note, req.scope, req.told === true);
     const events = shaped(req.accountId, [await answerOne(req.accountId, ev, req.answer, note, 'all')]);
     recordReplies(events);
     return { ok: true, events };

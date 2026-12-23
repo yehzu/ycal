@@ -145,11 +145,15 @@ for (const [name, rule, want, sent] of [
   check('… and on screen', (await shown('s_3')).rsvp, 'accepted');
 }
 {
-  const { G, reply } = await world();
-  const dates = G.weekly('s', 'Weekly', T0, 6);
-  dates[2].own = true; dates[2].attendees[1].responseStatus = 'declined';
-  await reply('s_0', 'accepted', 'following');
-  check('a date that had its own answer follows too', [G.mine('s_2').responseStatus, G.writes.map((x) => [x.eventId, x.sendUpdates])], ['accepted', [['s', 'all'], ['s_2', 'none']]]);
+  const { G, reply, shown } = await world();
+  G.weekly('s', 'Weekly', T0, 6);
+  G.data.events.find((e) => e.id === 's_4').own = true;                      // Google keeps one apart, unanswered
+  await reply('s_2', 'declined');
+  G.data.events.find((e) => e.id === 's_2').own = true;
+  G.writes.length = 0;
+  const r = await reply('s_0', 'accepted', 'following');
+  check('one date said No to by itself, then Yes to the series: that date is still No, one write', [r.ok, G.mine('s_2').responseStatus, G.mine('s_3').responseStatus, G.writes.map((x) => [x.eventId, x.sendUpdates])], [true, 'declined', 'accepted', [['s', 'all']]]);
+  check('… and it is counted, and on screen as it is; one still unanswered is not', [r.kept, (await shown('s_2')).rsvp, (await shown('s_3')).rsvp, (await shown('s_4')).rsvp], [1, 'declined', 'accepted', 'needsAction']);
 }
 {
   const { G, reply } = await world();
@@ -172,7 +176,7 @@ for (const [name, rule, want, sent] of [
   const before = G.writes.length;
   const again = await reply('s_2', 'accepted', 'following', 'Glad to', r.told);
   check('… and trying again does the rest only', [again.ok, G.writes.length - before], [true, 8 - done]);
-  check('… without telling the organizer a second time', [r.told, G.writes.filter((x) => x.sendUpdates === 'all').map((x) => x.eventId), G.writes.some((x) => x.body.attendees[0].comment)], ['dates', ['s_2'], false]);
+  check('… without telling the organizer a second time', [r.told, G.writes.filter((x) => x.sendUpdates === 'all').map((x) => x.eventId), G.writes.some((x) => x.body.attendees[0].comment)], [true, ['s_2'], false]);
 }
 {
   const { G, reply } = await world();
@@ -182,16 +186,21 @@ for (const [name, rule, want, sent] of [
   check('refused at its first date: nothing sent, nobody told', [r.ok, r.reason, !!r.told], [false, 'refused', false]);
 }
 {
-  // The series itself went through; what comes after it did not.
+  // The series itself went through; listing its dates after it did not.
   const { G, reply } = await world();
   G.weekly('s', 'Weekly', T0, 10);
   let patched = false;
   G.set((q) => { if (q.method === 'PATCH') { patched = true; return 'ok'; } return patched ? 'reset' : 'ok'; });
   const r = await reply('s_0', 'accepted', 'following');
-  G.set('ok');
-  check('the whole series answered, then cut off: not called unsent', [r.ok, r.reason, r.told, /^Your reply was sent/.test(r.message)], [false, 'partial', 'series', true]);
-  await reply('s_0', 'accepted', 'following', '', r.told);
-  check('… and trying again writes nothing more', G.writes.map((x) => [x.eventId, x.sendUpdates]), [['s', 'all']]);
+  check('the whole series answered, then cut off: it was answered', [r.ok, G.writes.map((x) => [x.eventId, x.sendUpdates])], [true, [['s', 'all']]]);
+}
+{
+  // Google still lists the old answers right after the series was answered.
+  const { G, reply } = await world();
+  G.weekly('s', 'Weekly', T0, 10, () => 'tentative');
+  for (const e of G.data.events) if (e.recurringEventId === 's') e.own = true;
+  const r = await reply('s_0', 'accepted', 'following');
+  check('dates that have not caught up: nothing more is written, nor are they called kept', [r.ok, r.kept, G.writes.length], [true, undefined, 1]);
 }
 {
   const { G, main, reply } = await world();
