@@ -444,7 +444,7 @@ export function addToMerge(dir: string, noteId: string, takeKey: string, opts: {
   const plan = {
     ok: true, refused: null, primary,
     // Lists edited on the merged note win over any new summary (as always).
-    frozen: (['summary', 'decisions', 'actions'] as const).filter((x) => overlay?.[x]?.length),
+    frozen: (['summary', 'decisions', 'actions'] as const).filter((x) => overlay?.[x]?.length || (overlay?.[x] && overlay[`${x}Own`])),
   };
   if (opts.dryRun) return plan;
 

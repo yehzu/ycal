@@ -148,6 +148,11 @@ eq('…also of the actions, shown as the user left them', shown({ actions: [act(
 eq('an edit equal to the summary\'s own list is kept', [A.ownList(base, { decisions: base.decisions, decisionsOwn: true }, 'decisions'), A.ownActionList(base, { actions: structured, actionsOwn: true })?.length], [base.decisions, 7]);
 eq('…a word put back after a fix too', shown({ actions: [act('ask Akme', 'Me', 0)], actionsOwn: true, textFixes: [{ heard: 'Akme', correct: 'Acme' }] })[0].text, 'ask Akme');
 eq('…and a section emptied on purpose', [A.ownList(base, { summary: [], summaryOwn: true }, 'summary'), A.ownList(base, { summary: [] }, 'summary')], [[], null]);
+const [E, C] = await Promise.all([loadShared('src/shared/mergeEdits.ts'), loadShared('src/shared/continuousRecording.ts')]);
+const emptied = { summary: [], summaryOwn: true, decisions: [], decisionsOwn: true, actions: [], actionsOwn: true };
+eq('a merge is given the emptied lists as empty, and counts them as edits', [E.effectiveLists(base, emptied), C.overlayHasEdits(emptied)], [{ summary: [], decisions: [], actions: [] }, ['summary', 'decisions', 'actions']]);
+eq('…an unmarked empty list is still no edit', [E.effectiveLists(base, { summary: [] }).summary, C.overlayHasEdits({ summary: [] })], [base.summary, []]);
+eq('…and it reads the fixed words, with the Due dates', [E.effectiveLists(base, { textFixes: [{ heard: 'Akme', correct: 'Acme' }] }).decisions, E.effectiveLists(base, { actions: [{ ...act('x', 'Me', 0), due: '1/8' }], actionsOwn: true }).actions[0].text], [['Acme first', 'd2'], 'x (due 1/8)']);
 // Before a re-summary the copies go, what they carried stays.
 const dropped = A.dropCopies(base, frozen);
 eq('a copy leaves its fixes and ticks behind', [Object.keys(dropped).sort(), dropped.textFixes, dropped.actionDone], [['actionDone', 'resolvedTermIds', 'textFixes'], [{ heard: 'Akme', correct: 'Acme' }], { 'send the summary today#0': true }]);
