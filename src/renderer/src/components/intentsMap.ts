@@ -68,6 +68,8 @@ export interface MapData {
   events: MapEvent[];
   canUndo: boolean;
   canRedo: boolean;
+  /** Notes split by intent: which intents are formats, and how many parts each one has. Null = off. */
+  split?: { formats: ReadonlySet<string>; parts: ReadonlyMap<string, number> } | null;
 }
 
 export interface MapHost {
@@ -414,6 +416,16 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     const h = Math.round(it.min / 60);
     return it.n ? (h >= 1 ? `${it.n} · ${h}h` : `${it.n}`) : '0';
   };
+  /** After the name / after the numbers; empty with splitting off and in the past. */
+  const splitMarks = (it: Item): [string, string] => {
+    const s = data.split;
+    if (!s || it.hub || it.ghost || isPast()) return ['', ''];
+    const n = s.parts.get(it.id) ?? 0;
+    return [
+      s.formats.has(it.id) ? '<span class="fmt" title="A format, not a goal: notes from these meetings are split by intent">format</span>' : '',
+      n ? `<span class="xc" title="${n} part${n === 1 ? '' : 's'} of format meetings’ notes filed here">¶${n}</span>` : '',
+    ];
+  };
   function fill(e: HTMLElement & { _sig?: string }, it: Item): void {
     const editing = !!EDIT && EDIT.id === it.id;
     const cls = ['nd'];
@@ -431,7 +443,8 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
     if (BUBBLE && BUBBLE.dst === it.id) cls.push('mg-target');
     e.className = cls.join(' ');
     if (it.color) e.style.setProperty('--ic', it.color);
-    const sig = it.hub ? 'hub' : (editing ? 'edit' : `${it.name}|${metaText(it)}`);
+    const [fmt, parts] = splitMarks(it);
+    const sig = it.hub ? 'hub' : (editing ? 'edit' : `${it.name}|${metaText(it)}${fmt}${parts}`);
     if (e._sig === sig) return;
     e._sig = sig;
     if (it.hub) e.innerHTML = '<span class="n">My intents</span>';
@@ -445,7 +458,7 @@ export function mountIntentsMap(root: HTMLElement, host: MapHost, initial: MapDa
       inp.addEventListener('input', () => { sizeInput(inp); render(false); });
       inp.addEventListener('blur', () => setTimeout(() => { if (EDIT && document.activeElement !== inp && !inp._skipBlur) commitEdit(); }, 0));
       inp.addEventListener('mousedown', (ev) => ev.stopPropagation());
-    } else e.innerHTML = `<i class="sw"></i><span class="n">${esc(it.name)}</span><span class="mt">${esc(metaText(it))}</span><i class="hd" title="Drag to empty space to fork"></i>`;
+    } else e.innerHTML = `<i class="sw"></i><span class="n">${esc(it.name)}</span>${fmt}<span class="mt">${esc(metaText(it))}</span>${parts}<i class="hd" title="Drag to empty space to fork"></i>`;
   }
   function extraNodeClasses(it: Item): string[] {
     const out: string[] = [];

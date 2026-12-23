@@ -225,6 +225,9 @@ export function setUiSettings(patch: Partial<UiSettings>): void {
   if (patch.connectors !== undefined) {
     next.connectors = { enabled: patch.connectors.enabled === true };
   }
+  if (patch.intentSplit !== undefined) {
+    next.intentSplit = { enabled: patch.intentSplit.enabled === true };
+  }
   if (patch.recorderContinuous !== undefined) {
     // Per-field merge: a patch carrying one field keeps the others.
     next.recorderContinuous = { ...(next.recorderContinuous ?? {}), ...patch.recorderContinuous };

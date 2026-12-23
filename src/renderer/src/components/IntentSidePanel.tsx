@@ -7,17 +7,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CalendarEvent, MeetingNoteSummary } from '@shared/types';
 import {
-  INTENT_DESCRIPTION_MAX, INTENT_GOAL_MAX, ancestorIds, descendantIds, type Intent,
+  INTENT_DESCRIPTION_MAX, INTENT_GOAL_MAX, INTENT_SPLIT_HINT_MAX, ancestorIds, descendantIds, type Intent,
 } from '@shared/intents';
 import { messageCount, rowsOf, useConnectorsStore } from '../connectors';
 import type { IntentsStore } from '../intents';
 import { MONTH_SHORT } from '../dates';
 import { handleFieldKey, panelCounts } from '../intentPanelState';
+import { FormatField, PanelParts, usePanelSplit } from './IntentSplitPanel';
 
 const RECENT = 4;
 
-function Field({ label, value, multiline, readOnly, placeholder, max, onSave, onDone }: {
+function Field({ label, value, multiline, readOnly, placeholder, max, hint, onSave, onDone }: {
   label: string; value: string; multiline?: boolean; readOnly: boolean; placeholder: string; max: number;
+  /** A line under the field: what the text is used for. */
+  hint?: string;
   onSave: (v: string) => Promise<string | null>;
   /** After a save / cancel: focus goes back to the map if it was left on nothing (review item 7). */
   onDone: () => void;
@@ -81,6 +84,7 @@ function Field({ label, value, multiline, readOnly, placeholder, max, onSave, on
       ) : (
         <button className="isp-add" onClick={() => setDraft('')}>{placeholder}</button>
       )}
+      {hint && <div className="isp-sec-hint">{hint}</div>}
       {err && <div className="isp-err">Couldn’t save: {err}</div>}
     </div>
   );
@@ -120,13 +124,15 @@ export function IntentSidePanel({
   const hours = counts.ownMin / 60;
   const cx = useConnectorsStore();
   const messages = useMemo(() => (cx ? messageCount(rowsOf(cx, new Set([intent.id]), store.state.alias)) : 0), [cx, intent.id, store.state]);
+  const scope = useMemo(() => new Set([intent.id, ...descendantIds(intents, intent.id)]), [intents, intent.id]);
+  const parts = usePanelSplit(store, notes, scope);
   const noteIds = useMemo(() => new Set(notes.map((n) => n.eventId)), [notes]);
   const crumb = ancestorIds(intents, intent.id).map((id) => byId.get(id)?.name).filter(Boolean) as string[];
   const md = (iso: string): string => { const d = new Date(iso); return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`; };
-  const save = (field: 'goal' | 'description') => async (v: string): Promise<string | null> => {
+  const save = (field: 'goal' | 'description' | 'splitHint') => async (v: string): Promise<string | null> => {
     const r = await store.run(field === 'goal'
       ? { type: 'goal', id: intent.id, goal: v }
-      : { type: 'description', id: intent.id, description: v });
+      : field === 'description' ? { type: 'description', id: intent.id, description: v } : { type: 'splitHint', id: intent.id, splitHint: v });
     return r.ok ? null : r.error;
   };
   return (
@@ -149,10 +155,19 @@ export function IntentSidePanel({
       <div className="isp-chips"><span className="isp-chip" title="Meetings filed directly under this intent (as on the map)">{counts.own} event{counts.own === 1 ? '' : 's'}{Math.round(hours) >= 1 ? ` · ${Math.round(hours)}h` : ''}</span>
         {messages > 0 && <span className="isp-chip" title="Sent from this intent, and the replies">{messages} message{messages === 1 ? '' : 's'}</span>}
         {counts.withSub > counts.own && <span className="isp-chip sub" title="Including meetings filed under child intents">{counts.withSub} with sub-intents</span>}
+        {!readOnly && !!parts?.length && <span className="isp-chip xc" title="Parts of format meetings’ notes filed under this intent">¶ {parts.length} excerpt{parts.length === 1 ? '' : 's'}</span>}
         {readOnly && <span className="isp-chip ro">Read-only while viewing history</span>}</div>
       <div className="isp-body">
         <Field label="Goal" value={intent.goal ?? ''} readOnly={readOnly} placeholder="Add a goal" max={INTENT_GOAL_MAX} onSave={save('goal')} onDone={onFieldDone} />
         <Field label="Description" value={intent.description ?? ''} multiline readOnly={readOnly} placeholder="Add a description" max={INTENT_DESCRIPTION_MAX} onSave={save('description')} onDone={onFieldDone} />
+        <FormatField store={store} intent={intent} readOnly={readOnly} />
+        {parts && !intent.format && (
+          <Field
+            label="What belongs here" value={intent.splitHint ?? ''} multiline readOnly={readOnly} placeholder="Say what belongs here" max={INTENT_SPLIT_HINT_MAX}
+            hint="Only for filing parts of format meetings’ notes. How notes are written doesn’t change." onSave={save('splitHint')} onDone={onFieldDone}
+          />
+        )}
+        {!readOnly && parts && <PanelParts parts={parts} onOpenNote={onOpenNote} />}
         <div className="isp-f">
           <div className="isp-l">Recent</div>
           {past.length === 0 ? <div className="isp-v isp-empty">No meetings filed here yet.</div> : (

@@ -239,6 +239,17 @@ export function cachedEventSeries(eventId: string): string | null | undefined {
   return undefined;
 }
 
+/** The same, looking also in what is kept on disk from earlier runs (400 days). */
+export function knownEventSeries(eventId: string): string | null | undefined {
+  const cached = cachedEventSeries(eventId);
+  if (cached !== undefined) return cached;
+  for (const c of Object.values(lastKnown().cals)) {
+    const ev = c.events.find((e) => e.id === eventId);
+    if (ev) return ev.recurringEventId ?? null;
+  }
+  return undefined;
+}
+
 export async function fetchColors(): Promise<GoogleColors> {
   if (colorsCache) return colorsCache;
   const accounts = listAccounts();

@@ -8,6 +8,7 @@ import './notes.css';
 import './redesign.css';
 import './intents.css';
 import './intents-map.css';
+import './intent-split.css';
 
 // Two renderer entry shapes share a single bundle: the full calendar app
 // and the small quick-add popup. The main process picks which one to

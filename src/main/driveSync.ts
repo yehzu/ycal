@@ -36,6 +36,7 @@ import { ingestRemoteOverlay } from './tasksStore';
 import { ingestRemoteNotesOverlay, NOTES_OVERLAY_FILE } from './notesOverlayStore';
 import { EVENT_INTENTS_FILE, INTENTS_FILE, ingestRemoteIntents } from './intentsStore';
 import { CONNECTOR_REFS_FILE, connectorsOn, ingestRemoteConnectorRefs } from './connectorRefsStore';
+import { INTENT_SEGMENTS_FILE, ingestRemoteIntentSegments, intentSplitOn } from './intentSegmentsStore';
 import {
   ingestRemoteMeetingVoices, ingestRemoteVoiceprints, MEETING_VOICES_FILE, VOICEPRINTS_FILE,
 } from './voiceprintStore';
@@ -151,6 +152,7 @@ async function pushFile(filename: string, body: string): Promise<void> {
   // direct invokers) bypasses the queue.
   if (!body) return;
   if (filename === CONNECTOR_REFS_FILE && !connectorsOn()) return;
+  if (filename === INTENT_SEGMENTS_FILE && !intentSplitOn()) return;
   if (lastSeen.get(filename) === body) return;
   pushing += 1;
   notify();
@@ -198,6 +200,7 @@ async function pullAll(): Promise<void> {
     for (const f of CLOUD_FILES) {
       // Before lastSeen: once it is switched on, the same body is still to be taken in.
       if (f === CONNECTOR_REFS_FILE && !connectorsOn()) continue;
+      if (f === INTENT_SEGMENTS_FILE && !intentSplitOn()) continue;
       const file = remote.find((r) => r.name === f);
       if (!file?.id) continue;
       let bodyBuf: Buffer;
@@ -247,6 +250,12 @@ async function pullAll(): Promise<void> {
       // snapshot cannot revert a filing, rename or archive made here.
       if (f === INTENTS_FILE || f === EVENT_INTENTS_FILE) {
         const { file: merged, changed } = ingestRemoteIntents(f, body);
+        if (changed) schedulePush(f, JSON.stringify(merged, null, 2));
+        continue;
+      }
+      // Split notes: the same per-entry merge (intentSegmentsStore).
+      if (f === INTENT_SEGMENTS_FILE) {
+        const { file: merged, changed } = ingestRemoteIntentSegments(body);
         if (changed) schedulePush(f, JSON.stringify(merged, null, 2));
         continue;
       }

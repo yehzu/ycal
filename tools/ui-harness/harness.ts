@@ -124,7 +124,8 @@ async function boot(): Promise<void> {
   let rhythm: Json = data.rhythm;
   let overlay: Json = { version: 1, notes: {}, updatedAt: 0 };
   const emptyIntents = new URLSearchParams(location.search).get('intents') === 'empty';
-  let intents: IntentState = seedIntents(data.intentsDemo, emptyIntents);
+  // `intentsState`: files as they are, for a dataset that brings its own.
+  let intents: IntentState = data.intentsState ?? seedIntents(data.intentsDemo, emptyIntents);
   const intentListeners = new Set<(s: IntentState) => void>();
   let entries: HistoryEntry[] = [];
   let seq = 0;
@@ -288,8 +289,8 @@ async function boot(): Promise<void> {
       if (!r.ok) return Promise.resolve(r);
       intents = { ...intents, assign: r.state.assign, intents: r.state.intents };
       const changes = diffChanges('i', before, r.state.intents, touchedKeys(before, r.state.intents));
-      // As in main (intentsStore TREE_COMMANDS): goal / description are never history entries.
-      if (changes.length && c.type !== 'goal' && c.type !== 'description') record({ kind: 'command', changes });
+      // As in main (intentsStore TREE_COMMANDS): goal / description / format / splitHint are never history entries.
+      if (changes.length && c.type !== 'format' && c.type !== 'splitHint' && c.type !== 'goal' && c.type !== 'description') record({ kind: 'command', changes });
       // ?latency=<ms>: the push arrives first, the invoke resolves later (an IPC round trip).
       const st = emit();
       const res = { ok: true, state: st, ...(c.type === 'create' ? { id: c.id } : {}) };
@@ -348,6 +349,12 @@ async function boot(): Promise<void> {
     const { harnessConnectors } = await import('./connectors');
     const at = (data.intentsDemo.intents as Json[]).find((x) => x.name === 'Agent pipeline') ?? data.intentsDemo.intents[0];
     Object.assign(impl, await harnessConnectors(connectors, at.id));
+  }
+
+  // ?split=on: notes split by intent (split.ts).
+  if (new URLSearchParams(location.search).get('split') === 'on') {
+    const { harnessSplit } = await import('./split');
+    Object.assign(impl, await harnessSplit(data, () => intents, (s) => { intents = { ...s, alias: aliasFromLww(s.intents) }; }));
   }
 
   // tests/offline/ui.mjs: the calendar calls go to the real main-side code.

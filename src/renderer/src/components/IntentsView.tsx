@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { entryOp, type HistoryEntry, type IntentHistory, type IntentOp } from '@shared/intentOps';
 import type { CalendarEvent, MeetingNoteSummary } from '@shared/types';
 import type { IntentsStore } from '../intents';
+import { partCounts, targetContext, useSplitMeetings, useSplitStore } from '../intentSplit';
 import { IntentSidePanel } from './IntentSidePanel';
 import { PANEL_INIT, panelReduce, type PanelEvent, type PanelState } from '../intentPanelState';
 import { mountIntentsMap, type MapData, type MapEvent, type MapHandle } from './intentsMap';
@@ -61,6 +62,15 @@ export function IntentsView({ store, notes = NO_NOTES, onOpenIntent, onOpenNote,
     return out;
   }, [store.events, store.olderEvents]);
 
+  // Formats and ¶N on the nodes; null with splitting off.
+  const cx = useSplitStore();
+  const splitOn = !!cx;
+  const splitMeetings = useSplitMeetings(cx, store, notes);
+  const split = useMemo<MapData['split']>(() => (splitOn ? {
+    formats: new Set(store.intents.filter((i) => i.format).map((i) => i.id)),
+    parts: partCounts(splitMeetings, targetContext(store)),
+  } : null), [splitOn, store, splitMeetings]);
+
   const data = useMemo<MapData>(() => ({
     sorted: hist ? hist.entries.map(entryOp) : NO_OPS,
     entries: hist ? hist.entries : NO_ENTRIES,
@@ -69,7 +79,8 @@ export function IntentsView({ store, notes = NO_NOTES, onOpenIntent, onOpenNote,
     events,
     canUndo: !!hist?.canUndo,
     canRedo: !!hist?.canRedo,
-  }), [hist, store.state.intents, store.state.assign, events]);
+    split,
+  }), [hist, store.state.intents, store.state.assign, events, split]);
 
   const hostRef = useRef({ applyGroup: store.applyGroup, undo: store.undo, redo: store.redo });
   hostRef.current = { applyGroup: store.applyGroup, undo: store.undo, redo: store.redo };

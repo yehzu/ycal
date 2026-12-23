@@ -1,0 +1,57 @@
+/* Notes split by intent (components/IntentSplitUI.tsx, IntentSplitPanel.tsx). Every class here only
+   renders with intentSplit.enabled on. */
+
+/* map node: the "format" pill, and ¶N = parts filed here from format meetings */
+.imap .nd .fmt {
+  font: 500 10px var(--sf-font); color: var(--ink-mute); border: 1px solid var(--rule-soft);
+  border-radius: 8px; padding: 0 6px; line-height: 15px; letter-spacing: .02em;
+}
+.imap .nd .xc { font-size: 10.5px; color: color-mix(in srgb, var(--ic) 70%, var(--ink)); margin-left: -2px; }
+
+/* side panel */
+.isp-fmt .toggle-row { padding: 2px 0; margin: 0 -2px; }
+.isp-fmt .toggle-label { font: 500 13px var(--sf-font); letter-spacing: 0; }
+.isp-fmt .toggle-sub { font: 400 11.5px/1.45 var(--sf-font); font-style: normal; color: var(--ink-mute); text-align: left; letter-spacing: 0; }
+.isp-fmt-st { margin-top: 6px; font-size: 11.5px; color: var(--ink-soft); line-height: 1.5; }
+.isp-chip.xc { background: color-mix(in srgb, var(--ic) 8%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ic) 30%, transparent); }
+.isp-sec-hint { font-size: 11px; color: var(--ink-faint); margin-top: 2px; }
+
+/* intent page: a part as a Timeline row */
+.c-ev.c-x { cursor: pointer; }
+.c-x .c-t { font-weight: 600; font-size: 13px; }
+.c-x-ic { width: 7px; flex: none; font: 600 12px var(--b-font); color: color-mix(in srgb, var(--ic) 70%, var(--ink)); text-align: center; margin-right: 1px; }
+.c-x-moved { font-size: 10.5px; color: var(--ink-mute); margin-left: 6px; font-weight: 400; white-space: nowrap; }
+.c-x-mv { flex: none; }
+.c-x .c-t > span:last-child { margin-left: auto; flex: none; }
+.c-x-src {
+  appearance: none; border: 0; background: none; padding: 0; margin: 3px 0 0 15px; cursor: pointer;
+  display: flex; align-items: center; gap: 6px; font: 400 11.5px var(--b-font); color: var(--ink-mute); max-width: calc(100% - 15px);
+}
+.c-x-src .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-x-src:hover .t { color: var(--ink-soft); text-decoration: underline; text-decoration-color: var(--ink-faint); text-underline-offset: 3px; }
+.c-x-src .f-tag, .c-split .f-tag { height: 17px; font-size: 10.5px; padding: 0 6px; }
+.c-x-lines {
+  list-style: none; margin: 6px 0 0 15px; padding: 1px 0 1px 10px;
+  border-left: 2px solid color-mix(in srgb, var(--ic) 35%, transparent);
+}
+.c-x-lines li { font-size: 12.5px; line-height: 1.6; color: var(--ink-soft); margin: 0 0 3px; overflow-wrap: anywhere; }
+.c-x-lines li:last-child { margin-bottom: 0; }
+.c-x-lines li > em { font-style: normal; font-size: 10.5px; color: var(--ink-mute); margin-right: 7px; }
+.c-x-lines li > i { font-style: normal; font-size: 11px; color: var(--ink-mute); margin-left: 7px; }
+
+/* a format's own page: how each meeting was split, and what stayed */
+.c-split { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 6px 0 0 15px; font-size: 11.5px; color: var(--ink-mute); cursor: default; }
+.c-split.bad { color: var(--c-err); }
+.c-split-t { display: inline-flex; align-items: center; gap: 4px; }
+.c-split .n { color: var(--ink-soft); }
+.c-aside-hint { font-size: 11px; color: var(--ink-mute); margin: -4px 0 8px; line-height: 1.45; }
+.c-un .f-lnk { white-space: nowrap; }
+.c-grid aside .c-un h4 { margin-top: 18px; }
+
+.f-menu-it.none .f-sw-dot { background: transparent; box-shadow: inset 0 0 0 1px var(--ink-faint); }
+.c-x-toast {
+  position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 2000;
+  background: var(--ink); color: var(--paper); border-radius: 8px; padding: 7px 12px; font: 400 12px var(--b-font);
+  box-shadow: 0 6px 18px rgba(26, 24, 20, .18); display: flex; gap: 10px; align-items: center;
+}
+.c-x-toast button { appearance: none; border: 0; background: none; color: inherit; font: 600 12px var(--b-font); cursor: pointer; padding: 0; }

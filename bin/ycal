@@ -92,12 +92,15 @@ const isRecorderSetup = command === 'recorder' && subcommand === 'setup';
 // Transcribes a copy of the recording again: minutes, and it waits its turn
 // behind a recording being processed.
 const isCheckPlayback = command === 'recordings' && subcommand === 'check-playback';
+// One model call per meeting, one after another. Streams a line before each,
+// which is also how yCal notices a Ctrl-C and asks no more.
+const isIntentsSplit = command === 'intents' && subcommand === 'split';
 // `watch` streams too, but differently: it emits stdout lines as they happen
 // and never finishes on its own. It therefore gets NO read timeout — a quiet
 // calendar is the normal case, and cutting the connection after 30 silent
 // seconds would make the feature useless.
 const isWatchCommand = command === 'watch';
-const isStreamCommand = isUpdateCommand || isWatchCommand || isRecorderSetup;
+const isStreamCommand = isUpdateCommand || isWatchCommand || isRecorderSetup || isIntentsSplit;
 // Updating can download a large release zip before the app hands off to the
 // swap helper. Keep the normal request budget short, but allow self-update
 // enough time on a slow connection.
@@ -138,7 +141,7 @@ function readTimeoutOverride() {
 const timeoutOverride = readTimeoutOverride();
 const longBudgetMs = isUpdateCommand
   ? UPDATE_READ_TIMEOUT_MS
-  : isRecorderSetup || isCheckPlayback ? RECORDER_SETUP_READ_TIMEOUT_MS : null;
+  : isRecorderSetup || isCheckPlayback || isIntentsSplit ? RECORDER_SETUP_READ_TIMEOUT_MS : null;
 const readTimeoutMs = longBudgetMs !== null
   ? Math.max(longBudgetMs, timeoutOverride ?? 0)
   : Math.max(MIN_READ_TIMEOUT_MS, timeoutOverride ?? DEFAULT_READ_TIMEOUT_MS);

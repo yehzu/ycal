@@ -26,6 +26,7 @@ import type { ResummarizeBatchStatus } from '@shared/resummarizeBatch';
 import { isAdhocRecordingId, noteAsEvent } from '@shared/noteEvent';
 import { OutsideBadge } from './OutsideBadge';
 import { useIntentMessages } from './ConnectorsUI';
+import { usePageSplit } from './IntentSplitUI';
 
 // ── context (calendar views + popover read it; null = feature off) ────────
 
@@ -113,16 +114,21 @@ export function useFreshClass(): (id: string) => string {
 // ── picker ("…") ───────────────────────────────────────────────────────────
 
 export function IntentPicker({
-  store, selected, anchor, onToggle, onClose,
+  store, selected, anchor, onToggle, onClose, only, none,
 }: {
   store: IntentsStore; selected: string[]; anchor: DOMRect;
   onToggle: (id: string) => void; onClose: () => void;
+  /** Offer only these; and an entry above them for "none of them" (a part of a split note). */
+  only?: (i: Intent) => boolean; none?: { label: string; on: boolean; pick: () => void };
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [q, setQ] = useState('');
   const [cur, setCur] = useState(0);
   const items = useMemo(() => flattenIntentTree(store.active)
-    .filter((i) => !q.trim() || i.name.toLowerCase().includes(q.trim().toLowerCase())), [store.active, q]);
+    .filter((i) => !only || only(i))
+    .filter((i) => !q.trim() || i.name.toLowerCase().includes(q.trim().toLowerCase())),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [store.active, q]);
   useEffect(() => {
     const down = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
     document.addEventListener('mousedown', down, true);
@@ -151,6 +157,9 @@ export function IntentPicker({
         onChange={(e) => { setQ(e.target.value); setCur(0); }}
       />
       <div className="f-menu-list">
+        {none && !q.trim() && (
+          <button className="f-menu-it none" onClick={none.pick}><i className="f-sw-dot" /><span>{none.label}</span>{none.on && <b>✓</b>}</button>
+        )}
         {items.map((i, n) => (
           <button
             key={i.id}
@@ -584,6 +593,11 @@ export function IntentInbox({
 
 const minutes = (e: CalendarEvent): number => Math.max(0, (Date.parse(e.end) - Date.parse(e.start)) / 60000);
 
+/** The meetings with the parts among them, newest first; a meeting comes before the parts of the same time. */
+function withParts(parts: Array<{ at: number; el: JSX.Element }> | undefined, meetings: Array<{ at: number; el: JSX.Element }>): Array<{ at: number; el: JSX.Element }> {
+  return parts?.length ? [...meetings, ...parts].sort((a, b) => b.at - a.at) : meetings;
+}
+
 export function IntentPage({
   store, notes, me, intentId, backLabel, onBack, onOpenNote, onOpenEvent, now,
 }: {
@@ -616,6 +630,8 @@ export function IntentPage({
   const next = useMemo(() => matching.filter((e) => Date.parse(e.start) >= nowMs)
     .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0] ?? null, [matching, nowMs]);
   const notesById = useMemo(() => new Map(notes.summaries.map((n) => [n.eventId, n])), [notes.summaries]);
+  // Parts of format meetings' notes filed here; null with the setting off.
+  const split = usePageSplit({ store, notes, intentId, scope, past, since: store.olderFrom ?? store.windowStart, onOpenNote });
 
   // Decisions / To do come from the full notes: fetch each one ONCE per
   // page (review item 8) — keyed on the set of note ids, never on the notes
@@ -682,16 +698,17 @@ export function IntentPage({
         {crumb && <div className="c-crumb">{crumb}</div>}
         <IntentContextEditor store={store} intent={intent} action={msgs?.button} />
         <div className="c-stats">
-          <span><b>{past.length}</b> events · <b>{hours.toFixed(1)}h</b>{msgs?.any && <> · <b>{msgs.count}</b> message{msgs.count === 1 ? '' : 's'}</>}</span>
+          <span><b>{past.length}</b> events · <b>{hours.toFixed(1)}h</b>{msgs?.any && <> · <b>{msgs.count}</b> message{msgs.count === 1 ? '' : 's'}</>}{split?.stat}</span>
           {kids.map((k) => <IntentTag key={k.id} intent={k} onOpen={open} />)}
           <ResummarizeIntent past={past} notesById={notesById} notes={notes} isChild={(id) => { const a = resolve(past.find((e) => e.id === id)!); return a.state === 'filed' && !a.ids.includes(intentId); }} olderIds={olderIdSet} />
         </div>
         {msgs?.composer}
+        {split?.notice}
         <div className="c-grid">
           <div>
             {msgs ? msgs.header : <h4>Timeline</h4>}
-            {past.length === 0 && !msgs?.any && <p className="mute">Nothing filed here in the last {INTENT_WINDOW_DAYS} days.</p>}
-            {((list: Array<{ at: number; el: JSX.Element }>) => (msgs ? msgs.timeline(list) : list.map((x) => x.el)))(past.map((e) => {
+            {past.length === 0 && !msgs?.any && !split?.rows.length && <p className="mute">Nothing filed here in the last {INTENT_WINDOW_DAYS} days.</p>}
+            {((list: Array<{ at: number; el: JSX.Element }>) => (msgs ? msgs.timeline(list) : list.map((x) => x.el)))(withParts(split?.rows, past.map((e) => {
               const n = notesById.get(e.id);
               const a = store.resolve(e);
               const others = a.state === 'filed' ? a.ids.filter((x) => !scope.has(x)) : [];
@@ -712,10 +729,11 @@ export function IntentPage({
                       {others.map((x) => store.byId.get(x)).filter(Boolean).map((i) => <IntentTag key={i!.id} intent={i!} onOpen={open} />)}
                     </div>
                     {head && <p>{head}</p>}
+                    {split?.under(e)}
                   </div>
                 </div>
               ) };
-            }))}
+            })))}
             <button className="f-lnk c-older" onClick={store.loadOlder}>
               Show older (before {md(new Date(store.olderFrom ?? store.windowStart).toISOString())})
             </button>
@@ -729,6 +747,7 @@ export function IntentPage({
               </div>
             ) : <p className="mute">—</p>}
             {msgs?.chats}
+            {split?.aside}
             {decisionGroups.length > 0 && (
               <>
                 <h4>Decisions</h4>
