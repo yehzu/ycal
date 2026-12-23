@@ -43,9 +43,13 @@ export function isFormatMeeting(state: IntentState, eventId: string, seriesId: s
   return a.ids.some((id) => formats.has(id));
 }
 
+/** `asked`: the lines the last attempt read. `again`: wanted once more since. */
+interface Job { done: Promise<SplitOutcome>; asked?: string; again: boolean }
+const linesKey = (lines: ReadonlyArray<{ key: string }>): string => lines.map((l) => l.key).join();
+
 export class IntentSplitter {
   private readonly queue = createSerialQueue();
-  private readonly waiting = new Map<string, Promise<SplitOutcome>>();
+  private readonly waiting = new Map<string, Job>();
   constructor(private readonly deps: SplitterDeps) {}
 
   /** Meetings waiting for their split, or being split now. */
@@ -62,19 +66,49 @@ export class IntentSplitter {
     return null;
   }
 
-  /** `again`: also when it has been split already. Never throws. */
+  /**
+   * `again`: also when it has been split already. Never throws. Asked again
+   * while it is under way: the same job, which looks at the note once
+   * more before it ends and splits it again if it has other lines by then.
+   */
   split(eventId: string, again: boolean): Promise<SplitOutcome> {
     const why = this.refusal(eventId, again);
     if (why) return Promise.resolve({ eventId, result: 'skipped', why });
     const same = this.waiting.get(eventId);
-    if (same) return same;
-    const p = this.queue.run(() => this.run(eventId)).catch((e: unknown): SplitOutcome => {
+    if (same) { if (again) same.again = true; return same.done; }
+    const job = { again: false } as Job;
+    job.done = this.queue.run(async () => {
+      try {
+        let out = await this.attempt(eventId, job);
+        while (job.again) {
+          job.again = false;
+          if (await this.noteChanged(eventId, job)) out = await this.attempt(eventId, job);
+        }
+        return out;
+      } finally {
+        // At once: whoever asks from here on gets a job of their own.
+        this.waiting.delete(eventId);
+        this.deps.changed();
+      }
+    });
+    this.waiting.set(eventId, job);
+    this.deps.changed();
+    return job.done;
+  }
+
+  private async attempt(eventId: string, job: Job): Promise<SplitOutcome> {
+    try { return await this.run(eventId, job); } catch (e) {
       this.deps.log(`split(${eventId}) failed: ${e instanceof Error ? e.message.slice(0, 200) : 'error'}`);
       return this.fail(eventId, 'model', null);
-    }).finally(() => { this.waiting.delete(eventId); this.deps.changed(); });
-    this.waiting.set(eventId, p);
-    this.deps.changed();
-    return p;
+    }
+  }
+
+  /** A note that can't be read counts as changed: the attempt then says what is wrong. */
+  private async noteChanged(eventId: string, job: Job): Promise<boolean> {
+    try {
+      const note = await this.deps.loadNote(eventId);
+      return linesKey(note ? noteLines(note.lists) : []) !== job.asked;
+    } catch { return true; }
   }
 
   private fail(eventId: string, why: SplitFailure, usage: AskUsage | null): SplitOutcome {
@@ -82,12 +116,13 @@ export class IntentSplitter {
     return { eventId, result: 'failed', why, usage };
   }
 
-  private async run(eventId: string): Promise<SplitOutcome> {
+  private async run(eventId: string, job: Job): Promise<SplitOutcome> {
     // It may have waited behind others: the switch and the filing can have changed.
     const why = this.refusal(eventId, true);
     if (why) return { eventId, result: 'skipped', why };
     const note = await this.deps.loadNote(eventId);
     const lines = note ? noteLines(note.lists) : [];
+    job.asked = linesKey(lines);
     if (!note || !lines.length) return { eventId, result: 'skipped', why: 'no-note' };
     const ctx = this.context();
     const p = buildSplitPrompt(note.title, lines, ctx, indexSplits(this.deps.file()).get(eventId)?.corrections);

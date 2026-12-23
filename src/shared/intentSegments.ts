@@ -182,8 +182,8 @@ export interface SplitPart {
   to: string | null;
   /** `user`: moved by hand. `rest`: a piece the split put nowhere. */
   by: 'ai' | 'user' | 'rest';
-  /** by `user` only: where the split had it. */
-  aiTo: string | null;
+  /** by `user` only: where it goes without the correction; undefined = to more than one place. */
+  aiTo: string | null | undefined;
   refs: PieceRef[];
   /** by `user` only: the entries that make it so (removing them undoes it). */
   keys: string[];
@@ -253,6 +253,22 @@ export function splitView(m: MeetingSplit, ctx: TargetContext, lines?: readonly 
       spans.set(l.key, paint(before, { from: 0, to: l.text.length, tag: '' }, false));
     }
   }
+  // Where a group's pieces would be if its corrections were taken away. A
+  // later split can have filed them apart, or left some of them out.
+  const without = (g: string): string | null | undefined => {
+    const found = new Set<string | null>();
+    for (const { ref } of groups.get(g)!) {
+      let under = ai.get(ref.line) ?? [];
+      for (const c of m.corrections) if (c.group !== g && c.ref.line === ref.line) under = paint(under, { from: c.ref.from, to: c.ref.to, tag: `u${c.group}` }, true);
+      for (const x of paint(under, { from: ref.from, to: ref.to, tag: '' }, false)) {
+        const from = Math.max(x.from, ref.from), to = Math.min(x.to, ref.to);
+        const text = byKey?.get(ref.line)?.text.slice(from, to);
+        if (from >= to || (text !== undefined && !/[\p{L}\p{N}]/u.test(text))) continue;
+        found.add(liveTarget(ctx, !x.tag ? null : x.tag[0] === 's' ? rec!.segs[Number(x.tag.slice(1))].to : groups.get(x.tag.slice(1))!.at(-1)!.to));
+      }
+    }
+    return found.size > 1 ? undefined : [...found][0] ?? null;
+  };
   const parts = new Map<string, SplitPart>();
   for (const key of order) {
     for (const p of spans.get(key) ?? []) {
@@ -268,9 +284,7 @@ export function splitView(m: MeetingSplit, ctx: TargetContext, lines?: readonly 
         } else {
           const cs = groups.get(p.tag.slice(1))!;
           const last = cs[cs.length - 1];
-          const under = (ai.get(last.ref.line) ?? []).find((x) => x.from < last.ref.to && x.to > last.ref.from);
-          const was = under ? rec!.segs[Number(under.tag.slice(1))].to : null;
-          part = { id, heading: last.heading, to: liveTarget(ctx, last.to), by: 'user', aiTo: liveTarget(ctx, was), refs: [], keys: cs.map((c) => c.key) };
+          part = { id, heading: last.heading, to: liveTarget(ctx, last.to), by: 'user', aiTo: without(p.tag.slice(1)), refs: [], keys: cs.map((c) => c.key) };
         }
         parts.set(id, part);
       }

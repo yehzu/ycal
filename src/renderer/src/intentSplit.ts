@@ -62,7 +62,7 @@ export function useIntentSplit(): SplitStore | null {
       const back: SplitCommand = { type: 'move', eventId: p.eventId, refs: p.refs, heading: p.heading, to: p.to, texts: p.raw };
       const heading = p.heading || p.pieces[0]?.text.replace(/[*_`]/g, '').slice(0, 60) || '';
       const mine: string[] = p.refs.map((r) => `u|${p.eventId}|${r.line}|${r.from}-${r.to}`);
-      // Put back where the split had it: that is no correction any more.
+      // Put back where all of it goes by itself: that is no correction any more.
       if (p.by === 'user' && to === p.aiTo) void send({ type: 'forget', eventId: p.eventId, keys: p.keys }, { text: said, undo: back });
       else void send({ type: 'move', eventId: p.eventId, refs: p.refs, heading, to, texts: p.raw }, { text: said, undo: p.by === 'user' ? back : { type: 'forget', eventId: p.eventId, keys: mine } });
     },

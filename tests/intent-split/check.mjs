@@ -120,6 +120,14 @@ check('moved: under the new intent, and it says where the split had it', part('R
   st = s2;
   check('a part under a merged intent counts for the one it became', M.liveTarget({ intents: intents(), alias: { ops: 'ai' } }, 'ops') === 'ai');
 }
+{
+  // One corrected part over what the split now files in two places, or only partly.
+  const two = (parts) => { const r = M.readSplitAnswer(JSON.stringify({ parts }), prompt, L, ctx, 9e12); return M.splitView(M.indexSplits(M.applySplitOps(file, M.splitDoneOps(EV, r), 9.2e12)).get(EV), ctx, L).parts.find((p) => p.by === 'user'); };
+  const s1 = { line: 's1', quote: 'Rundeck is ready' };
+  check('corrected lines the split has under two intents: no one place to put them back to', two([{ heading: 'x', intent: 'ai', lines: [s1] }, { heading: 'y', intent: 'ops', lines: ['a1'] }]).aiTo === undefined);
+  check('…nor when the split left one of them out', two([{ heading: 'x', intent: 'ops', lines: [s1] }]).aiTo === undefined);
+  check('…all under one intent, in two parts: that one', two([{ heading: 'x', intent: 'ops', lines: [s1] }, { heading: 'y', intent: 'ops', lines: ['a1'] }]).aiTo === 'ops');
+}
 check('garbage in the file is left out, not thrown on', M.indexSplits({ entries: { 'r|x': { c: 1, v: { at: 1, lines: ['a'], segs: [{ p: [[5, 0, 1], [0, 3, 1], 'x'] }] } }, 'r|y': { c: 1, v: 3 }, 'u|z': { c: 1, v: {} }, 'u|z|k|5-2': { c: 1, v: {} } } }).get('x').record.segs.length === 0);
 
 // ── the splitter ──────────────────────────────────────────────────────────
@@ -161,6 +169,21 @@ for (const [name, answer, why] of [['timeout', () => ({ ok: false, why: 'timeout
   check(`${name}: the log has no meeting content`, !r.log.join().includes('SECRET'));
   r.answer = rig().answer; await r.s.split(EV, false);
   check(`${name}: a retry clears it`, r.status() === 'done');
+}
+{
+  // The note is made again while the model still reads the one before it.
+  const NEW = { ...NOTE, decisions: ['Ship on Friday instead'] };
+  const keys = (n) => M.noteLines(n).map((l) => l.key).join();
+  const during = (o) => { const r = rig(); const real = r.answer; r.answer = (p) => { if (r.asked === 1) { o(r); } return real(p); }; return r; };
+  const r = during((x) => { x.note = NEW; x.second = x.s.split(EV, true); });
+  const x = await r.s.split(EV, true);
+  check('a new note while the old one is being split: it is split too', r.asked === 2 && r.prompt.includes('Ship on Friday instead') && M.indexSplits(r.file).get(EV).record.lines.join() === keys(NEW) && x.result === 'split' && (await r.second) === x && !r.s.running().length);
+  const same = during((y) => { void y.s.split(EV, true); });
+  await same.s.split(EV, true);
+  check('…asked again for the same note: one call is enough', same.asked === 1);
+  const bad = during((y) => { y.note = NEW; void y.s.split(EV, true); throw new Error('boom'); });
+  await bad.s.split(EV, true);
+  check('…also when the first call failed', bad.asked === 2 && bad.status() !== 'failed' && M.indexSplits(bad.file).get(EV).record.lines.join() === keys(NEW));
 }
 {
   const r = rig({ note: null });
