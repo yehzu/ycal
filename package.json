@@ -11,8 +11,8 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "package": "electron-vite build && electron-builder --mac --dir",
-    "dist": "electron-vite build && electron-builder --mac",
+    "package": "npm run build:native:ffmpeg -- --if-needed && electron-vite build && electron-builder --mac --dir",
+    "dist": "npm run build:native:ffmpeg -- --if-needed && electron-vite build && electron-builder --mac",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
@@ -113,7 +113,8 @@
           "mic-usage",
           "apple-calendar-sync",
           "ycal-ffmpeg",
-          "LICENSE.FFmpeg.txt"
+          "LICENSE.FFmpeg.txt",
+          "ATTRIBUTION.md"
         ]
       },
       {

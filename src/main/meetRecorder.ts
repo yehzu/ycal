@@ -737,6 +737,8 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
   mainWindowRef = mainWindow;
   ensureHelpersInstalled();
   void refreshAudioInputDevices(true);   // warm the menubar Capture list
+  void execScript([RECORD_SH, 'which-ffmpeg'])
+    .then((line) => rlog(`launch: ${line.trim()}`), (e) => rlog(`launch: which-ffmpeg failed: ${e instanceof Error ? e.message : String(e)}`));
   recallFromDisk();
   recoverInFlightRecordings();
   // A minute in, so launch isn't spent transcribing.

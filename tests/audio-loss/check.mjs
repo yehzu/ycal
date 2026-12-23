@@ -65,6 +65,10 @@ function offline() {
   check('measure: a file that cannot be read is not a pass', sh('/bin/bash', [MEASURE, path.join(SCRATCH, 'junk.m4a')]).status === 2);
 
   // ── The ffmpeg that records ──────────────────────────────────────────
+  if (!fs.existsSync(BUNDLED)) {
+    check('bundled ycal-ffmpeg is there', false, 'it is not in git: npm run build:native:ffmpeg');
+    return;
+  }
   const version = sh(BUNDLED, ['-version']).stdout?.split('\n')[0] ?? '';
   check('bundled ycal-ffmpeg runs and is 9.1 with our patch', /^ffmpeg version 9\.1-ycal1 /.test(version), version || 'does not run');
   const archs = sh('lipo', ['-archs', BUNDLED]).stdout.trim().split(' ').sort().join(' ');
@@ -80,6 +84,8 @@ function offline() {
   // is missing without a word, and the old ffmpeg records again.
   const packed = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).build.extraResources.find((r) => r.from === 'build/native').filter;
   check('…packed into the app, licence included', packed.includes('ycal-ffmpeg') && packed.includes('LICENSE.FFmpeg.txt'), packed.join(', '));
+  const scripts = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts;
+  check('…and built before anything is packed', ['package', 'dist'].every((s) => scripts[s].startsWith('npm run build:native:ffmpeg -- --if-needed && ')));
 
   const home = path.join(SCRATCH, 'home');
   fs.mkdirSync(path.join(home, '.ycal/bin'), { recursive: true });
@@ -95,14 +101,14 @@ function offline() {
   fake(path.join(onPath, 'ffmpeg'), '8.1.1');
   const PATH = `${onPath}:${process.env.PATH}`;
   const own = path.join(home, '.ycal/bin/ycal-ffmpeg');
-  const which = (env) => lib('echo "$REC_FFMPEG"; log_recorder_ffmpeg ev', { PATH, ...env });
+  const which = (env) => lib('echo "$REC_FFMPEG"; recorder_ffmpeg_line', { PATH, ...env });
   let r = which();
-  check('no bundled ffmpeg: the one on PATH records, with a warning when it is old', r.stdout.trim() === 'ffmpeg' && /WARNING .*8\.1\.1/.test(r.stderr), r.stdout + r.stderr);
+  check('no bundled ffmpeg: the one on PATH records, with a warning when it is old', /^ffmpeg\nWARNING .*8\.1\.1/.test(r.stdout), r.stdout + r.stderr);
   fake(own, '9.1-ycal1');
   r = which();
-  check('the bundled one is used, and said so', r.stdout.trim() === own && /recording with .*9\.1-ycal1/.test(r.stderr) && !/WARNING/.test(r.stderr), r.stdout + r.stderr);
+  check('the bundled one is used, and said so', r.stdout === `${own}\nrecording with ${own} 9.1-ycal1\n`, r.stdout + r.stderr);
   fs.writeFileSync(own, '#!/bin/bash\nexit 1\n');
-  check('a bundled one that does not run is not used', which().stdout.trim() === 'ffmpeg');
+  check('a bundled one that does not run is not used', which().stdout.startsWith('ffmpeg\n'));
 
   // ── Device names: 9.1 adds ids to its listing ────────────────────────
   const P = '[AVFoundation indev @ 0x1] ';

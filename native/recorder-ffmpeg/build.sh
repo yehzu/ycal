@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # build.sh — build the ffmpeg yCal records with, and drop it at
-# build/native/ycal-ffmpeg (bundled into Resources/native/ like the other
-# helpers, and committed for the same reason).
+# build/native/ycal-ffmpeg, which electron-builder puts in Resources/native/.
+# Unlike the other helpers it is NOT in git: `npm run package` and `npm run
+# dist` (so every release) run this first, with --if-needed, which does
+# nothing when the binary there was built from this script and these patches.
+#
+#   build.sh [--if-needed]      about a minute; needs the Xcode tools and network
 #
 # Why yCal carries its own: up to 9.0, ffmpeg's avfoundation input keeps ONE
 # microphone buffer and overwrites it when it has not been read yet. Its
@@ -25,9 +29,17 @@ OUT="$OUT_DIR/ycal-ffmpeg"
 MIN=12.0
 mkdir -p "$OUT_DIR"
 
+KEY_FILE="$OUT_DIR/.ycal-ffmpeg.key"
+key="$(cat "$0" "$SRC_DIR"/*.patch | shasum -a 256 | cut -d' ' -f1)"
+if [[ "${1:-}" == "--if-needed" && "$(cat "$KEY_FILE" 2>/dev/null)" == "$key" ]] && "$OUT" -version >/dev/null 2>&1; then
+  echo "ycal-ffmpeg is up to date"
+  exit 0
+fi
+: > "$KEY_FILE"   # a build cut short is not up to date
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-curl -fL --retry 3 -o "$tmp/src.tar.xz" "https://ffmpeg.org/releases/ffmpeg-${VERSION}.tar.xz"
+curl -fsSL --retry 3 -o "$tmp/src.tar.xz" "https://ffmpeg.org/releases/ffmpeg-${VERSION}.tar.xz"
 echo "${SHA256}  $tmp/src.tar.xz" | shasum -a 256 -c -
 
 build_slice() {
@@ -64,3 +76,4 @@ cp "$tmp/arm64/COPYING.LGPLv2.1" "$OUT_DIR/LICENSE.FFmpeg.txt"
 echo "→ $OUT"
 lipo -info "$OUT"
 "$OUT" -version | head -1
+echo "$key" > "$KEY_FILE"

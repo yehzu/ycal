@@ -1,6 +1,6 @@
 # Bundled native binaries
 
-Except for `ycal-ffmpeg` (below), the binaries here are **first-party** (built
+Except for `ycal-ffmpeg` (last section), the binaries here are **first-party** (built
 from `native/<name>/main.swift` via that dir's `build.sh`). They're committed pre-built — universal
 arm64+x86_64 — so the release pipeline doesn't need a `swift build` step and
 stays independent of the maintainer's Xcode version. Re-run the matching
@@ -39,8 +39,15 @@ channel. macOS 12+.
 [FFmpeg](https://ffmpeg.org) 9.1, © the FFmpeg developers, under the LGPL 2.1
 or later (`LICENSE.FFmpeg.txt`). Only the parts `record-meet.sh` needs are
 compiled in, no GPL or non-free component among them, and it runs as a separate
-program. `native/recorder-ffmpeg/build.sh` rebuilds it from the official source
-release (checksum pinned) plus the one patch beside it, an upstream commit.
+program that can be replaced (`Contents/Resources/native/ycal-ffmpeg`). It is
+not in git: it is built for each release by
+[`native/recorder-ffmpeg/build.sh`](https://github.com/yehzu/ycal/tree/main/native/recorder-ffmpeg),
+which holds the configure options.
+
+- Source: <https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz>, SHA-256
+  `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`
+- Change: the patch beside the script, upstream commit
+  `a0058c20cb5fe728cc6ce5d38991a0fd39ec62a6` (2026-12-06)
 
 It exists because ffmpeg before 9.1 loses 10-20% of what the microphone
 delivers; see the comment in `build.sh`. Only the recording uses it. The ffmpeg

@@ -12,12 +12,13 @@
 #
 # Steps:
 #   1. Pull GH_TOKEN from `gh auth token` (no manual env setup).
-#   2. Typecheck + build (early failure if something's broken).
-#   3. Tag vX.Y.Z if it doesn't exist yet.
-#   4. Push the commit and the tag to origin.
-#   5. `npm run dist -- --publish always` → builds dmg + zip, uploads to
+#   2. Build the ffmpeg that records, if it is not there yet, and check it.
+#   3. Typecheck + build (early failure if something's broken).
+#   4. Tag vX.Y.Z if it doesn't exist yet.
+#   5. Push the commit and the tag to origin.
+#   6. `npm run dist -- --publish always` → builds dmg + zip, uploads to
 #      a draft GitHub release named after the tag.
-#   6. `gh release edit vX.Y.Z --draft=false` → promotes draft to live.
+#   7. `gh release edit vX.Y.Z --draft=false` → promotes draft to live.
 #      Existing installs poll GitHub on launch / focus / every 30 min and
 #      pick it up within minutes of returning to the app.
 set -eu
@@ -45,6 +46,12 @@ if [ ! -f build/oauth-client.json ]; then
   echo "and save the downloaded JSON as build/oauth-client.json." >&2
   exit 1
 fi
+
+# Not in git, so built here, before anything is tagged or pushed. Without it
+# the app would ship and record with whatever ffmpeg the Mac has.
+echo "→ the ffmpeg that records"
+npm run build:native:ffmpeg -- --if-needed
+npm run test:audio-loss
 
 VERSION=$(node -p "require('./package.json').version")
 TAG="v$VERSION"

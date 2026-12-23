@@ -112,15 +112,15 @@ ffmpeg_drops_mic_audio() {
   (( BASH_REMATCH[1] < 9 || (BASH_REMATCH[1] == 9 && BASH_REMATCH[2] < 1) ))
 }
 
-# Say in the log which ffmpeg records, and warn when it is one that loses
-# sound: nothing else shows it, the file is as long as the meeting.
-log_recorder_ffmpeg() {
+# Which ffmpeg records, with a warning when it is one that loses sound:
+# nothing else shows it, the file is as long as the meeting.
+recorder_ffmpeg_line() {
   local version
   version="$("$REC_FFMPEG" -version 2>/dev/null | awk 'NR == 1 { print $3 }')" || true
   if ffmpeg_drops_mic_audio "$version"; then
-    rec_log "$1" "WARNING recording with ${REC_FFMPEG} ${version}: before 9.1 ffmpeg drops 10-20% of the sound — yCal's own ycal-ffmpeg is missing or does not run"
+    echo "WARNING recording with ${REC_FFMPEG} ${version}: before 9.1 ffmpeg drops 10-20% of the sound — yCal's own ycal-ffmpeg is missing or does not run"
   else
-    rec_log "$1" "recording with ${REC_FFMPEG} ${version:-(version unknown)}"
+    echo "recording with ${REC_FFMPEG} ${version:-(version unknown)}"
   fi
 }
 
@@ -798,7 +798,7 @@ start_once() {
     return 2
   fi
 
-  log_recorder_ffmpeg "$event_id"
+  rec_log "$event_id" "$(recorder_ffmpeg_line)"
   # Decide the mic capture path. VPIO (Apple Voice Processing) routes the
   # mic through a helper that echo-cancels speaker bleed; raw avfoundation
   # opens the hardware device directly. We resolve the raw device index up
@@ -1207,6 +1207,8 @@ case "$cmd" in
   stop)         stop  "$@" ;;
   status)       status "$@" ;;
   list-devices) list_devices ;;
+  # Which ffmpeg would record, and its version. yCal logs it at launch.
+  which-ffmpeg) recorder_ffmpeg_line ;;
   # Internal: the detached watcher `start` spawns. Not under `set -e` — a
   # failed probe inside the loop must not end the supervision. The explicit
   # `exit` matters: this process lives as long as the meeting, and yCal may
@@ -1214,5 +1216,5 @@ case "$cmd" in
   # bash reads a script as it goes, so without it the watcher would resume
   # reading at its old offset in the NEW file once the loop returned.
   _watch)       set +e; watch_recording "$@"; exit 0 ;;
-  *) echo "usage: $0 {start|stop|status|list-devices} ..." >&2; exit 2 ;;
+  *) echo "usage: $0 {start|stop|status|list-devices|which-ffmpeg} ..." >&2; exit 2 ;;
 esac
