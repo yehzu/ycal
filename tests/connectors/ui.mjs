@@ -138,6 +138,49 @@ try {
     await p.type('.cx-key input', 'abc'); await p.press('Connect'); await p.waitForSelector('.cx-st.ok');
     check('Settings: connect with a key; the field is empty afterwards', await p.has('Signed in as me, in Northwind') && !(await p.$('.cx-key'))); await p.close();
   }
+  // ── second review ──
+  const box = (p) => p.$eval('.cx-cmp', (c) => ({ value: c.querySelector('textarea')?.value ?? null, text: c.innerText })).catch(() => null);
+  const mine = (p) => p.evaluate(() => window.__cx.fake.said.filter((m) => m.by === 'U0ME').map((m) => m.text));
+  const compose = async (p, who, text) => { await p.press('Message'); await p.waitForSelector('.cx-pick input'); await p.focus('.cx-pick input'); await p.keyboard.type(who); await p.waitForSelector('.cx-hits button'); await p.keyboard.press('Enter'); await sleep(80); await p.keyboard.type(text); await sleep(400); };
+  const send = async (p) => { await p.press('Review'); await p.waitForSelector('.cx-pv'); await p.press('Send'); await sleep(300); };
+  const go = async (p, name) => { await p.evaluate(() => document.querySelector('.f-back').click()); await sleep(400); const r = await p.evaluate((n) => window.__imap.nodeRect(window.__imap.idByName(n)), name); await p.mouse.click(r.x + 20, r.y + r.h / 2); await p.waitForSelector('.isp-open'); await sleep(200); await p.click('.isp-open'); await p.waitForSelector('.c-page'); await sleep(300); };
+  const reply = async (p) => { if (!(await p.$('.cx-act'))) await p.press('Priya Nair', '.cx-tt'); await sleep(100); await p.press('Reply'); await sleep(100); };
+  const retype = async (p, text) => { await p.evaluate(() => { const t = document.querySelector('.cx-cmp textarea'); t.focus(); t.select(); }); await p.keyboard.type(text); await sleep(400); };
+  { // no answer, and found later while the box is still open
+    const p = await open('?connectors=new'); await compose(p, 'jon', 'Is Friday fine?');
+    await p.evaluate(() => { window.__cx.fail('offline', { sent: 'unknown', landed: true }); window.__find = window.__cx.fake.findSent; window.__cx.fake.findSent = async () => { throw new Error('x'); }; });
+    await send(p); const checking = await box(p);
+    await p.evaluate(() => { window.__cx.fake.findSent = window.__find; return window.__cx.later(120_000); }); await sleep(300);
+    check('found while its box is open: the box closes and says it was sent', /Checking whether/.test(checking?.text) && !(await box(p)) && await p.has('Sent to Jonas Reed') && !!(await row(p, 'Jonas Reed')), await box(p));
+    await compose(p, 'jon', 'A brand new message'); await send(p);
+    check('…and the next message really goes out', JSON.stringify(await mine(p)) === JSON.stringify(['Is Friday fine?', 'A brand new message']), await mine(p));
+    check('no errors in the console', p.errors.length === 0, p.errors); await p.close();
+  }
+  { // one conversation on two pages: the intent's and its parent's
+    const p = await open('?connectors=on'); const parent = (await p.$eval('.c-crumb', (e) => e.innerText)).split(/[\/›→]/).map((x) => x.trim()).filter(Boolean).at(-1);
+    await reply(p); await p.keyboard.type('v1'); await sleep(400); await p.press('Close');
+    await go(p, parent); await reply(p); const there = (await box(p))?.value; await retype(p, 'v2, longer'); await p.press('Close');
+    await go(p, 'Agent pipeline'); await reply(p);
+    check('a draft edited on the parent page is the same draft on the child page', there === 'v1' && (await box(p))?.value === 'v2, longer', [there, await box(p)]);
+    await p.press('Close'); await go(p, parent); await reply(p); await send(p); await go(p, 'Agent pipeline'); await reply(p);
+    check('sent from the parent page: the child page opens an empty box', (await box(p))?.value === '', await box(p));
+    await retype(p, 'next reply'); await send(p);
+    check('…and what is written there goes out', (await mine(p)).slice(-2).join('|') === 'v2, longer|next reply', await mine(p));
+    check('no errors in the console', p.errors.length === 0, p.errors); await p.close();
+  }
+  { // the draft can't be written to disk
+    const p = await open('?connectors=on'); await reply(p);
+    await p.evaluate(() => { window.__save = window.ycal.connectorsSaveDraft; window.ycal.connectorsSaveDraft = async () => ({ ok: false, error: 'disk full' }); });
+    await p.keyboard.type('only here'); await p.press('Close'); await sleep(200); await p.press('Reply'); await sleep(100); const again = (await box(p))?.value;
+    await p.evaluate(() => { window.ycal.connectorsSaveDraft = window.__save; }); await p.press('Close'); await sleep(100); await p.press('Reply'); await sleep(500);
+    check('a draft that could not be saved is still there, and is saved once it can be', again === 'only here' && (await box(p))?.value === 'only here' && await p.evaluate(() => window.__cx.service.view().drafts[0]?.text === 'only here'), again);
+    // ⌘Enter held down
+    const n = (await mine(p)).length; await p.focus('.cx-cmp textarea'); await p.keyboard.down('Meta'); await p.keyboard.down('Enter'); await p.waitForSelector('.cx-pv'); await sleep(100);
+    for (let k = 0; k < 5; k++) { await p.keyboard.down('Enter'); await sleep(30); } await p.keyboard.up('Enter'); await p.keyboard.up('Meta'); await sleep(200);
+    check('⌘Enter held down stops at the review', (await mine(p)).length === n && !!(await p.$('.cx-pv')));
+    await p.keyboard.press('Enter'); await sleep(300); check('…a new press of Enter sends', (await mine(p)).length === n + 1);
+    check('no errors in the console', p.errors.length === 0, p.errors); await p.close();
+  }
   { const p = await open('?connectors=on&theme=dark'); await p.click('.cx-tt'); await sleep(200); await p.press('Reply'); await sleep(200); await shot(p, '10-dark'); check('dark mode draws', p.errors.length === 0, p.errors); await p.close(); }
 } finally { await browser.close(); await server.close(); fs.rmSync(profile, { recursive: true, force: true }); }
 done();

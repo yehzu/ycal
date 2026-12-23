@@ -40,10 +40,14 @@ export function useConnectors(): ConnectorsStore | null {
     ? { ...view, run, error, sourceOf: (id) => view.sources.find((s) => s.id === id) } : null), [view, run, error]);
 }
 
-/** The rows of these intents, newest first. A merged intent's rows count for the one it became. */
+/**
+ * The rows of these intents, newest first. A merged intent's rows count for
+ * the one it became. `since`: something was said after it — an old
+ * conversation that goes on stays on the page.
+ */
 export function rowsOf(cx: ConnectorsStore | null, scope: ReadonlySet<string>, alias: IntentAlias | undefined, since = -Infinity): ConnectorRowView[] {
   if (!cx) return [];
-  return cx.rows.filter((r) => r.at >= since && scope.has(resolveAlias(alias, r.intentId)));
+  return cx.rows.filter((r) => r.messages.at(-1)!.at >= since && scope.has(resolveAlias(alias, r.intentId)));
 }
 export const messageCount = (rows: readonly ConnectorRowView[]): number => rows.reduce((n, r) => n + r.messages.length, 0);
 
@@ -77,5 +81,6 @@ const REJECTED: Record<string, string> = {
   is_archived: 'This channel is archived.',
 };
 
-export const draftFor = (cx: ConnectorsStore, intentId: string, row: string | null): ConnectorDraftView | undefined =>
-  cx.drafts.find((d) => d.row === row && (row !== null || d.intentId === intentId));
+/** The draft of a reply in this row, or of a new message for this intent (or one merged into it). */
+export const draftFor = (cx: ConnectorsStore, alias: IntentAlias | undefined, intentId: string, row: string | null): ConnectorDraftView | undefined =>
+  cx.drafts.find((d) => d.row === row && (row !== null || resolveAlias(alias, d.intentId) === intentId));

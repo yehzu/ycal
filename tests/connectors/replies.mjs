@@ -236,4 +236,48 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   check('a channel message outside the thread belongs to no row', M.rowForReply(M.indexRefs(m.disk.refs), loose) === null);
 }
 void JONAS;
+{ // many messages in one afternoon (second review, 2)
+  for (const n of [8, 9, 30]) {
+    const m = mac(); await write(m, { target: PRIYA, text: 's0' }); const key = rows(m)[0].key; m.now.t += MIN; m.connector.say('DU1', 'r0');
+    for (let k = 1; k < n; k++) { m.now.t += MIN; await write(m, { row: key, text: `s${k}` }); }
+    const x = restart(m); x.connector.calls.length = 0; for (let k = 0; k < 40; k++) { x.now.t += 15_000; await x.service.tick(); }
+    const reads = x.connector.calls.filter((c) => c === 'fetchReplies').length;
+    check(`${n} sent in one direct chat: read every 5 minutes in the background, not every round`, reads >= 2 && reads <= 3, reads);
+    x.service.focus([key]); await x.service.tick(); await x.service.tick();
+    check('…all of it is there when opened, the first reply too', rows(x)[0].messages.length === n + 1 && texts(rows(x)[0]).every((t) => t !== null), texts(rows(x)[0]));
+  }
+  // …and busy chats never keep the others from being read
+  const now = mac().now; const people = { P1: 'p1', P2: 'p2', P3: 'p3', P4: 'p4' }; const c = M.createFakeConnector({ clock: now, people }); const m = mac({ now, connector: c });
+  await write(m, { target: OFFICE, text: 'root' }); const root = c.said[0].id;
+  for (const id of Object.keys(people)) {
+    const w = await write(m, { target: { source: 'slack', id, kind: 'person', name: people[id] }, text: 'a' });
+    for (let d = 1; d < 14; d++) { now.t += 2 * DAY / 14; await write(m, { row: w.result.row, text: `a${d}` }); }
+  }
+  now.t += MIN; c.say('C1', 'ANSWER', { thread: root });
+  const x = restart(m); for (let k = 0; k < 12; k++) { now.t += 15_000; await x.service.tick(); }
+  check('several long chats with a backlog: a channel reply still comes in within minutes', rows(x).find((r) => r.scope === 'thread').messages.length === 2);
+}
+{ // a long conversation, opened right after a background read
+  const m = mac(); await write(m, { target: PRIYA, text: 'day0' }); const key = rows(m)[0].key; m.now.t += 26 * HOUR; await m.service.tick(); m.now.t += HOUR; await write(m, { row: key, text: 'day1' }); m.now.t += DAY + 5 * MIN;
+  const x = restart(m); await x.service.tick(); x.now.t += 10_000; x.service.focus([key]); await x.service.tick(); await x.service.tick();
+  check('opened moments after a background read: the older days are read too', texts(rows(x)[0]).join() === 'day0,day1', texts(rows(x)[0]));
+  x.connector.calls.length = 0; x.now.t += 5000; x.service.focus([]); x.service.focus([key]); await x.service.tick();
+  check('…and flipping back to it at once asks nothing again', !x.connector.calls.includes('fetchReplies'));
+}
+{ // more than a few days: in parts, until all of it is there
+  const m = mac(); await write(m, { target: PRIYA, text: 'd0' }); const key = rows(m)[0].key;
+  for (let k = 1; k < 20; k++) { m.now.t += 2 * DAY; await write(m, { row: key, text: `d${k}` }); }
+  const x = restart(m); const sizes = []; const f = x.connector.fetchReplies; x.connector.fetchReplies = (w) => { sizes.push(w.sent.length); return f(w); };
+  x.service.focus([key]); for (let k = 0; k < 4; k++) { await x.service.tick(); x.now.t += 15_000; }
+  check('20 separate days: at most 8 at a time, all there in three rounds', Math.max(...sizes) === 8 && texts(rows(x)[0]).every((t) => t !== null), sizes);
+}
+{ // a chat that can't be read says so, it doesn't load for ever
+  const m = mac(); await write(m, { target: OFFICE, text: 'x' }); const x = restart(m); const f = x.connector.fetchReplies; x.connector.fetchReplies = async () => { throw new M.ConnectorError('rejected', 'channel_not_found'); };
+  await readNow(x); check('a refused chat: the row says why, the source is fine', rows(x)[0].problem === 'rejected' && x.service.view().sources[0].problem === null);
+  x.connector.fetchReplies = f; x.now.t += 6 * MIN; await x.service.tick(); check('…until it can be read again', rows(x)[0].problem === null && texts(rows(x)[0])[0] === 'x');
+  const w = restart(m); w.connector = m.connector; const ck = m.connector.check; m.connector.check = async () => ({ workspace: 'W2', workspaceName: '', userName: '', missing: [] }); await readNow(w); const calls = m.connector.calls.length; await readNow(w);
+  check('connected to another workspace: says so, and reads and files nothing there', rows(w)[0].problem === 'not-connected' && texts(rows(w)[0])[0] === null && !m.connector.calls.slice(calls).includes('fetchReplies'));
+  const r = w.service.saveDraft({ id: 'ws', intentId: 'office', row: rows(w)[0].key, target: null, text: 'no' }); const said = m.connector.said.length;
+  check('…nor sends a reply there', r.ok && !(await w.service.send('ws', { text: 'no', target: null, row: rows(w)[0].key })).ok && m.connector.said.length === said); m.connector.check = ck;
+}
 done();

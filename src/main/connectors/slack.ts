@@ -31,10 +31,12 @@ const MAX_TEXT = 4000;
 /** A send still on its way lands within this. */
 const LATE_MS = 10 * 60_000;
 const LIST_TTL_MS = 60 * 60_000;
+/** Unchanged threads of a direct chat read again each time, for edits. */
+const THREADS_AGAIN = 5;
 
 interface SlackMessage {
   ts: string; thread_ts?: string; user?: string; bot_id?: string; username?: string;
-  text?: string; subtype?: string; reply_count?: number; files?: Array<{ name?: string; title?: string }>;
+  text?: string; subtype?: string; reply_count?: number; latest_reply?: string; files?: Array<{ name?: string; title?: string }>;
   bot_profile?: { name?: string };
 }
 interface SlackUser { id: string; name?: string; deleted?: boolean; is_bot?: boolean; real_name?: string; profile?: { display_name?: string; real_name?: string; title?: string } }
@@ -101,11 +103,21 @@ export function createSlackConnector(ports: SlackPorts): Connector {
   let ahead: number | null = null;
   let channels: { at: number; list: SlackChannel[] } | null = null;
   const chatNames = new Map<string, string>();
-  const forget = (): void => { me = null; users = null; channels = null; chatNames.clear(); people.clear(); };
+  /** Slack's limits are per method: until when each one is not to be asked. */
+  const rest = new Map<string, number>();
+  /**
+   * Threads in direct chats, by chat and first message, as last read. A chat
+   * can hold dozens, each a request of its own: only those that changed are
+   * read again, and what was read before Slack asked to wait is not lost.
+   */
+  const threads = new Map<string, { sig: string; at: number; list: SlackMessage[] }>();
+  const forget = (): void => { rest.clear(); threads.clear(); me = null; users = null; channels = null; chatNames.clear(); people.clear(); };
 
   async function call(method: string, params: Record<string, string>, o: { sending?: boolean; key?: string } = {}): Promise<{ body: Answer; scopes: string | null }> {
     const key = o.key ?? ports.key.get();
     if (!key) throw new ConnectorError('not-connected', 'no Slack key on this Mac');
+    const wait = o.key ? 0 : (rest.get(method) ?? 0) - now();
+    if (wait > 0) throw new ConnectorError('rate', `${method}: Slack asked to wait`, { retryAfterMs: wait });
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     const sent = o.sending ? 'unknown' as const : 'no' as const;
@@ -125,7 +137,9 @@ export function createSlackConnector(ports: SlackPorts): Connector {
       if (Number.isFinite(date)) ahead = date - now();
       if (res.status === 429) {
         const s = Number(res.headers.get('retry-after'));
-        throw new ConnectorError('rate', `${method}: Slack asked to wait`, { retryAfterMs: (Number.isFinite(s) && s > 0 ? s : 60) * 1000 });
+        const ms = (Number.isFinite(s) && s > 0 ? s : 60) * 1000;
+        if (!o.key) rest.set(method, now() + ms);
+        throw new ConnectorError('rate', `${method}: Slack asked to wait`, { retryAfterMs: ms });
       }
       let body: Answer;
       try { body = await res.json() as Answer; } catch { throw new ConnectorError('error', `${method}: HTTP ${res.status}`, { sent }); }
@@ -160,6 +174,8 @@ export function createSlackConnector(ports: SlackPorts): Connector {
     const { body, scopes } = await call('auth.test', {}, { key });
     const url = String(body.url ?? '');
     if (!/^https:\/\/[a-z0-9.-]+\.slack\.com\/$/i.test(url) || !body.user_id || !body.team_id) throw new ConnectorError('error', 'auth.test: unexpected answer');
+    // It would post as the app, not as the user.
+    if (body.bot_id) throw new ConnectorError('auth', 'a bot token');
     if (key === undefined) me = { user: String(body.user_id), url };
     const has = scopes === null ? null : new Set(scopes.split(',').map((s) => s.trim()));
     return {
@@ -235,6 +251,17 @@ export function createSlackConnector(ports: SlackPorts): Connector {
     }
   }
 
+  /** The threads under these messages of a direct chat. */
+  async function threadsUnder(chat: string, heads: SlackMessage[]): Promise<SlackMessage[]> {
+    const all = heads.map((m) => ({ ts: m.ts, key: `${chat}|${m.ts}`, sig: `${m.reply_count}|${m.latest_reply ?? ''}` }));
+    const same = (t: { key: string; sig: string }): boolean => threads.get(t.key)?.sig === t.sig;
+    // An edit inside a thread changes neither count nor time, so the ones read
+    // longest ago are read again too, a few each time.
+    const again = all.filter(same).sort((a, b) => threads.get(a.key)!.at - threads.get(b.key)!.at).slice(0, THREADS_AGAIN);
+    for (const t of [...all.filter((x) => !same(x)), ...again]) threads.set(t.key, { sig: t.sig, at: now(), list: await thread(chat, t.ts) });
+    return all.flatMap((t) => threads.get(t.key)!.list);
+  }
+
   return {
     id: 'slack',
     name: 'Slack',
@@ -273,7 +300,7 @@ export function createSlackConnector(ports: SlackPorts): Connector {
         raw.push(...await pages<SlackMessage>('conversations.history', { channel: w.chat, oldest: s.from, latest: slackTs(s.to), inclusive: 'true' }, 'messages', 999));
       }
       // What is typed in a thread is not in the history, whoever began it.
-      for (const m of raw.filter((x) => (x.reply_count ?? 0) > 0)) raw.push(...await thread(w.chat, m.ts));
+      raw.push(...await threadsUnder(w.chat, raw.filter((m) => (m.reply_count ?? 0) > 0)));
       return readable(who, w.chat, raw);
     },
 

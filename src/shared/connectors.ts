@@ -404,6 +404,8 @@ export interface ConnectorRowView {
   unseen: number;
   stopped: boolean;
   until: number | null;
+  /** Why this conversation could not be read last time, if it couldn't. */
+  problem: ConnectorProblem | null;
   messages: ConnectorMessageView[];
 }
 
@@ -437,6 +439,8 @@ export interface ConnectorsView {
   sources: ConnectorSourceView[];
   rows: ConnectorRowView[];
   drafts: ConnectorDraftView[];
+  /** Drafts that went out in this run, and the row each is in: a box still open on one is done. */
+  sent: Record<string, string>;
 }
 
-export const CONNECTORS_OFF: ConnectorsView = { enabled: false, sources: [], rows: [], drafts: [] };
+export const CONNECTORS_OFF: ConnectorsView = { enabled: false, sources: [], rows: [], drafts: [], sent: {} };

@@ -115,8 +115,9 @@ const drafts = (m) => m.service.view().drafts;
   check('a reply to a conversation taken off meanwhile is not sent', !(await press(m, d)).ok && mine(m).length === 2 && drafts(m)[0].text === 'Too late');
   const gone = draft({ target: OFFICE, intentId: 'deleted' }); m.service.saveDraft(gone);
   check('nor a message for an intent that is gone', !(await press(m, gone)).ok && mine(m).length === 2);
-  const long = draft({ target: OFFICE, text: 'x'.repeat(M.MESSAGE_MAX + 1) }); m.service.saveDraft(long);
-  check('nor one the source would split', !(await press(m, long)).ok && mine(m).length === 2);
+  const long = draft({ target: OFFICE, text: 'x'.repeat(m.connector.maxLength + 1) }); m.service.saveDraft(long);
+  const tooLong = await press(m, long);
+  check('nor one the source would split', !tooLong.ok && /longer than 4000/.test(tooLong.error) && mine(m).length === 2, tooLong);
 }
 { // drafts
   const m = mac(); m.service.saveDraft(draft({ target: PRIYA, text: 'half a sen' }));
@@ -176,5 +177,30 @@ const drafts = (m) => m.service.view().drafts;
   check('a sent draft that comes back does not put its row back', rows(next).length === 0 && drafts(next).length === 0);
   const k = mac({ connector: M.createFakeConnector() }); k.connector.check = async (key) => { if (key) throw E('auth'); return { workspace: 'W1', workspaceName: '', userName: '', missing: [] }; };
   check('a mistyped key does not cost the one that works', !(await k.service.connect('slack', 'typo')).ok && k.connector.hasKey());
+}
+{ // a box still open on a draft that went out (second review, 1)
+  const m = mac(); const d = draft({ target: PRIYA, text: 'first' }); m.service.saveDraft(d);
+  m.connector.failNextSend(E('offline', { sent: 'unknown' }), true);
+  const find = m.connector.findSent; m.connector.findSent = async () => { throw E('offline'); }; await press(m, d); m.connector.findSent = find;
+  m.now.t += 2 * MIN; await m.service.tick();
+  check('found later: the view says which draft went out, and where', m.service.view().sent[d.id] === rows(m)[0].key);
+  const other = { ...d, text: 'something else' };
+  check('other words under a used-up draft are neither "saved" nor "sent"', !m.service.saveDraft(other).ok && !(await press(m, other)).ok && mine(m).length === 1);
+  check('…the same words are, and an emptied box is no error', m.service.saveDraft(d).ok && (await press(m, d)).ok && m.service.saveDraft({ ...d, text: '' }).ok && mine(m).length === 1);
+}
+{ // quit while sending, and this Mac can't look for it any more (second review, 3)
+  for (const [name, broke] of [['no key', (m) => m.connector.setKey(null)], ['the chat is gone', (m) => { m.connector.findSent = async () => { throw E('rejected'); }; }],
+    ['another workspace', (m) => { m.connector.check = async () => ({ workspace: 'W2', workspaceName: '', userName: '', missing: [] }); }]]) {
+    const m = mac(); const d = draft({ target: PRIYA, text: 'Quit' }); m.service.saveDraft(d); m.connector.send = () => new Promise(() => {}); void press(m, d); await new Promise((r) => setTimeout(r, 5));
+    check(`${name}: while it is being sent it can't be let go`, drafts(m)[0].state === 'sending' && !m.service.discardDraft(d.id).ok);
+    const n = restart(m); broke(n); for (let k = 0; k < 3; k++) { n.now.t += HOUR; await n.service.tick(); }
+    check('…after a restart it says it is checking, and can be let go', drafts(n)[0].state === 'checking' && drafts(n)[0].text === 'Quit' && n.service.discardDraft(d.id).ok && drafts(n).length === 0, drafts(n));
+  }
+}
+{ // a wait that is over is not shown for ever
+  const m = mac(); const list = m.connector.targets; m.connector.targets = async () => { throw E('rate', { retryAfterMs: 1000 }); }; await m.service.targets();
+  check('asked to wait: says so', m.service.view().sources[0].problem === 'rate');
+  m.connector.targets = list; m.now.t += MIN; await m.service.targets();
+  check('…and no longer once it answers', m.service.view().sources[0].problem === null);
 }
 done();

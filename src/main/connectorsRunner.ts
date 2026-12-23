@@ -1,7 +1,7 @@
 // Electron wiring of the connectors: IPC, the timer, the encrypted files, and
 // the push to the window. The behaviour is in connectorService.ts.
 
-import { ipcMain, type BrowserWindow } from 'electron';
+import { BrowserWindow, ipcMain, type WebContents } from 'electron';
 import type { ConnectorCommand, ConnectorDraftInput, ConnectorTarget } from '@shared/connectors';
 import { intentsFromFile } from '@shared/intents';
 import { IPC } from '@shared/types';
@@ -15,7 +15,8 @@ import { getUiSettings } from './settings';
 
 const TICK_MS = 15_000;
 let service: ConnectorService | null = null;
-let win: BrowserWindow | null = null;
+/** Windows that told us what is on screen. */
+const watched = new WeakSet<WebContents>();
 let queued = false;
 
 /** The demo's drafts: fictional, in memory. The Keychain item is shared with the installed app, so a demo never asks for it. */
@@ -29,7 +30,11 @@ export function connectorsChanged(): void {
   queued = true;
   setTimeout(() => {
     queued = false;
-    if (service && win && !win.isDestroyed()) win.webContents.send(IPC.ConnectorsChanged, service.view());
+    // Not the window yCal started with: closed and opened again, it is another one.
+    const wins = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
+    if (!service || !wins.length) return;
+    const view = service.view();
+    for (const w of wins) w.webContents.send(IPC.ConnectorsChanged, view);
   }, 30);
 }
 
@@ -50,13 +55,16 @@ export function registerConnectorsIpc(demo: boolean): void {
   ipcMain.handle(IPC.ConnectorsDiscardDraft, (_e, id: string) => s.discardDraft(id));
   ipcMain.handle(IPC.ConnectorsSend, (_e, id: string, reviewed: { text: string; target: ConnectorTarget | null; row: string | null }) => s.send(id, reviewed));
   ipcMain.handle(IPC.ConnectorsCommand, (_e, cmd: ConnectorCommand) => s.command(cmd));
-  ipcMain.handle(IPC.ConnectorsFocus, (_e, rows: string[]) => s.focus(Array.isArray(rows) ? rows.filter((r) => typeof r === 'string') : []));
+  ipcMain.handle(IPC.ConnectorsFocus, (e, rows: string[]) => {
+    // A closed window can't say that its page is gone.
+    if (!watched.has(e.sender)) { watched.add(e.sender); e.sender.once('destroyed', () => s.focus([])); }
+    s.focus(Array.isArray(rows) ? rows.filter((r) => typeof r === 'string') : []);
+  });
   ipcMain.handle(IPC.ConnectorsConnect, (_e, source: string, key: string) => s.connect(source, String(key ?? '')));
   ipcMain.handle(IPC.ConnectorsDisconnect, (_e, source: string) => s.disconnect(source));
 }
 
-export function startConnectors(window: BrowserWindow): void {
-  win = window;
+export function startConnectors(): void {
   onRemoteConnectorRefs(connectorsChanged);
   setInterval(() => { void service?.tick(); }, TICK_MS).unref();
 }

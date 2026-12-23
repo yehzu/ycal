@@ -36,15 +36,20 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n =
 
 // ── writing ───────────────────────────────────────────────────────────────
 
-/** What was saved last at each place: main's own answer is a moment behind a box closed and opened again. */
-const justSaved = new Map<string, ConnectorDraftInput>();
+/**
+ * What was typed last at each place: main's own answer is a moment behind a
+ * box closed and opened again. `saved` false: main could not keep it, so this
+ * is the only copy. A row is one place, whichever page it is shown on.
+ */
+const typed = new Map<string, { draft: ConnectorDraftInput; saved: boolean }>();
 
 /**
  * Write → look over → send. `row`: replying in a conversation; else a new
  * message. Every word is saved as it is typed (main keeps it, encrypted).
  */
-export function Composer({ cx, intentId, row, suggest, onClose, onSent }: {
+export function Composer({ cx, alias, intentId, row, suggest, onClose, onSent }: {
   cx: ConnectorsStore;
+  alias: IntentAlias | undefined;
   intentId: string;
   row: ConnectorRowView | null;
   /** Names of the chats already on this page: offered first. */
@@ -52,11 +57,17 @@ export function Composer({ cx, intentId, row, suggest, onClose, onSent }: {
   onClose: () => void;
   onSent: (row: string, name: string) => void;
 }) {
-  const place = `${intentId}\n${row?.key ?? ''}`;
-  const saved = justSaved.get(place) ?? draftFor(cx, intentId, row?.key ?? null);
-  const [id] = useState(() => saved?.id ?? crypto.randomUUID());
-  const [text, setText] = useState(saved?.text ?? '');
-  const [target, setTarget] = useState<ConnectorTarget | null>(saved?.target ?? null);
+  const place = row?.key ?? intentId;
+  const [start] = useState(() => {
+    const t = typed.get(place);
+    // Gone out since: only words main never got are still to be sent, as another message.
+    const mine = t && t.draft.id in cx.sent ? (t.saved ? null : { ...t.draft, id: crypto.randomUUID() }) : t?.draft;
+    const d = mine ?? draftFor(cx, alias, intentId, row?.key ?? null);
+    return { id: d?.id ?? crypto.randomUUID(), text: d?.text ?? '', target: d?.target ?? null, unsaved: !!mine && !t!.saved };
+  });
+  const [id, setId] = useState(start.id);
+  const [text, setText] = useState(start.text);
+  const [target, setTarget] = useState<ConnectorTarget | null>(start.target);
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -69,12 +80,14 @@ export function Composer({ cx, intentId, row, suggest, onClose, onSent }: {
   // Autosave, and once more on the way out.
   const draft: ConnectorDraftInput = { id, intentId, row: row?.key ?? null, target, text };
   const latest = useRef(draft); latest.current = draft;
-  const dirty = useRef(false);
+  const dirty = useRef(start.unsaved);
   const save = async (): Promise<boolean> => {
     if (!dirty.current) return true;
     dirty.current = false;
-    const r = await window.ycal.connectorsSaveDraft(latest.current);
-    if (r.ok) justSaved.set(place, latest.current); else { dirty.current = true; setErr(`Couldn’t save the draft: ${r.error}`); }
+    const mine = { draft: latest.current, saved: false };
+    typed.set(place, mine);
+    const r = await window.ycal.connectorsSaveDraft(mine.draft).catch((e) => ({ ok: false as const, error: String(e?.message ?? e) }));
+    if (r.ok) mine.saved = true; else { dirty.current = true; setErr(`Couldn’t save the draft: ${r.error}`); }
     return r.ok;
   };
   const saveRef = useRef(save); saveRef.current = save;
@@ -82,8 +95,20 @@ export function Composer({ cx, intentId, row, suggest, onClose, onSent }: {
     if (!dirty.current) return;
     const t = setTimeout(() => void saveRef.current(), 300);
     return () => clearTimeout(t);
-  }, [text, target]);
-  useEffect(() => () => { void saveRef.current(); }, []);
+  }, [text, target, id]);
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; void saveRef.current(); }; }, []);
+
+  // It went out after all, found while this box was open (or sent from
+  // elsewhere): the box is done. Its id is used up, so it must not go on as a
+  // box to write in — unless something else was typed, which is a new message.
+  const landed = cx.sent[id];
+  useEffect(() => {
+    if (landed === undefined || busy) return;
+    if (dirty.current) { setId(crypto.randomUUID()); setReview(false); return; }
+    typed.delete(place); onSent(landed, name);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [landed, busy]);
 
   useEffect(() => {
     const t = textRef.current, box = boxRef.current, page = box?.closest('.c-page');
@@ -109,20 +134,24 @@ export function Composer({ cx, intentId, row, suggest, onClose, onSent }: {
     if (busy) return;
     setBusy(true); setErr(null);
     const r = await window.ycal.connectorsSend(id, { text, target, row: row?.key ?? null }).catch((e) => ({ ok: false as const, draft: null, error: String(e?.message ?? e) }));
+    if (r.ok) { dirty.current = false; typed.delete(place); }
+    if (!here.current) return; // another page by now: its box is not ours to close
     setBusy(false);
-    if (r.ok) { dirty.current = false; justSaved.delete(place); onSent(r.row, name); return; }
+    if (r.ok) { onSent(r.row, name); return; }
     setReview(false);
     if (!r.draft?.problem) setErr(`Not sent: ${r.error}.`);
   };
   const discard = async (): Promise<void> => {
     dirty.current = false;
     const r = await window.ycal.connectorsDiscardDraft(id);
-    if (r.ok) { justSaved.delete(place); onClose(); } else setErr(`Couldn’t discard: ${r.error}`);
+    if (r.ok) { typed.delete(place); onClose(); } else setErr(`Couldn’t discard: ${r.error}`);
   };
   const keys = (e: KeyboardEvent): void => {
     // While an input method is choosing characters, these keys are its own.
     if (e.nativeEvent.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (review) setReview(false); else onClose(); }
+    // ⌘Enter held down must not press the Send that just appeared under it.
+    if (e.key === 'Enter' && e.repeat && review) { e.preventDefault(); return; }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !review) { e.preventDefault(); e.stopPropagation(); void toReview(); }
   };
 
@@ -145,7 +174,7 @@ export function Composer({ cx, intentId, row, suggest, onClose, onSent }: {
         <>
           <div className="cx-pv">{text.trim()}</div>
           <div className="cx-f">
-            <span role="status">{source?.name} didn’t answer. Checking whether this was sent…</span>
+            <span role="status">{source?.connected ? `${source.name} didn’t answer. Checking whether this was sent…` : `This may have been sent. Connect ${source?.name ?? 'the source'} on this Mac to check.`}</span>
             <span className="cx-sp" />
             <button className="cx-btn" onClick={() => void discard()}>Discard</button>
             <button className="cx-btn" onClick={onClose}>Close</button>
@@ -242,17 +271,22 @@ function TargetPicker({ cx, target, suggest, onPick }: {
 // ── a conversation ────────────────────────────────────────────────────────
 
 /** Why a message's words aren't here. */
-function noText(m: ConnectorMessageView, s: ConnectorSourceView | undefined): string {
+function noText(m: ConnectorMessageView, s: ConnectorSourceView | undefined, row: ConnectorRowView): string {
   const name = s?.name ?? 'the source';
   if (m.deleted) return `Deleted in ${name}`;
   if (!s?.connected) return `Connect ${name} on this Mac to read`;
   if (s.problem === 'offline') return `Can’t reach ${name} right now`;
   if (s.problem === 'auth') return `${name} signed you out on this Mac`;
+  if (s.problem === 'scope') return `${name} needs one more permission to show this`;
+  if (row.problem === 'rejected') return `${name} doesn’t show this chat to you any more`;
+  if (row.problem === 'not-connected') return `In another ${name} workspace than the one connected here`;
+  if (row.problem) return `${name} didn’t answer as expected`;
   return `Loading from ${name}…`;
 }
 
-export function MessageRow({ cx, row, open, onToggle, replying, onReply, onCloseReply, onSent, intentId, fresh }: {
+export function MessageRow({ cx, alias, row, open, onToggle, replying, onReply, onCloseReply, onSent, intentId, fresh }: {
   cx: ConnectorsStore;
+  alias: IntentAlias | undefined;
   row: ConnectorRowView;
   open: boolean;
   onToggle: () => void;
@@ -270,12 +304,12 @@ export function MessageRow({ cx, row, open, onToggle, replying, onReply, onClose
   useEffect(() => { if (open && row.unseen > 0) run({ type: 'seen', row: row.key }); }, [open, row.unseen, row.key, run]);
   const who = (m: ConnectorMessageView): string => (m.dir === 'out' ? 'You' : m.author ?? row.chatName ?? 'Reply');
   const first = row.messages[0], last = row.messages.at(-1)!;
-  const line = (m: ConnectorMessageView): ReactNode => (m.text === null ? <span className="cx-no">{noText(m, s)}</span> : <>{who(m)}: {m.text}</>);
+  const line = (m: ConnectorMessageView): ReactNode => (m.text === null ? <span className="cx-no">{noText(m, s, row)}</span> : <>{who(m)}: {m.text}</>);
   // Every message of a row this Mac can't read says the same: once is enough.
   const blind = row.messages.every((m) => m.text === null && !m.deleted);
   const until = row.until;
   const now = Date.now();
-  const draft = draftFor(cx, intentId, row.key);
+  const draft = draftFor(cx, alias, intentId, row.key);
   const rule = row.stopped ? 'Not taking in replies. Sending again turns it back on.'
     : row.scope === 'thread' ? 'Taking in replies in this thread.'
       : until !== null && until > now ? `Taking in what ${row.chatName ?? 'they'} ${row.chatName ? 'says' : 'say'} until ${sameYMD(new Date(until), new Date(now)) ? '' : `${md(until)}, `}${formatTime(new Date(until))}.` : null;
@@ -298,7 +332,7 @@ export function MessageRow({ cx, row, open, onToggle, replying, onReply, onClose
           blind ? <p>{line(first)}</p> : <><p className="cx-1">{line(first)}</p>{last !== first && <p className="cx-1 cx-last">{line(last)}</p>}</>
         ) : (
           <div className="cx-body" onClick={(e) => e.stopPropagation()}>
-            {blind && <p className="cx-no">{noText(first, s)}</p>}
+            {blind && <p className="cx-no">{noText(first, s, row)}</p>}
             <ul className="cx-lines">
               {row.messages.map((m) => (
                 <li key={m.key}>
@@ -306,7 +340,7 @@ export function MessageRow({ cx, row, open, onToggle, replying, onReply, onClose
                     <b>{who(m)}</b>
                     <time>{sameYMD(new Date(m.at), new Date(row.at)) ? '' : `${md(m.at)}, `}{formatTime(new Date(m.at))}</time>
                     {m.link && <a href={m.link} target="_blank" rel="noreferrer" title={`Open this message in ${name}`}>Open</a>}
-                    {!blind && <div className={m.text === null ? 'cx-no' : 'cx-say'}>{m.text ?? noText(m, s)}</div>}
+                    {!blind && <div className={m.text === null ? 'cx-no' : 'cx-say'}>{m.text ?? noText(m, s, row)}</div>}
                   </div>
                   {m.dir === 'in' && (
                     <button className="cx-x" title="Remove from this page" aria-label={`Remove this message from ${who(m)} from this page`} onClick={() => cx.run({ type: 'remove', message: m.key })}>×</button>
@@ -320,7 +354,7 @@ export function MessageRow({ cx, row, open, onToggle, replying, onReply, onClose
               {last.link && <a className="cx-btn sm" href={last.link} target="_blank" rel="noreferrer">Open in {name}</a>}
               <button className="f-lnk" onClick={() => cx.run({ type: 'unfile', row: row.key })}>Remove from intent</button>
             </div>
-            {replying && <Composer cx={cx} intentId={intentId} row={row} suggest={[]} onClose={onCloseReply} onSent={onSent} />}
+            {replying && <Composer cx={cx} alias={alias} intentId={intentId} row={row} suggest={[]} onClose={onCloseReply} onSent={onSent} />}
           </div>
         )}
       </div>
@@ -396,7 +430,7 @@ export function useIntentMessages(p: { alias: IntentAlias | undefined; intentId:
   const names = useMemo(() => [...new Set(rows.map((r) => r.chatName).filter(Boolean) as string[])], [rows]);
   if (!cx) return null;
 
-  const draft = draftFor(cx, p.intentId, null);
+  const draft = draftFor(cx, p.alias, p.intentId, null);
   const sources = cx.sources.filter((s) => rows.some((r) => r.source === s.id) || s.connected);
   const unseen = rows.reduce((n, r) => n + r.unseen, 0);
   const toggle = (key: string): void => setOpen((o) => { const n = new Set(o); if (!n.delete(key)) n.add(key); return n; });
@@ -429,7 +463,7 @@ export function useIntentMessages(p: { alias: IntentAlias | undefined; intentId:
         {writing && (
           <div className="cx-flo">
             <Composer
-              cx={cx} intentId={p.intentId} row={null} suggest={names} onClose={() => setWriting(false)}
+              key={p.intentId} cx={cx} alias={p.alias} intentId={p.intentId} row={null} suggest={names} onClose={() => setWriting(false)}
               onSent={(row, name) => { setWriting(false); setFresh(row); setToast(`Sent to ${name}`); }}
             />
           </div>
@@ -455,7 +489,7 @@ export function useIntentMessages(p: { alias: IntentAlias | undefined; intentId:
         at: r.at,
         el: (
           <MessageRow
-            key={r.key} cx={cx} row={r} intentId={p.intentId} fresh={fresh === r.key}
+            key={r.key} cx={cx} alias={p.alias} row={r} intentId={p.intentId} fresh={fresh === r.key}
             open={open.has(r.key)} onToggle={() => toggle(r.key)}
             replying={replying === r.key} onReply={() => setReplying(r.key)} onCloseReply={() => setReplying((k) => (k === r.key ? null : k))}
             onSent={(_row, name) => { setReplying(null); setToast(`Sent to ${name}`); }}

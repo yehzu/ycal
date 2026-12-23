@@ -21,12 +21,14 @@ function slack(now) {
     'conversations.open': () => ({ ok: true, channel: { id: 'D1' } }),
     'chat.postMessage': (q) => ({ ok: true, channel: q.channel, ts: s.add(q.channel, 'U0', q.text, q.thread_ts ? { thread_ts: q.thread_ts } : {}) }),
     'conversations.history': (q) => paged(s.msgs.filter((m) => m.channel === q.channel && (!m.thread_ts || m.thread_ts === m.ts) && Number(m.ts) >= Number(q.oldest ?? 0) && (!q.latest || Number(m.ts) <= Number(q.latest)))
-      .map((m) => { const n = s.msgs.filter((x) => x.thread_ts === m.ts && x !== m).length; return n ? { ...m, thread_ts: m.ts, reply_count: n } : m; }).reverse(), q, 'messages'),
+      .map((m) => { const l = s.msgs.filter((x) => x.thread_ts === m.ts && x !== m); return l.length ? { ...m, thread_ts: m.ts, reply_count: l.length, latest_reply: l.at(-1).ts } : m; }).reverse(), q, 'messages'),
     'conversations.replies': (q) => { const l = s.msgs.filter((m) => m.channel === q.channel && (m.ts === q.ts || m.thread_ts === q.ts)); return l.length ? paged(l.filter((m) => m.ts === q.ts || (Number(m.ts) >= Number(q.oldest ?? 0) && Number(m.ts) <= Number(q.latest ?? 9e12))), q, 'messages') : { ok: false, error: 'thread_not_found' }; },
   };
   s.fetch = async (url, init) => {
     const method = url.split('/').at(-1); const q = Object.fromEntries(new URLSearchParams(init.body));
     s.calls.push({ method, q, auth: init.headers.Authorization, url });
+    s.recent = (s.recent ?? []).filter((c) => c.t > now.t - MIN); if (s.limit?.[method] && s.recent.filter((c) => c.method === method).length >= s.limit[method]) return new Response('', { status: 429, headers: { 'retry-after': '30' } });
+    s.recent.push({ method, t: now.t });
     if (s.next && (!s.next.on || s.next.on === method)) { const n = s.next; s.next = null; if (n.after) api[method](q); if (n.throw) throw n.throw; return new Response(n.text ?? JSON.stringify(n.body), { status: n.status ?? 200, headers: n.headers ?? {} }); }
     return new Response(JSON.stringify(api[method](q)), { headers: { 'x-oauth-scopes': s.scopes, date: new Date(now.t + s.ahead).toUTCString() } });
   };
@@ -145,5 +147,38 @@ const netError = (code, syscall) => Object.assign(new TypeError('fetch failed'),
   const e = world(); e.s.next = { on: 'auth.test', body: { ok: true, url: 'https://evil.example/', team_id: 'T1', user_id: 'U0' } };
   await e.m.service.targets();
   check('links are only ever built on slack.com', e.connector.link('C1', '1.2', null) === '');
+}
+{ // a direct chat full of threads, and Slack's limits (second review, 5)
+  const { s, m } = world(); await write(m, { target: PRIYA, text: 'hi' });
+  for (let k = 0; k < 120; k++) { const t = s.add('D1', 'U1', `q${k}`); s.add('D1', 'U1', `a${k}`, { thread_ts: t }); }
+  const asked = (what) => s.calls.filter((c) => c.method === what).length;
+  s.limit = { 'conversations.replies': 50, 'conversations.history': 50 }; m.service.focus([rows(m)[0].key]);
+  for (let k = 0; k < 24; k++) { await m.service.tick(); m.now.t += 15_000; }
+  check('120 threads at 50 requests a minute: all of it is there in minutes', rows(m)[0].messages.length === 241 && texts(rows(m)[0]).every((t) => t !== null), rows(m)[0].messages.length);
+  let n = asked('conversations.replies'); m.now.t += 31_000; await m.service.tick();
+  check('…after that only a few are asked for each time', asked('conversations.replies') - n === 5, asked('conversations.replies') - n);
+  const head = s.msgs.find((x) => x.text === 'q100').ts; s.add('D1', 'U1', 'late one', { thread_ts: head }); m.now.t += 31_000; await m.service.tick();
+  check('…and one with something new at once', texts(rows(m)[0]).includes('late one'));
+  s.msgs.find((x) => x.text === 'a7').text = 'a7 edited'; for (let k = 0; k < 26; k++) { m.now.t += 31_000; await m.service.tick(); }
+  check('…an edit inside an old thread shows too', texts(rows(m)[0]).includes('a7 edited'));
+}
+{ // what Slack says about waiting
+  const { s, m, connector } = world(); await write(m, { target: OFFICE, text: 'Root' }); m.now.t += 6 * MIN;
+  s.next = { on: 'conversations.replies', status: 429, text: '', headers: { 'retry-after': '200' } }; await m.service.tick(); const n = s.calls.length;
+  for (let k = 0; k < 6; k++) { m.now.t += 30_000; await m.service.tick(); }
+  check('429 while reading: nothing is asked until the wait is over', s.calls.length === n, s.calls.slice(n).map((c) => c.method)); m.now.t += 30_000; await m.service.tick(); check('…then it is', s.calls.length > n);
+  s.next = { on: 'users.info', status: 429, text: '', headers: { 'retry-after': '600' } }; for (const u of ['UX', 'U3']) s.add('C1', u, `from ${u}`, { thread_ts: s.msgs[0].ts });
+  await readNow(m); const k = s.calls.filter((c) => c.method === 'users.info').length; await readNow(m); await readNow(m);
+  check('429 for a name: the messages come in, and names wait as long as Slack says', texts(rows(m)[0]).includes('from UX') && s.calls.filter((c) => c.method === 'users.info').length === k);
+  m.now.t += 10 * MIN; await readNow(m); check('…then they are there', rows(m)[0].messages.some((x) => x.author === 'Partner Person')); void connector;
+}
+{ // deleted, but its thread is still there
+  const { s, m } = world(); await write(m, { target: OFFICE, text: 'Root' }); s.add('C1', 'U1', 'reply', { thread_ts: s.msgs[0].ts }); await readNow(m);
+  Object.assign(s.msgs[0], { subtype: 'tombstone', text: 'This message was deleted.', user: 'USLACKBOT' }); await readNow(m);
+  check('your message deleted in Slack, replies left: shown as deleted, not as Slack\'s own words', rows(m)[0].messages[0].deleted && rows(m)[0].messages[0].text === null && texts(rows(m)[0])[1] === 'reply', rows(m)[0].messages);
+}
+{ // a bot's key would send as the bot
+  const { s, m, key } = world(); s.next = { on: 'auth.test', body: { ok: true, url: 'https://northwind.slack.com/', team_id: 'T1', user_id: 'U9', bot_id: 'B1' } };
+  const r = await m.service.connect('slack', 'a-bot-key'); check('a bot token is refused, and the one before it stays', !r.ok && r.error === 'refused' && key() === TOKEN, r);
 }
 done();

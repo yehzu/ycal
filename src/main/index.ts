@@ -1230,7 +1230,7 @@ if (isCliInvocation(process.argv)) {
     startTray(win);
     if (!demo) startMeetRecorder(win);
     if (!demo) startMeetImport(win);
-    startConnectors(win);
+    startConnectors();
     bindRecorderSetup(win);
     // First run of the installed app registers it as a login item, once.
     // After that only the Settings switch does. /Applications builds only.
