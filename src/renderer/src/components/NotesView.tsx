@@ -13,7 +13,7 @@
 // drive the REAL pipeline (recorderReprocess / recorderResummarize); "Apply
 // dictionary" rewrites terms locally in the overlay (instant, no re-run).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   CalendarEvent, GlossaryCategory, MeetingNote, MergedPart, MeetingNoteSummary, NoteAction, NoteOverlay,
   NoteSegment, NoteSpeaker, NoteStatus, NoteTerm, RecordingStatus,
@@ -29,7 +29,7 @@ import { OutsideBadge } from './OutsideBadge';
 import { ActionGroups } from './NoteActions';
 import { NoteMarkdown } from './NoteMarkdown';
 import { asOwnList, dropCopies, noteFixes, ownActionList, ownActions, ownList, shownActions, toggleShown, type ShownAction } from '@shared/noteActions';
-import { addTextFixes, applyTextFixes, listToSection, readActionTable, sectionToList, splitSections, type NoteSection } from '@shared/noteMarkdown';
+import { addTextFixes, applyTextFixes, arrangeNote, itemCount, listToSection, readActionTable, sectionToList, splitSections, type NoteSection } from '@shared/noteMarkdown';
 import { groupByOwner, type MeIdentity, type OwnerGroup } from '@shared/noteOwner';
 import { ADDED_NAME_MAX, addedSpeakers, speakerForName } from '@shared/addedSpeaker';
 
@@ -672,6 +672,7 @@ function NoteDoc({
   // Sections whose own version was replaced by the user's, shown as written.
   const [asWritten, setAsWritten] = useState<Partial<Record<SectionId, boolean>>>({});
   const [editingSec, setEditingSec] = useState<'summary' | 'decisions' | null>(null);
+  const { isOpen, setFold } = useFolds();
   // undefined = drop the user's version, back to the note's own.
   const setSection = (k: 'summary' | 'decisions', md: string | undefined): void => {
     if (md !== undefined) { setOwn(k, sectionToList(md)); return; }
@@ -1053,7 +1054,7 @@ function NoteDoc({
     const onScroll = (): void => {
       const top = el.getBoundingClientRect().top + 70;
       let active = 'summary';
-      ['summary', 'decisions', 'actions', 'transcript'].forEach((k) => {
+      ['summary', 'actions', 'decisions', 'transcript'].forEach((k) => {   // the page's order
         const s = secRefs.current[k];
         if (s && s.getBoundingClientRect().top <= top) active = k;
       });
@@ -1064,12 +1065,14 @@ function NoteDoc({
   }, [base.id, transcriptOpen]);
 
   const jump = (k: string): void => {
-    if (k === 'transcript' && !transcriptOpen) setTranscriptOpen(true);
+    const opens = (k === 'transcript' && !transcriptOpen) || (k === 'decisions' && !isOpen('decisions'));
+    if (k === 'transcript') setTranscriptOpen(true);
+    if (k === 'decisions') setFold('decisions', true);
     setTimeout(() => {
       const el = scrollRef.current; const s = secRefs.current[k];
       if (!el || !s) return;
       el.scrollTop += s.getBoundingClientRect().top - el.getBoundingClientRect().top - 56;
-    }, k === 'transcript' && !transcriptOpen ? 30 : 0);
+    }, opens ? 30 : 0);
   };
 
   const col = spkColor(base.hue);
@@ -1081,74 +1084,81 @@ function NoteDoc({
   const timeLabel = note.startedAt ? formatTime(new Date(note.startedAt)) : 'Recorded';
   const showSaved = !!savedTick && (Date.now() - savedTick < 1600);
   const speakerById: Record<string, NoteSpeaker> = Object.fromEntries(note.speakers.map((s) => [s.id, s]));
-  // Decisions of the full text are its top-level bullets; Actions counts only
-  // the user's own that are still open.
+  const ownDecisions = ownList(base, overlay, 'decisions');
+  const decisionsMd = ownDecisions ? listToSection(ownDecisions) : sections?.find((s) => s.key === 'decisions')?.body ?? '';
+  // Actions counts only the user's own that are still open.
   const counts: Record<string, number | null> = {
     summary: sections ? null : note.summary.length,
-    decisions: sections && !ownList(base, overlay, 'decisions')
-      ? sectionToList(sections.find((s) => s.key === 'decisions')?.body ?? '').length : note.decisions.length,
+    decisions: sections ? sectionCount(decisionsMd, ownDecisions) : note.decisions.length,
     actions: openMine, transcript: note.segments.length,
   };
 
-  const actionSection = (head: string, body: string | null): JSX.Element => {
-    const mine = ownActionList(base, overlay);
-    const table = body === null ? null : readActionTable(body);
-    // An action section that isn't the usual table is shown as written.
-    const plainText = body !== null && !table && !!body.trim() && !mine;
-    const written = !!asWritten.actions && !!mine && !!body?.trim();
-    return (
-      <section key="actions" className="nt-section" data-section="actions" ref={(el) => { secRefs.current.actions = el; }}>
-        <div className="nt-section-h">
-          <span>{head}</span>
-          <span className="nt-section-tools">
-            {mine && !!body?.trim() && <VersionToggle full={written} onChange={(v) => setAsWritten({ ...asWritten, actions: v })} />}
-            {!written && <button className="add" onClick={() => setActions([...note.actions, { id: 'a' + Date.now(), text: 'New action…', owner: 'Me', done: false }])}>+ action</button>}
-          </span>
-        </div>
-        {written ? <NoteMarkdown text={body!} id="actions" /> : plainText ? <>
-          <NoteMarkdown text={body!} id="actions" />
-          <ActionGroups groups={groups.filter((g) => g.mine)} onToggle={toggleDone} />
-        </> : <>
-          {!mine && table?.before && <NoteMarkdown text={table.before} id="actions.before" />}
-          <ActionGroups groups={groups} onToggle={toggleDone}
-            onText={(a, v) => setActions(v ? note.actions.map((x) => (x.id === a.id ? { ...x, text: v } : x)) : note.actions.filter((x) => x.id !== a.id))}
-            onOwner={(a, v) => setActions(note.actions.map((x) => (x.id === a.id ? { ...x, owner: v || null } : x)))}
-            onRemove={(a) => setActions(note.actions.filter((x) => x.id !== a.id))} />
-          {note.actions.length === 0 && <div className="nt-none">No action items.</div>}
-          {!mine && table?.after && <NoteMarkdown text={table.after} id="actions.after" />}
-        </>}
-      </section>
-    );
+  // The user's own items. Everybody else's are a folded line of their own
+  // (otherActions); a section that isn't the usual table is shown as written,
+  // since who has to do what can't be read from it.
+  const actionBody = sections?.find((s) => s.key === 'actions')?.body ?? '';
+  const ownActs = ownActionList(base, overlay);
+  const table = readActionTable(actionBody);
+  const actsAsText = !table && !!actionBody.trim() && !ownActs;
+  const actsWritten = !!asWritten.actions && !!ownActs && !!actionBody.trim();
+  const editActions = {
+    onToggle: toggleDone,
+    onText: (a: ShownAction, v: string): void => setActions(v ? note.actions.map((x) => (x.id === a.id ? { ...x, text: v } : x)) : note.actions.filter((x) => x.id !== a.id)),
+    onOwner: (a: ShownAction, v: string): void => setActions(note.actions.map((x) => (x.id === a.id ? { ...x, owner: v || null } : x))),
+    onRemove: (a: ShownAction): void => setActions(note.actions.filter((x) => x.id !== a.id)),
   };
+  const mineGroups = groups.filter((g) => g.mine);
+  const myActions = (
+    <section key="actions" className="nt-section" data-section="actions" ref={(el) => { secRefs.current.actions = el; }}>
+      <div className="nt-section-h">
+        <span>{actsAsText || actsWritten ? sections!.find((s) => s.key === 'actions')!.head : 'My action items'}</span>
+        <span className="nt-section-tools">
+          {ownActs && !!actionBody.trim() && <VersionToggle full={actsWritten} onChange={(v) => setAsWritten({ ...asWritten, actions: v })} />}
+          {!actsWritten && <button className="add" onClick={() => setActions([...note.actions, { id: 'a' + Date.now(), text: 'New action…', owner: 'Me', done: false }])}>+ action</button>}
+        </span>
+      </div>
+      {actsWritten ? <NoteMarkdown text={actionBody} id="actions" /> : actsAsText ? <>
+        <NoteMarkdown text={actionBody} id="actions" />
+        <ActionGroups groups={mineGroups} onToggle={toggleDone} />
+      </> : mineGroups.length ? <ActionGroups groups={mineGroups} titles={false} {...editActions} />
+        : <div className="nt-none">{note.actions.length ? 'No action items under your name.' : 'No action items.'}</div>}
+    </section>
+  );
+  const otherActions = !actsAsText && !actsWritten && (
+    <OtherActions key="actions-others" groups={groups} table={ownActs ? null : table} open={isOpen('actions-others')} onOpen={(v) => setFold('actions-others', v)} {...editActions} />
+  );
 
-  const textSection = (s: NoteSection, i: number): JSX.Element => {
+  // One section of the full text: read at once, or a line that unfolds.
+  const textSection = (s: NoteSection, folded: boolean): JSX.Element => {
     const k = s.key === 'summary' || s.key === 'decisions' ? s.key : null;
     const mine = k && ownList(base, overlay, k);
     const written = !!k && !!asWritten[k] && !!s.body.trim();
     const text = mine && !written ? listToSection(mine) : s.body;
-    const id = s.key === 'other' ? `other-${i}` : s.key;
+    const id = sectionId(s, sections!);
+    const tools = k && editingSec !== k && (
+      <span className="nt-section-tools">
+        {mine && !!s.body.trim() && <VersionToggle full={written} onChange={(v) => setAsWritten({ ...asWritten, [k]: v })} />}
+        {!(mine && written) && <button className="add" onClick={() => setEditingSec(k)}>Edit</button>}
+      </span>
+    );
+    const body = k && editingSec === k
+      ? <SectionEditor text={text} edited={!!mine} onCancel={() => setEditingSec(null)}
+          onRestore={() => { setEditingSec(null); setSection(k, undefined); }}
+          onSave={(v) => { setEditingSec(null); if (v.trim() !== text.trim()) setSection(k, v); }} />
+      : text.trim() ? <NoteMarkdown text={text} id={id} />
+      : s.level > 0 && (k || folded) ? <div className="nt-none">{k === 'summary' ? 'No summary yet.' : k ? 'No decisions recorded.' : 'Nothing here.'}</div> : null;
+    const ref = k ? (el: HTMLElement | null): void => { secRefs.current[k] = el; } : undefined;
+    if (folded) {
+      return <Fold key={id} id={id} head={s.head} count={sectionCount(text, mine && !written ? mine : null)} open={isOpen(id)} onOpen={(v) => setFold(id, v)} tools={tools} sectionRef={ref}>{body}</Fold>;
+    }
     return (
-      <section key={id} className="nt-section" data-section={id} ref={k ? (el) => { secRefs.current[k] = el; } : undefined}>
-        {s.level > 0 && (
-          <div className="nt-section-h">
-            <span>{s.head}</span>
-            {k && editingSec !== k && (
-              <span className="nt-section-tools">
-                {mine && !!s.body.trim() && <VersionToggle full={written} onChange={(v) => setAsWritten({ ...asWritten, [k]: v })} />}
-                {!(mine && written) && <button className="add" onClick={() => setEditingSec(k)}>Edit</button>}
-              </span>
-            )}
-          </div>
-        )}
-        {k && editingSec === k
-          ? <SectionEditor text={text} edited={!!mine} onCancel={() => setEditingSec(null)}
-              onRestore={() => { setEditingSec(null); setSection(k, undefined); }}
-              onSave={(v) => { setEditingSec(null); if (v.trim() !== text.trim()) setSection(k, v); }} />
-          : text.trim() ? <NoteMarkdown text={text} id={id} />
-          : s.level > 0 && k ? <div className="nt-none">{k === 'summary' ? 'No summary yet.' : 'No decisions recorded.'}</div> : null}
+      <section key={id} className="nt-section" data-section={id} ref={ref}>
+        {s.level > 0 && <div className="nt-section-h"><span>{s.head}</span>{tools}</div>}
+        {body}
       </section>
     );
   };
+  const layout = sections && arrangeNote(sections);
 
   // Locate the recording on disk (Finder). For a Drive-only note we fetch
   // it into the local cache first, then reveal that copy.
@@ -1280,7 +1290,7 @@ function NoteDoc({
 
         {/* jump nav */}
         <div className="nt-nav">
-          {([['summary', 'Summary'], ['decisions', 'Decisions'], ['actions', 'Actions'], ['transcript', 'Transcript']] as const).map(
+          {([['summary', 'Summary'], ['actions', 'Actions'], ['decisions', 'Decisions'], ['transcript', 'Transcript']] as const).map(
             ([k, lbl]) => (
               <button key={k} className={activeSec === k ? 'active' : ''} onClick={() => jump(k)}>
                 {lbl}{counts[k] !== null && <span className="n" title={k === 'actions' ? 'Your open action items' : undefined}>{counts[k]}</span>}
@@ -1307,8 +1317,14 @@ function NoteDoc({
           </div>
         )}
 
-        {/* THE NOTE — the full text, or (no summary.md) its lists */}
-        {sections ? sections.map((s, i) => (s.key === 'actions' ? actionSection(s.head, s.body) : textSection(s, i))) : <>
+        {/* THE NOTE — the summary and the user's own action items; the rest
+            is one line each until clicked. From the full text, or (no
+            summary.md) from its lists. */}
+        {layout ? <>
+          {layout.open.map((s) => textSection(s, false))}
+          {myActions}
+          <div className="nt-folds">{layout.folded.map((s) => (s.key === 'actions' ? otherActions : textSection(s, true)))}</div>
+        </> : <>
         {/* SUMMARY */}
         <section className="nt-section" ref={(el) => { secRefs.current.summary = el; }}>
           <div className="nt-section-h">
@@ -1330,12 +1346,13 @@ function NoteDoc({
           </ul>
         </section>
 
+        {myActions}
+
         {/* DECISIONS */}
-        <section className="nt-section nt-decisions" ref={(el) => { secRefs.current.decisions = el; }}>
-          <div className="nt-section-h">
-            <span>Decisions</span>
-            <button className="add" onClick={() => addListItem('decisions', 'New decision…')}>+ decision</button>
-          </div>
+        <div className="nt-folds">
+        <Fold id="decisions" head="Decisions" count={note.decisions.length} className="nt-decisions"
+          open={isOpen('decisions')} onOpen={(v) => setFold('decisions', v)} sectionRef={(el) => { secRefs.current.decisions = el; }}
+          tools={<button className="add" onClick={() => addListItem('decisions', 'New decision…')}>+ decision</button>}>
           <ul className="nt-bullets">
             {note.decisions.map((s, i) => (
               <li key={i} className="nt-bullet">
@@ -1349,9 +1366,9 @@ function NoteDoc({
               <li className="nt-bullet"><span className="mk" /><span className="tx" style={{ fontStyle: 'italic', color: 'var(--ink-faint)' }}>No decisions recorded.</span><span /></li>
             )}
           </ul>
-        </section>
-
-        {actionSection('Action items', null)}
+        </Fold>
+        {otherActions}
+        </div>
         </>}
 
         {/* TRANSCRIPT — collapsed by default */}
@@ -1461,30 +1478,96 @@ export function NoteDigest({ base, overlay, note, me, onToggle }: {
     ? noteLayout(applyTextFixes(base.markdown, noteFixes(base, overlay)), !!ownList(base, overlay, 'summary'))
     : ([['summary', 'Summary', note.summary], ['decisions', 'Decisions', note.decisions], ['actions', 'Action items', []]] as const)
       .map(([key, head, list]): NoteSection => ({ key, head, level: 2, body: list.map((s) => '- ' + s).join('\n') }))), [base, overlay, note]);
-  const shown = sections.map((s, i) => {
-    const id = s.key === 'other' ? `other-${i}` : s.key;
-    let body: JSX.Element | null = null;
-    if (s.key === 'actions') {
-      const table = ownActionList(base, overlay) ? null : readActionTable(s.body);
-      const plainText = !table && !ownActionList(base, overlay) && !!s.body.trim();
-      const list = plainText ? groups.filter((g) => g.mine) : groups;
-      if (plainText || list.length || table?.before || table?.after) body = <>
-        {(plainText || table?.before) && <NoteMarkdown text={plainText ? s.body : table!.before} id="actions.before" />}
-        <ActionGroups groups={list} onToggle={onToggle} />
-        {table?.after && <NoteMarkdown text={table.after} id="actions.after" />}
-      </>;
-    } else {
-      const own = s.key === 'summary' || s.key === 'decisions' ? ownList(base, overlay, s.key) : null;
-      const text = own ? listToSection(own) : s.body;
-      if (text.trim()) body = <NoteMarkdown text={text} id={id} />;
-    }
-    return body && <section key={id}>{s.level > 0 && <h4>{s.head}</h4>}{body}</section>;
-  }).filter(Boolean);
-  return shown.length ? <div className="nt-digest">{shown}</div> : <div className="b-nb-empty">No summary yet.</div>;
+  const { isOpen, setFold } = useFolds();
+  const { open, folded } = arrangeNote(sections);
+  const ownActs = ownActionList(base, overlay);
+  const actions = sections.find((s) => s.key === 'actions')!;
+  const table = ownActs ? null : readActionTable(actions.body);
+  const asText = !table && !ownActs && !!actions.body.trim();
+  const mine = groups.filter((g) => g.mine);
+  const textOf = (s: NoteSection): string => {
+    const own = s.key === 'summary' || s.key === 'decisions' ? ownList(base, overlay, s.key) : null;
+    return own ? listToSection(own) : s.body;
+  };
+  const summary = open.filter((s) => textOf(s).trim());
+  const rest = folded.filter((s) => (s.key === 'actions' ? !asText && hasOthers(groups, table) : textOf(s).trim()));
+  if (!summary.length && !note.actions.length && !asText && !rest.length) return <div className="b-nb-empty">No summary yet.</div>;
+  return (
+    <div className="nt-digest">
+      {summary.map((s) => {
+        const id = sectionId(s, sections);
+        return <section key={id} data-section={id}>{s.level > 0 && <h4>{s.head}</h4>}<NoteMarkdown text={textOf(s)} id={id} /></section>;
+      })}
+      {asText ? <section data-section="actions"><h4>{actions.head}</h4><NoteMarkdown text={actions.body} id="actions" /><ActionGroups groups={mine} onToggle={onToggle} /></section>
+        : note.actions.length > 0 && <section data-section="actions"><h4>My action items</h4>
+          {mine.length ? <ActionGroups groups={mine} titles={false} onToggle={onToggle} /> : <div className="nt-none">No action items under your name.</div>}</section>}
+      {rest.length > 0 && <div className="nt-folds">{rest.map((s) => {
+        const id = s.key === 'actions' ? 'actions-others' : sectionId(s, sections);
+        if (s.key === 'actions') return <OtherActions key={id} groups={groups} table={table} open={isOpen(id)} onOpen={(v) => setFold(id, v)} onToggle={onToggle} />;
+        return <Fold key={id} id={id} head={s.head} count={sectionCount(textOf(s), s.key === 'decisions' ? ownList(base, overlay, 'decisions') : null)} open={isOpen(id)} onOpen={(v) => setFold(id, v)}><NoteMarkdown text={textOf(s)} id={id} /></Fold>;
+      })}</div>}
+    </div>
+  );
 }
 
 // ── the full text's sections ────────────────────────────────────────────────
 type SectionId = 'summary' | 'decisions' | 'actions';
+
+/** Folded lines that start open. Which ones are open is never stored: a note always opens the same way. */
+const OPEN_AT_FIRST: ReadonlySet<string> = new Set(['followups']);
+
+function useFolds(): { isOpen: (id: string) => boolean; setFold: (id: string, open: boolean) => void } {
+  const [set, setSet] = useState<Record<string, boolean>>({});
+  return { isOpen: (id) => set[id] ?? OPEN_AT_FIRST.has(id), setFold: (id, open) => setSet((c) => ({ ...c, [id]: open })) };
+}
+
+/** Its data-section, and the first part of its blocks' data-nb. */
+const sectionId = (s: NoteSection, all: readonly NoteSection[]): string => (s.key === 'other' ? `other-${all.indexOf(s)}` : s.key);
+
+/** The number beside a section's name; none for prose. */
+const sectionCount = (md: string, own: readonly string[] | null = null): number | null => (md.trim() ? itemCount(md) ?? own?.length ?? null : 0);
+
+/** One section as a line — its name and how much is in it — that unfolds. */
+function Fold({ id, head, count, open, onOpen, tools, className, sectionRef, children }: {
+  id: string; head: string; count: number | null; open: boolean; onOpen: (open: boolean) => void;
+  tools?: React.ReactNode; className?: string; sectionRef?: (el: HTMLElement | null) => void; children: React.ReactNode;
+}) {
+  const bodyId = useId();
+  return (
+    <section className={'nt-section nt-fold' + (className ? ' ' + className : '')} data-section={id} ref={sectionRef}>
+      <div className="nt-fold-h">
+        <button className="nt-fold-b" aria-expanded={open} aria-controls={bodyId} onClick={() => onOpen(!open)}>
+          <span className={'chev' + (open ? ' open' : '')} aria-hidden="true">▸</span>
+          <span className="t">{head}</span>{count !== null && <span className="c">{count}</span>}
+        </button>
+        {open && tools}
+      </div>
+      {/* Kept while folded: it may hold an edit that isn't saved yet. */}
+      <div id={bodyId} className="nt-fold-c" hidden={!open}>{children}</div>
+    </section>
+  );
+}
+
+type ActionTable = ReturnType<typeof readActionTable>;
+const says = (md: string | undefined): boolean => /[^\s\-*_]/.test(md ?? '');   // more than a ruler
+const hasOthers = (groups: ReadonlyArray<OwnerGroup<ShownAction>>, table: ActionTable): boolean =>
+  groups.some((g) => !g.mine) || says(table?.before) || says(table?.after);
+
+/** Everybody else's action items, with what the file says around the table. */
+function OtherActions({ groups, table, open, onOpen, ...on }: {
+  groups: ReadonlyArray<OwnerGroup<ShownAction>>; table: ActionTable; open: boolean; onOpen: (open: boolean) => void;
+} & Omit<React.ComponentProps<typeof ActionGroups>, 'groups' | 'titles'>) {
+  if (!hasOthers(groups, table)) return null;
+  const others = groups.filter((g) => !g.mine);
+  const n = others.reduce((sum, g) => sum + g.items.length, 0);
+  return (
+    <Fold id="actions-others" head={n ? 'Others’ action items' : 'More on action items'} count={n || null} open={open} onOpen={onOpen}>
+      {says(table?.before) && <NoteMarkdown text={table!.before} id="actions.before" />}
+      <ActionGroups groups={others} {...on} />
+      {says(table?.after) && <NoteMarkdown text={table!.after} id="actions.after" />}
+    </Fold>
+  );
+}
 
 /** The note's sections as shown: Decisions and Action items always have a place, to add to. */
 function noteLayout(md: string, ownSummary: boolean): NoteSection[] {

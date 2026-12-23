@@ -39,10 +39,24 @@ try {
     await p.waitForFunction((t) => document.querySelector('.nt-title')?.textContent === t, {}, title); await sleep(150);
   };
   const heads = () => p.$$eval('.nt-doc .nt-section-h > span:first-child', (els) => els.map((e) => e.textContent));
+  // Folded lines: name, count, open or not — and whether what is in it can be seen.
+  const folds = (root = '.nt-doc') => p.$$eval(`${root} .nt-fold`, (els) => els.map((e) => { const b = e.querySelector('.nt-fold-b'), open = b.getAttribute('aria-expanded') === 'true'; if (open !== e.querySelector('.nt-fold-c').getClientRects().length > 0) throw new Error('open but not seen, or the other way round'); return [b.querySelector('.t').textContent, b.querySelector('.c')?.textContent ?? null, open]; }));
+  const fold = (id, root = '.nt-doc') => p.$eval(`${root} [data-section="${id}"] .nt-fold-b`, (b) => b.click()).then(() => sleep(100));
   const groups = (root) => p.$$eval(`${root} .nt-ag-g`, (gs) => gs.map((g) => [g.dataset.owner, [...g.querySelectorAll('.nt-ag-i')].map((i) => [i.querySelector('.tx').textContent, i.querySelector('.nt-ag-due')?.textContent ?? null, i.querySelector('.nt-checkbox') ? i.querySelector('.nt-checkbox').classList.contains('on') : null])]));
 
   await openNote('Rhapsody rollout review');
-  eq('every section of the file, in its order', await heads(), ['TL;DR', 'Decisions', 'Speaker mapping', 'Action items', 'Open questions', 'Follow-ups for me']);
+  const FOLDS = [['Decisions', '2', false], ['Others’ action items', '3', false], ['Open questions', '1', false], ['Follow-ups for me', '1', true]];
+  eq('opens with the summary and my action items', await heads(), ['TL;DR', 'My action items']);
+  eq('the rest is one line each, in the file\'s order; follow-ups open', await folds(), FOLDS);
+  T.check('nothing of a folded section, nor the speaker mapping, is on the page', await p.$eval('.nt-doc', (e) => !e.innerText.includes('Payments first') && !e.textContent.includes('Speaker mapping')));
+  eq('only my own items are read at once', await p.$$eval('.nt-doc .nt-ag-i', (l) => l.filter((e) => e.offsetParent).map((e) => e.closest('.nt-ag-g').dataset.owner)), ['Me', 'Me']);
+  await p.focus('.nt-doc [data-section=decisions] .nt-fold-b'); await p.keyboard.press('Enter'); await sleep(100); await fold('actions-others');
+  eq('Enter or a click unfolds a line, each on its own', (await folds()).map((f) => f[2]), [true, true, false, true]);
+  if (process.env.SHOT_OPEN) await p.screenshot({ path: process.env.SHOT_OPEN });
+  await openNote('GoNexus demo prep'); await openNote('Rhapsody rollout review');
+  eq('coming back to a note, it is folded again', await folds(), FOLDS);
+  await p.evaluate(() => [...document.querySelectorAll('.nt-nav button')].find((b) => b.textContent.startsWith('Decisions')).click()); await sleep(150);
+  eq('the Decisions tab unfolds them', (await folds())[0], ['Decisions', '2', true]);
   eq('nested decisions, a table, bold and italics', await p.evaluate(() => { const q = (s) => document.querySelectorAll('.nt-doc ' + s).length; return [q('[data-section=decisions] ul ul li'), q('[data-section=questions] td'), q('[data-section=summary] strong'), q('[data-section=summary] em')]; }), [2, 4, 1, 1]);
   eq('links open outside', await p.$$eval('.nt-doc .nt-md a, .nt-doc .nt-mdi a', (as) => as.map((a) => [a.href, a.target])), [['https://example.com/rollout', '_blank'], ['https://example.com/quota', '_blank']]);
   eq('each block and nested item has a place', await p.$$eval('[data-section=decisions] [data-nb]', (els) => els.map((e) => e.dataset.nb)), ['decisions.0', 'decisions.0.0', 'decisions.0.0.0', 'decisions.0.0.1', 'decisions.0.1']);
@@ -54,12 +68,14 @@ try {
 
   await p.click('.nt-doc .nt-ag-g.mine .nt-checkbox'); await sleep(120);
   eq('a tick stores the done state only', await overlay(), { actionDone: { 'write the rollback runbook#0': true } });
-  eq('…and is no longer counted', (await count())[2], '1');
+  eq('…and is no longer counted', (await count())[1], '1');
 
   // Edit a section.
   await press('Edit', '[data-section=decisions]');
   const area = '[data-section=decisions] textarea';
   T.check('the editor holds the section as written', (await p.$eval(area, (e) => e.value)).startsWith('- **Next teams**: Payments and Ops, in sprint 52\n  - Payments first'));
+  await p.focus(area); await p.keyboard.type('draft '); await fold('decisions'); await fold('decisions');
+  T.check('folding the line keeps an unsaved edit', (await p.$eval(area, (e) => e.value)).includes('draft '));
   await p.focus(area); await p.keyboard.press('Escape'); await sleep(120);
   T.check('Esc leaves it unchanged, the note stays open', !(await p.$(area)) && !!(await p.$('.nt-title')) && !(await overlay()).decisions);
   await press('Edit', '[data-section=decisions]'); await press('Save', '[data-section=decisions]');
@@ -87,6 +103,7 @@ try {
   T.check('Restore original leaves nothing of it', !Object.keys(await overlay()).some((k) => k.startsWith('decisions')), await overlay());
 
   // Edit an action, its owner; add one.
+  await fold('actions-others');
   await p.evaluate(() => [...document.querySelectorAll('.nt-doc .nt-ag-i .tx')].find((e) => e.textContent.startsWith('Tell Payments')).click()); await sleep(80);
   await composing('.nt-ag-i textarea', 'Enter'); T.check('Enter of an input method doesn\'t end the edit', !!(await p.$('.nt-ag-i textarea')));
   await p.keyboard.type('Tell *both* teams'); await p.keyboard.press('Enter'); await sleep(120);
@@ -100,10 +117,12 @@ try {
   // The same meeting on the intent page and in the calendar's side panel.
   await p.goto(`http://localhost:${port}/`, { waitUntil: 'networkidle0' });
   await openNote('GoNexus demo prep');
-  eq('a note without its full text shows its lists as before', [await heads(), await p.$$eval('.nt-doc .nt-bullet .tx', (e) => e.map((x) => x.textContent)), await groups('.nt-doc')], [['Summary', 'Decisions', 'Action items'], ['Demo flow agreed; the data seeding step is still manual.', 'Demo uses the staging tenant'], [['Person 1', [['Automate data seeding', null, null]]]]]);
+  eq('…folded the same way', await folds(), [['Decisions', '1', false], ['Others’ action items', '1', false]]);
+  eq('…and says so when nothing is mine', await p.$eval('.nt-doc [data-section=actions] .nt-none', (e) => e.textContent), 'No action items under your name.');
+  eq('a note without its full text shows its lists as before', [await heads(), await p.$$eval('.nt-doc .nt-bullet .tx', (e) => e.map((x) => x.textContent)), await groups('.nt-doc')], [['Summary', 'My action items'], ['Demo flow agreed; the data seeding step is still manual.', 'Demo uses the staging tenant'], [['Person 1', [['Automate data seeding', null, null]]]]]);
   await press('week'); await p.evaluate(() => [...document.querySelectorAll('.main *')].filter((e) => e.children.length === 0 && e.textContent.includes('Rhapsody rollout')).at(-1).click());
   await p.waitForSelector('.b-np .nt-ag'); await sleep(150);
-  eq('side panel: the same sections and groups', [await p.$$eval('.b-np .nt-digest h4', (e) => e.map((x) => x.textContent)), await groups('.b-np')], [['TL;DR', 'Decisions', 'Speaker mapping', 'Action items', 'Open questions', 'Follow-ups for me'], G]);
+  eq('side panel: the same sections, folds and groups', [await p.$$eval('.b-np .nt-digest h4', (e) => e.map((x) => x.textContent)), await folds('.b-np'), await groups('.b-np')], [['TL;DR', 'My action items'], FOLDS, G]);
   await p.evaluate(() => document.querySelector('.b-pop [aria-label=Close], .popover [aria-label=Close]')?.click()); await sleep(150);
   if (process.env.SHOT_SIDE) await p.screenshot({ path: process.env.SHOT_SIDE });
   await p.$eval('.b-np .nt-ag-g.mine .nt-checkbox', (e) => e.click()); await sleep(120);
