@@ -43,8 +43,10 @@ function MdField({ text, className, placeholder, label, onCommit }: {
   );
 }
 
-export function ActionGroups({ groups, onToggle, onText, onOwner, onRemove }: {
+export function ActionGroups({ groups, titles = true, onToggle, onText, onOwner, onRemove }: {
   groups: ReadonlyArray<OwnerGroup<ShownAction>>;
+  /** false where the heading above already says whose they are. */
+  titles?: boolean;
   onToggle: (a: ShownAction) => void;
   /** Absent = read only (ticks aside). */
   onText?: (a: ShownAction, v: string) => void;
@@ -55,7 +57,7 @@ export function ActionGroups({ groups, onToggle, onText, onOwner, onRemove }: {
     <div className="nt-ag">
       {groups.map((g) => (
         <div key={(g.mine ? 'me:' : 'o:') + g.key} className={'nt-ag-g' + (g.mine ? ' mine' : '')} data-owner={g.title}>
-          <div className="nt-ag-h">{g.title}</div>
+          {titles && <div className="nt-ag-h">{g.title}</div>}
           <ul>
             {g.items.map((a) => {
               // The cell's own words, where they say more than the group's name.

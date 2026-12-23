@@ -493,7 +493,7 @@ function EventNotePane({
           <div className="b-nb-empty">Loading the minutes…</div>
         ) : tab === 'notes' ? (
           <>
-            <NoteDigest base={base!} overlay={ov} note={note} me={me} onToggle={(a) => notes.patchOverlay(base!.id, (c) => toggleShown(c, a))} />
+            <NoteDigest key={base!.id} base={base!} overlay={ov} note={note} me={me} onToggle={(a) => notes.patchOverlay(base!.id, (c) => toggleShown(c, a))} />
             {note.segments.length > 0 && (
               <section>
                 <h4>Transcript</h4>
