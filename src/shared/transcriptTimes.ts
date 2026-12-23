@@ -136,7 +136,9 @@ export function judgeTranscript(text: string, map: TimeMap, opts: { record: Time
   if (decoded.length === 0) return { kind: 'fine', why: 'no-lines' };
   if (isRealTime(text, opts.record)) return { kind: 'fine', why: 'done' };
   if (map.maxShiftSec < MIN_SHIFT_SEC) return { kind: 'fine', why: 'no-shift' };
-  if (opts.gapCut) return { kind: 'skip', why: 'gap-cut' };
+  // A bare [gap …] line is what a gap cut leaves, also on a Mac without its gaps.json;
+  // the one for missing system audio says so and moves nothing.
+  if (opts.gapCut || /^\[gap [^\]\n]*\][ \t\r]*$/m.test(text)) return { kind: 'skip', why: 'gap-cut' };
   if (decoded.some((t, i) => i > 0 && t < decoded[i - 1])) return { kind: 'skip', why: 'out-of-order' };
   // Words after the last sound: made from another recording, or moved already.
   if (decoded[decoded.length - 1] > map.audioSec + 5) return { kind: 'skip', why: 'not-this-audio' };
