@@ -262,7 +262,10 @@ const now = () => (performance.timeOrigin + performance.now()) / 1000;
 // seconds, and the correlation then peaks at several lags at once.
 const gate = (k) => { let h = k | 0; h = Math.imul(h ^ (h >>> 16), 0x85ebca6b); h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35); return (h ^ (h >>> 16)) & 1; };
 const t0 = now(); let emitted = 0;
-if (mode === 'tap') fs.writeSync(2, 'stand-in tap: starting\\n');   // like coreaudio-tap, as its clock starts
+if (mode === 'tap') {   // what coreaudio-tap says, and when
+  fs.writeSync(2, 'stand-in tap: starting\\n');
+  setTimeout(() => fs.writeSync(2, 'stand-in tap: capture started\\n'), 300);
+}
 function tick() {
   const t = now();
   if (life && mode === 'mic' && t - t0 > life) process.exit(0);

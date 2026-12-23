@@ -12,7 +12,7 @@ ring, lock, t0 = array.array('f'), threading.Lock(), time.time()
 made = dropped = written = 0
 part = array.array('f')
 second = 0
-print('stand-in tap: starting', file=sys.stderr, flush=True)   # like coreaudio-tap, as its clock starts
+print('stand-in tap: starting', file=sys.stderr, flush=True)   # as coreaudio-tap does when its clock starts
 
 
 def capture():

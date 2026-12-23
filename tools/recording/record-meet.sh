@@ -347,7 +347,7 @@ parse_default_input_name() {
 # starts on the wrong mic beats one that starts late or never. (The bound
 # used to be "50 naps of 0.1 s", which measured ~10 s, not 5.) Prints
 # nothing on any failure; returns 124 when the lookup had to be abandoned.
-DEFAULT_INPUT_TIMEOUT_SECS=2
+DEFAULT_INPUT_TIMEOUT_SECS="${YCAL_DEFAULT_INPUT_SECS:-2}"   # the tests give a busy Mac more
 default_input_name() {
   local bin="${YCAL_SYSTEM_PROFILER:-/usr/sbin/system_profiler}" report pid began=$SECONDS timed_out=0
   command -v "$bin" >/dev/null 2>&1 || return 0
@@ -478,8 +478,10 @@ resolve_mic() {
 #         PUMP_TAP_WAIT_SECS (default 20)
 # The state file is one line, rewritten about once a second:
 #   <epoch of last real mic data, 0 = none yet> <real bytes> <silence bytes> <dropped bytes> <held up>
+# <waiting for system audio>
 # held up = 1 while the mux takes nothing and the queue is full: the feeder is
 # not read then, so the first number says nothing about the microphone.
+# waiting = 1 when system audio had not begun after PUMP_TAP_WAIT_SECS.
 mic_pump_program() {
   cat <<'PERL'
 use strict; use warnings;
@@ -500,35 +502,58 @@ $SIG{PIPE} = 'IGNORE';
 my $run = 1; $SIG{TERM} = $SIG{INT} = sub { $run = 0 };
 # O_RDWR on the source: the open never blocks and a feeder exiting is not EOF.
 sysopen(my $in, $src, O_RDWR | O_NONBLOCK) or die "pump: open $src: $!\n";
-# Blocks until the mux opens its end, which is when the recording begins.
-sysopen(my $o, $out, O_WRONLY) or die "pump: open $out: $!\n";
-fcntl($o, F_SETFL, fcntl($o, F_GETFL, 0) | O_NONBLOCK);
+# Both channels have to begin at the same moment, and the tap may start seconds
+# after the mux has opened this pipe: whatever went in before would push the mic
+# back by as much for the whole recording. The tap's clock starts as it writes
+# the first line of its log. Nothing is written until that is there, and then
+# this clock starts at that time. Never worked out from how the mux reads: a tap
+# that is late and a mux that is stuck look the same from here.
+# The time of the log is that of its first line as long as there is no other.
+# When there is (this process was held up, and the second comes soon), the first
+# was written after the last look that found none, and after the log was made.
+my ($t0, $looked) = (undef, time);
+sub tap_began {
+  my $now = time;
+  my @log = stat($taplog);
+  my $lines = 0;
+  if (@log && $log[7] > 0 && open(my $l, '<', $taplog)) { $lines++ while (<$l>); }
+  if (!$lines) { $looked = $now; return undef; }
+  return $log[9] < $now ? $log[9] : $now if $lines == 1;
+  my $made = 0;
+  if (open(my $b, '-|', '/usr/bin/stat', '-f', '%FB', $taplog)) { $made = (<$b> // 0) + 0; }
+  my $t = $made > $looked ? $made : $looked;
+  $t = $log[9] if $t > $log[9];
+  printf STDERR "pump: saw the start of system audio late, taking it as %.2f s ago\n", $now - $t;
+  return $t;
+}
+# The mux opens its end when the recording begins. Looked for rather than waited
+# for, so that the log is watched meanwhile.
+my $o;
+while (!sysopen($o, $out, O_WRONLY | O_NONBLOCK)) {
+  die "pump: open $out: $!\n" unless $!{ENXIO};
+  exit 0 unless $run;
+  $t0 //= tap_began();
+  select(undef, undef, undef, 0.005);
+}
 # Whatever the feeder queued before the mux was ready is stale: drop it.
 { my $junk; 1 while (sysread($in, $junk, 65536)); }
 my ($pending, $carry) = ('', '');
 my ($real, $sil, $drop, $last_real, $last_state) = (0, 0, 0, 0, 0);
-my $full = 0;
+my ($full, $waiting, $written) = (0, 0, 0);
 sub write_state {
   if (open(my $s, '>', "$state.tmp")) {
-    printf $s "%d %d %d %d %d\n", $last_real, $real, $sil, $drop, $full;
+    printf $s "%d %d %d %d %d %d\n", $last_real, $real, $sil, $drop, $full, $waiting;
     close $s; rename "$state.tmp", $state;
   }
 }
 write_state();
-# Both channels have to begin at the same moment, and the tap may start seconds
-# after the mux has opened this pipe: whatever went in before would push the mic
-# back by as much for the whole recording. The tap says when its clock starts, in
-# the first line of its log. Nothing is written until then, and then this clock
-# starts at that time. Never worked out from how the mux reads: a tap that is
-# late and a mux that is stuck look the same from here.
-my ($t0, $sent, $opened) = (undef, 0, time);
-while ($run && !defined $t0) {
-  my @log = stat($taplog);
+my ($sent, $opened) = (0, time);
+while ($run && !defined($t0 //= tap_began())) {
   my $now = time;
-  if (@log && $log[7] > 0) { $t0 = $log[9] < $now ? $log[9] : $now; last; }
+  # No word for that long: record the mic all the same, and say so.
   if ($now - $opened > ($ENV{PUMP_TAP_WAIT_SECS} // 20)) {
-    print STDERR "pump: no word from system audio, starting without it\n";
-    $t0 = $now; last;
+    print STDERR "pump: no word from system audio, going on without it\n";
+    ($t0, $waiting) = ($now, 1); write_state(); last;
   }
   # The mic is there all the same: `start` is waiting to hear that.
   my $heard = 0;
@@ -540,6 +565,15 @@ while ($run && !defined $t0) {
   select(undef, undef, undef, 0.01);
 }
 while ($run) {
+  if ($waiting && defined(my $t = tap_began())) {
+    # There it is after all. What has gone out stays where it is (little: without
+    # system audio the mux takes next to nothing), the rest goes on its clock.
+    my $half = -$written % $BPS;                     # a sample may be half written
+    $pending = substr($pending, 0, $half); $carry = '';
+    ($t0, $sent, $starved, $waiting) = ($t, $written + $half, 1, 0);
+    print STDERR "pump: system audio has begun, on its clock now\n";
+    write_state();
+  }
   my $now = time;
   my $target = int(($now - $t0) * $RATE) * $BPS;     # bytes that should exist by now
   my $first = !$last_real;
@@ -582,7 +616,7 @@ while ($run) {
   }
   while (length $pending) {
     my $w = syswrite($o, $pending);
-    if (defined $w) { substr($pending, 0, $w, ''); next; }
+    if (defined $w) { substr($pending, 0, $w, ''); $written += $w; next; }
     $run = 0 if $!{EPIPE};                           # the mux is gone
     last;                                            # EAGAIN: the pipe is full
   }
@@ -679,11 +713,11 @@ pump_last_real() {
   echo "$v"
 }
 
-# Is the pump held up by a mux that reads nothing?
-pump_held_up() {
-  local a b c d held="" f="${STATE_DIR}/${1}.mic.state"
-  if [[ -f "$f" ]]; then read -r a b c d held < "$f" || true; fi
-  [[ "$held" == "1" ]]
+# Field $2 of the pump's state (5 = held up, 6 = waiting for system audio): 1 or 0.
+pump_flag() {
+  local line=() f="${STATE_DIR}/${1}.mic.state"
+  if [[ -f "$f" ]]; then read -r -a line < "$f" || true; fi
+  if [[ "${line[$(( $2 - 1 ))]:-0}" == "1" ]]; then echo 1; else echo 0; fi
 }
 
 # What the watcher makes of the current feeder — pure, table-tested in
@@ -820,11 +854,11 @@ watch_recording() {
   local tap_seen=0 tap_lines sys_since=0 sys_missing=0 ev a b
   # Trigger 3 state. feed_pid is "" while there is no feeder to supervise.
   local feed_pid="" feed_started=0 mic_restarts=0 mic_streak=0 mic_next_try=0
-  local mic_gave_up=0 mic_absent_logged=0 now last_real delivered quiet_for alive verdict wait_s patience
+  local mic_gave_up=0 mic_absent_logged=0 now last_real delivered quiet_for alive verdict wait_s patience waiting sys_late=0 began
   local gap_log="${STATE_DIR}/${event_id}.mic-gap.log" mic_lost=0 mic_what
   if [[ -f "$pump_pid_file" ]]; then
     LIST_LIMIT=5
-    feed_started="$(date +%s)"
+    feed_started="$(date +%s)"; began="$feed_started"
     if [[ -f "$mic_pid_file" ]]; then
       feed_pid="$(cat "$mic_pid_file" 2>/dev/null)"
       FEED_NAME="${YCAL_WATCH_MIC:-}"
@@ -863,8 +897,17 @@ watch_recording() {
     # ── Trigger 3: mic supervision (feeder layout only) ────────────────
     if [[ -f "$pump_pid_file" ]]; then
       now="$(date +%s)"
+      # System audio that has not begun is system audio that is missing.
+      waiting="$(pump_flag "$event_id" 6)"
+      if (( waiting == 1 && sys_late == 0 )); then
+        sys_late=1; echo "lost $began" >> "$sys_log"
+        rec_log "$event_id" "system audio has not started — the microphone is recorded"
+      elif (( waiting == 0 && sys_late == 1 )); then
+        sys_late=0; echo "gap $began $now" >> "$sys_log"
+        rec_log "$event_id" "system audio has started after $(( now - began ))s"
+      fi
       # Held up: nobody is listening to the feeder, so its silence means nothing.
-      if [[ -n "$feed_pid" ]] && ! pump_held_up "$event_id"; then
+      if [[ -n "$feed_pid" ]] && (( $(pump_flag "$event_id" 5) == 0 )); then
         last_real="$(pump_last_real "$event_id")"
         alive=0; kill -0 "$feed_pid" 2>/dev/null && alive=1
         # Later than the second it was started in: that one may still hold
