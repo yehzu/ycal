@@ -43,7 +43,8 @@ function seedGoogle() {
   return { calendars, events };
 }
 
-export async function startGoogle() {
+/** `route` (tests/calendar-write) answers an events call itself: true = done. */
+export async function startGoogle({ route } = {}) {
   const data = seedGoogle();
   const requests = [];
   // rule({ kind: 'token' | 'list' | 'colors' | 'events', accountId, calendarId })
@@ -61,7 +62,7 @@ export async function startGoogle() {
       const kind = kindOf(url);
       const calendarId = kind === 'events' ? decodeURIComponent(url.pathname.split('/')[4]) : null;
       requests.push({ kind, accountId: token, calendarId });
-      const what = rule({ kind, accountId: token, calendarId }) ?? 'ok';
+      const what = rule({ kind, accountId: token, calendarId, method: req.method, path: url.pathname }) ?? 'ok';
       const send = (code, json) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
       if (what === 'reset') { req.socket.destroy(); return; }
       if (what === 'hang') { held.add(req.socket); return; }
@@ -77,10 +78,13 @@ export async function startGoogle() {
         })) });
         return;
       }
+      if (route?.({ method: req.method, accountId: token, calendarId, url, body, send, data, what, socket: req.socket })) return;
       const min = Date.parse(url.searchParams.get('timeMin'));
       const max = Date.parse(url.searchParams.get('timeMax'));
       const at = (d) => (d.dateTime ? Date.parse(d.dateTime) : new Date(`${d.date}T00:00:00`).getTime());
-      send(200, { items: data.events.filter((e) => e.calendarId === calendarId && at(e.end) > min && at(e.start) < max) });
+      const found = structuredClone(data.events.filter((e) => e.calendarId === calendarId && e.status !== 'cancelled' && at(e.end) > min && at(e.start) < max));
+      if (what.late) await new Promise((r) => setTimeout(r, what.late));     // read now, answered later
+      send(200, { items: found });
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -121,7 +125,8 @@ export async function buildMain({ also = '', extra = {} } = {}) {
         }
         return o.clients.get(a.id);
       };
-      export const renewAuthClient = (id) => { o.clients.delete(id); };`,
+      export const renewAuthClient = (id) => { o.clients.delete(id); };
+      export const accountGrantedScopes = async (a) => (o.scopes ? o.scopes(a.id) : null);`,
     ...extra,
   };
   await esbuild.build({

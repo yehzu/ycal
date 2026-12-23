@@ -33,6 +33,8 @@ interface Props {
   onOpenSearch: () => void;
   /** The intents tab exists only once an intent does (zero intents = the 0.8.57 look). */
   showIntents?: boolean;
+  /** A new event (calendarWrite.enabled); absent = no button. */
+  onNewEvent?: (beside: DOMRect) => void;
 }
 
 const VIEW_LABEL: Record<ViewMode, string> = {
@@ -44,7 +46,7 @@ const VIEW_KEY: Record<ViewMode, string> = {
 
 export function TopBar({
   view, setView, anchor, setAnchor, goToToday, loading, online, covered, neverSynced, syncError,
-  accounts, accountsActive, onPickerOpen, onOpenSettings, onOpenSearch, showIntents = false,
+  accounts, accountsActive, onPickerOpen, onOpenSettings, onOpenSearch, showIntents = false, onNewEvent,
 }: Props) {
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
   const mod = isMac ? '⌘' : '⌃';
@@ -128,6 +130,14 @@ export function TopBar({
             </button>
           ))}
         </div>
+        {onNewEvent && (
+          <button
+            className="b-ico tip no-drag" data-tip="New event" aria-label="New event"
+            onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); onNewEvent(new DOMRect(r.left - 8, r.bottom + 8, 0, 0)); }}
+          >
+            <Icon name="plus" />
+          </button>
+        )}
         <div className="b-sp" />
         {!online && (
           <span className="b-offline">

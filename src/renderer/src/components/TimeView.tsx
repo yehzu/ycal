@@ -7,6 +7,7 @@ import {
   DOW_SHORT, addDays, fmtDate, formatTime, getISOWeek, sameYMD,
 } from '../dates';
 import { Icon } from './Icon';
+import { useDragToCreate } from './NewEvent';
 import {
   compareEventsByStart, eventTouchesDay, isEventStartDay, isMultiDayAllDay,
   layoutRangeRibbons,
@@ -583,6 +584,7 @@ function DayColumn({
   const dateStr = fmtDate(day);
   const laid = layoutBlocks(events, tasks, day);
 
+  const create = useDragToCreate(colRef, dateStr, HOUR_HEIGHT);
   const [dropPreview, setDropPreview] = useState<{ y: number; min: number } | null>(null);
 
   const yToMin = (y: number): number => {
@@ -629,6 +631,7 @@ function DayColumn({
   return (
     <div
       ref={colRef}
+      onPointerDown={create.onPointerDown}
       className={colCls.join(' ')}
       title={unread ? UNREAD_TITLE : undefined}
       style={hInfo?.color ? ({ ['--h-color' as never]: hInfo.color }) : undefined}
@@ -747,6 +750,8 @@ function DayColumn({
           </button>
         );
       })}
+
+      {create.block}
 
       {/* Rest hours (before wake / after sleep) get a faint wash. */}
       <div className="b-rest" style={{ top: 0, height: Math.max(0, wakeY) }} />

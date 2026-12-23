@@ -22,6 +22,7 @@ import { avatarBg, initials } from './MacTitleBar';
 import { fmtDate } from '../dates';
 import { formatRhythmTime, resolveDefault } from '../rhythm';
 import { useConnectorsStore } from '../connectors';
+import { useWrite } from '../calendarWrite';
 import { ConnectorsSettings } from './ConnectorsUI';
 
 type TabId =
@@ -58,6 +59,8 @@ interface Props {
   setCalRole: (key: string, role: CalRole) => void;
   onAddAccount: () => void;
   onRemoveAccount: (id: string) => Promise<void> | void;
+  calendarWrite: boolean;
+  setCalendarWrite: (v: boolean) => void;
   // Tasks (active provider)
   taskProvider: TaskProviderInfo | null;
   taskProviders: TaskProviderInfo[];
@@ -230,6 +233,8 @@ export function SettingsModal(props: Props) {
                 setCalRole={props.setCalRole}
                 onAddAccount={props.onAddAccount}
                 onRemoveAccount={props.onRemoveAccount}
+                calendarWrite={props.calendarWrite}
+                setCalendarWrite={props.setCalendarWrite}
               />
             )}
             {tab === 'tasks' && (
@@ -670,7 +675,7 @@ function PrefsAccounts({
   accounts, accountsActive, toggleAccount,
   calendars, calVisible, toggleCal,
   calRoles, setCalRole,
-  onAddAccount, onRemoveAccount,
+  onAddAccount, onRemoveAccount, calendarWrite, setCalendarWrite,
 }: {
   accounts: AccountSummary[];
   accountsActive: Record<string, boolean>;
@@ -682,9 +687,26 @@ function PrefsAccounts({
   setCalRole: (key: string, role: CalRole) => void;
   onAddAccount: () => void;
   onRemoveAccount: (id: string) => Promise<void> | void;
+  calendarWrite: boolean;
+  setCalendarWrite: (v: boolean) => void;
 }) {
+  const write = useWrite();
+  const mustSignIn = write ? accounts.filter((a) => !write.mayWrite(a.id)) : [];
   return (
     <div className="pref-section">
+      <div className="pref-write">
+        <h3 className="pref-h">Replying and creating</h3>
+        <PrefRow
+          label="Reply to invites and create events"
+          hint="Off, yCal only reads your calendars. On, it can change events on calendars you own, once each account has signed in again on this Mac."
+        >
+          <PrefSwitch value={calendarWrite} onChange={setCalendarWrite} />
+        </PrefRow>
+        {mustSignIn.length > 0 && (
+          <div className="wr-perm"><span>Not allowed yet on this Mac: {mustSignIn.map((a) => a.email).join(', ')}</span>
+            <button onClick={write!.signInAgain}>Sign in again</button></div>
+        )}
+      </div>
       <h3 className="pref-h">Connected accounts</h3>
       {accounts.length === 0 && (
         <div className="pref-row-hint" style={{ margin: '4px 0 0' }}>

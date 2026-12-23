@@ -15,7 +15,7 @@ import { meetImportRequest, meetImportScanNow, meetImportStatus, startMeetImport
 import { removeAccount } from './tokenStore';
 import {
   fetchColors, forgetAccountEvents, listAccountSummaries, listAllCalendars, listEvents,
-  invalidateCalendarCache, invalidateEventsCache,
+  invalidateCalendarCache, invalidateEventsCache, ownEventsKept,
 } from './calendar';
 import {
   getWeatherUrl, setWeatherUrl, getUiSettings, setUiSettings, getTaskProviderId,
@@ -82,7 +82,9 @@ import {
 import {
   bindRecorderSetup, getRecorderSetupStatus, runDiarizeSetup, runRecorderSetup,
 } from './recorderSetup';
-import { loadPeopleText, savePeopleText } from './peopleStore';
+import { loadPeopleText, parsePeople, savePeopleText } from './peopleStore';
+import { calendarWriteEnabled, calendarWriteStatus, createCalendarEvent, replyToInvite } from './calendarWrite';
+import { guestSuggestions, type CreateRequest, type ReplyRequest, type WriteResult } from '@shared/calendarWrite';
 import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
   listMeetingArchive, uploadEventGlossarySidecar,
@@ -322,12 +324,20 @@ async function openQuickAdd(): Promise<void> {
   quickAddWindow = win;
 }
 
+function afterWrite(r: WriteResult): WriteResult {
+  if (r.events?.length) { refreshTraySoon(); scheduleAppleCalendarAutoSync(); }
+  return r;
+}
+
+const peopleNames = (): Map<string, string> => new Map(
+  [...parsePeople(loadPeopleText())].flatMap(([email, p]) => (p.name ? [[email, p.name] as const] : [])));
+
 function registerIpc() {
   ipcMain.handle(IPC.IsConfigured, () => isConfigured());
 
   ipcMain.handle(IPC.AddAccount, async () => {
     try {
-      const stored = await startAddAccount();
+      const stored = await startAddAccount(calendarWriteEnabled());
       invalidateCalendarCache();
       invalidateEventsCache();
       refreshTraySoon();
@@ -377,6 +387,14 @@ function registerIpc() {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
   });
+
+  // The only channels that change a Google calendar (off by default).
+  ipcMain.handle(IPC.CalendarWriteStatus, () => calendarWriteStatus());
+  ipcMain.handle(IPC.CalendarReply, async (_e, req: ReplyRequest) => afterWrite(await replyToInvite(req)));
+  ipcMain.handle(IPC.CalendarCreate, async (_e, req: CreateRequest) => afterWrite(await createCalendarEvent(req)));
+  ipcMain.handle(IPC.CalendarGuests, () => (calendarWriteEnabled()
+    ? guestSuggestions(ownEventsKept(), listAccountSummaries().map((a) => a.email), peopleNames(), Date.now())
+    : []));
 
   ipcMain.handle(IPC.GetColors, async () => {
     try {

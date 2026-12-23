@@ -12,6 +12,8 @@ import { MergeBadge } from './MergeBadge';
 import { PopoverAttendees } from './PopoverAttendees';
 import { TranscriptSheet } from './TranscriptSheet';
 import { Icon } from './Icon';
+import { PopoverReply } from './InviteReply';
+import { useWrite } from '../calendarWrite';
 
 interface TranscriptRequest {
   transcriptFile: string | null;
@@ -36,6 +38,17 @@ export function EventPopover({
   event, anchorRect, calendars, accounts, onClose, autoRecord, onOpenNotes,
 }: Props) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const write = useWrite();
+  const answerable = !!write?.canAnswer(event);
+  // The reply part grows (which dates? an error): keep the popover on screen.
+  const [height, setHeight] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!answerable || !el) return undefined;
+    const o = new ResizeObserver(() => setHeight(el.offsetHeight));
+    o.observe(el);
+    return () => o.disconnect();
+  }, [answerable]);
   const [pos, setPos] = useState({ top: 0, left: 0 });
   // Recording state for this specific event. Three sources:
   //   1. In-memory recordings (recording/processing/done/failed within
@@ -135,7 +148,7 @@ export function EventPopover({
     }
     top = Math.max(topMin, top);
     setPos({ top, left });
-  }, [anchorRect]);
+  }, [anchorRect, height]);
 
   const cal = calendars.find((c) => c.id === event.calendarId);
   const startD = new Date(event.allDay ? event.start + 'T00:00:00' : event.start);
@@ -256,12 +269,11 @@ export function EventPopover({
               <Icon name="ext" />
             </button>
           )}
-          {rLabel && (
-            // RSVP is display-only: yCal's Google scope is read-only, so the
-            // prototype's reply dropdown can't write back (see PR notes).
+          {rLabel && !(answerable && write?.mayWrite(event.accountId)) && (
             <span className={'b-rsvp ' + (rc ?? 'rsvp-accepted')}>{rLabel}</span>
           )}
         </div>
+        <PopoverReply event={event} />
       </div>
       {transcript && (
         <TranscriptSheet

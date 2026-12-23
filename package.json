@@ -42,6 +42,8 @@
     "test:meet-import": "node tests/meet-import/check.mjs && node tests/meet-import/pipeline.mjs",
     "test:offline": "node tests/offline/check.mjs && node tests/offline/watch.mjs && node tests/offline/recorder.mjs && node tests/offline/mirror.mjs",
     "test:offline-ui": "node tests/offline/ui.mjs",
+    "test:calendar-write": "node tests/calendar-write/check.mjs",
+    "test:calendar-write-ui": "node tests/calendar-write/ui.mjs",
     "test:connectors": "node tests/connectors/replies.mjs && node tests/connectors/sending.mjs && node tests/connectors/slack.mjs && node tests/connectors/wiring.mjs",
     "test:intent-split": "node tests/intent-split/check.mjs && node tests/intent-split/sync.mjs && node tests/intent-split/pipeline.mjs",
     "test:intent-split-ui": "node tests/intent-split/ui.mjs",
