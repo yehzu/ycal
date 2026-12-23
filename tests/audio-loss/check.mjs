@@ -143,10 +143,22 @@ async function offline() {
   check('the installed 8.1: ✗, and a notification that says words will be missing', !lossy.installed && /miss some words/.test(notice(lossy)?.title) && /10-20%/.test(notice(lossy)?.body), JSON.stringify(lossy));
   const newer = read('WARNING recording with ffmpeg 9.1: /x/ycal-ffmpeg is missing');
   check('the installed 9.1: ✗ and a notification, without that claim', !newer.installed && notice(newer) !== null && !/miss|10-20%/.test(notice(newer).title + notice(newer).body));
+  check('…once per launch, while the 8.1 is said every time', notice(newer).once === true && notice(lossy).once === false && notice(read('WARNING recording with ffmpeg (version unknown): x is missing')).once === false);
+  const vpio = path.join(SCRATCH, 'voiceproc-mic'); fake(vpio, 'x');
+  const voice = read(which({ YCAL_MIC_VPIO: '1', YCAL_VPIO_BIN: vpio }).stdout.split('\n')[1]);
+  check('the installed 8.1 with voice processing: said every time, without that claim', /^ffmpeg 8\.1\.1, older than 9\.1 /.test(voice.detail) && notice(voice).once === false && !/miss|10-20%/.test(notice(voice).title + notice(voice).body), JSON.stringify(voice));
+  check('…and with it on but its helper missing, the claim is back', /miss some words/.test(notice(read(which({ YCAL_MIC_VPIO: '1', YCAL_VPIO_BIN: `${vpio}-gone` }).stdout.split('\n')[1])).title));
   check('no usable answer: ✗', !read('which-ffmpeg failed: script timed out').installed && !read('').installed);
   const recorder = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
   const started = recorder.slice(recorder.indexOf("[RECORD_SH, 'start', ev.id"), recorder.indexOf("console.error('[yCal recorder] start failed'"));
   check('every start looks at it', started.includes('noteStartedFfmpeg(startStderr);') && started.includes('onStderr:'));
+  const told = recorder.slice(recorder.indexOf('function noteStartedFfmpeg('), recorder.indexOf('export function startMeetRecorder('));
+  const launch = () => new Function('readRecorderFfmpegLine', 'noteRecorderFfmpeg', 'recorderFfmpegNotice', 'notify',
+    `${esbuild.transformSync(told, { loader: 'ts' }).code}; return noteStartedFfmpeg;`);
+  const notes = (...lines) => { let n = 0; const f = launch()(read, () => {}, notice, () => { n++; }); for (const l of lines) f(`[record-meet] ${l}\n`); return n; };
+  const l91 = 'WARNING recording with ffmpeg 9.1: x is missing', l81 = which().stdout.split('\n')[1];
+  check('three recordings in one launch: 9.1 is told once, 8.1 three times, and 9.1 does not hide a later 8.1',
+    notes(l91, l91, l91) === 1 && notes(l81, l81, l81) === 3 && notes(l91, l81, l91, l81) === 3, `${notes(l91, l91, l91)} ${notes(l81, l81, l81)} ${notes(l91, l81, l91, l81)}`);
   const pattern = /const line = (\/.+\/m)\.exec\(stderr\)/.exec(recorder)?.[1];
   const said = `[record-meet] mic: x\n${lib('rec_log ev "$(recorder_ffmpeg_line)"', { PATH }).stderr}[record-meet] started`;
   const heard = pattern && new RegExp(pattern.slice(1, -2), 'm').exec(said)?.[1];

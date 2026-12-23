@@ -165,6 +165,11 @@ recorder_ffmpeg_line() {
   if [[ -z "$REC_FFMPEG_NOT_OWN" ]]; then echo "$what"; return 0; fi
   if ffmpeg_drops_mic_audio "$REC_FFMPEG_VERSION"; then
     loses=", which drops 10-20% of the sound (fixed in ffmpeg 9.1)"
+    # The loss is in ffmpeg's own microphone input, and voice processing hands
+    # the mic over through a pipe instead.
+    if [[ "${YCAL_MIC_VPIO:-}" == "1" && -x "$VPIO_BIN" ]]; then
+      loses=", older than 9.1 but not the one opening the mic (voice processing is)"
+    fi
   fi
   echo "WARNING ${what}${loses}: ${REC_FFMPEG_NOT_OWN}"
 }

@@ -746,8 +746,11 @@ function noteStartedFfmpeg(stderr: string): void {
   const state = readRecorderFfmpegLine(line);
   noteRecorderFfmpeg(state);
   const notice = recorderFfmpegNotice(state);
-  if (notice) notify(notice.title, notice.body);
+  if (!notice || (notice.once && toldInstalledFfmpeg)) return;
+  if (notice.once) toldInstalledFfmpeg = true;
+  notify(notice.title, notice.body);
 }
+let toldInstalledFfmpeg = false;           // this launch
 
 export function startMeetRecorder(mainWindow: BrowserWindow): void {
   // The whole pipeline assumes macOS — ScreenCaptureKit, avfoundation,
