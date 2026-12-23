@@ -488,7 +488,7 @@ A null return from `computeDayLoad` means "nothing scheduled" — callers skip r
 - **Turned away for coming too fast** (429, `rateLimitExceeded`): a reply waits and is sent again up to three times (`BACKOFF_MS`), then it is a refusal. A used-up daily quota is not tried again.
 - **An event the user organizes** is refused by main as well (`canAnswer` only hides the buttons).
 - **A failure stays on screen until it is answered again or dismissed.** It is kept by event and always in the left column too: the popover may be closed by then.
-- **An event can't be made twice**: its Google id is the hash of the form's `requestId`, kept when it is tried again; a 409 means an earlier try got through, and what changed since is patched in.
+- **An event can't be made twice**: its Google id is the hash of the form's `requestId`, kept when it is tried again; a 409 means an earlier try got through, and what changed since is patched in (guests taken off too). That holds on one calendar only, so once a try may have got through the form keeps its calendar (`sentTo`). A patch that fails is `created`: the event is there without the changes, never "Not created".
 - **A refresh already on its way** when something is written would take it off the screen again: `listEvents` lays the writes of the last seconds over what it read (`withWrites`).
 - **5 seconds of Undo** live in the renderer (`UNDO_MS`); until then nothing has left the Mac, and a quit sends nothing. Another reply sends the waiting one at once, except while a note is being written for it: then the other is held.
 - Guest suggestions come from the kept events of the accounts' primary calendars (`guestSuggestions`: recent and small meetings first), names from people.md first. No contacts or directory permission.

@@ -38,7 +38,8 @@ export interface CreateRequest {
 // refused     Google said no
 // gone        the event is not there any more
 // unknown     no answer: it may or may not have gone through
-export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown';
+// created     an earlier try had made the event; what was changed since is not in it
+export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown' | 'created';
 
 export type WriteResult =
   | { ok: true; events: CalendarEvent[] }
@@ -84,6 +85,11 @@ export function unansweredInvites(events: readonly CalendarEvent[], calendars: r
 export function withAnswer(e: CalendarEvent, answer: CalendarEvent['rsvp']): CalendarEvent {
   if (!answer) return e;
   return { ...e, rsvp: answer, ...(e.attendees ? { attendees: e.attendees.map((a) => (a.self ? { ...a, rsvp: answer } : a)) } : {}) };
+}
+
+/** A Google Calendar link opened as the account it belongs to, not the browser's first one. */
+export function asAccount(link: string, email: string): string {
+  try { const u = new URL(link); u.searchParams.set('authuser', email); return u.href; } catch { return link; }
 }
 
 export const isEmail = (s: string): boolean => /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>".]+$/.test(s);

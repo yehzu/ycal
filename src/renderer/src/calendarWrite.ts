@@ -117,7 +117,7 @@ export function useCalendarWrite(p: {
 
   const settle = useCallback((r: WriteResult, created: boolean) => {
     if (r.ok && r.events.length) applyWritten(r.events, created);
-    if (r.ok || r.reason === 'unknown' || r.reason === 'gone') void refreshEvents();
+    if (r.ok || r.reason === 'unknown' || r.reason === 'gone' || r.reason === 'created') void refreshEvents();
     if (!r.ok && r.reason === 'permission') void readStatus();
   }, [applyWritten, refreshEvents, readStatus]);
 

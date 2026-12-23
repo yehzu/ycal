@@ -2,7 +2,7 @@
 // still needs a reply, and the bar that waits before anything is sent.
 import { useEffect, useRef, useState } from 'react';
 import type { CalendarEvent } from '@shared/types';
-import { ANSWER_WORD, type InviteAnswer } from '@shared/calendarWrite';
+import { ANSWER_WORD, asAccount, type InviteAnswer } from '@shared/calendarWrite';
 import { UNDO_MS, eventKey, useWrite, type CalendarWrite, type ReplyError } from '../calendarWrite';
 import { DOW_SHORT, MONTH_SHORT, formatTime } from '../dates';
 
@@ -28,11 +28,14 @@ function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?:
 
 /** Why only one date of a series is answered here, and where all of them are. */
 function WholeSeries({ event }: { event: CalendarEvent }) {
+  const w = useWrite()!;
   if (!event.recurringEventId) return null;
+  const email = w.accounts.find((a) => a.id === event.accountId)?.email;
+  const link = event.htmlLink && email ? asAccount(event.htmlLink, email) : event.htmlLink;
   return (
     <div className="wr-series">
       yCal answers this date only.{' '}
-      {event.htmlLink && <button onClick={() => window.open(event.htmlLink!, '_blank', 'noopener')}>Answer the whole series in Google Calendar</button>}
+      {link && <button onClick={() => window.open(link, '_blank', 'noopener')}>Answer the whole series in Google Calendar</button>}
     </div>
   );
 }

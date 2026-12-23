@@ -205,7 +205,15 @@ export function createCalendarEvent(req: CreateRequest): Promise<WriteResult> {
       if (there === null) throw conflict ? new Failed('refused', 'Google refused it.') : f;
       if (there.status === 'cancelled') throw new Failed('refused', 'This event was created and deleted again. Start a new one.');
       // An earlier try got through; changed since → bring it up to date.
-      made = same(there) ? there : (await onCalendar(req.accountId, 'events.patch', (c, o) => c.events.patch({ ...at, sendUpdates, requestBody: body }, { ...o, ...ONCE }))).data;
+      const had = (there.attendees ?? []).length > 0;
+      try {
+        // Guests taken off since have to be named as gone, and hear of it.
+        made = same(there) ? there : (await onCalendar(req.accountId, 'events.patch', (c, o) =>
+          c.events.patch({ ...at, sendUpdates: had ? 'all' : sendUpdates, requestBody: { ...body, attendees: body.attendees ?? [] } }, { ...o, ...ONCE }))).data;
+      } catch (x) {
+        const f = failure(x);
+        throw new Failed('created', `The event was already created by an earlier try${f.reason === 'unknown' ? '; yCal can’t tell whether your latest changes are in it' : ', but without your latest changes'}. ${f.message}`);
+      }
     }
     if (!same(made)) {
       const there = await find().catch(() => null);

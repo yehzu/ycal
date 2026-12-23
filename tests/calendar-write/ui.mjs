@@ -177,7 +177,7 @@ const scenarios = {
     await u.shot('3-this-date');
     await u.page.evaluate(() => { window.__opened = []; window.open = (url) => { window.__opened.push(url); return null; }; });
     await u.click('Answer the whole series in Google Calendar', '.b-pop button');
-    check('… the link opens that date at Google, and sends nothing', [await u.page.evaluate(() => window.__opened), u.G.writes.length, await u.page.$('.wr-wait')], [['https://www.google.com/calendar/event?eid=s_0'], 0, null]);
+    check('… the link opens that date at Google, as that account, and sends nothing', [await u.page.evaluate(() => window.__opened), u.G.writes.length, await u.page.$('.wr-wait')], [['https://www.google.com/calendar/event?eid=s_0&authuser=work%40example.com'], 0, null]);
     await u.click('Maybe', '.wr-btns button');
     await u.page.waitForSelector('.wr-wait');
     check('series: waits with an Undo at once, and says it is this date', [/Sending Maybe · Weekly sync · this date/.test(await u.text('.wr-wait')), u.G.writes.length], [true, 0]);
@@ -346,6 +346,44 @@ const scenarios = {
     await sleep(700);
     check('create: on the grid, once, also after the refresh', [await u.page.$$eval('.tv-event[title="Quarter plan: sdf"]', (x) => x.length), await u.page.$('.wr-new'), await u.page.$('.wr-draft')], [1, null, null]);
     check('create: no errors', u.errors, []);
+  },
+
+  async createUnsure() {
+    // It got through, and nobody could tell.
+    const u = await open();
+    await u.page.click('[aria-label="New event"]');
+    await u.page.waitForSelector('.wr-title');
+    await u.page.type('.wr-title', 'Quiet hour');
+    const cal = () => u.page.$eval('[aria-label="Calendar"]', (s) => [s.matches(':disabled'), s.value, s.options.length > 1]);
+    const [, chosen] = await cal();
+    check('unsure: the calendar can be chosen before anything is sent', await cal(), [false, chosen, true]);
+    let dead = false;
+    u.G.set((q) => { if (q.method === 'POST') { dead = true; return { lost: true }; } return dead ? 'reset' : 'ok'; });
+    await u.page.focus('.wr-title');
+    await u.page.keyboard.press('Enter');
+    await u.page.waitForSelector('.wr-new .wr-err', { timeout: 9000 }).catch(() => {});
+    check('created or not, nobody can tell: the calendar stays, the rest can be changed', [/can’t tell whether the event was created/.test(await u.text('.wr-new .wr-err')), await cal(), await u.page.$eval('.wr-title', (e) => e.disabled), await u.text('.wr-kept')], [true, [true, chosen, true], false, 'The event may already be on this calendar.']);
+    await u.shot('13-unsure');
+    u.G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok'));
+    await u.page.focus('.wr-title');
+    await u.page.keyboard.type(', longer');
+    await u.page.keyboard.press('Enter');
+    await u.until(() => /already created/.test(document.querySelector('.wr-new .wr-err')?.innerText));
+    check('… it was, and the change is refused: says so, not that nothing was created', [/^The event was already created by an earlier try, but without your latest changes\. Google refused it/.test(await u.text('.wr-new .wr-err')), /Not created|No invites/.test(await u.text('.wr-new .wr-err')), await cal()], [true, false, [true, chosen, true]]);
+    u.G.set((q) => (q.method === 'POST' ? { status: 403, reason: 'forbidden' } : 'ok'));
+    await u.page.focus('.wr-title');
+    await u.page.keyboard.press('Enter');
+    await u.until(() => /^Not saved/.test(document.querySelector('.wr-new .wr-err')?.innerText));
+    check('… nor when a later try is refused altogether', /^Not saved\. (?!.*(Not created|No invites))/.test(await u.text('.wr-new .wr-err')), true);
+    u.G.set('ok');
+    await u.page.focus('.wr-title');
+    await u.page.keyboard.press('Enter');
+    await u.toast();
+    check('… and in the end one event, up to date', u.G.data.events.filter((e) => /^Quiet hour/.test(e.summary)).map((e) => [e.calendarId, e.summary]), [[chosen.split('|')[1], 'Quiet hour, longer']]);
+    await u.page.click('[aria-label="New event"]');
+    await u.page.waitForSelector('.wr-title');
+    check('… a new form can choose its calendar again', (await cal())[0], false);
+    check('unsure: no errors', u.errors, []);
   },
 
   async createAlone() {

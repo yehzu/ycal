@@ -219,6 +219,36 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
   const again = await create({ title: 'Planning, longer', end: new Date(T0 + 2 * HOUR).toISOString() });
   check('… tried again after a change: the one event, brought up to date', [again.ok, G.data.events.filter((e) => /^Planning/.test(e.summary)).map((e) => [e.summary, Date.parse(e.end.dateTime)])], [true, [['Planning, longer', T0 + 2 * HOUR]]]);
 }
+/** The first try got through, and nobody could tell. */
+const half = async (o) => {
+  const w = await world();
+  let dead = false;
+  w.G.set((q) => { if (q.method === 'POST') { dead = true; return { lost: true }; } return dead ? 'reset' : 'ok'; });
+  const first = await w.create(o);
+  w.G.writes.length = 0;
+  return { ...w, first };
+};
+for (const [name, rule, says] of [['refused', { status: 403, reason: 'forbidden' }, ', but without your latest changes. '], ['cut off', 'reset', '; yCal can’t tell whether your latest changes are in it. '], ['not allowed', { status: 403, reason: 'insufficientPermissions' }, ', but without your latest changes. ']]) {
+  const { G, create, first } = await half();
+  G.set((q) => (q.method === 'PATCH' ? rule : 'ok'));
+  const r = await create({ title: 'Planning, longer' });
+  check(`created before, and its update is ${name}: says it is there, and what of the changes`, [first.reason, r.ok, r.reason, r.message.startsWith(`The event was already created by an earlier try${says}`), G.data.events.filter((e) => /^Planning/.test(e.summary)).map((e) => e.summary)], ['unknown', false, 'created', true, ['Planning']]);
+  G.set('ok');
+  check('… tried again: up to date, still one event', [(await create({ title: 'Planning, longer' })).ok, G.data.events.filter((e) => /^Planning/.test(e.summary)).map((e) => e.summary)], [true, ['Planning, longer']]);
+}
+{
+  const { G, create } = await half();
+  G.set('ok');
+  const r = await create({ guests: [] });
+  const w = G.writes.find((x) => x.method === 'PATCH');
+  check('created before, then every guest taken off: they are off it, and told', [r.ok, w?.body.attendees, w?.sendUpdates, G.data.events.find((e) => e.summary === 'Planning').attendees], [true, [], 'all', []]);
+}
+{
+  const { G, create } = await half({ guests: [] });
+  G.set('ok');
+  const r = await create({ guests: [], title: 'Planning, longer' });
+  check('created before without guests, changed: nobody is mailed', [r.ok, G.writes.filter((x) => x.method === 'PATCH').map((x) => x.sendUpdates)], [true, ['none']]);
+}
 {
   const { G, create } = await world();
   const r = await Promise.all([create(), create(), create()]);
@@ -280,6 +310,7 @@ for (const [name, rule, want] of [
   check('guests: past meetings counted', [s[0].meetings, s.find((x) => x.email.startsWith('soon')).meetings], [2, 0]);
   truthy('guests: no rooms, no accounts of the user, nobody from a declined event', !s.some((x) => /calendar\.google|home@|work@|^no@/.test(x.email)));
   check('typing: starts of either name, then anywhere', [main.matchGuests(s, 'fri', new Set())[0].email, main.matchGuests(s, 'LEE', new Set())[0].email, main.matchGuests(s, 'ann', new Set(['ann@example.com'])).length, main.matchGuests(s, '', new Set()).length], ['old.friend@example.com', 'ann@example.com', 0, 6]);
+  check('a link to Google Calendar names the account', [main.asAccount('https://www.google.com/calendar/event?eid=abc', 'a+b@example.com'), main.asAccount('not a link', 'a@b.co')], ['https://www.google.com/calendar/event?eid=abc&authuser=a%2Bb%40example.com', 'not a link']);
   check('addresses', ['a@b.co', 'a.b+c@d-e.com', 'ann', 'a@b', 'a b@c.com', 'a@b.com,'].map(main.isEmail), [true, true, false, false, false, false]);
 }
 

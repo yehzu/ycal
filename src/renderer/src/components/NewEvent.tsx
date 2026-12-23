@@ -30,7 +30,11 @@ function Form({ w, draft }: { w: CalendarWrite; draft: Draft }) {
   const [picked, setPicked] = useState<string | null>(null);
   const domain = guestList[0]?.email.split('@')[1];
   const first = own.find((c) => c.primary && domain && w.accounts.find((a) => a.id === c.accountId)?.email.endsWith(`@${domain}`)) ?? own[0];
-  const cal = own.find((c) => `${c.accountId}|${c.id}` === picked) ?? first;
+  // Once a try may have got through, the event stays on that calendar: its id
+  // keeps it from being made twice there, not on another one.
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const chosen = own.find((c) => `${c.accountId}|${c.id}` === (sentTo ?? picked));
+  const cal = chosen ?? (sentTo ? undefined : first);
   const me = w.accounts.find((a) => a.id === cal?.accountId)?.email ?? '';
   const [guests, setGuests] = useState<Guest[]>([]);
   const [phase, setPhase] = useState<'edit' | 'wait' | 'busy'>('edit');
@@ -66,8 +70,10 @@ function Form({ w, draft }: { w: CalendarWrite; draft: Draft }) {
     });
     if (r.ok) return;                                                       // the form is gone
     setPhase('edit');
+    const mayExist = r.reason === 'unknown' || r.reason === 'created';
+    if (mayExist) setSentTo(`${cal!.accountId}|${cal!.id}`);
     setError({
-      text: r.reason === 'unknown' ? r.message : `Not created. ${r.message}${guests.length ? ' No invites were sent.' : ''}`,
+      text: mayExist ? r.message : sentTo ? `Not saved. ${r.message}` : `Not created. ${r.message}${guests.length ? ' No invites were sent.' : ''}`,
       permission: r.reason === 'permission',
     });
   };
@@ -121,7 +127,7 @@ function Form({ w, draft }: { w: CalendarWrite; draft: Draft }) {
           </div>
           <div className="wr-row"><Icon name="cal" size={14} />
             <i style={{ background: cal.color }} />
-            <select className="wide" aria-label="Calendar" value={`${cal.accountId}|${cal.id}`} onChange={(e) => setPicked(e.target.value)}>
+            <select className="wide" aria-label="Calendar" value={`${cal.accountId}|${cal.id}`} disabled={!!sentTo} onChange={(e) => setPicked(e.target.value)}>
               {w.accounts.filter((a) => own.some((c) => c.accountId === a.id)).map((a) => (
                 <optgroup key={a.id} label={a.email}>
                   {own.filter((c) => c.accountId === a.id).map((c) => <option key={c.id} value={`${c.accountId}|${c.id}`}>{c.name}</option>)}
@@ -129,6 +135,7 @@ function Form({ w, draft }: { w: CalendarWrite; draft: Draft }) {
               ))}
             </select>
           </div>
+          {sentTo && <div className="wr-kept">The event may already be on this calendar.</div>}
           <div className="wr-row top"><Icon name="ppl" size={14} />
             <Guests all={guestList} me={me} guests={guests} setGuests={setGuests} />
           </div>
