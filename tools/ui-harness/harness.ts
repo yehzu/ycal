@@ -182,6 +182,7 @@ async function boot(): Promise<void> {
     onStatus: (st) => { for (const fn of batchListeners) fn(st); },
   });
 
+  let micSwitch = false;
   const impl: Record<string, (...a: Json[]) => unknown> = {
     isConfigured: () => Promise.resolve(true),
     listAccounts: () => Promise.resolve(data.accounts),
@@ -340,6 +341,8 @@ async function boot(): Promise<void> {
     recorderListRecent: () => Promise.resolve([]),
     meetingArchiveList: () => ok({ archives: [] }),
     updateGetStatus: () => Promise.resolve({ state: 'idle' }),
+    micSwitchGet: () => Promise.resolve(micSwitch),
+    micSwitchSet: (on: boolean) => { micSwitch = on; return Promise.resolve(micSwitch); },
   };
 
   // ?connectors=on|new|nokey: messages from an intent (connectors.ts), filed

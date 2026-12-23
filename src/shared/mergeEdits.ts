@@ -80,7 +80,7 @@ export function mergedLabel(label: string, k: number, split: ReadonlySet<string>
 const labelOf = (label: string, part: PartShape, k: number, split: ReadonlySet<string>): string =>
   (part.added ? `S${k}·${label}` : mergedLabel(label, k, split));
 
-/** A merged transcript up to (and with) its first `n` spoken lines, and what is said about system audio after them. */
+/** A merged transcript up to (and with) its first `n` spoken lines, and what is said about missing audio after them. */
 export function firstLines(merged: string, n: number): string {
   const out: string[] = [];
   let seen = 0;

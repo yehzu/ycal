@@ -14,6 +14,7 @@ import type {
 import { useGlossary } from '../glossary';
 import { DEFAULT_SUMMARY_PROMPT_FOR_SETTINGS } from '@shared/recorderPrompt';
 import { WHISPER_MODELS } from '@shared/whisperModels';
+import { missingNow } from '@shared/systemAudioGap';
 import { DEFAULT_LOAD_BANDS } from '@shared/types';
 import { ACTIVE_MEET_IDLE_THRESHOLD_SECS } from '@shared/activeMeetPresence';
 import { calKey } from '../store';
@@ -489,6 +490,26 @@ function PrefOpenAtLogin() {
           }}
         />
       </span>
+    </PrefRow>
+  );
+}
+
+// Per-Mac like the login item, so it asks main directly too.
+function PrefMicSwitch() {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void window.ycal.micSwitchGet().then((v) => { if (!cancelled) setOn(v); });
+    return () => { cancelled = true; };
+  }, []);
+  return (
+    <PrefRow
+      label="Switch microphones when one disappears"
+      hint={on
+        ? 'If the microphone goes away during a recording (AirPods disconnect, a cable comes out), yCal continues on another one within a few seconds. It does not switch back by itself. With no other microphone, the others are still recorded and you are told. This Mac only; applies from the next recording.'
+        : 'If the microphone goes away during a recording, the recording stalls and ends a few minutes later. Switch on to continue on another microphone instead. New: try it on a meeting you can afford to lose first. This Mac only.'}
+    >
+      <PrefSwitch value={on} onChange={(next) => { void window.ycal.micSwitchSet(next).then(setOn); }} />
     </PrefRow>
   );
 }
@@ -2281,6 +2302,7 @@ function PrefsRecording({
       >
         <PrefSwitch value={voiceProcessing} onChange={setVoiceProcessing} />
       </PrefRow>
+      <PrefMicSwitch />
 
       <h3 className="pref-h" style={{ marginTop: 18 }}>Cross-device storage</h3>
       <p className="pref-row-hint" style={{ maxWidth: '60ch', marginTop: 0 }}>
@@ -3424,8 +3446,8 @@ function ActiveRecordingRow({ rec }: { rec: RecordingStatus }) {
     glyph = '⚠'; color = '#b58605';
     label = `Recording · ${elapsed} · silent ${rec.silentSeconds}s?`;
   }
-  else if (rec.state === 'recording' && rec.systemAudioLostSince !== undefined) {
-    glyph = '⚠'; color = '#b58605'; label = `Recording · ${elapsed} · mic only`;
+  else if (rec.state === 'recording' && missingNow(rec)) {
+    glyph = '⚠'; color = '#b58605'; label = `Recording · ${elapsed} · ${missingNow(rec)?.short}`;
   }
   else if (rec.state === 'recording')      { glyph = '●'; color = '#c4451a'; label = `Recording · ${elapsed}`; }
   else if (rec.state === 'processing'){ glyph = '⋯'; color = 'inherit'; label = 'Transcribing'; }

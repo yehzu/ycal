@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const MIC_ONLY = 'yCal · recording the microphone only';
 const STOPPED = 'yCal · recording stopped';
+const NO_MIC = 'yCal · your microphone is not being recorded';
 
 export const SCENARIOS = {
   lost: { expect: (r) => [
@@ -23,9 +24,21 @@ export const SCENARIOS = {
     ['Reprocess marks the new transcript again', r.marksAgain, r.marks],
   ] },
   quiet: { expect: (r) => [
+    ['"Switch microphones" never touched: the recorder is not asked for it', r.feeder, 'unset'],
     ['-53 dB and nothing missing: not transcribed, as before', [r.end, r.marks, r.left], ['failed', null, []]],
     ['the display is kept on while recording, and let go with the recording', [r.blocker, r.held], [['prevent-display-sleep'], 0]],
   ] },
+  micLost: { expect: (r) => [
+    ['"Switch microphones" on: the recorder is asked for it', r.feeder, '1'],
+    ['a switch of 5 s: nothing in the status, nobody told', r.short, [{ state: 'recording', since: false, mic: false, bar: '● Weekly' }, []]],
+    ['no microphone behind a locked screen: in the status, not told yet', r.locked, [{ state: 'recording', since: false, mic: true, bar: '⚠ no mic · Weekly' }, []]],
+    ['unlocked: told once, with sound', r.unlocked, [{ title: NO_MIC, silent: false }]],
+    ['a microphone is back: the menu bar is the ordinary one', r.back, { state: 'recording', since: false, mic: false, bar: '● Weekly' }],
+    ['lost a second time: told again', r.again, 2],
+    ['transcribed, with both stretches marked and the switch left out', [r.end, r.marks?.map((l) => l.replace(/^\d+\t\[gap [\d:]+–[\d:]+\]/, ''))], ['done', [' microphone missing, system audio only', ' microphone missing, system audio only']]],
+    ['kept beside the audio', r.left, ['system-audio.json']],
+  ] },
+  longMicLoss: { expect: (r) => [['an hour without a microphone, the others silent: it still records', [r.state, r.why], ['recording', []]]] },
   noise: { expect: (r) => [['-65 dB with a gap: still not transcribed', [r.end, r.marks], ['failed', null]]] },
   display: { expect: (r) => [['recorderKeepDisplayOn off: the display is left alone', r.blocker, ['prevent-app-suspension']]] },
   exited: { expect: (r) => [
@@ -50,7 +63,7 @@ export async function child(sc) {
   if (!path.basename(HOME).startsWith(`ycal-sa-${sc}-`) || os.homedir() !== HOME) { console.error(`STOP: HOME not switched (${HOME})`); process.exit(2); }
   const USERDATA = path.join(HOME, 'userData'), STATE = path.join(HOME, '.ycal/recordings'), BIN = path.join(HOME, 'bin'), STUB = path.join(HOME, 'stub');
   for (const d of [USERDATA, REC, STATE, path.join(HOME, '.ycal/bin'), BIN, STUB]) fs.mkdirSync(d, { recursive: true });
-  fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
+  fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local', ...(sc === 'micLost' ? { micSwitch: true } : {}) }));
   fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: {
     autoRecordMeetings: sc.startsWith('long'), recordingTrigger: 'activeMeet', recordingUploadAudio: false, ...(sc === 'display' ? { recorderKeepDisplayOn: { enabled: false } } : {}),
   } }));
@@ -61,6 +74,7 @@ case "$1" in
   start)
     f='${REC}'/"2026-12-23_1104__Weekly__$2.m4a"
     head -c 3000000 /dev/zero > "$f"
+    echo "\${YCAL_MIC_FEEDER-unset}" > '${HOME}/feeder'
     nohup sleep 100 >/dev/null 2>&1 &
     echo $! > '${PID}'; cp '${PID}' '${STATE}'/"$2.pid"; echo "$f" > '${STATE}'/"$2.file"; echo "$f" ;;
   stop) kill "$(cat '${PID}')" 2>/dev/null; unlink '${STATE}'/"$2.pid" ;;
@@ -72,7 +86,7 @@ base="\${1%.m4a}"
 [ -n "$YCAL_SYSTEM_AUDIO_GAPS" ] && cp "$YCAL_SYSTEM_AUDIO_GAPS" '${MARKS}'
 echo '[00:01] Me: hello' > "$base.transcript.txt"; echo '## TL;DR' > "$base.summary.md"; echo "$base.summary.md"
 `);
-  const db = sc === 'noise' ? -65 : -53;
+  const db = sc === 'noise' ? -65 : sc === 'micLost' ? -30 : -53;
   exe(path.join(BIN, 'ffmpeg'), `#!/bin/sh
 echo '[Parsed_volumedetect_1 @ 0x1] mean_volume: ${db}.0 dB' >&2
 echo '[Parsed_volumedetect_2 @ 0x2] mean_volume: ${db}.0 dB' >&2
@@ -150,7 +164,7 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     fs.writeFileSync(path.join(STATE, `${ID}.system-audio.log`), `lost ${Math.floor(now0 / 1000) - 300}\ntold\n`);
     MR.startMeetRecorder({ isDestroyed: () => true, webContents: { send() {} } });
     await until(() => row());
-  } else if (sc === 'longLoss' || sc === 'longQuiet') {
+  } else if (sc.startsWith('long')) {
     // Not manual (those are never stopped by silence): the calendar's own start.
     const f = path.join(REC, `2026-12-23_1104__Weekly__${ID}.m4a`);
     fs.writeFileSync(f, Buffer.alloc(3_000_000));
@@ -167,10 +181,12 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
   await until(() => row()?.audioFile);
   const sys = path.join(STATE, `${ID}.system-audio.log`), tap = path.join(STATE, `${ID}.tap.log`);
   const secs = (ms) => Math.floor(ms / 1000);
-  const told = () => g.__notes.filter((n) => [MIC_ONLY, STOPPED].includes(n.title));
+  const micGap = path.join(STATE, `${ID}.mic-gap.log`);
+  const told = () => g.__notes.filter((n) => [MIC_ONLY, STOPPED, NO_MIC].includes(n.title));
   const bar = () => { const b = MR.menuBarRecording(MR.listRecordings(), 0, Date.now()); return b && `${b.mark} ${b.title}`; };
   const look = () => ({ state: row().state, since: row().systemAudioLostSince !== undefined, bar: bar() });
   const out = { blocker: g.__blocker };
+  try { out.feeder = fs.readFileSync(path.join(HOME, 'feeder'), 'utf8').trim(); } catch { /* adopted, not started */ }
   const finish = async () => {
     ahead += 120_000;
     await MR.stopRecordingManual(ID);
@@ -196,6 +212,17 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     fs.unlinkSync(MARKS);
     await MR.reprocessRecording(ID, row().audioFile, 'Weekly', 'acc-1');
     out.marksAgain = fs.existsSync(MARKS) ? fs.readFileSync(MARKS, 'utf8').trim().split('\n') : null;
+  } else if (sc === 'micLost') {
+    const micLook = () => ({ state: row().state, since: row().systemAudioLostSince !== undefined, mic: row().micLostSince !== undefined, bar: bar() });
+    const loseMic = () => { from = Date.now(); fs.appendFileSync(micGap, `lost ${secs(from)}\n`); };
+    const regainMic = (after) => fs.appendFileSync(micGap, `gap ${secs(from)} ${secs(from + after)}\n`);
+    loseMic(); regainMic(5000); beat(2);
+    out.short = [micLook(), told()];
+    g.__idle = 'locked'; loseMic(); beat(3); out.locked = [micLook(), told()];
+    g.__idle = 'active'; beat(4); out.unlocked = told();
+    regainMic(Date.now() - from); beat(1); out.back = micLook();
+    beat(2); loseMic(); beat(3); out.again = told().length;
+    await finish();
   } else if (sc === 'relaunch') {
     beat(6); out.look = look(); out.told = told();
     process.kill(+fs.readFileSync(PID, 'utf8')); await sleep(200);
@@ -203,9 +230,10 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     out.after = told().map((n) => n.title); out.held = g.__held;
   } else if (sc.startsWith('long')) {
     if (sc === 'longLoss') lose();
+    if (sc === 'longMicLoss') fs.appendFileSync(micGap, `lost ${secs(Date.now())}\n`);
     // One look at the levels a minute; each is waited for, however busy this Mac is.
     const looks = () => (fs.readFileSync(path.join(HOME, 'Library/Logs/yCal/recorder.log'), 'utf8').match(/ levels\([^)]+\) micDb/g) ?? []).length;
-    for (let i = 0; i < 70 && row()?.state === 'recording'; i++) { const n = i === 0 ? 0 : looks(); beat(4); if (i > 0) await until(() => looks() > n || row()?.state !== 'recording'); else await sleep(200); }
+    for (let i = 0; i < 70 && row()?.state === 'recording'; i++) { const n = i === 0 ? 0 : looks(); beat(4); if (i > 0 && sc !== 'longMicLoss') await until(() => looks() > n || row()?.state !== 'recording'); else await sleep(200); }
     out.looks = looks();
     out.state = row()?.state;
     out.why = (fs.readFileSync(path.join(HOME, 'Library/Logs/yCal/recorder.log'), 'utf8').match(/stopRecording\([^,]+, reason=[\w-]+/g) ?? []).map((l) => l.split('=')[1]);

@@ -283,7 +283,7 @@ function tick() {
 tick();
 `);
   const NODE = process.execPath;
-  const fakeTap = writeExec(path.join(T, 'fake-tap'), `#!/bin/bash\nexec "${NODE}" "${GEN}" 16000 220 tap\n`);
+  const fakeTap = writeExec(path.join(T, 'fake-tap'), `#!/bin/bash\n[[ -n "$YT_TAP_LATE" ]] && sleep "$YT_TAP_LATE"\nexec "${NODE}" "${GEN}" 16000 220 tap\n`);
   const fakeVpio = writeExec(path.join(T, 'fake-vpio'), `#!/bin/bash\nexec "${NODE}" "${GEN}" 48000 440 mic\n`);
   const LISTING_FILE = path.join(T, 'listing.txt');
   const BROKEN = path.join(T, 'mic-broken');
@@ -650,6 +650,24 @@ exec "${REAL_FFMPEG}" "$@"
         await until(() => size(file) > mark + 5_000, 15_000) && alive(pidOf(ID, 'pid')));
       run(['stop', ID]);
     }
+
+    // ── 2f: system audio that starts seconds after the mic ──────────────
+    // The mux takes the mic only as fast as system audio comes. A start this
+    // late once left the mic channel silent for the whole recording.
+    await Promise.all(['1', '4'].map(async (late) => {
+      const ID = `ev-late${late}`;
+      const s = run(['start', ID, 'late', '300'], { ...FEEDER, YT_TAP_LATE: late });
+      started.push(ID);
+      await sleep(24_000);
+      const o = sysMinusMic(s.stdout.trim());
+      const { L, seconds } = envelopes(s.stdout.trim());
+      let quiet = 0, longest = 0;
+      for (let i = Math.floor((seconds - 8) * 100); i < L.length; i++) { quiet = L[i] < 50 ? quiet + 1 : 0; longest = Math.max(longest, quiet); }
+      console.log(`     system audio ${late} s late: sys−mic ${fmt(o)}, longest silence on the mic ${longest * 10} ms`);
+      truthy(`system audio ${late} s late: the mic is heard`, longest < 90, `${longest * 10} ms`);   // the pattern itself pauses
+      truthy(`system audio ${late} s late: the channels are together (≤ 300 ms)`, o.peak > 0.5 && Math.abs(o.ms) <= 300, fmt(o));
+      run(['stop', ID]);
+    }));
   } finally {
     // Whatever failed above, leave no generator running.
     for (const id of started) run(['stop', id]);

@@ -43,7 +43,8 @@
 #                          (names, acronyms, what to emphasise). Appended to
 #                          the __CONTEXT__ block in the summary prompt.
 #                          Optional.
-#   YCAL_SYSTEM_AUDIO_GAPS path to the stretches with no system audio, one
+#   YCAL_SYSTEM_AUDIO_GAPS path to the stretches with no system audio, or no
+#                          microphone, one
 #                          "<second><TAB><transcript line>" each (written by
 #                          yCal, @shared/systemAudioGap). The lines go into
 #                          the transcript; a transcript that has any gets a
@@ -1281,7 +1282,7 @@ with open(src_path, "r", encoding="utf-8") as f:
     text = f.read()
 hand, labels = {}, []
 # yCal's own words about the recording are not something that was said.
-marks = {i: x for i, x in enumerate(text.split("\n")) if x.startswith("[gap ") and x.endswith("] system audio missing, mic only")}
+marks = {i: x for i, x in enumerate(text.split("\n")) if x.startswith("[gap ") and x.endswith(("] system audio missing, mic only", "] microphone missing, system audio only"))}
 if hand_path:
     with open(hand_path, "r", encoding="utf-8") as f:
         numbers = [int(x) for x in f.read().split()]
@@ -1347,7 +1348,7 @@ if [[ -n "${YCAL_TRANSCRIPT_FILTER:-}" && -s "${YCAL_TRANSCRIPT_FILTER:-/dev/nul
   fi
 fi
 
-# Stretches where only the microphone was recorded: said in the transcript,
+# Stretches where only the microphone, or only system audio, was recorded: said in the transcript,
 # above the first line spoken after each began. Only a fresh transcript — a
 # summary-only run finds the lines already there.
 if [[ "${YCAL_SUMMARY_ONLY:-}" != "1" && -n "${YCAL_SYSTEM_AUDIO_GAPS:-}" && -s "${YCAL_SYSTEM_AUDIO_GAPS}" ]]; then
@@ -1369,7 +1370,7 @@ if [[ "${YCAL_SUMMARY_ONLY:-}" != "1" && -n "${YCAL_SYSTEM_AUDIO_GAPS:-}" && -s 
     ' "$transcript" > "${transcript}.marked"; then
     mv "${transcript}.marked" "$transcript"
   else
-    echo "[post-meet] could not mark the missing system audio in the transcript" >&2
+    echo "[post-meet] could not mark the missing audio in the transcript" >&2
   fi
 fi
 
@@ -1577,6 +1578,16 @@ if grep -q "$SYSTEM_AUDIO_MARK" "$transcript" 2>/dev/null; then
   {
     echo ""
     echo "Note on [gap HH:MM–HH:MM] system audio missing, mic only: during that time of day only the user's microphone was recorded. Remote participants may have spoken and are NOT in the transcript. Do not read it as silence, agreement or a one-sided conversation, and do not guess what was said."
+    echo ""
+  } >> "$context_block_file"
+fi
+
+# [gap …] microphone missing: here it is the user who is not in the transcript.
+MIC_MARK='^\[gap [0-9:]*[^0-9]*[0-9:]*\] microphone missing, system audio only$'
+if grep -q "$MIC_MARK" "$transcript" 2>/dev/null; then
+  {
+    echo ""
+    echo "Note on [gap HH:MM–HH:MM] microphone missing, system audio only: during that time of day the user's microphone was not recorded. The user may have spoken and is NOT in the transcript. Do not read it as the user being silent, absent or agreeing, and do not guess what they said."
     echo ""
   } >> "$context_block_file"
 fi
@@ -1795,12 +1806,17 @@ if [[ ! -s "$summary" ]]; then
 fi
 
 # Said by the script, not left to the model: this note may be incomplete.
-if grep -q "$SYSTEM_AUDIO_MARK" "$transcript" 2>/dev/null; then
-  gap_times="$(grep "$SYSTEM_AUDIO_MARK" "$transcript" | sed -e 's/^\[gap //' -e 's/\].*$//' | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')"
-  if { printf '> ⚠ System audio missing %s — only the microphone was recorded then, so this note may be incomplete.\n\n' "$gap_times"; cat "$summary"; } > "${summary}.marked"; then
+notice_above() {   # <the marks it is about> <printf format, %s = the times>
+  grep -q "$1" "$transcript" 2>/dev/null || return 0
+  local gap_times
+  gap_times="$(grep "$1" "$transcript" | sed -e 's/^\[gap //' -e 's/\].*$//' | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')"
+  # shellcheck disable=SC2059
+  if { printf "$2" "$gap_times"; cat "$summary"; } > "${summary}.marked"; then
     mv "${summary}.marked" "$summary"
   fi
-fi
+}
+notice_above "$MIC_MARK" '> ⚠ Your microphone was missing %s — what you said then was not recorded, so this note may be incomplete.\n\n'
+notice_above "$SYSTEM_AUDIO_MARK" '> ⚠ System audio missing %s — only the microphone was recorded then, so this note may be incomplete.\n\n'
 
 echo "[post-meet] done." >&2
 printf '%s\n' "$summary"

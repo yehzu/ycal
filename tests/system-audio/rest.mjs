@@ -88,6 +88,21 @@ export default async function rest({ T, ROOT, SELF, RECORD, RECORD_BEFORE, POST,
     [bar([off], 6000), bar([off], 0, 5000 + 30 * 60_000), bar([off, rec({ eventId: 'f', title: 'Next', startedAt: 6000 })]), bar([off, rec({ eventId: 'f', state: 'done', startedAt: 6000 })])], [null, null, '● Next', null]);
   same('menu bar: an ordinary stop says nothing', bar([rec({ state: 'processing' })]), null);
 
+  // ── the same rules for the microphone ──────────────────────────────────
+  const MICLOG = `lost ${at(11, 10) / 1000}\ngap ${at(11, 10) / 1000} ${at(11, 10, 5) / 1000}\nlost ${at(11, 16) / 1000}\ntold\ngap ${at(11, 16) / 1000} ${at(11, 18) / 1000}\n`;
+  const micGaps = G.gapsOfRecording(MICLOG, at(11, 4), at(12, 30), G.MIC_GAP_MIN_MS);
+  same('microphone: a switch of 5 s is not mentioned, 2 min without one is', micGaps, [{ from: at(11, 16), to: at(11, 18) }]);
+  same('microphone: its marks sit among those of system audio, in order', G.systemAudioMarks(gaps, at(11, 4), 0, [], micGaps),
+    '660\t[gap 11:15–11:16] system audio missing, mic only\n720\t[gap 11:16–11:18] microphone missing, system audio only\n953\t[gap 11:19–12:30] system audio missing, mic only\n');
+  same('both marks are known as marks, a plain gap is not',
+    ['[gap 11:16–11:18] microphone missing, system audio only', '[gap 11:16–11:18] system audio missing, mic only', '[gap 11:16–11:18]'].map(G.isSystemAudioMark), [true, true, false]);
+  const tell = (log, now, locked = false) => G.micLostToTell(log, now * 1000, locked);
+  same('notice, microphone: after 10 s, not behind a locked screen, once',
+    [tell('lost 100\n', 109), tell('lost 100\n', 110), tell('lost 100\n', 200, true), tell('lost 100\ntold\n', 200), tell('', 200)], [null, 100_000, null, null, null]);
+  same('notice, microphone: back is back, and a second loss is told again',
+    [tell('lost 100\ntold\ngap 100 150\n', 200), tell('lost 100\ntold\ngap 100 150\nlost 300\n', 320)], [null, 300_000]);
+  same('menu bar: no microphone; neither of them', [bar([rec({ micLostSince: 5 })]), bar([rec({ micLostSince: 5, systemAudioLostSince: 5 })])], ['⚠ no mic · Weekly', '⚠ no sound · Weekly']);
+
   // ── 3. the scripts: what a meeting that lost nothing gets, and a mark ──
   const has = (b) => spawnSync('/bin/bash', ['-c', `command -v ${b}`]).status === 0;
   if (!has('ffmpeg') || !has('python3')) { check('ffmpeg and python3 are on PATH', false); return; }
@@ -152,9 +167,18 @@ J
   const again = notes(POST, { YCAL_SUMMARY_ONLY: '1' }, m.dir);
   same('Re-summarize: said again, once; the transcript untouched', [again.summary, again.transcript], [m.summary, m.transcript]);
 
+  fs.writeFileSync(marksFile, '5\t[gap 11:04–11:05] microphone missing, system audio only\n28\t[gap 11:19–12:30] system audio missing, mic only\n');
+  const both = notes(POST, { YCAL_SYSTEM_AUDIO_GAPS: marksFile });
+  const MIC_NOTICE = '> ⚠ Your microphone was missing 11:04–11:05 — what you said then was not recorded, so this note may be incomplete.\n\n';
+  same('both kinds: each has its line above the note', both.summary, NOTICE.replace('11:04–11:05, ', '') + MIC_NOTICE + plain.summary);
+  check('…and its words in the prompt', /The user may have spoken and is NOT in the transcript/.test(both.prompt) && /Do not read it as silence/.test(both.prompt) && !/The user may have spoken/.test(m.prompt));
+  same('…which the parser takes for no point of the note', G.AUDIO_NOTICES.map((x) => both.summary.split('\n').some((l) => l.startsWith(x))), [true, true]);
+
   const rules = path.join(T, 'rules.jsonl');
-  fs.writeFileSync(rules, '{"from":"mic","to":"MIC"}\n{"from":"started","to":"begun"}\n{"from":"morning","to":"evening"}\n');
+  fs.writeFileSync(rules, '{"from":"mic","to":"MIC"}\n{"from":"microphone","to":"MICROPHONE"}\n{"from":"started","to":"begun"}\n{"from":"morning","to":"evening"}\n');
   const words = notes(POST, { YCAL_SUMMARY_ONLY: '1', YCAL_TRANSCRIPT_FILTER: rules }, m.dir);
+  const micWords = notes(POST, { YCAL_SUMMARY_ONLY: '1', YCAL_TRANSCRIPT_FILTER: rules }, both.dir);
+  check('a dictionary word leaves the microphone marks alone as well', micWords.transcript.includes('] microphone missing, system audio only') && micWords.summary.includes(MIC_NOTICE), micWords.transcript);
   same('a dictionary word leaves the marks alone, and the note keeps its line', [words.summary, words.transcript], [m.summary, m.transcript.replace('morning', 'evening')]);
 
   // ── 4. the real recorder ───────────────────────────────────────────────
