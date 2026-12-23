@@ -57,6 +57,8 @@ export default async function rest({ T, ROOT, SELF, RECORD, RECORD_BEFORE, POST,
   same('gaps: 85 s counts, 9 s does not, one still open runs to the end', gaps,
     [{ from: at(11, 15), to: at(11, 16, 25) }, { from: at(11, 19, 53), to: at(12, 30) }]);
   same('gaps: nothing lost, nothing said', [G.gapsOfRecording('', 0, 9e9), G.parseSystemAudioLog('garbage\n').lostSince], [[], null]);
+  same('level of the last minute: means nothing while audio is missing, or was within it',
+    [G.systemAudioMissingWithin(LOG, at(12, 0), 60_000), G.systemAudioMissingWithin('gap 100 200\n', 230_000, 60_000), G.systemAudioMissingWithin('gap 100 200\n', 270_000, 60_000), G.systemAudioMissingWithin('', 0, 60_000)], [true, true, false, false]);
   const marks = G.systemAudioMarks(gaps, at(11, 4), 0);
   same('marks: the second each belongs at, and the words', marks,
     '660\t[gap 11:15–11:16] system audio missing, mic only\n953\t[gap 11:19–12:30] system audio missing, mic only\n');

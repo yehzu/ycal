@@ -417,24 +417,30 @@ export function lostSignalAction(input: {
  *   'sound' — the mic could not be asked (null), and the last minute of system
  *             audio is not silent. Weak: a video played after the call sounds
  *             the same. Good for SOUND_ONLY_MAX_MS after the signal was lost.
- *   null    — neither: stop. A mic that answers "not held" is never overruled
- *             by sound.
+ *   'unknown' — the mic could not be asked, and system audio was not captured
+ *             in that minute (@shared/systemAudioGap): its silence is ours,
+ *             not the call's. Good for as long as 'sound'.
+ *   null    — none of these: stop. A mic that answers "not held" is never
+ *             overruled by sound.
  */
 export const SOUND_ONLY_MAX_MS = 30 * 60_000;
 export function callStillOn(input: {
   micHeld: boolean | null;
   /** Mean level of the last minute of system audio; null = not measured. */
   sysDb: number | null;
+  /** System audio was missing during that minute, or part of it. */
+  sysMissing?: boolean;
   thresholdDb: number;
   lostSince: number;
   startedAt: number;
   now: number;
   maxMs: number;
-}): 'mic' | 'sound' | null {
+}): 'mic' | 'sound' | 'unknown' | null {
   if (input.now - input.startedAt >= input.maxMs || input.micHeld === false) return null;
   if (input.micHeld) return 'mic';
   const loud = input.sysDb !== null && input.sysDb >= input.thresholdDb;
-  return loud && input.now - input.lostSince < SOUND_ONLY_MAX_MS ? 'sound' : null;
+  if (input.now - input.lostSince >= SOUND_ONLY_MAX_MS) return null;
+  return loud ? 'sound' : input.sysMissing ? 'unknown' : null;
 }
 
 // ── D. Merging the segments of one Meet ────────────────────────────────

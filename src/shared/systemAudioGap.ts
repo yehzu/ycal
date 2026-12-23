@@ -28,6 +28,12 @@ export function parseSystemAudioLog(text: string): { gaps: AudioGap[]; lostSince
   return { gaps, lostSince };
 }
 
+/** Was any system audio missing in the last `ms`? Then its level says nothing about the call. */
+export function systemAudioMissingWithin(text: string, now: number, ms: number): boolean {
+  const { gaps, lostSince } = parseSystemAudioLog(text);
+  return lostSince !== null || gaps.some((g) => g.to > now - ms);
+}
+
 /** The gaps worth mentioning in a recording that ran from `startedAt` to `stoppedAt`. */
 export function gapsOfRecording(text: string, startedAt: number, stoppedAt: number): AudioGap[] {
   const { gaps, lostSince } = parseSystemAudioLog(text);

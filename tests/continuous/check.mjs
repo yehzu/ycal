@@ -269,6 +269,9 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('C tripwire: holdForGrace decides through lostSignalAction with the recording\'s facts', /lostSignalAction\(\{ facts: sessionFacts\(s, null\)/.test(SRC)
     && /if \(action === 'hold'\) return true;/.test(SRC) && /if \(action === 'ignore'\) return true;/.test(SRC));
   // The grace ran out: is the call itself still on?
+  const onMissing = (o) => C.callStillOn({ micHeld: null, sysDb: -91, sysMissing: true, thresholdDb: -45, lostSince: 0, startedAt: 0, now: 3 * 60_000, maxMs: 4 * 3600_000, ...o });
+  check('call still on: missing system audio is unknown, not silent — bounded, and never over a released mic',
+    JSON.stringify([onMissing({}), onMissing({ sysMissing: false }), onMissing({ now: 30 * 60_000 }), onMissing({ micHeld: false }), onMissing({ sysDb: -20 })]) === JSON.stringify(['unknown', null, null, null, 'sound']));
   const on = (o) => C.callStillOn({ micHeld: null, sysDb: null, thresholdDb: -45, lostSince: 0, startedAt: 0, now: 3 * 60_000, maxMs: 4 * 3600_000, ...o });
   check('C: the browser holds the mic → the call is on, however quiet or long', on({ micHeld: true }) === 'mic' && on({ micHeld: true, now: 3.9 * 3600_000 }) === 'mic');
   check('C: …but not past the total cap', on({ micHeld: true, now: 4 * 3600_000 }) === null);

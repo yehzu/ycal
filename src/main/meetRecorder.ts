@@ -101,7 +101,7 @@ import { isAdHocId,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import {
-  MIC_ONLY_MEAN_DB_THRESHOLD, STOPPED_NOTICE_MS, SYSTEM_AUDIO_GAP_MIN_MS, gapsOfRecording, judgeMicOnlyNotice, parseSystemAudioLog, systemAudioMarks, type AudioGap,
+  MIC_ONLY_MEAN_DB_THRESHOLD, STOPPED_NOTICE_MS, SYSTEM_AUDIO_GAP_MIN_MS, gapsOfRecording, judgeMicOnlyNotice, parseSystemAudioLog, systemAudioMarks, systemAudioMissingWithin, type AudioGap,
 } from '@shared/systemAudioGap';
 import { remapCutTranscriptFile } from './gapCutFiles';
 import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, keepsOffOthers, localMerges, noteMergeAccount, ownTranscripts, rememberSent, replacesOthers, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedNoteIsUp, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
@@ -383,13 +383,15 @@ async function callIsOn(s: RecordingStatus, now: number): Promise<boolean> {
   // The signal came back, or the recording ended, while asking.
   if (s.state !== 'recording' || getMeetSignal().inMeet) return true;
   const since = lost?.since ?? now;
-  const why = callStillOn({ micHeld, sysDb, thresholdDb: cfg.silenceDb, lostSince: since, startedAt: s.startedAt, now, maxMs: ACTIVE_MEET_MAX_SECS * 1000 });
+  // The level is that of the last minute (measureTailLevels).
+  const sysMissing = systemAudioMissingWithin(readSystemAudioLog(id), now, 60_000);
+  const why = callStillOn({ micHeld, sysDb, sysMissing, thresholdDb: cfg.silenceDb, lostSince: since, startedAt: s.startedAt, now, maxMs: ACTIVE_MEET_MAX_SECS * 1000 });
   if (!why) {
-    rlog(`grace(${id}) the call is not on any more — mic=${micHeld ?? 'unknown'} sysDb=${sysDb ?? 'n/a'}`);
+    rlog(`grace(${id}) the call is not on any more — mic=${micHeld ?? 'unknown'} sysDb=${sysDb ?? 'n/a'}${sysMissing ? ' (system audio missing)' : ''}`);
     return false;
   }
   signalLostSince.set(id, { since, reason: lost?.reason ?? '', aliveAt: now });
-  rlog(`grace(${id}) extended — no Meet tab in sight for ${Math.round((now - since) / 1000)}s, but ${why === 'mic' ? 'the browser holds the mic' : `system audio is at ${sysDb} dB (mic unknown)`}`);
+  rlog(`grace(${id}) extended — no Meet tab in sight for ${Math.round((now - since) / 1000)}s, but ${why === 'mic' ? 'the browser holds the mic' : why === 'unknown' ? 'system audio is missing, so nothing says the call is over (mic unknown)' : `system audio is at ${sysDb} dB (mic unknown)`}`);
   return true;
 }
 // Reason the presence gate last skipped an activeMeet auto-start, so the
