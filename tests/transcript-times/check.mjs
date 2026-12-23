@@ -1,0 +1,271 @@
+// Transcript times of recordings with holes in them (up to 0.8.80), put on the
+// recording's own time — for old transcripts by `ycal recordings fix-times`,
+// and for every transcript made again from such a recording.
+//
+//   npm run test:transcript-times      (needs ffmpeg + python3)
+//
+// The way this is wrong: a click that plays another sentence than the one
+// clicked, times moved twice, a line more or less (the user's corrections are
+// kept by line number and would land on somebody else's words), or the old
+// times coming back from Drive or from a Reprocess.
+//   A  the arithmetic, on packets that are known
+//   B  real audio: a beep every 10 s, a sixth of the packets dropped
+//   C  the run over files and Drive: apply, again, cut short, restore
+//   D  the REAL recorder, archive and post-meet.sh in a throwaway HOME, with
+//      whisper-cli, claude and Drive replaced
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-tt-home-'));
+const USERDATA = path.join(HOME, 'userData'), REC = path.join(HOME, 'Recordings'), YCAL = path.join(HOME, '.ycal'), WORK = path.join(HOME, 'work');
+for (const d of [USERDATA, REC, WORK, path.join(YCAL, 'recordings'), path.join(YCAL, 'bin')]) fs.mkdirSync(d, { recursive: true });
+let pass = 0, fail = 0;
+const check = (name, ok, got) => { if (ok) { pass++; console.log(`ok       ${name}`); } else { fail++; console.error(`FAIL     ${name}\n  got ${JSON.stringify(got)?.slice(0, 1500)}`); } };
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const sh = (bin, args) => { const r = spawnSync(bin, args, { encoding: 'utf8', maxBuffer: 1 << 28 }); if (r.status !== 0) throw new Error(`${bin}: ${r.stderr}`); return r; };
+
+async function load(contents) {
+  const built = await esbuild.build({ stdin: { contents, resolveDir: ROOT, loader: 'ts' }, bundle: true, format: 'esm', platform: 'node', write: false, alias: { '@shared': path.join(ROOT, 'src/shared') } });
+  return import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'));
+}
+const T = await load(`export * from './src/shared/transcriptTimes.ts'; export { parseTranscript } from './src/shared/noteTranscript.ts';
+  export * from './src/main/transcriptTimesFiles.ts'; export * from './src/main/fixTimes.ts'; export { remapCutTranscriptFile } from './src/main/gapCutFiles.ts'; export { textHash } from './src/main/textHash.ts';`);
+
+// ── A ───────────────────────────────────────────────────────────────────
+const U = 1024 / 48000;
+/** `sec` seconds of packets, those `drop` says missing. */
+const packets = (sec, drop) => ({ rate: 48000, pts: Array.from({ length: Math.round(sec / U) }, (_, i) => i).filter((i) => !drop(i)).map((i) => i * U) });
+// 5 % lost in the first half, 25 % in the second
+const HOLED = packets(3600, (i) => (i * U < 1800 ? i % 20 === 7 : i % 4 === 1)), MAP = T.timeMap(HOLED);
+const AT = '2026-12-23T00:00:00.000Z';
+const judge = (text, more = {}) => T.judgeTranscript(text, MAP, { record: null, at: AT, ...more });
+{
+  // real second r is at decoded second: 0.95 r in the first half, 1710 + 0.75 (r - 1800) after
+  const truth = (r) => (r <= 1800 ? 0.95 * r : 1710 + 0.75 * (r - 1800));
+  const worst = Math.max(...[0, 10, 900, 1799, 1801, 2500, 3500].map((r) => Math.abs(MAP.real(truth(r)) - r)));
+  check('A: uneven loss: every moment within a tenth of a second', worst < 0.1, worst);
+  check('A: …and back again', [0, 10, 900, 1799, 1801, 2500, 3500].every((r) => Math.abs(MAP.decoded(r) - truth(r)) < 0.1), MAP.decoded(2500));
+  check('A: one factor for the whole file would be minutes off, so there is none', Math.abs(truth(1800) * (MAP.wallSec / MAP.audioSec) - 1800) > 120, MAP);
+}
+const LINES = '[00:00] Me: hello\n[00:10] SPK1: 12:30 works, see [03:15] in the doc\nstill talking\n\n[gap 14:05–14:20] system audio missing, mic only\n[28:30] Other: half\n[50:00] Me?: late \r\n';
+{
+  const v = judge(LINES);
+  check('A: the stamps move, nothing else does: words, blank lines, a time in a sentence, a [gap …] line, white space', v.kind === 'fix'
+    && v.text === '[00:00] Me: hello\n[00:10] SPK1: 12:30 works, see [03:15] in the doc\nstill talking\n\n[gap 14:05–14:20] system audio missing, mic only\n[30:00] Other: half\n[58:40] Me?: late \r\n', v);
+  const [a, b] = [T.parseTranscript(LINES), T.parseTranscript(v.text)];
+  check('A: Notes reads the same lines under the same numbers', eq(a.lines.map((l) => [l.label, l.text]), b.lines.map((l) => [l.label, l.text])) && a.lines.length === 4, b);
+  check('A: a second time: nothing to do', eq(judge(v.text, { record: v.record }), { kind: 'fine', why: 'done' }), judge(v.text, { record: v.record }));
+  check('A: whisper\'s own times come back exactly', T.onDecodedClock(v.text, v.record) === LINES && T.onDecodedClock(LINES, v.record) === LINES);
+  check('A: transcribed again since: the old record does not count', judge(LINES.replace('28:30', '28:31'), { record: v.record }).kind === 'fix');
+  check('A: words the dictionary changed since do not make it a new one', judge(v.text.replace('hello', 'hallo'), { record: v.record }).why === 'done');
+  check('A: [1:15:12] stays hours', T.withStamps('[1:15:12] Me: a\n[0:59:58] Me: b', [5000, 36100]) === '[1:23:20] Me: a\n[10:01:40] Me: b', T.withStamps('[1:15:12] Me: a\n[0:59:58] Me: b', [5000, 36100]));
+  let threw = 0; for (const n of [[1], [1, 2, 3]]) try { T.withStamps('[00:01] a\n[00:02] b', n); } catch { threw++; }
+  check('A: more or fewer times than lines: refused', threw === 2);
+}
+check('A: a merged note is left alone', judge(`[merged transcript of 2 segments — x]\n${LINES}`).why === 'merged');
+check('A: a gap-cut one is left alone', judge(LINES, { gapCut: true }).why === 'gap-cut');
+check('A: words after the end of the sound: not this recording, or moved already', judge('[00:01] Me: a\n[59:59] Me: b').why === 'not-this-audio', judge('[00:01] Me: a\n[59:59] Me: b'));
+check('A: times out of order are left alone', judge('[10:00] Me: a\n[09:00] Me: b').why === 'out-of-order');
+check('A: no holes: nothing to move, and no table for the script', (() => { const m = T.timeMap(packets(600, () => false)); return T.judgeTranscript(LINES, m, { record: null, at: AT }).why === 'no-shift' && T.secondsTable(m) === null; })());
+{
+  const jitter = { rate: 48000, pts: HOLED.pts.map((t, i) => t + (i % 3 === 0 ? -0.05 : 0)) }, m = T.timeMap(jitter);
+  let back = 0; for (let t = 1; t < m.audioSec; t++) if (m.real(t) < m.real(t - 1)) back++;
+  check('A: packet times that jitter never make a line start before the one above it', back === 0, back);
+}
+check('A: ffprobe\'s output', eq(T.parsePacketTimes('packet,0.000000\npacket,N/A\npacket,0.021333,\nstream,48000\n'), { rate: 48000, pts: [0, 0.021333] }) && T.parsePacketTimes('') === null);
+{
+  // a cut of 600–1500 s taken out of a recording with holes
+  const base = path.join(WORK, 'cut'), cuts = [{ start: 600, end: 1500 }];
+  const copy = T.timeMap(T.withoutCuts(HOLED, cuts));
+  fs.writeFileSync(`${base}.transcript.txt`, `[00:05] Me: a\n[${Math.floor(copy.decoded(1600) / 60)}:${String(Math.floor(copy.decoded(1600) % 60)).padStart(2, '0')}] Me: b\n`);
+  T.remapCutTranscriptFile(`${base}.m4a`, cuts, { since: 0, startedAtMs: 0, tzOffsetMin: 0, packets: HOLED });
+  const text = fs.readFileSync(`${base}.transcript.txt`, 'utf8'), rec = T.readTimesRecord(base);
+  check('A: gap cut on a recording with holes: the recording\'s time, the gap where it was', /^\[0:00:05\] Me: a\n\[gap 00:10–00:25\]\n\[0:26:(39|40)\] Me: b\n$/.test(text), text);
+  check('A: …and the voice tools still get the clock of the decoded sound', T.isRealTime(text, rec) && Math.abs(rec.decoded[1] - MAP.decoded(1600)) <= 2, rec);
+}
+
+// ── B ───────────────────────────────────────────────────────────────────
+const full = path.join(WORK, 'full.m4a'), holed = path.join(WORK, 'holed.m4a'), whole = path.join(WORK, 'whole.m4a');
+sh('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc='0.4*sin(2*PI*1500*t)*lt(mod(t,10),0.3)|0.4*sin(2*PI*1500*t)*lt(mod(t,10),0.3)':s=48000:d=600", '-c:a', 'aac', '-b:a', '96k', full]);
+const frag = ['-movflags', '+frag_keyframe+empty_moov+default_base_moof'];
+sh('ffmpeg', ['-v', 'error', '-y', '-i', full, '-c', 'copy', '-bsf:a', "noise=drop='gt(n\\,50)*lt(mod(n*7919\\,1000)\\,80+170*n/28125)'", ...frag, holed]);
+sh('ffmpeg', ['-v', 'error', '-y', '-i', full, '-c', 'copy', ...frag, whole]);
+const beeps = (() => {
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-i', holed, '-ar', '16000', '-ac', '1', '-f', 's16le', '-'], { maxBuffer: 1 << 28 });
+  const a = new Int16Array(r.stdout.buffer, r.stdout.byteOffset, r.stdout.length >> 1), at = [];
+  for (let i = 0; i + 160 < a.length; i += 160) { let m = 0; for (let k = i; k < i + 160; k++) m = Math.max(m, Math.abs(a[k])); if (m > 3000 && (!at.length || i / 16000 - at.at(-1) > 3)) at.push(i / 16000); }
+  return at;
+})();
+{
+  const p = await T.probePacketTimes(holed, process.env), m = T.timeMap(p);
+  const err = beeps.map((t) => { const r = m.real(t); return Math.abs(r - Math.round(r / 10) * 10); });
+  check('B: decoded as post-meet.sh does, the last beep is early by over a minute; moved, all are where they were', beeps.length > 40 && 590 - beeps.at(-1) > 60 && Math.max(...err) < 0.2, { n: beeps.length, last: beeps.at(-1), worst: Math.max(...err) });
+  check('B: a file ffprobe can\'t read', await T.probePacketTimes(path.join(ROOT, 'package.json'), process.env) === null);
+}
+const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+/** Every line at most two seconds before the moment it was said. */
+const near = (text, want) => { const s = T.stampsOf(text); return s.length === want.length && s.every((x, i) => want[i] - x >= 0 && want[i] - x <= 2); };
+const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(holed, process.env)); return beeps.map((t) => Math.round(m.real(t) / 10) * 10); })();
+
+// ── C ───────────────────────────────────────────────────────────────────
+{
+  const dir = path.join(WORK, 'c'), backupDir = path.join(WORK, 'backup'); fs.mkdirSync(dir);
+  const drive = new Map(), order = []; let recording = false, busy = new Set(), clock = Date.parse('2026-12-23T10:00:00Z');
+  const note = (id, o) => drive.set(id, { eventId: id, accountId: 'a', exact: true, marked: false, audioBytes: null, hidden: false, ...o });
+  const deps = {
+    recordingsDir: dir, backupDir, now: () => new Date(clock += 1000), log: () => {}, recordingNow: () => recording, busy: (f) => busy.has(path.basename(f, '.m4a')),
+    probe: async (f) => (/none/.test(f) ? null : /fine/.test(f) ? packets(3600, () => false) : HOLED),
+    willSend: (f, text) => order.push(['sent', path.basename(f), T.textHash(text)]),
+    drive: {
+      transcripts: async (only) => [...drive.values()].filter((d) => !only || only.has(d.eventId)).map((d) => ({ ...d })),
+      replace: async (id, acct, was, text, real) => { const d = drive.get(id); if (T.textHash(d.text) !== was) throw new Error('changed'); order.push(['drive', id, T.textHash(text)]); d.text = text; d.marked = real; },
+      audio: async (id) => ({ file: path.join(WORK, 'dl-x'), done: () => order.push(['removed', id]) }),
+    },
+  };
+  const put = (id, text, more = {}) => { const b = path.join(dir, `2026-06-01_1000__T__${id}`); fs.writeFileSync(`${b}.m4a`, 'x'.repeat(more.bytes ?? 10)); fs.writeFileSync(`${b}.transcript.txt`, text); fs.utimesSync(`${b}.transcript.txt`, 1e9, 1e9); for (const s of more.side ?? []) fs.writeFileSync(`${b}.${s}`, '{}'); return b; };
+  const run = (o = {}) => T.runFixTimes(deps, o, { apply: !!o.apply, at: AT, finished: false, rows: [] });
+  const of = (r, id, where) => { const x = r.rows.find((y) => y.eventId === id && y.where === where); return x && `${x.outcome}${x.why ? `:${x.why}` : ''}`; };
+  const file = (b) => fs.readFileSync(`${b}.transcript.txt`, 'utf8');
+  const snapshot = () => eq([...drive.values()], []) || JSON.stringify([fs.readdirSync(dir).sort().map((n) => [n, fs.readFileSync(path.join(dir, n), 'utf8')]), [...drive.values()]]);
+
+  const both = put('both', LINES), fine = put('fine', LINES), none = put('none', LINES), merged = put('merged', `[merged transcript of 2 x]\n${LINES}`, { side: ['merge.json'] }), part = put('part', LINES, { side: ['merged-into.json'] });
+  const other = put('other', LINES.replace('hello', 'hi')), same = put('same', LINES.replace('hello', 'one'), { bytes: 77 }), wait = put('wait', LINES);
+  note('both', { text: LINES }); note('fine', { text: LINES }); note('part', { text: LINES, hidden: true }); note('other', { text: LINES, audioBytes: 999 });
+  note('same', { text: LINES.replace('hello', 'two'), audioBytes: 77 }); note('gone', { text: LINES }); note('wait', { text: LINES }); note('bytes', { text: LINES, exact: false, audioBytes: 5 });
+  busy = new Set(['2026-06-01_1000__T__wait']);
+  const was = snapshot(), dry = await run();
+  check('C: a dry run writes nothing, here or on Drive', snapshot() === was && !fs.existsSync(backupDir) && of(dry, 'both', 'local') === 'fix' && of(dry, 'both', 'drive') === 'fix', dry.rows);
+  recording = true; const held = await run({ apply: true }); recording = false;
+  check('C: while a meeting is recorded: nothing is written, and it says why', snapshot() === was && /recording/.test(held.stopped) && !held.finished, held.stopped);
+  const r = await run({ apply: true });
+  const fixed = judge(LINES).text;
+  check('C: the transcript here and the one on Drive, the same text again', file(both) === fixed && drive.get('both').text === fixed && drive.get('both').marked, of(r, 'both', 'drive'));
+  check('C: …its date kept, so no summary is thought due', fs.statSync(`${both}.transcript.txt`).mtimeMs === 1e12);
+  check('C: …and Drive is told about only after the text is noted as this Mac\'s', eq(order.filter((o) => o[2] === T.textHash(fixed)).slice(0, 2).map((o) => o[0]), ['sent', 'drive']), order);
+  check('C: what is left alone: no holes, unreadable sound, merged, part of a merge, being processed, not UTF-8',
+    eq([of(r, 'fine', 'local'), of(r, 'none', 'local'), of(r, 'merged', 'local'), of(r, 'part', 'local'), of(r, 'part', 'drive'), of(r, 'wait', 'local'), of(r, 'wait', 'drive'), of(r, 'bytes', 'drive')],
+      ['fine:no-shift', 'skip:unreadable-audio', 'skip:merged', 'skip:part-of-a-merge', 'skip:part-of-a-merge', 'skip:busy', 'skip:busy', 'skip:not-utf8']) && file(fine) === LINES && file(none) === LINES && file(wait) === LINES && file(part) === LINES && /^\[merged/.test(file(merged)), r.rows);
+  check('C: Drive holds another Mac\'s recording of the meeting: not touched with this Mac\'s sound', of(r, 'other', 'local') === 'fixed' && of(r, 'other', 'drive') === 'skip:recorded-elsewhere' && drive.get('other').text === LINES && file(other) !== LINES, r.rows);
+  check('C: …the same recording under other words: its own words, new times', of(r, 'same', 'drive') === 'fixed' && drive.get('same').text === fixed.replace('hello', 'two') && file(same) === fixed.replace('hello', 'one'), drive.get('same'));
+  check('C: nothing to measure it with: said', of(r, 'gone', 'drive') === 'skip:no-audio-here-or-on-drive', of(r, 'gone', 'drive'));
+  const after = snapshot(), again = await run({ apply: true });
+  check('C: run again: not one byte changes', snapshot() === after && of(again, 'both', 'local') === 'fine:done' && of(again, 'both', 'drive') === 'fine:done', again.rows);
+  const far = await run({ apply: true, fromDrive: true, ids: ['other'] });
+  check('C: with the audio on Drive: that one too, and the download is removed', of(far, 'other', 'drive') === 'fixed' && drive.get('other').text === fixed && order.some((o) => o[0] === 'removed') && far.rows.length === 2, far.rows);
+  drive.get('both').marked = false;
+  check('C: an older version uploaded its metadata over the word of it: still not moved twice', of(await run({ apply: true }), 'both', 'drive') === 'fine:done' && drive.get('both').text === fixed);
+
+  // cut short between the record and the transcript, and between this Mac and Drive
+  const cut = put('cut', LINES); note('cut', { text: LINES });
+  fs.writeFileSync(`${cut}.times.json`, JSON.stringify(judge(LINES).record));
+  const real = deps.drive.replace; deps.drive.replace = async () => { throw new Error('offline'); };
+  const c1 = await run({ apply: true, ids: ['cut'] }); deps.drive.replace = real;
+  const mid = [file(cut) === fixed, drive.get('cut').text === LINES, of(c1, 'cut', 'drive')];
+  const c2 = await run({ apply: true, ids: ['cut'] });
+  check('C: cut short twice: the next run finishes it, once', eq(mid, [true, true, 'failed:offline']) && file(cut) === fixed && drive.get('cut').text === fixed && of(c2, 'cut', 'local') === 'fine:done', { mid, c2 });
+
+  // restore
+  const back = await T.restoreTimes(deps, 'both');
+  check('C: one meeting put back byte for byte, here and on Drive', back.every((x) => x.outcome === 'fixed') && back.length === 2 && file(both) === LINES && drive.get('both').text === LINES && !drive.get('both').marked && !fs.existsSync(`${both}.times.json`) && fs.statSync(`${both}.transcript.txt`).mtimeMs === 1e12, back);
+  check('C: …the others stay as they are', drive.get('same').text === fixed.replace('hello', 'two') && file(same) === fixed.replace('hello', 'one'));
+  check('C: …twice: nothing more to do', (await T.restoreTimes(deps, 'both')).every((x) => x.why === 'already as before'));
+  check('C: …and it can be fixed again', of(await run({ apply: true, ids: ['both'] }), 'both', 'drive') === 'fixed' && file(both) === fixed && drive.get('both').text === fixed);
+  fs.writeFileSync(`${both}.transcript.txt`, '[00:01] Me: made again\n');
+  const kept = await T.restoreTimes(deps, 'both');
+  check('C: transcribed again since: a restore leaves that alone', kept.some((x) => x.where === 'local' && /made again/.test(x.why)) && file(both) === '[00:01] Me: made again\n', kept);
+  let none2 = ''; try { await T.restoreTimes(deps, 'nobody'); } catch (e) { none2 = e.message; }
+  check('C: nothing kept for that meeting: said', /no backup/.test(none2), none2);
+}
+
+// ── D ───────────────────────────────────────────────────────────────────
+{
+  Object.assign(process.env, { HOME, CFFIXED_USER_HOME: HOME, YCAL_RECORDING_DIR: REC });
+  fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
+  fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: true } }));
+  const exe = (name, body) => { const f = path.join(WORK, name); fs.writeFileSync(f, body, { mode: 0o755 }); return f; };
+  const model = path.join(WORK, 'model.bin'); fs.writeFileSync(model, 'm');
+  // no two alike, or the script takes one for the echo of another
+  const WORDS = (i) => Array.from({ length: 6 }, (_, k) => T.textHash(`${i}.${k}`).slice(0, 7)).join(' ');
+  // whisper hears a beep at each decoded time, on the two channels in turn (one speaker's lines in a row are joined)
+  for (const [k, name] of ['mic', 'sys'].entries()) fs.writeFileSync(path.join(WORK, `segs.${name}`), JSON.stringify({ transcription: beeps.flatMap((t, i) => (i % 2 === k ? [{ offsets: { from: Math.round(t * 1000), to: Math.round(t * 1000) + 900 }, text: ` ${WORDS(i)}` }] : [])) }));
+  const whisper = exe('whisper-cli', `#!/bin/bash\nof=""; while [ $# -gt 0 ]; do case "$1" in -of) of="$2"; shift;; esac; shift; done\ncp "${WORK}/segs.\${of##*.}" "$of.json"\n`);
+  const claude = exe('claude', `#!/bin/bash\ncat > '${WORK}/prompt.txt'\nfor a in "$@"; do printf '%s\\n' "$a" >> '${WORK}/prompt.txt'; done\necho '# Note'\n`);
+  Object.assign(process.env, { YCAL_CLAUDE_BIN: claude, YCAL_WHISPER_BIN: whisper, YCAL_WHISPER_MODEL: model, YCAL_SPEAKER_MODE: 'remote', YCAL_BLEED_DROP: '0' });
+  const drive = globalThis.__ycalTT = new Map(); drive.at = new Map(); let tick = Date.now();
+  drive.put = (name, body) => { drive.set(name, Buffer.from(body)); drive.at.set(name, new Date(tick = Math.max(tick + 5, Date.now())).toISOString()); };
+  const stubs = {
+    electron: `const noop = () => {};
+      export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal', getAppPath: () => ${JSON.stringify(ROOT)} };
+      export class Notification { show() {} on() {} close() {} static isSupported() { return false; } }
+      export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false }; export const powerMonitor = { on: noop, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
+      export const shell = {}; export class BrowserWindow { static getAllWindows() { return []; } } export const safeStorage = { isEncryptionAvailable: () => false };
+      export const ipcMain = { handle: noop, on: noop }; export const dialog = {}; export const globalShortcut = { register: noop }; export const protocol = {};
+      export default { app, Notification, powerSaveBlocker, powerMonitor, shell, BrowserWindow, safeStorage, ipcMain };`,
+    './auth': 'export const authClientForAccount = () => ({});',
+    './tokenStore': `const a = { id: 'acct', email: 'a@example.com' }; export const listAccounts = () => [a]; export const getAccount = () => a;`,
+    './driveAppData': `const d = globalThis.__ycalTT; const f = (n) => ({ id: n, name: n, size: String(d.get(n).length), modifiedTime: d.at.get(n) }); export class DriveAppDataAPI {
+      async list() { return [...d.keys()].map(f); } async file(n) { return d.has(n) ? f(n) : null; } async modifiedTime(id) { return d.at.get(id); } async read(id) { return d.get(id); }
+      async upsert(n, b) { return (await this.write(n, b)).id; } async write(n, b) { d.fail?.(n); d.put(n, b); return { id: n, modifiedTime: d.at.get(n) }; } async delete(id) { d.delete(id); } }`,
+  };
+  const built = await esbuild.build({
+    stdin: { contents: `export * as MR from './src/main/meetRecorder.ts'; export * as MA from './src/main/meetingArchive.ts'; export * as FT from './src/main/fixTimesRunner.ts';`, resolveDir: ROOT, loader: 'ts' }, bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent', alias: { '@shared': path.join(ROOT, 'src/shared') },
+    banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+    plugins: [{ name: 'stubs', setup(b) {
+      b.onResolve({ filter: /^(electron|\.\/(auth|tokenStore|driveAppData))$/ }, (x) => (x.path === 'electron' || /(meetingArchive|meetRecorder|mergeSyncDrive|fixTimesRunner)\.ts$/.test(x.importer) ? { path: x.path, namespace: 'stub' } : undefined));
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, (x) => ({ contents: stubs[x.path], loader: 'js' }));
+    } }],
+  });
+  fs.writeFileSync(path.join(HOME, 'bundle.mjs'), built.outputFiles[0].text);
+  const { MR, MA, FT } = await import(path.join(HOME, 'bundle.mjs'));
+  if (os.homedir() !== HOME || MR.recordingsDir() !== REC) { console.error('STOP: HOME not switched'); process.exit(2); }
+  fs.copyFileSync(path.join(ROOT, 'tools/recording/post-meet.sh'), path.join(YCAL, 'post-meet.sh')); fs.chmodSync(path.join(YCAL, 'post-meet.sh'), 0o755);
+  const take = (ev, audio) => { const b = path.join(REC, `2026-06-01_1000__Sync__${ev}`); fs.copyFileSync(audio, `${b}.m4a`); return b; };
+  const text = (b) => fs.readFileSync(`${b}.transcript.txt`, 'utf8'), meta = (ev) => JSON.parse(drive.get(`meet__${ev}.meta.json`)), there = (ev) => String(drive.get(`meet__${ev}.transcript.txt`));
+  const finish = async (o) => { FT.startFixTimes(o); for (let i = 0; i < 400; i++) { const { report } = FT.fixTimesStatus(); if (report.finished || report.stopped) return report; await new Promise((r) => setTimeout(r, 50)); } throw new Error('never finished'); };
+
+  const h = take('ev-holed', holed), w = take('ev-whole', whole);
+  await MR.reprocessRecording('ev-holed', `${h}.m4a`, 'Sync', 'acct');
+  await MR.reprocessRecording('ev-whole', `${w}.m4a`, 'Sync', 'acct');
+  const made = text(h), decoded = beeps.map(Math.floor);
+  check('D: Reprocess of a recording with holes: every line where it was said', near(made, WANT), T.stampsOf(made).map((x, i) => [x, WANT[i]]));
+  check('D: …the summary read those times', fs.readFileSync(path.join(WORK, 'prompt.txt'), 'utf8').length > 0 && !fs.existsSync(`${h}.real-times.txt`));
+  check('D: …and Drive has them, and says so', there('ev-holed') === made && meta('ev-holed').transcriptTimes?.sha === T.textHash(made), meta('ev-holed'));
+  check('D: a recording without holes: whisper\'s times as they are, no record, no word of it on Drive', eq(T.stampsOf(text(w)), decoded) && !fs.existsSync(`${w}.times.json`) && !('transcriptTimes' in meta('ev-whole')), T.stampsOf(text(w)).slice(0, 5));
+  check('D: script and app move a line to the same second', T.judgeTranscript(T.onDecodedClock(made, T.readTimesRecord(h)), T.timeMap(await T.probePacketTimes(holed, process.env)), { record: null, at: AT }).text === made);
+  await MR.resummarizeRecording('ev-holed', `${h}.m4a`, 'Sync', 'acct');
+  check('D: Re-summarize: the times stay, and the summary is made from them', text(h) === made && there('ev-holed') === made && fs.readFileSync(path.join(WORK, 'prompt.txt'), 'utf8').includes(made.split('\n')[20]), made.split('\n')[20]);
+  check('D: fix-times has nothing to do for it', (await finish({ apply: true, ids: ['ev-holed'] })).rows.every((r) => r.why === 'done') && text(h) === made);
+
+  // As 0.8.80 left it: early times here and on Drive, no record.
+  const old = T.onDecodedClock(made, T.readTimesRecord(h)); fs.writeFileSync(`${h}.transcript.txt`, old); fs.rmSync(`${h}.times.json`);
+  { const m = meta('ev-holed'); delete m.transcriptTimes; drive.put('meet__ev-holed.transcript.txt', old); drive.put('meet__ev-holed.meta.json', JSON.stringify(m)); }
+  const metaBefore = meta('ev-holed'), summaryAt = drive.at.get('meet__ev-holed.summary.md');
+  const dry = await finish({ ids: ['ev-holed'] });
+  check('D: an old transcript, dry run: listed, nothing written', dry.rows.length === 2 && dry.rows.every((r) => r.outcome === 'fix') && text(h) === old && there('ev-holed') === old, dry.rows);
+  // Drive takes the first metadata and then nothing
+  let n = 0; drive.fail = () => { if (++n > 1) throw new Error('503'); };
+  const half = await finish({ apply: true, ids: ['ev-holed'] }); drive.fail = undefined;
+  check('D: cut short on Drive: nothing is taken for done there', half.rows.find((r) => r.where === 'drive').outcome === 'failed' && there('ev-holed') === old, half.rows);
+  const done = await finish({ apply: true, ids: ['ev-holed'] });
+  check('D: …the next run finishes it: here and on Drive as if transcribed today', text(h) === made && there('ev-holed') === made && done.rows.find((r) => r.where === 'drive').outcome === 'fixed', done.rows);
+  const { transcriptTimes, sizes, ...rest } = meta('ev-holed'), { sizes: _s, ...restBefore } = metaBefore;
+  check('D: …the rest of the note on Drive untouched', eq(rest, restBefore) && transcriptTimes.sha === T.textHash(made) && sizes.transcript === Buffer.byteLength(made) && drive.at.get('meet__ev-holed.summary.md') === summaryAt, { rest, restBefore });
+  check('D: …the note there still counts as this Mac\'s', drive.at.get('meet__ev-holed.meta.json') > drive.at.get('meet__ev-holed.transcript.txt') && await MA.otherMacsNote('ev-holed', 'acct', { audioBytes: 1 }) === null);
+  fs.writeFileSync(`${h}.upload-pending.json`, JSON.stringify({ eventId: 'ev-holed', title: 'Sync', accountId: 'acct' })); await MR.retryPendingUploads();
+  check('D: a later upload from this Mac sends the new times and says so', there('ev-holed') === made && meta('ev-holed').transcriptTimes?.sha === T.textHash(made), meta('ev-holed'));
+  const back = await FT.undoFixTimes('ev-holed');
+  check('D: put back as it was, byte for byte', back.every((r) => r.outcome === 'fixed') && text(h) === old && there('ev-holed') === old && !('transcriptTimes' in meta('ev-holed')), back);
+
+  // The step is in the script only when asked for.
+  const strip = (s) => s.replace(/# A recording made up to 0\.8\.80 has holes[\s\S]*?\nfi\n\n(?=# Substitution pass)/, '');
+  const main = spawnSync('git', ['show', 'v0.8.81:tools/recording/post-meet.sh'], { cwd: ROOT, encoding: 'utf8' });
+  if (main.status === 0) check('D: nothing else in post-meet.sh changed since 0.8.81', strip(fs.readFileSync(path.join(ROOT, 'tools/recording/post-meet.sh'), 'utf8')) === main.stdout);
+}
+fs.rmSync(HOME, { recursive: true, force: true });
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

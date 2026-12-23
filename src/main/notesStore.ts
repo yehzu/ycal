@@ -986,7 +986,8 @@ function buildLocalSummary(
   // Speaker initials + term count from cheap local reads.
   const noteFile = r.audioFile.replace(/\.m4a$/, '.note.json');
   let updatedAt = r.modifiedAt;
-  for (const f of [r.transcriptFile, r.summaryFile, noteFile]) {
+  // times.json: a transcript whose times were corrected keeps its own date.
+  for (const f of [r.transcriptFile, r.summaryFile, noteFile, r.audioFile.replace(/\.m4a$/, '.times.json')]) {
     try { if (f) updatedAt = Math.max(updatedAt, fs.statSync(f).mtimeMs); } catch { /* absent */ }
   }
   const { speakerInitials, pendingTermCount, status, intentGuesses, summaryHead } = rowSignals(

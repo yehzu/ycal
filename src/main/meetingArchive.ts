@@ -102,6 +102,9 @@ export interface ArchiveMeta {
   // Mac made this take?" when two of them could have. Absent on archives
   // written before it existed.
   hostname?: string;
+  // The transcript whose times are the recording's (textHash of it), when they
+  // had to be moved there (@shared/transcriptTimes).
+  transcriptTimes?: { sha: string };
   // The same Mac by its install id: two can share a name, and one can change
   // it with the network. Absent on archives written before it existed.
   deviceId?: string;
@@ -480,6 +483,8 @@ export interface UploadInput {
   ownTranscripts?: string[];
   // Run once nothing speaks against this upload, before its first file. Throws = nothing is sent.
   beforeFirst?: () => Promise<void>;
+  // The transcript's hash, when its times were moved to the recording's (`<base>.times.json`).
+  realTimes?: string;
   // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
   // has no capture of its own: no audioBytes is recorded, so the overwrite
   // guard never protects it from a real recording uploaded later.
@@ -701,6 +706,7 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
       diarization: speakers.diarization,
       speakerMode: speakers.speakerMode,
       ...(input.origin ? { origin: input.origin } : {}),
+      ...(input.realTimes ? { transcriptTimes: { sha: input.realTimes } } : {}),
     },
     errors: {},
   };
@@ -1248,6 +1254,77 @@ export async function fetchArchiveMeta(eventId: string, accountId: string): Prom
     console.error('[yCal meetingArchive] meta fetch failed', e);
     return null;
   }
+}
+
+// ── Transcript times (fixTimes.ts) ──────────────────────────────────────
+
+/** `ArchiveMeta.transcriptTimes` says its transcript's times are the recording's: only of the very text it names. */
+export const timesMarked = (meta: ArchiveMeta | null, transcript: string): boolean => meta?.transcriptTimes?.sha === textHash(transcript);
+
+/** Every transcript on Drive, read whole, with what tells whose recording it is. Throws when an account can't be asked. */
+export async function readArchivedTranscripts(only?: ReadonlySet<string>): Promise<Array<{
+  eventId: string; accountId: string; text: string; meta: ArchiveMeta | null; audioBytes: number | null; hidden: boolean;
+  /** false = not valid UTF-8: `text` is not the file byte for byte. */
+  exact: boolean;
+}>> {
+  const unread: string[] = [], hidden = new Set<string>();
+  const rows = await listAllMeetingArchives({
+    onAccountError: (id) => unread.push(id),
+    onMergeFiles: (files) => { for (const m of files.marks) for (const h of m.mark.hides) hidden.add(h.eventId); },
+  });
+  if (unread.length > 0) throw new Error(`could not list the notes on Drive of ${unread.length} account(s)`);
+  const out: Awaited<ReturnType<typeof readArchivedTranscripts>> = [];
+  for (const accountId of new Set(rows.map((r) => r.accountId))) {
+    const api = await apiFor(accountId);
+    const files = new Map((await api.list()).map((f) => [f.name, f]));
+    const mine = rows.filter((r) => r.accountId === accountId && r.has.transcript && (!only || only.has(r.eventId)));
+    out.push(...await mapWithConcurrency(mine, META_FETCH_CONCURRENCY, async (r) => {
+      const t = files.get(nameFor(r.eventId, 'transcript')), a = files.get(nameFor(r.eventId, 'audio'));
+      if (!t) throw new Error(`the transcript of ${r.eventId} went away while Drive was read`);
+      const body = await api.read(t.id), text = body.toString('utf-8');
+      return { eventId: r.eventId, accountId, text, exact: Buffer.from(text).equals(body), meta: r.meta,
+        audioBytes: a?.size ? Number(a.size) : null, hidden: hidden.has(r.eventId) };
+    }));
+  }
+  return out;
+}
+
+/**
+ * Put `text` in place of the transcript Drive holds, if that is still `was`
+ * (textHash). Nothing else of the note is sent. `real`: its times are the
+ * recording's. The metadata says so before the text is there (it names the
+ * text, so a run cut short between the two is not taken for a finished one)
+ * and is written again after it: metadata older than the transcript reads as
+ * another Mac half-way through an upload (otherMacsNote).
+ */
+export async function replaceArchivedTranscript(eventId: string, accountId: string, was: string, text: string, real: boolean): Promise<void> {
+  const api = await apiFor(accountId);
+  const drive = await OneWriter.begin(api, eventId);
+  const file = await api.file(nameFor(eventId, 'transcript')), metaFile = await api.file(metaNameFor(eventId));
+  const before = file ? (await api.read(file.id)).toString('utf-8') : null;
+  if (before === null || textHash(before) !== was) throw new Error('the transcript on Drive changed meanwhile');
+  const meta = metaFile ? JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as ArchiveMeta : null;
+  if (meta) {
+    if (real) meta.transcriptTimes = { sha: textHash(text) }; else delete meta.transcriptTimes;
+    if (meta.sizes) meta.sizes.transcript = Buffer.byteLength(text);
+    await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
+  }
+  await drive.put(nameFor(eventId, 'transcript'), text);
+  if (meta) await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
+  // This Mac's copy, when it is of that same text. The others fetch it: Drive's is newer.
+  const cached = cachePath(eventId, 'transcript');
+  try { if (textHash(fs.readFileSync(cached, 'utf-8')) === was) fs.writeFileSync(cached, text); } catch { /* none */ }
+}
+
+/** The archived audio in a file of its own; `done` removes it. The cache is left alone: this is for reading once. */
+export async function downloadArchivedAudio(eventId: string, accountId: string, dir: string): Promise<{ file: string; done: () => void } | null> {
+  const api = await apiFor(accountId);
+  const remote = await api.file(nameFor(eventId, 'audio'));
+  if (!remote?.id) return null;
+  const file = path.join(dir, `${safeEventId(eventId)}.m4a`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, await api.read(remote.id));
+  return { file, done: () => fs.rmSync(file, { force: true }) };
 }
 
 // Permanently delete a meeting's entire archive: every `meet__<eventId>.*`

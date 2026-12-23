@@ -1259,6 +1259,32 @@ if [[ ! -s "$transcript" ]]; then
   echo "[post-meet] transcript empty — bailing" >&2; exit 3
 fi
 
+# A recording made up to 0.8.80 has holes in it, which decoding closed up: the
+# times above are early. YCAL_REAL_TIMES (yCal, @shared/transcriptTimes) has the
+# real second of decoded second N on line N+1. Moved here, before the glossary,
+# the marks below and the summary read them. <base>.times.json keeps both, and
+# is written first: cut short in between, its `real` is not what the transcript
+# says, and nothing takes the transcript for moved.
+if [[ "${YCAL_SUMMARY_ONLY:-}" != "1" && -n "${YCAL_REAL_TIMES:-}" && -s "${YCAL_REAL_TIMES:-/dev/null}" ]]; then
+  if LC_ALL=C awk -v table="$YCAL_REAL_TIMES" -v record="${base}.times.json" -v at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+      BEGIN { n = 0; while ((getline line < table) > 0) real[n++] = line + 0 }
+      match($0, /^\[[0-9]+:[0-9]+\]/) {
+        split(substr($0, 2, RLENGTH - 2), p, ":"); t = p[1] * 60 + p[2]
+        r = (t < n) ? real[t] : real[n - 1] + t - n + 1
+        was = was sep t; now = now sep r; sep = ","
+        $0 = sprintf("[%02d:%02d]", int(r / 60), r % 60) substr($0, RLENGTH + 1)
+      }
+      { print }
+      END { printf "{\"version\":1,\"how\":\"transcribed\",\"at\":\"%s\",\"decoded\":[%s],\"real\":[%s]}\n", at, was, now > record }
+    ' "$transcript" > "${transcript}.timed"; then
+    mv "${transcript}.timed" "$transcript"
+    echo "[post-meet] the recording has holes in it: transcript times moved to the recording's" >&2
+  else
+    rm -f "${transcript}.timed"
+    echo "[post-meet] could not move the transcript times to the recording's" >&2
+  fi
+fi
+
 # Substitution pass + summarization run in both modes (summary-only still
 # wants the latest glossary applied before claude sees the transcript).
 

@@ -32,6 +32,7 @@
     "test:speakers": "node tests/speakers/check.mjs",
     "test:watch": "sh scripts/watch-check.sh",
     "test:recorder": "node tests/recorder/check.mjs",
+    "test:transcript-times": "node tests/transcript-times/check.mjs",
     "test:audio-loss": "node tests/audio-loss/check.mjs",
     "test:summary-retry": "node tests/summary-retry/check.mjs",
     "test:merge-pipeline": "node tests/merge-pipeline/check.mjs",

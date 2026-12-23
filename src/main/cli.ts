@@ -76,6 +76,8 @@ import {
   addToMergedNote, mergedOnAnotherMac, mergeRecordingsCli, unmergeRecordingCli,
   checkPlayback, checkRecorderFfmpeg,
 } from './meetRecorder';
+import { renderFixReport } from './fixTimes';
+import { fixTimesStatus, startFixTimes, undoFixTimes } from './fixTimesRunner';
 import { namesByLabel, renderPlaybackCheck, sortPlaybackLines } from '@shared/playbackCheck';
 import { dedupEvents } from '@shared/dedup';
 import { htmlToPlainText } from '@shared/htmlText';
@@ -1215,10 +1217,40 @@ async function cmdCheckPlayback(args: ParsedArgs, io: CliIo): Promise<number> {
   return 0;
 }
 
+// `ycal recordings fix-times` — transcripts of recordings with holes in them,
+// put on the recording's own time (fixTimes.ts). Runs in the app; --status reads it.
+async function cmdFixTimes(args: ParsedArgs, io: CliIo): Promise<number> {
+  const ids = args.positional.slice(1), format = getFormat(args), f = args.flags;
+  const usage = 'usage: ycal recordings fix-times [<event-id | file-stem> …] [--apply] [--from-drive] | --status | --restore <event-id>  (ids go before the flags)';
+  // A flag takes the word after it: `--apply <id>` would drop the id and fix everything.
+  if (Object.keys(f).some((k) => !['apply', 'from-drive', 'status', 'restore', 'format'].includes(k))
+    || [f.apply, f['from-drive'], f.status].some((x) => x !== undefined && x !== true)) throw new CliError(usage);
+  if (f.status) {
+    const { report, file } = fixTimesStatus();
+    if (!report) throw new CliError('fix-times has not run on this Mac');
+    emit({ command: 'recordings fix-times', file, ...report }, format, () => `${renderFixReport(report)}every row: ${file}\n`, io);
+    return 0;
+  }
+  ensureConfigured();
+  ensureAccounts();
+  if (f.restore !== undefined) {
+    if (typeof f.restore !== 'string' || ids.length > 0 || f.apply) throw new CliError(usage);
+    const rows = await undoFixTimes(f.restore).catch((e: unknown) => { throw new CliError(e instanceof Error ? e.message : String(e)); });
+    emit({ command: 'recordings fix-times', restored: f.restore, rows }, format,
+      () => rows.map((r) => `${r.where}: ${r.outcome === 'fixed' ? 'put back' : r.why}`).join('\n') + '\n', io);
+    return rows.some((r) => r.outcome === 'failed') ? 1 : 0;
+  }
+  const res = startFixTimes({ ids, apply: f.apply === true, fromDrive: f['from-drive'] === true });
+  if (!res.ok) throw new CliError(res.error ?? 'not started');
+  io.out.write(`${f.apply ? 'started' : 'started a dry run (nothing is written)'} — ycal recordings fix-times --status\n`);
+  return 0;
+}
+
 async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   if (args.positional[0] === 'merge') return cmdRecordingsMerge(args, io);
   if (args.positional[0] === 'from-meet') return cmdRecordingsFromMeet(args, io);
   if (args.positional[0] === 'check-playback') return cmdCheckPlayback(args, io);
+  if (args.positional[0] === 'fix-times') return cmdFixTimes(args, io);
   if (args.positional[0] === 'add') {
     const [, id, take] = args.positional;
     if (!id || !take || args.positional.length > 3) throw new CliError('usage: ycal recordings add <merged-note-event-id> <recording-file-stem> [--dry-run]');
@@ -2260,6 +2292,16 @@ COMMANDS
                             minutes, and a meeting that ends meanwhile is
                             transcribed after it. The setting that applies it:
                             recorderRelabelPlayback.enabled
+  recordings fix-times [<event-id | file-stem> …]
+                            Recordings made up to 0.8.80 have holes in them,
+                            and their transcript's times are early by minutes.
+                            Lists what would change, here and on Drive; runs
+                            in the background. Only the times change, never a
+                            line or a word. Merged notes are left alone.
+                            Flags: --apply (write; every file is kept first),
+                            --from-drive (also those recorded on another Mac,
+                            with the audio on Drive), --status (the report),
+                            --restore <event-id> (one meeting as it was)
   transcript <event-id>     Print the transcript for one recording.
                             Or: --query "<title-substring>"  (must be unique)
   summary    <event-id>     Print the raw summary artifact (Markdown note).
