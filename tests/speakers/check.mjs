@@ -476,6 +476,33 @@ for (const [name, seconds, how] of [['5 min', 300, 'minute-vote'], ['70 s', 70, 
     !/Note on \[Me\?\] lines/.test(dropped.prompt));
 }
 
+// A mic so quiet that the levels only hint at the lag (seen on a real
+// meeting: correlation 0.24). The text vote measured the lag on its own:
+// both saying the same is enough to relabel by, and for nothing else.
+{
+  const quiet = (textLag, same = true) => {
+    const f = bleedFixture(180, { bleedGain: 0.05 });
+    noise(f.channels[0], 0.004, 9);
+    const sys = f.sys.map((s, i) => seg(2 + i * 8 + textLag, 7 + i * 8 + textLag, s.text));
+    const mic = f.sys.map((s, i) => seg(2 + i * 8, 7 + i * 8, same ? s.text : `garbled echo ${i} zzz qqq`));
+    return run({ channels: f.channels, mic: [...mic, seg(170, 172, 'user speaks')], sys, turns: [{ Start: 3, End: 170, Speaker: 0 }],
+      env: { DIARIZE: '1', YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: POST_SH } }); // the library: any file, diarize.py is a stub
+  };
+  const sent = (r) => /--bleed-lag-ms (\d+)/.exec(r.diarizeCalls[0] ?? '')?.[1];
+  const weak = (r) => r.code === 0 && r.speakers.merge.bleed.lagMs === null && r.speakers.merge.bleed.audioMarked === 0
+    && /audio lag: best single lag 1[45]\d\d ms .*NOT trusted/.test(r.log);
+  const agree = quiet(LAG);
+  check('quiet mic: a weak audio lag the text vote confirms reaches diarize.py, and marks nothing',
+    weak(agree) && Math.abs(agree.speakers.merge.bleed.confirmedLagMs - LAG * 1000) <= 60 && Math.abs(sent(agree) - LAG * 1000) <= 60,
+    `${agree.diarizeCalls.join('\n')}\n${explain(agree)}`);
+  const other = quiet(LAG + 1);
+  check('quiet mic: the text vote says another lag — neither is used',
+    weak(other) && other.speakers.merge.offsetSource === 'text' && other.speakers.merge.bleed.confirmedLagMs === undefined && sent(other) === undefined, explain(other));
+  const alone = quiet(LAG, false);
+  check('quiet mic: a weak audio lag with no text vote is not used',
+    weak(alone) && alone.speakers.merge.offsetSource === null && alone.speakers.merge.bleed.confirmedLagMs === undefined && sent(alone) === undefined, explain(alone));
+}
+
 // The far end sends the user's own voice back (headphones; the system
 // channel carries it ~300 ms late and quieter). The mic leads and is LOUDER
 // than the system channel — the opposite of playback. The lag looks
