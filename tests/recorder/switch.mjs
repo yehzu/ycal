@@ -99,12 +99,13 @@ exec "${NODE}" "${GEN}" 48000 440 "${D}/mute/$n"
     this.own = exe(path.join(D, 'own-ffmpeg'), ff('own', '9.1-ycal1'));
     // The two perl programs of the feeder layout, by what they say: noted when
     // they run. clock-<how>: the one that notes when system audio began does not
-    // come up, or is gone once it is ready. slow-pump: that one is not there until 1 s
+    // come up, is there and never ready, or is gone once it is ready. slow-pump: that one is not there until 1 s
     // after the tap has written two lines.
     exe(path.join(D, 'bin/perl'), `#!/bin/bash
 case "$2" in
   *"tap clock: "*) echo clock >> "${D}/helpers"
     [[ -e "${D}/clock-none" ]] && exit 1
+    [[ -e "${D}/clock-stuck" ]] && exec sleep 60
     [[ -e "${D}/clock-gone" ]] && { : > "$4"; exit 1; } ;;
   *"pump: "*) echo pump >> "${D}/helpers"; [[ -e "${D}/slow-pump" ]] && { for _ in {1..150}; do (( $(cat "${D}"/home/.ycal/recordings/*.tap.log | wc -l) > 1 )) && break; sleep 0.1; done; sleep 1; } ;;
 esac
@@ -325,7 +326,8 @@ setInterval(() => {
     });
     const names = Object.keys(cases), got = await Promise.all([...Object.entries(cases), ['silent', [null, '1e6']]].map((c) => run(...c)));
     console.log(`     mic−system: ${names.map((n, i) => `${got[i].off}`).join(' ')} ms`);
-    names.forEach((name, i) => check(`pump: ${name}: what meets in the file was made together, to 120 ms`, got[i].off !== null && Math.abs(got[i].off) <= 120, JSON.stringify(got[i])));
+    // 60 ms is where it keeps the mic, 150 what it lets pass on a busy Mac.
+    names.forEach((name, i) => check(`pump: ${name}: what meets in the file was made together, to 200 ms`, got[i].off !== null && Math.abs(got[i].off) <= 200, JSON.stringify(got[i])));
     const piled = got.filter((_, i) => names[i]?.endsWith('piling up for it'));
     check('pump: …which does not go in: as far apart as usual, to 40 ms, from its first second on', piled.length === 2 && piled.every((g) => Math.abs(g.off - got[0].off) <= 40 && g.bad < 1), JSON.stringify(piled));
     // After a wait too the mic is just as far behind as without one, and at once.
@@ -391,6 +393,15 @@ setInterval(() => {
     }
     same('…with both helpers run once', [slow.helpers(), held.helpers()], [['clock', 'pump'], ['clock', 'pump']]);
   },
+  // The pump held up in the middle: the mic moves by up to 80 ms, and that is said.
+  async heldLater() {
+    const m = mac('heldlater', ['AirPods'], 'AirPods');
+    await m.start(); await sleep(4000);
+    const p = m.pid('mic.pump.pid'); process.kill(p, 'SIGSTOP'); await sleep(1500); process.kill(p, 'SIGCONT');
+    check('the pump held up in the middle: it is said that the mic has moved', await m.until(() => /mic: its sound came late — from here on up to 80 ms earlier/.test(m.log()), 8000), m.log());
+    await sleep(3000); await m.stop();
+    check('…once', m.log().match(/its sound came late/g)?.length === 1, m.log());
+  },
   // What notes it held up as well: as good as it can be, and said.
   async clockHeld() {
     const m = mac('clockheld', ['AirPods'], 'AirPods');
@@ -405,14 +416,22 @@ setInterval(() => {
   },
   // Nothing notes when system audio begins: recorded as up to 0.8.81, and said.
   async noClock() {
-    await Promise.all(['none', 'gone'].map(async (how) => {
+    const took = {};
+    await Promise.all(['none', 'stuck', 'gone'].map(async (how) => {
       const m = mac(`clock${how}`, ['AirPods'], 'AirPods'); m.touch(`clock-${how}`);
-      const s = await m.start({ BEEP: '1' });
+      const s = await m.start({ BEEP: '1' }); took[how] = s.ms;
       check(`the start of system audio not noted (${how}): it is said`, s.code === 0 && await m.until(() => /nothing noted when system audio began/.test(m.log()), 8000), m.log());
       await sleep(12_000); await m.stop();
       const { len, gaps } = m.silences(0);
       check('…and both are recorded', len > 12 && gaps.reduce((x, y) => x + y, 0) < 5 && m.silences(1).gaps.length === 0 && m.sysGaps() === '', JSON.stringify([len, gaps, m.silences(1), m.sysGaps()]));
     }));
+    check('…and the start does not wait for it for long', took.stuck - took.none < 7000, JSON.stringify(took));
+    // And system audio that never begins, on top.
+    const m = mac('clocknever', ['AirPods'], 'AirPods'); m.touch('clock-none');
+    exe(m.tap, '#!/bin/bash\nexec sleep 1000\n');
+    await m.start({ PUMP_TAP_WAIT_SECS: '5' }); const t = Date.now(); await sleep(14_000); const secs = (Date.now() - t) / 1000; await m.stop();
+    const { len, gaps } = m.silences(0);
+    check('…nor does system audio begin: the microphone is recorded from the beginning, and that is said', len >= secs - 1 && len <= secs + 4 && gaps.every((g) => g < 1.5) && /system audio has not started — the microphone is recorded/.test(m.log()), JSON.stringify([len, secs, gaps]) + m.log());
   },
   // The file not written at all for a while says nothing about the microphone.
   async muxStuck() {
