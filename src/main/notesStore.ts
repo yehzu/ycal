@@ -574,8 +574,12 @@ export async function deleteNote(
 
 // Build a full structured note for one event. Reads local files first,
 // then falls back to the Drive archive. Throws only on truly nothing-found.
+//
+// `markdown: true` (the Notes window) also brings summary.md along, which for
+// a Drive-only note is one more download the first time; without it the
+// answer is what it always was (the CLI's `ycal note`).
 export async function getNote(
-  eventId: string, accountIdHint?: string | null,
+  eventId: string, accountIdHint?: string | null, opts: { markdown?: boolean } = {},
 ): Promise<MeetingNote> {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
   if (isDemoMode()) {
@@ -611,7 +615,7 @@ export async function getNote(
   if (!noteBody && accountId && !unsummarized && !driveBehind) {
     noteBody = await fetchMeetingNoteSidecar(eventId, accountId);
   }
-  if (!noteBody && !summaryMd && accountId && !unsummarized) {
+  if ((!noteBody || opts.markdown) && !summaryMd && accountId && !unsummarized) {
     try { summaryMd = readFileSafe(await fetchMeetingArtifact(eventId, accountId, 'summary')); }
     catch { /* none on Drive */ }
   }
@@ -723,6 +727,7 @@ export async function getNote(
     modelVer: noteJson?.modelVer || (source === 'note-json' ? 'note-json' : 'asr · note'),
     correctedBy: null,
     source,
+    ...(opts.markdown && summaryMd?.trim() ? { markdown: summaryMd } : {}),
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
     ...(merged ? { merged } : {}),
     ...(outside.length ? { outside, outsideCount: outside.length } : {}),

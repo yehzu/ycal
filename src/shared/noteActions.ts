@@ -1,0 +1,140 @@
+// The action items Notes shows, and where a tick on one is kept.
+//
+// The rows come from summary.md's table (it alone has the Due column). Ticks
+// stay keyed by the text of the note's structured list (`base.actions`, from
+// note.json — @shared/noteActionDone), which is what older builds on the
+// user's other Macs show and tick: each row is paired with its entry there,
+// so a tick made on either build shows on both. A row with no entry is keyed
+// by its own text.
+//
+// Pure; tested by tests/notes-markdown/check.mjs.
+
+import type { MeetingNote, NoteAction, NoteOverlay } from './types';
+import { actionKeys } from './noteActionDone';
+import { addTextFixes, applyTextFixes, isCopyOf, readActionTable, splitSections, type ActionRow, type TextFix } from './noteMarkdown';
+
+export interface ShownAction extends NoteAction {
+  /** Its key in the overlay's `actionDone`; absent on a hand-edited list. */
+  doneKey?: string;
+  /** Its place in the structured list, when it has an entry there. */
+  baseIdx?: number;
+}
+
+const norm = (s: string | null | undefined): string => (s ?? '').toLowerCase().replace(/[\s[\]*_`]+/g, '');
+
+/** How alike two texts are, 0–1 (shared pairs of characters). */
+export function likeness(a: string, b: string): number {
+  const grams = (s: string): Map<string, number> => {
+    const t = norm(s), m = new Map<string, number>();
+    for (let i = 0; i < t.length - 1; i++) m.set(t.slice(i, i + 2), (m.get(t.slice(i, i + 2)) ?? 0) + 1);
+    return m;
+  };
+  const x = grams(a), y = grams(b);
+  let shared = 0, total = 0;
+  for (const [g, n] of x) { shared += Math.min(n, y.get(g) ?? 0); total += n; }
+  for (const n of y.values()) total += n;
+  return total ? (2 * shared) / total : norm(a) === norm(b) ? 1 : 0;
+}
+
+/**
+ * For each row, the index of the structured item that is the same to-do, or
+ * -1. Same owner and clearly alike; the best matches are taken first.
+ */
+export function pairRows(rows: readonly ActionRow[], items: ReadonlyArray<Pick<NoteAction, 'text' | 'owner'>>): number[] {
+  const out = rows.map(() => -1);
+  const used = new Set<number>();
+  const pairs: Array<{ r: number; i: number; s: number }> = [];
+  rows.forEach((row, r) => items.forEach((it, i) => {
+    if (norm(row.owner) !== norm(it.owner)) return;
+    const s = Math.max(likeness(row.text, it.text), row.due ? likeness(`${row.text} (due ${row.due})`, it.text) : 0);
+    if (s >= 0.4) pairs.push({ r, i, s: s + (r === i ? 0.05 : 0) });
+  }));
+  pairs.sort((a, b) => b.s - a.s || a.r - b.r || a.i - b.i);
+  for (const p of pairs) {
+    if (out[p.r] >= 0 || used.has(p.i)) continue;
+    out[p.r] = p.i; used.add(p.i);
+  }
+  return out;
+}
+
+/** The note's own rows (no hand edits, no ticks); from its structured list when there is no table. */
+export function ownActions(base: Pick<MeetingNote, 'actions' | 'markdown'>): { items: ShownAction[]; fromTable: boolean } {
+  const baseKeys = actionKeys(base.actions);
+  const section = base.markdown ? splitSections(base.markdown).find((s) => s.key === 'actions') : undefined;
+  const table = section ? readActionTable(section.body) : null;
+  if (!table) return { items: base.actions.map((a, i) => ({ ...a, doneKey: baseKeys[i], baseIdx: i })), fromTable: false };
+  const pair = pairRows(table.rows, base.actions);
+  // A key of a row on its own must not be one a paired row already uses.
+  const own = actionKeys(table.rows.map((r) => ({ text: r.due ? `${r.text} (due ${r.due})` : r.text })));
+  return {
+    fromTable: true,
+    items: table.rows.map((r, i) => ({
+      id: `r-${i}`, text: r.text, owner: r.owner, done: false,
+      ...(r.due ? { due: r.due } : {}),
+      doneKey: pair[i] >= 0 ? baseKeys[pair[i]] : own[i],
+      ...(pair[i] >= 0 ? { baseIdx: pair[i] } : {}),
+    })),
+  };
+}
+
+type Lists = Pick<MeetingNote, 'summary' | 'decisions' | 'actions' | 'terms' | 'markdown'>;
+
+// Up to 0.8.76 a term fix stored all three lists with the word replaced. Such
+// a list is a copy, not something the user wrote: the full text is shown
+// instead, with the same words fixed.
+const resolvedFixes = (base: Lists, ov: NoteOverlay | undefined): TextFix[] => {
+  const ids = new Set(ov?.resolvedTermIds ?? []);
+  return base.terms.flatMap((t) => (ids.has(t.id) && t.suggestion ? [{ heard: t.heard, correct: t.suggestion }] : []));
+};
+const actionsCopied = (base: Lists, list: readonly NoteAction[], fixes: readonly TextFix[]): boolean =>
+  list.length === base.actions.length
+  && list.every((a, i) => (a.owner ?? '') === (base.actions[i].owner ?? ''))
+  && isCopyOf(list.map((a) => a.text), base.actions.map((a) => a.text), fixes);
+
+/** The words to correct in this note wherever its own text is shown. */
+export function noteFixes(base: Lists, ov: NoteOverlay | undefined): TextFix[] {
+  const old = resolvedFixes(base, ov);
+  const viaCopy = old.length > 0 && !!ov && (
+    (['summary', 'decisions'] as const).some((k) => !!ov[k]?.length && isCopyOf(ov[k]!, base[k], old) && !isCopyOf(ov[k]!, base[k], []))
+    || (!!ov.actions?.length && actionsCopied(base, ov.actions, old) && !actionsCopied(base, ov.actions, [])));
+  return addTextFixes(viaCopy ? old : [], ov?.textFixes ?? []);
+}
+
+const everyFix = (base: Lists, ov: NoteOverlay | undefined): TextFix[] => addTextFixes(resolvedFixes(base, ov), ov?.textFixes ?? []);
+
+/** The user's own version of a list, or null when what is stored is only a copy of the note's. */
+export function ownList(base: Lists, ov: NoteOverlay | undefined, k: 'summary' | 'decisions'): string[] | null {
+  const list = ov?.[k];
+  return list?.length && !isCopyOf(list, base[k], everyFix(base, ov)) ? list : null;
+}
+export function ownActionList(base: Lists, ov: NoteOverlay | undefined): NoteAction[] | null {
+  const list = ov?.actions;
+  return list?.length && !actionsCopied(base, list, everyFix(base, ov)) ? list : null;
+}
+
+/** What Notes shows: the user's own list if they made one, else the note's with ticks and word fixes. */
+export function shownActions(base: Lists, ov: NoteOverlay | undefined): ShownAction[] {
+  const mine = ownActionList(base, ov);
+  if (mine) return mine;
+  const fixes = noteFixes(base, ov);
+  const done = ov?.actionDone ?? {};
+  // A stored copy keeps its ticks in the copy, where older builds put them.
+  const copy = ov?.actions?.length ? ov.actions : null;
+  return ownActions(base).items.map((a) => ({
+    ...a, text: applyTextFixes(a.text, fixes),
+    done: copy && a.baseIdx !== undefined ? copy[a.baseIdx].done === true : done[a.doneKey!] === true,
+  }));
+}
+
+/** The overlay after ticking / unticking a shown item. */
+export function toggleShown(cur: NoteOverlay, a: ShownAction): NoteOverlay {
+  const next = !a.done;
+  if (cur.actions?.length && a.doneKey === undefined) return { ...cur, actions: cur.actions.map((x) => (x.id === a.id ? { ...x, done: next } : x)) };
+  if (cur.actions?.length && a.baseIdx !== undefined) return { ...cur, actions: cur.actions.map((x, i) => (i === a.baseIdx ? { ...x, done: next } : x)) };
+  if (a.doneKey === undefined) return cur;
+  return { ...cur, actionDone: { ...(cur.actionDone ?? {}), [a.doneKey]: next } };
+}
+
+/** Shown items as the overlay stores a hand-edited list. */
+export const asOwnList = (items: readonly ShownAction[]): NoteAction[] =>
+  items.map(({ doneKey: _key, baseIdx: _idx, ...a }) => a);

@@ -342,6 +342,10 @@ export interface UiSettings {
   recorderMeetImport?: {
     enabled?: boolean;
   };
+  // Other names the user goes by in meeting notes: an action item owned by
+  // one counts as the user's own (@shared/noteOwner). Empty = only "Me" and
+  // the signed-in accounts' names.
+  myAliases?: string[];
 }
 
 // Recording-pipeline dependency status. Surfaced to the Settings →
@@ -1257,6 +1261,7 @@ export interface NoteAction {
   text: string;
   owner: string | null;
   done: boolean;
+  due?: string | null;   // as the note's table writes it ("1/18", "Q1", "明天")
 }
 
 // Lightweight row for the master list — no segments/transcript, so the
@@ -1318,6 +1323,9 @@ export interface MeetingNote extends MeetingNoteSummary {
   modelVer: string | null;
   correctedBy: string | null;
   source: 'note-json' | 'parsed-markdown' | 'transcript-only';
+  // summary.md as written, for the note's full text. Only when asked for
+  // (NoteGet); absent = there is none, and the lists above are all there is.
+  markdown?: string;
   peaks: number[];              // 0..1 pseudo-waveform for the scrubber
   merged?: MergedPart[];        // a merged note: the recordings behind it, in time order
   outside?: OutsideTake[];      // …and the recordings of its event that are not in it
@@ -1389,6 +1397,11 @@ export interface NoteOverlay {
   segSpeakers?: Record<string, string>;     // segId → reassigned speakerId
   segHtml?: Record<string, string>;         // segId → edited HTML (incl. highlights)
   resolvedTermIds?: string[];
+  // Words the user corrected in this note, applied when it is shown
+  // (@shared/noteMarkdown) — a fix no longer freezes the lists above. One
+  // scalar field (whole list, LWW), like `actionDone`: older builds merge and
+  // keep it as an unknown scalar, and ignore it on read.
+  textFixes?: Array<{ heard: string; correct: string }>;
   correctedBy?: string | null;
   noteAt?: number;                          // baseline note generation time
   transcriptTouchedAt?: number;             // last manual transcript/term edit

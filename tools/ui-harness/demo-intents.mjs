@@ -14,6 +14,42 @@ const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate(
 const isoLocal = (d) => `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
 const day0 = (d) => `${ymd(d)}T00:00:00`;
 
+// One demo note has its full text too (summary.md); the others show the
+// fallback, a note with lists only.
+const RHAPSODY_MD = `## TL;DR
+The rollout goes to **two more teams** next sprint. The rollback plan still needs an owner; see [the rollout plan](https://example.com/rollout) for the *draft* dates.
+
+## Decisions
+- **Next teams**: Payments and Ops, in sprint 52
+  - Payments first, because its on-call covers the holidays
+  - Ops one week later
+- **Rollback**: one runbook for both teams
+
+## Speaker mapping
+- [SPK1] — Person 1 (named in the invite)
+- [SPK2] — unmapped
+
+## Action items
+| Owner | What | Due |
+|---|---|---|
+| Person 1 | Book the two onboarding slots | 12/22 |
+| Me | Write the rollback runbook | 12/23 |
+| [SPK2] | Tell Payments and Ops | — |
+| Person 1 | Check the [quota page](https://example.com/quota) | — |
+| Me | Share the rollout plan | today |
+
+## Open questions
+- Who signs off the rollback?
+
+| Team | Size |
+|---|---|
+| Payments | 8 |
+| Ops | 5 |
+
+## Follow-ups for me
+- Ask for a rollback owner before Monday.
+`;
+
 export function loadIntentsDemo() {
   const NOW = new Date(2026, 11, 18, 17, 5);
   const accounts = [{ id: 'acct', email: 'demo@example.com', name: 'Demo User', picture: null }];
@@ -81,7 +117,7 @@ export function loadIntentsDemo() {
   // Recorded notes. `intentGuesses` mirror note.json "intents" from the
   // summary step; ids refer to the seeded intents below.
   const NOTES = {
-    rhapsody: { sum: 'Rollout to two more teams next sprint; rollback plan needs an owner.', dec: ['Roll out to Payments and Ops in sprint 52'], act: [['Write the rollback runbook', 'Me']], g: ['sdlc-agents', 'sdlc'] },
+    rhapsody: { sum: 'Rollout to two more teams next sprint; rollback plan needs an owner.', dec: ['Roll out to Payments and Ops in sprint 52'], act: [['Write the rollback runbook', 'Me'], ['Book the two onboarding slots', 'Person 1'], ['Tell Payments and Ops', '[SPK2]'], ['Share the rollout plan', 'Me']], g: ['sdlc-agents', 'sdlc'], md: RHAPSODY_MD },
     gx_demo: { sum: 'Demo flow agreed; the data seeding step is still manual.', dec: ['Demo uses the staging tenant'], act: [['Automate data seeding', 'Person 1']], g: ['gonexus'] },
     oneone_mei: { sum: 'Career plan check-in; wants to lead the next migration.', dec: [], act: [['Share migration brief with Mei', 'Me']], g: ['asurada'] },
     office_hours: { sum: 'Three teams asked for review-bot onboarding.', dec: ['Weekly office hours continue through January'], act: [['Publish onboarding checklist', 'Person 2']], g: ['sdlc-adopt', 'sdlc'] },
@@ -110,7 +146,7 @@ export function loadIntentsDemo() {
     noteBodies[id] = {
       ...sum, audioFile: null, summary: [x.sum], decisions: x.dec,
       actions: x.act.map(([text, owner], k) => ({ id: `a${k}`, text, owner, done: false })),
-      openQuestions: [], followups: [],
+      openQuestions: [], followups: [], ...(x.md ? { markdown: x.md } : {}),
       speakers: [{ id: 'S0', label: 'Me', name: 'Demo User', initials: 'D', role: null, hue: 160 }],
       segments: [{ id: 'g0', speakerId: 'S0', t: 0, html: x.sum }], terms: [],
       transcribedAt: startedAt, noteAt: startedAt, modelVer: null, correctedBy: null, source: 'note-json', peaks: [],

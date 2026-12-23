@@ -127,6 +127,22 @@ function stub(o = {}) {
   check('…any other recording without one still shows what Drive has', (await N.getNote(EVENT, 'acct')).summary, ['s']);
 }
 
+{
+  // The full text (summary.md) comes along only when asked for.
+  const drive = (kinds) => { const asked = []; stub(); const s = globalThis.__stub; s.fetchMeetingArtifact = async (_e, _a, kind) => { asked.push(kind); if (!kinds.includes(kind)) throw new Error('none'); const p = path.join(tmp, `${kind}.txt`); fs.writeFileSync(p, kind === 'summary' ? '## TL;DR\nfull text\n' : '[00:05] SPK1: hello'); return p; }; return asked; };
+  let asked = drive(['transcript', 'summary']);
+  const plain = await N.getNote(EVENT, 'acct');
+  check('not asked → no markdown, and no extra Drive read (`ycal note` is unchanged)', ['markdown' in plain, asked], [false, ['transcript']]);
+  asked = drive(['transcript', 'summary']);
+  const full = await N.getNote(EVENT, 'acct', { markdown: true });
+  check('asked → summary.md as written, the rest of the note the same', [full.markdown, asked, JSON.stringify({ ...full, markdown: undefined }) === JSON.stringify(plain)], ['## TL;DR\nfull text\n', ['transcript', 'summary'], true]);
+  drive(['transcript']);
+  const none = await N.getNote(EVENT, 'acct', { markdown: true });
+  check('no summary.md anywhere → the note as before, no error', ['markdown' in none, none.summary, none.source], [false, ['s'], 'note-json']);
+  stub({ recents: [{ eventId: EVENT, baseName: 'x', audioFile: path.join(tmp, 'x.m4a'), transcriptFile: null, summaryFile: path.join(tmp, 'summary.txt'), hasTranscript: false, hasSummary: true }], unsummarized: true });
+  check('a merge still waiting for its summary → none, not one part\'s', 'markdown' in await N.getNote(EVENT, 'acct', { markdown: true }), false);
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

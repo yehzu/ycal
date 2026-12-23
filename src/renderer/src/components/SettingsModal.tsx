@@ -89,6 +89,8 @@ interface Props {
   setLoadBands: (next: LoadBands) => void;
   customTagSuggestions: string[];
   setCustomTagSuggestions: (next: string[]) => void;
+  myAliases: string[];
+  setMyAliases: (next: string[]) => void;
   // Day rhythm
   rhythmData: RhythmData | null;
   setRhythmDefault: (fromDateStr: string, next: { wakeMin: number; sleepMin: number }) => Promise<void>;
@@ -283,6 +285,7 @@ export function SettingsModal(props: Props) {
                 setVoiceprint={props.setRecorderVoiceprint}
               />
             )}
+            {tab === 'recording' && <MyNamesPrefs value={props.myAliases} setValue={props.setMyAliases} />}
             {tab === 'recording' && <MeetImportPrefs onSignInAgain={props.onAddAccount} />}
             {tab === 'shortcuts' && <PrefsShortcuts />}
             {tab === 'updates' && <PrefsUpdates />}
@@ -3607,6 +3610,37 @@ function MeetImportPrefs({ onSignInAgain }: { onSignInAgain: () => void }) {
           )}
         </>
       )}
+    </>
+  );
+}
+
+// Names that mean the user in meeting notes, besides "Me" and the signed-in
+// accounts' own (@shared/noteOwner). Synced with the other settings.
+function MyNamesPrefs({ value, setValue }: { value: string[]; setValue: (v: string[]) => void }) {
+  const [draft, setDraft] = useState(value.join(', '));
+  useEffect(() => { setDraft(value.join(', ')); }, [value]);
+  const commit = (): void => {
+    const next = [...new Set(draft.split(/[,，、;；\n]/).map((x) => x.trim()).filter(Boolean))];
+    if (next.join('\n') !== value.join('\n')) setValue(next);
+    else setDraft(value.join(', '));
+  };
+  return (
+    <>
+      <h3 className="pref-h" style={{ marginTop: 18 }}>Meeting notes</h3>
+      <PrefRow
+        label="Names that mean me"
+        hint="Action items with one of these owners count as yours, like “Me” and your account name. Separate names with commas."
+      >
+        <input
+          className="pref-input"
+          aria-label="Names that mean me"
+          value={draft}
+          placeholder="Nickname, 中文名"
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }}
+        />
+      </PrefRow>
     </>
   );
 }

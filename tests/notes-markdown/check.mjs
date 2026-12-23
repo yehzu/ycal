@@ -1,0 +1,184 @@
+// A meeting note's full text and its action items. The ways of being wrong
+// here are quiet: a paragraph that isn't shown, somebody else's to-do kept
+// open as the user's, a tick that comes undone, a word fix that turns up
+// twice. Fictional data only.
+//
+//   npm run test:notes-markdown
+//
+// The mixed-version half runs the ACTUAL 0.8.76 merge code (`git show
+// 5e8f253:…`), so it needs that commit in the local history.
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { Marked } from 'marked';
+import * as esbuild from 'esbuild';
+import { ROOT, checker, loadShared } from '../intents/store-harness.mjs';
+
+const T = checker();
+const eq = (name, got, want) => T.check(name, JSON.stringify(got) === JSON.stringify(want), got);
+const [M, O, A, D, V] = await Promise.all(['noteMarkdown', 'noteOwner', 'noteActions', 'noteActionDone', 'notesOverlayMerge'].map((f) => loadShared(`src/shared/${f}.ts`)));
+const html = await (async () => {
+  const b = await esbuild.build({ entryPoints: [path.join(ROOT, 'src/renderer/src/noteHtml.ts')], bundle: true, format: 'esm', platform: 'node', write: false });
+  return import('data:text/javascript;base64,' + Buffer.from(b.outputFiles[0].text).toString('base64'));
+})();
+
+const NOTE = `## TL;DR
+The team ([SPK4]) runs two tracks. See [the plan](https://example.com/a_(b)?q=1) and *decide* soon.
+
+## Decisions
+- **Two tracks**（[SPK4]）：
+  - **Demo**：first week of January
+    - only for sales
+  - **POC（暫稱 workspace）**驗證 email
+- **Scope**: email only
+
+## Speaker mapping
+- [SPK1] — Ann
+- [SPK4] — unmapped
+
+## Action items
+| Owner | What | Due |
+|---|---|---|
+| [SPK4] | Finish the demo with **Carl** | 1/8 |
+| Ann | Fix the two tickets \\| both | — |
+| Me | Send the *summary* | 今天 |
+| [SPK1] | Tell the team | Q1 |
+| carl | First screens | — |
+| [SPK4] | Post the notes | today |
+| Me / Carl | Review [the draft](https://example.com/d) | — |
+
+## Open questions
+1. Which details?
+2. Who owns it?
+
+## Follow-ups for me
+- Check the numbers
+`;
+
+// ── sections ──
+const S = M.splitSections(NOTE);
+eq('every section, in the order written', S.map((s) => [s.key, s.head]), [['summary', 'TL;DR'], ['decisions', 'Decisions'], ['speakers', 'Speaker mapping'], ['actions', 'Action items'], ['questions', 'Open questions'], ['followups', 'Follow-ups for me']]);
+const lines = (s) => s.split('\n').map((l) => l.trim()).filter(Boolean);
+const joined = (secs) => secs.flatMap((s) => [...(s.level ? ['#'.repeat(s.level) + ' ' + s.head] : []), s.body]).join('\n');
+eq('no line of the file is lost', lines(joined(S)), lines(NOTE));
+const odd = '開場白\n\n# Daily — 12/14\n日期\n## Decisions\n- a\n### Summary of Q1\n- b\n```\n# not a heading\n```\n## Decisions\n- c\n## 參考數據\n| x |\n|---|\n| 1 |\n';
+eq('preamble, title, sub-heading, code fence, a repeated and an unknown section', M.splitSections(odd).map((s) => [s.key, s.level, s.head]), [['other', 0, ''], ['other', 1, 'Daily — 12/14'], ['decisions', 2, 'Decisions'], ['other', 2, 'Decisions'], ['other', 2, '參考數據']]);
+eq('…and still no line lost', lines(joined(M.splitSections(odd))), lines(odd));
+
+// ── html ──
+const plainMd = new Marked({ gfm: true });
+const squash = (s) => s.replace(/\s+/g, ' ').replace(/> </g, '><').trim();
+for (const s of S.filter((x) => x.key !== 'decisions')) {
+  eq(`${s.key}: the same HTML as a plain markdown viewer`, squash(html.noteHtml(s.body)), squash(plainMd.parse(s.body)));
+}
+const dec = html.noteHtml(S[1].body);
+T.check('decisions: three levels of nesting', (dec.match(/<ul>/g) ?? []).length === 3, dec);
+T.check('bold closes after a full-width bracket too', dec.includes('<strong>POC（暫稱 workspace）</strong>驗證') && !dec.includes('**'), dec);
+T.check('a link keeps its address, brackets and all', html.noteHtml(S[0].body).includes('href="https://example.com/a_(b)?q=1"') && html.noteHtml(S[0].body).includes('<em>decide</em>'));
+T.check('raw HTML is text, not a tag', html.noteHtml('said <SPK1> and <img src=x onerror=alert(1)>').includes('&lt;SPK1&gt;') && !/<img/.test(html.noteHtml('<img src=x>')));
+T.check('code keeps its asterisks', html.noteHtml('`a**b**`').includes('<code>a**b**</code>'));
+
+// ── table ──
+const table = M.readActionTable(S[3].body);
+eq('the action table, Due and escaped pipe included', table.rows.slice(0, 3), [{ owner: '[SPK4]', text: 'Finish the demo with **Carl**', due: '1/8' }, { owner: 'Ann', text: 'Fix the two tickets | both', due: null }, { owner: 'Me', text: 'Send the *summary*', due: '今天' }]);
+eq('text around the table and an extra column are kept', M.readActionTable('Intro\n\n| 負責人 | 事項 | 期限 | Note |\n|:--|---|---|---|\n| 我 | 寫 | 明天 | hard |\n\nOutro'), { before: 'Intro', rows: [{ owner: '我', text: '寫 · Note: hard', due: '明天' }], after: 'Outro' });
+eq('no table, two tables, no Owner column → shown as written', [M.readActionTable('- Bob: do it'), M.readActionTable('| Owner | What |\n|---|---|\n| a | b |\n\n| Owner | What |\n|---|---|\n| c | d |'), M.readActionTable('| x | y |\n|---|---|\n| a | b |')], [null, null, null]);
+
+// ── whose is it ──
+const me = { accounts: [{ name: 'Robin Vale', email: 'robin.vale@example.com' }, { name: null, email: 'rv@example.org' }], aliases: ['小羅'] };
+const spk = (label, name, voice) => ({ id: 'sp-' + label.toLowerCase(), label, name, ...(voice ? { voice } : {}) });
+const speakers = [spk('SPK1', 'Ann', { status: 'auto', name: 'Ann', personId: 'e', score: 0.7 }), spk('SPK2', 'Robin Vale', { status: 'auto', name: 'Robin Vale', personId: 'owner', score: 0.8, owner: true }), spk('SPK3', 'Speaker 3', { status: 'candidate', name: 'Me', personId: 'owner', score: 0.5, owner: true }), spk('SPK4', 'Speaker 4'), spk('SPK5', 'Robin Vale')];
+const rules = (owners, over = {}) => { const r = O.ownerRules({ me, speakers, owners, ...over }); return owners.map((o) => r.isMine(o)); };
+const mineCells = ['Me', '[Me]', '**Me**', '我', '我（小羅）', 'Me（錄音者）', 'Robin Vale', 'robin', 'robin.vale', 'RV', '小羅', '[SPK2]', 'SPK2', 'SPK5', 'Me / Dana', 'Dana + 我', '小羅 + Sam（推測）', 'Dana, Me, Carl', 'Robin Vale (absent)'];
+eq('the user\'s own', mineCells.filter((_, i) => !rules(mineCells)[i]), []);
+const notMine = [null, '', '—', 'Me?', 'Robin?', '[SPK3]', '[SPK4]', '[SPK9]', 'Ann', '[SPK1]', 'Robin 團隊', 'Team', 'Everyone', '所有成員（含 SPK1、我）', 'Mei', 'James', '未明確（有人說「我來改」）'];
+eq('somebody else, or unsure', notMine.filter((_, i) => rules(notMine)[i]), []);
+eq('no alias set → the nickname is somebody else', O.ownerRules({ me: { ...me, aliases: [] }, speakers, owners: ['小羅'] }).isMine('小羅'), false);
+eq('two Robins in the note → the given name alone is nobody\'s, the full name still is', rules(['Robin', 'Robin Vale', 'Robin Ostrom']), [false, true, false]);
+eq('a name given by hand beats the voice', [rules(['[SPK4]'], { manualNames: { 'sp-spk4': 'Robin Vale' } }), rules(['[SPK2]'], { manualNames: { 'sp-spk2': 'Dana' } })], [[true], [false]]);
+
+const rows = table.rows.map((r, i) => ({ ...r, i }));
+const G = O.groupByOwner(rows, { me, speakers });
+eq('one group a person: mine first, then by first appearance; order kept inside', G.map((g) => [g.title, g.mine, g.items.map((x) => x.i)]), [['Me', true, [2, 6]], ['[SPK4]', false, [0, 5]], ['Ann', false, [1, 3]], ['carl', false, [4]]]);
+eq('no owner → Unassigned, last come', O.groupByOwner([{ owner: null }, { owner: 'Ann' }, { owner: null }], { me, speakers }).map((g) => [g.title, g.items.length]), [['Unassigned', 2], ['Ann', 1]]);
+
+// ── ticks ──
+const act = (text, owner, i, done = false) => ({ id: `a-${i}`, text, owner, done });
+const structured = [act('Finish demo together with Carl (1/8)', '[SPK4]', 0), act('Fix two tickets', 'Ann', 1), act('Send the summary today', 'Me', 2), act('Tell the team', '[SPK1]', 3), act('First screens', 'carl', 4), act('Post notes', '[SPK4]', 5), act('Review the draft', 'Me / Carl', 6)];
+const base = { markdown: NOTE, summary: ['Two tracks with Akme', 'b'], decisions: ['Akme first', 'd2'], actions: structured, terms: [{ id: 't-0', heard: 'Akme', suggestion: 'Acme', type: 'org' }] };
+const shown = (ov, b = base) => A.shownActions(b, ov);
+eq('rows carry the table\'s words and Due', shown({})[2], { id: 'r-2', text: 'Send the *summary*', owner: 'Me', done: false, due: '今天', doneKey: 'send the summary today#0', baseIdx: 2 });
+let ov = A.toggleShown({}, shown({})[2]);
+eq('a tick writes the key older builds read, and no list', ov, { actionDone: { 'send the summary today#0': true } });
+eq('…0.8.76 shows it ticked', D.applyActionDone(structured, ov.actionDone).map((a) => a.done), [false, false, true, false, false, false, false]);
+eq('…and so does this build', shown(ov).map((a) => a.done), [false, false, true, false, false, false, false]);
+const oldTick = D.toggleActionDone({}, structured, structured[6]);
+eq('a tick made on 0.8.76 shows here, and unticks here', [shown(oldTick)[6].done, shown(A.toggleShown(oldTick, shown(oldTick)[6]))[6].done], [true, false]);
+const lone = { ...base, actions: structured.filter((_, i) => i !== 2) };
+const loneOv = A.toggleShown({}, shown({}, lone)[2]);
+eq('a row the structured list lacks ticks by its own words', [Object.keys(loneOv.actionDone), shown(loneOv, lone).map((a) => a.done).indexOf(true)], [['send the *summary* (due 今天)#0'], 2]);
+eq('items in another order still find their own', A.pairRows(table.rows, [...structured].reverse()), [6, 5, 4, 3, 2, 1, 0]);
+eq('nothing alike → no tick is moved over', A.pairRows([{ owner: 'Me', text: 'Order lunch', due: null }], [act('完全不同的事', 'Me', 0)]), [-1]);
+eq('no table → the structured list', shown({ actionDone: { 'tell the team#0': true } }, { ...base, markdown: undefined }).map((a) => a.done), [false, false, false, true, false, false, false]);
+
+// ── the user's own versions, and copies older builds left ──
+const swap = (s) => s.split('Akme').join('Acme');
+eq('a stored copy is not an edit', [A.ownList(base, { summary: [...base.summary] }, 'summary'), A.ownActionList(base, { actions: structured })], [null, null]);
+const frozen = { resolvedTermIds: ['t-0'], summary: base.summary.map(swap), decisions: base.decisions.map(swap), actions: structured.map((a, i) => ({ ...a, done: i === 2 })) };
+eq('nor is a copy with a term fixed; the fix goes on to the full text', [A.ownList(base, frozen, 'summary'), A.ownList(base, frozen, 'decisions'), A.noteFixes(base, frozen)], [null, null, [{ heard: 'Akme', correct: 'Acme' }]]);
+eq('…its ticks are kept, and a new one goes where 0.8.76 looks', [shown(frozen)[2].done, A.toggleShown(frozen, shown(frozen)[6]).actions.map((a) => a.done)], [true, [false, false, true, false, false, false, true]]);
+eq('a real edit is one', A.ownList(base, { summary: ['mine'] }, 'summary'), ['mine']);
+eq('…also of the actions, shown as the user left them', shown({ actions: [act('mine', 'Me', 0, true)] }), [act('mine', 'Me', 0, true)]);
+for (const [name, md, n] of [['nested list', '- a\n  - b\n    - c\n- d **e**', 2], ['paragraph', 'One.\n\nTwo.', 1], ['one bullet', '- only', 1], ['numbered', '1. a\n2. b', 1], ['empty', ' ', 0], ['table', '| a |\n|---|\n| b |', 1]]) {
+  const l = M.sectionToList(md);
+  eq(`editing a section round-trips: ${name}`, [l.length, M.listToSection(l)], [n, md.trim()]);
+}
+
+// ── word fixes ──
+const fx = [{ heard: 'Lin', correct: 'Linda' }];
+eq('a fix is made once, whole words only, never in an address', M.applyTextFixes('Lin, Linda, Link, 找Lin談 [Lin](https://x.io/Lin)', fx), 'Linda, Linda, Link, 找Linda談 [Linda](https://x.io/Lin)');
+eq('…and twice is the same as once', M.applyTextFixes(M.applyTextFixes('Lin 和 New Lin', [{ heard: 'Lin', correct: 'New Lin' }]), [{ heard: 'Lin', correct: 'New Lin' }]), 'New Lin 和 New Lin');
+eq('a later fix of the same word wins', M.addTextFixes(fx, [{ heard: 'Lin', correct: 'Lina' }, { heard: 'x', correct: 'x' }]), [{ heard: 'Lin', correct: 'Lina' }]);
+
+// ── two versions, one meeting-notes.json ──
+const OLD = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-0876-'));
+for (const f of ['src/shared/notesOverlayMerge.ts', 'src/main/settings.ts']) {
+  fs.mkdirSync(path.join(OLD, path.dirname(f)), { recursive: true });
+  fs.writeFileSync(path.join(OLD, f), execFileSync('git', ['show', `5e8f253:${f}`], { cwd: ROOT }));
+}
+const load = async (entry, extra = {}) => import('data:text/javascript;base64,' + Buffer.from((await esbuild.build({ entryPoints: [entry], bundle: true, format: 'esm', platform: 'node', write: false, alias: { '@shared': path.join(ROOT, 'src/shared') }, ...extra })).outputFiles[0].text).toString('base64'));
+const oldV = await load(path.join(OLD, 'src/shared/notesOverlayMerge.ts'));
+const file = (note) => ({ version: 1, notes: { ev: note }, updatedAt: 1 });
+const content = ({ clocks, updatedAt, ...c }) => c;
+const legacy = file({ title: 'Weekly', summary: ['old edit'], updatedAt: 5 });          // 0.8.76 data, no clocks
+const newEdit = V.applyNoteOverlayOps(legacy, 'ev', [{ field: 'textFixes', value: fx }], 1000);
+const oldEdit = oldV.applyNoteOverlayOps(legacy, 'ev', [{ field: 'decisions', value: ['from the old Mac'] }], 2000);
+const want = { title: 'Weekly', summary: ['old edit'], decisions: ['from the old Mac'], textFixes: fx };
+const sorted = (o) => Object.fromEntries(Object.entries(content(o)).sort(([a], [b]) => (a < b ? -1 : 1)));
+for (const [who, mod] of [['0.8.76', oldV], ['this build', V]]) for (const [order, a, b] of [['new+old', newEdit, oldEdit], ['old+new', oldEdit, newEdit]]) {
+  eq(`${who} merges ${order}: both edits stay`, sorted(mod.mergeNotesOverlay(a, b).notes.ev), sorted(want));
+}
+const through = oldV.applyNoteOverlayOps(JSON.parse(JSON.stringify(newEdit)), 'ev', oldV.diffNoteOverlay(newEdit.notes.ev, { ...newEdit.notes.ev, status: 'corrected' }), 3000);
+eq('an edit on 0.8.76 carries the new field through its write', content(through.notes.ev).textFixes, fx);
+const newer = V.applyNoteOverlayOps(newEdit, 'ev', [{ field: 'textFixes', value: [{ heard: 'Lin', correct: 'Lina' }] }], 4000);
+eq('…and its older copy cannot bring an older fix back', oldV.mergeNotesOverlay(newer, through).notes.ev.textFixes, [{ heard: 'Lin', correct: 'Lina' }]);
+eq('this build reads a note without the new field', [A.noteFixes(base, legacy.notes.ev), A.ownList(base, legacy.notes.ev, 'summary')], [[], ['old edit']]);
+eq('an actions list written here (with Due) reads on 0.8.76: text, owner and tick are where it looks', A.asOwnList(shown(ov)).map((a) => [typeof a.id, typeof a.text, a.done, 'doneKey' in a])[2], ['string', 'string', true, false]);
+
+// settings.json: the old build's writes keep the names.
+const stub = { name: 'stub', setup(b) {
+  b.onResolve({ filter: /^\.\/(cloudStore|device)$/ }, (a) => ({ path: a.path, namespace: 'stub' }));
+  b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'const d = (globalThis.__disk ??= {}); export const readJsonStrict = (n) => n in d ? { status: "ok", data: JSON.parse(d[n]) } : { status: "missing", data: null }; export const writeJson = (n, v) => { d[n] = JSON.stringify(v); }; export const adoptLegacyCloudPref = () => {};', loader: 'js' }));
+} };
+const [oldSet, newSet] = await Promise.all([load(path.join(OLD, 'src/main/settings.ts'), { plugins: [stub] }), load(path.join(ROOT, 'src/main/settings.ts'), { plugins: [stub] })]);
+eq('no names to begin with', newSet.getUiSettings().myAliases, undefined);
+newSet.setUiSettings({ myAliases: [' 小羅 ', '', '小羅', 'Rob'] });
+oldSet.setUiSettings({ theme: 'dark' });
+eq('names are trimmed, deduplicated, and survive a write by 0.8.76', [newSet.getUiSettings().myAliases, newSet.getUiSettings().theme], [['小羅', 'Rob'], 'dark']);
+newSet.setUiSettings({ units: 'C' });
+eq('a save that says nothing of them leaves them', newSet.getUiSettings().myAliases, ['小羅', 'Rob']);
+newSet.setUiSettings({ myAliases: [] });
+eq('…and they can be cleared', newSet.getUiSettings().myAliases, []);
+fs.rmSync(OLD, { recursive: true, force: true });
+T.done();

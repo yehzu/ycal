@@ -213,6 +213,9 @@ export function setUiSettings(patch: Partial<UiSettings>): void {
   if (patch.recorderRelabelPlayback !== undefined) {
     next.recorderRelabelPlayback = { enabled: patch.recorderRelabelPlayback.enabled === true };
   }
+  if (patch.myAliases !== undefined) {
+    next.myAliases = [...new Set(patch.myAliases.map((x) => x.trim()).filter(Boolean))];
+  }
   if (patch.recorderMeetImport !== undefined) {
     next.recorderMeetImport = { ...(next.recorderMeetImport ?? {}), ...patch.recorderMeetImport };
   }
