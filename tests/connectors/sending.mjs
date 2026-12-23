@@ -82,7 +82,8 @@ const drafts = (m) => m.service.view().drafts;
     void press(m, d); await new Promise((r) => setTimeout(r, 5));
     if (landed) { m.now.t += 500; m.connector.say('DU1', 'Quit', { by: M.FAKE_ME }); }
     const next = restart(m); let asked = 0; m.connector.send = async () => { asked++; throw E('error'); };
-    m.now.t += 2 * MIN; await next.service.tick();
+    m.now.t += 2 * MIN; await next.service.tick(); const first = drafts(next)[0]?.state; m.now.t += 2 * MIN; await next.service.tick();
+    if (!landed) check('quit while sending: the first look after the restart is not enough to say "not sent"', first === 'checking', first);
     check(`quit while sending, it ${landed ? 'had gone out: filed after the restart' : 'had not: says so after the restart'}; never sent again`,
       asked === 0 && (landed ? drafts(next).length === 0 && rows(next).length === 1 : drafts(next)[0].state === 'not-sent'), drafts(next));
   }
@@ -196,6 +197,35 @@ const drafts = (m) => m.service.view().drafts;
     const n = restart(m); broke(n); for (let k = 0; k < 3; k++) { n.now.t += HOUR; await n.service.tick(); }
     check('…after a restart it says it is checking, and can be let go', drafts(n)[0].state === 'checking' && drafts(n)[0].text === 'Quit' && n.service.discardDraft(d.id).ok && drafts(n).length === 0, drafts(n));
   }
+}
+{ // it turns up late (verification of #58)
+  const late = async (m, d, o = {}) => { // the request is lost to us, and arrives when `arrive` is called
+    m.service.saveDraft(d); const send = m.connector.send; m.connector.send = async () => { m.now.t += o.took ?? 15_000; throw E('offline', { sent: 'unknown' }); };
+    await press(m, d); m.connector.send = send; return () => m.connector.say('C1', d.text, { by: M.FAKE_ME });
+  };
+  const wait = async (m, ms) => { for (let t = 0; t < ms; t += 15_000) { m.now.t += 15_000; await m.service.tick(); } };
+  const s = mac(); const d1 = draft({ target: OFFICE, text: 'Lid closed' }); const arrive1 = await late(s, d1, { took: 5 * MIN });
+  check('the Mac slept while it went out: not "not sent" on waking', drafts(s)[0].state === 'checking'); s.now.t += 2000; arrive1(); await wait(s, 75_000);
+  check('…it is found, once', drafts(s).length === 0 && rows(s).length === 1 && (await press(s, d1)).ok && mine(s).length === 1);
+  const m = mac(); const d = draft({ target: OFFICE, text: 'Late one' }); const arrive = await late(m, d); await wait(m, 75_000);
+  check('gone for a minute: "not sent"', drafts(m)[0].state === 'not-sent'); arrive(); await wait(m, 15_000);
+  const x = restart(m); const r = await press(x, d);
+  check('…it arrives after all, and Send is pressed again (after a restart too): found, not sent again', r.ok && mine(x).length === 1 && rows(x).length === 1 && drafts(x).length === 0, [r, mine(x).length]);
+  const n = mac(); const e = draft({ target: OFFICE, text: 'Never came' }); await late(n, e); await wait(n, 75_000);
+  const find = n.connector.findSent; n.connector.findSent = async () => { throw E('offline'); }; const no = await press(n, e);
+  check('Send again while it can\'t be looked for: nothing goes out, the draft stays', !no.ok && mine(n).length === 0 && drafts(n)[0].text === 'Never came' && drafts(n)[0].state === 'not-sent', no);
+  n.connector.findSent = find; check('…and once it can, it goes out, once', (await press(n, e)).ok && mine(n).length === 1 && drafts(n).length === 0);
+  // changed before sending again
+  const c = mac(); const v1 = draft({ target: OFFICE, text: 'At nine' }); const arriveC = await late(c, v1); await wait(c, 75_000); const v2 = { ...v1, text: 'At ten' }; c.service.saveDraft(v2); arriveC(); c.now.t += 5000;
+  const q = await press(c, v2);
+  check('changed, and the first version had arrived: it is filed, the new one waits for another press', !q.ok && mine(c).length === 1 && texts(rows(c)[0])[0] === 'At nine' && drafts(c)[0].text === 'At ten' && drafts(c)[0].state === 'draft' && !drafts(c)[0].problem, q);
+  check('…which sends it', (await press(c, v2)).ok && mine(c).map((y) => y.text).join() === 'At nine,At ten' && drafts(c).length === 0);
+  // sent again, lost again, and the first one arrives
+  const g = mac(); const w = draft({ target: OFFICE, text: 'Twice lost' }); const arriveG = await late(g, w); await wait(g, 75_000); await late(g, w); arriveG(); await wait(g, 75_000);
+  check('lost twice, one arrives: filed', drafts(g).length === 0 && rows(g).length === 1 && mine(g).length === 1);
+  // the same words by hand, much later
+  const h = mac(); const o = draft({ target: OFFICE, text: 'OK' }); await late(h, o); await wait(h, 75_000); h.now.t += HOUR; h.connector.say('C1', 'OK', { by: M.FAKE_ME });
+  check('the same words typed in Slack an hour later are not taken for it', (await press(h, o)).ok && mine(h).length === 2);
 }
 { // another key while a message is being prepared, or looked for (automated review)
   const other = async () => ({ workspace: 'W2', workspaceName: '', userName: 'other', missing: [] });

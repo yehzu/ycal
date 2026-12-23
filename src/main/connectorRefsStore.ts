@@ -6,11 +6,15 @@
 import { CONNECTOR_REFS_FILE, applyRefOps } from '@shared/connectors';
 import type { LwwFile, LwwOp } from '@shared/intents';
 import { LwwStore } from './lwwStore';
+import { getUiSettings } from './settings';
 
 export { CONNECTOR_REFS_FILE };
 
 const store = new LwwStore(CONNECTOR_REFS_FILE);
 const listeners = new Set<() => void>();
+
+/** The switch. Off, the file is not merged, written, pulled or pushed: it stays as it is. */
+export const connectorsOn = (): boolean => getUiSettings().connectors?.enabled === true;
 
 export const getConnectorRefs = (): LwwFile => store.get();
 
@@ -23,6 +27,7 @@ export function commitConnectorRefs(ops: readonly LwwOp[], now = Date.now()): bo
 
 /** A remote copy (Drive pull, or the iCloud watcher's re-read). `changed`: push the union back. */
 export function ingestRemoteConnectorRefs(body: string): { file: LwwFile; changed: boolean } {
+  if (!connectorsOn()) return { file: store.peek().file, changed: false };
   const r = store.ingestRemote(body);
   if (r.movedLocal) for (const fn of listeners) { try { fn(); } catch (e) { console.error('[yCal connectors] listener failed', e); } }
   return { file: r.file, changed: r.changed };

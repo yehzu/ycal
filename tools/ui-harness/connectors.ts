@@ -27,6 +27,7 @@ export async function harnessConnectors(mode: string, intentId: string): Promise
     drafts: new ConnectorDrafts({ read: () => drafts, write: (b) => { drafts = b; }, setAside: () => { drafts = null; } }),
     refs: { get: () => refs, commit: (ops) => { refs = applyRefOps(refs, ops, now()); return true; } },
     intentExists: () => true,
+    liveIntents: () => () => true,
     now,
     changed: () => { for (const fn of listeners) fn(structuredClone(service.view())); },
   });

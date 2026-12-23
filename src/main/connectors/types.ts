@@ -60,10 +60,10 @@ export interface Connector {
   open(target: ConnectorTarget): Promise<ConnectorChat>;
   chatName(chat: string): Promise<string | null>;
   /**
-   * Did this text go out since `since` (the source's clock)? Asked after a send
-   * whose answer never came. null = not there; throws when it can't tell.
+   * Did this text go out between `since` and `until` (the source's clock)?
+   * Asked after a send whose answer never came. null = not there; throws when it can't tell.
    */
-  findSent(chat: ConnectorChat, text: string, opts: { thread: string | null; since: number; known: ReadonlySet<string> }): Promise<FoundMessage | null>;
+  findSent(chat: ConnectorChat, text: string, opts: { thread: string | null; since: number; until: number; known: ReadonlySet<string> }): Promise<FoundMessage | null>;
 }
 
 export class ConnectorError extends Error {

@@ -25,6 +25,8 @@ export interface ServicePorts {
   drafts: ConnectorDrafts;
   refs: { get(): LwwFile; commit(ops: readonly LwwOp[]): boolean };
   intentExists(id: string): boolean;
+  /** As the intents are now: is this one (or the one it was merged into) there and not archived? */
+  liveIntents(): (id: string) => boolean;
   now(): number;
   changed(): void;
 }
@@ -32,8 +34,14 @@ export interface ServicePorts {
 export type SendResult = { ok: true; row: string } | { ok: false; draft: ConnectorDraftView | null; error: string };
 type Done = { ok: true } | { ok: false; error: string };
 
-/** Look for a message whose answer never came for this long before saying it isn't there. */
+/**
+ * A message whose answer never came is "not there" only when it is still
+ * missing this long after the first time the source could be asked — not after
+ * the send began: the Mac may have slept, or yCal been closed, in between.
+ */
 export const SETTLE_AFTER_MS = 60_000;
+/** …and one that turns up is looked for until this long after that first time. */
+const LATE_MS = 10 * 60_000;
 /** Reads per tick, so a long list of rows can't use up the source's limit. */
 const READS_PER_TICK = 8;
 /** …of which not on screen. */
@@ -145,6 +153,7 @@ export class ConnectorService {
   }
 
   disconnect(sourceId: string): Done {
+    if (!this.p.enabled()) return { ok: false, error: 'connectors are off' };
     try {
       this.source(sourceId).setKey(null);
       this.startOver(sourceId);
@@ -227,6 +236,7 @@ export class ConnectorService {
         id: d.id, intentId: d.intentId, row: d.row ?? null, target: d.target ?? null, text: d.text,
         // Still says why it wasn't sent until it is sent.
         state: cur?.state === 'not-sent' ? 'not-sent' : 'draft', problem: cur?.problem ?? null,
+        ...(cur?.tried ? { tried: cur.tried } : {}),
       };
       if (!clean.text.trim() && !clean.target) this.p.drafts.delete(d.id); else this.p.drafts.put(clean);
       this.p.changed();
@@ -289,12 +299,13 @@ export class ConnectorService {
       s = this.st(c.id);
       const acc = await this.account(c);
       if (row && acc.workspace !== row.workspace) throw new ConnectorError('rejected', 'another workspace is connected on this Mac');
+      if (d.tried) { const r = await this.lookAgain(d); if (r) return r; }
       const chat = row ? { chat: row.chat, scope: row.scope } : await c.open(d.target!);
       if (!row) this.names.set(this.chatKey({ source: c.id, workspace: acc.workspace, chat: chat.chat }), d.target!.name);
       const thread = row && row.scope === 'thread' ? row.messages.find((m) => m.key === row.key)!.id : null;
       // By the source's clock, so that looking for it later starts where it can be.
       const t = c.clock();
-      attempt = { source: c.id, workspace: acc.workspace, chat, thread, since: t.now - t.within, at: this.p.now() };
+      attempt = { source: c.id, workspace: acc.workspace, chat, thread, since: Math.min(t.now - t.within, d.tried && sameAsTried(d) ? d.tried.since : Infinity) };
     } catch (e) { return this.notSent(d, asConnectorError(e), s); }
     if (!this.p.enabled()) return no('connectors are off', d);
     // Another key meanwhile: it would go out as whoever that is, to a chat looked up as somebody else.
@@ -360,6 +371,32 @@ export class ConnectorService {
     return null;
   }
 
+  /**
+   * Before a draft that was called "not sent" goes out again: is the message
+   * there after all? null = no, it can be sent. Throws when it can't tell.
+   */
+  private async lookAgain(d: StoredDraft): Promise<SendResult | null> {
+    const a = d.tried!;
+    const c = this.source(a.source);
+    const s = this.st(c.id);
+    if ((await this.account(c)).workspace !== a.workspace) throw new ConnectorError('rejected', 'another workspace is connected on this Mac');
+    const hit = await c.findSent(a.chat, a.text, { thread: a.thread, since: a.since, until: a.looked!.until, known: this.knownIn(a, d.id) });
+    const no = (error: string, x: StoredDraft): SendResult => ({ ok: false, error, draft: draftView(x) });
+    if (this.st(c.id) !== s) return no('the connection was changed meanwhile', d);
+    if (!hit) return null;
+    const owner = this.claimed.get(messageKey(a.source, a.workspace, a.chat.chat, hit.id));
+    if (owner !== undefined && owner !== d.id) return no('still checking the one before', d);
+    if (sameAsTried(d)) return this.landed({ ...d, attempt: a }, hit);
+    // It was changed since: what went out is one message, this is another. The
+    // first is filed, and the user sees that before the second goes.
+    const { ops } = sentOps({ source: a.source, workspace: a.workspace, chat: a.chat.chat, scope: a.chat.scope }, hit, d.row !== null ? { row: d.row } : { intentId: d.intentId });
+    if (!this.p.refs.commit(ops)) return no('still syncing, try again in a moment', d);
+    this.said.set(messageKey(a.source, a.workspace, a.chat.chat, hit.id), { author: null, text: a.text, deleted: false });
+    const next: StoredDraft = { ...d, state: 'draft', problem: null, tried: undefined };
+    this.keep(next);
+    return no('the version before your changes did go out, it is on this page now', next);
+  }
+
   /** Did it go out? Looks at the source; never sends. */
   private async settle(d: StoredDraft): Promise<SendResult> {
     const a = d.attempt!;
@@ -376,7 +413,9 @@ export class ConnectorService {
       s = this.st(c.id);
       const acc = await this.account(c);
       if (acc.workspace !== a.workspace) return checking(); // only the right one can tell
-      const hit = await c.findSent(a.chat, d.text, { thread: a.thread, since: a.since, known: this.knownIn(a, d.id) });
+      const t = c.clock();
+      const until = a.looked?.until ?? t.now + t.within + LATE_MS;
+      const hit = await c.findSent(a.chat, d.text, { thread: a.thread, since: a.since, until, known: this.knownIn(a, d.id) });
       // Another key meanwhile: what it can't see may be there all the same.
       if (this.st(c.id) !== s) return checking();
       if (hit) {
@@ -386,9 +425,13 @@ export class ConnectorService {
         // It went out, whatever was done to the draft while we looked.
         return this.landed(d, hit);
       }
-      // A request on its way can still arrive: only "not there" after a while counts.
-      if (this.p.now() - a.at < SETTLE_AFTER_MS) return checking();
-      const gone: StoredDraft = { ...d, state: 'not-sent', attempt: undefined, problem: { kind: 'not-found' } };
+      // A request on its way can still arrive: only "not there" twice, a while apart, counts.
+      if (!a.looked) {
+        if (this.p.drafts.get(d.id)?.attempt) this.keep({ ...d, state: 'checking', attempt: { ...a, looked: { at: this.p.now(), until } } });
+        return checking();
+      }
+      if (this.p.now() - a.looked.at < SETTLE_AFTER_MS) return checking();
+      const gone: StoredDraft = { ...d, state: 'not-sent', attempt: undefined, tried: { ...a, text: d.text, target: d.target }, problem: { kind: 'not-found' } };
       // Let go while we looked: it stays gone.
       if (this.p.drafts.get(d.id)?.attempt) this.keep(gone);
       return { ok: false, error: 'not-found', draft: draftView(gone) };
@@ -464,11 +507,15 @@ export class ConnectorService {
       }
     }
     const now = this.p.now();
+    const live = this.p.liveIntents();
     const last = (r: ConnectorRow): number => this.lastRead.get(r.key) ?? 0;
     const due = this.rows().filter((r) => {
       const c = this.p.connectors.find((x) => x.id === r.source);
       if (!c?.hasKey() || this.st(r.source).until > now || (this.rowRest.get(r.key) ?? 0) > now) return false;
+      // A deleted or archived intent: read only what its open page shows.
+      if (!live(r.intentId) && !this.onScreen.has(r.key)) return false;
       if (this.wanted.has(r.key) || this.backlog.has(r.key)) return true;
+      if (!live(r.intentId)) return false;
       const every = readEvery(r, this.onScreen.has(r.key), now);
       return every !== null && now - last(r) >= every;
     });
@@ -490,10 +537,10 @@ export class ConnectorService {
    * time, so a long conversation is never read from the start again. Counted
    * in days, not messages: twenty sent in one afternoon are one request.
    */
-  private toRead(r: ConnectorRow): { sent: MessageRef[]; more: boolean } {
+  private toRead(r: ConnectorRow, live: boolean): { sent: MessageRef[]; more: boolean } {
     const all = sentIn(r);
     if (r.scope === 'thread') return { sent: all, more: false };
-    const need = all.filter((m) => (m.at + REPLY_WINDOW_MS > r.readTo && !this.over.has(m.key))
+    const need = all.filter((m) => (live && m.at + REPLY_WINDOW_MS > r.readTo && !this.over.has(m.key))
       || (this.onScreen.has(r.key) && !this.loaded.has(m.key))).reverse();
     let days = 0, n = 0;
     for (; n < need.length; n++) {
@@ -514,7 +561,8 @@ export class ConnectorService {
         this.rowProblem.set(r.key, 'not-connected');
         return !known;
       }
-      const { sent, more } = this.toRead(r);
+      const live = this.p.liveIntents()(r.intentId);
+      const { sent, more } = this.toRead(r, live);
       const began = c.clock();
       const got = sent.length ? await c.fetchReplies(watchFor(r, sent)) : [];
       const ck = this.chatKey(r);
@@ -524,7 +572,7 @@ export class ConnectorService {
       this.names.set(ck, name);
       const where = { source: r.source, workspace: r.workspace, chat: r.chat, scope: r.scope };
       // What you type in the source's own app stays there.
-      const ops = replyOps(this.p.refs.get(), where, got.filter((m) => !m.mine && !m.deleted));
+      const ops = !live ? [] : replyOps(this.p.refs.get(), where, got.filter((m) => !m.mine && !m.deleted));
       const filed = this.p.refs.commit(ops); // no: unreadable right now, found again next time
       const here = new Set<string>();
       for (const m of got) {
@@ -541,10 +589,10 @@ export class ConnectorService {
       if (r.scope === 'day' && filed) {
         for (const m of sent) {
           this.loaded.add(m.key);
-          if (began.now - began.within > m.at + REPLY_WINDOW_MS + OVER_AFTER_MS / 2) this.over.add(m.key);
+          if (live && began.now - began.within > m.at + REPLY_WINDOW_MS + OVER_AFTER_MS / 2) this.over.add(m.key);
         }
         // Every day of it over and read: no Mac has to again.
-        if (r.until !== null && r.readTo < r.until && sentIn(r).every((m) => m.at + REPLY_WINDOW_MS <= r.readTo || this.over.has(m.key))) this.p.refs.commit(readOps(r.key, r.until));
+        if (live && r.until !== null && r.readTo < r.until && sentIn(r).every((m) => m.at + REPLY_WINDOW_MS <= r.readTo || this.over.has(m.key))) this.p.refs.commit(readOps(r.key, r.until));
       }
       this.lastRead.set(r.key, this.p.now());
       this.rowRest.delete(r.key); this.rowProblem.delete(r.key);
@@ -568,6 +616,9 @@ export class ConnectorService {
     }
   }
 }
+
+const sameAsTried = (d: StoredDraft): boolean => d.text.trim() === d.tried!.text
+  && (d.row !== null || (d.target?.id === d.tried!.target?.id && d.target?.source === d.tried!.target?.source));
 
 function draftView(d: StoredDraft): ConnectorDraftView {
   return { id: d.id, intentId: d.intentId, row: d.row, target: d.target, text: d.text, state: d.state, problem: d.problem };

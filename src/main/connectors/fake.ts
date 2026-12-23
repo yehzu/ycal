@@ -76,7 +76,7 @@ export function createFakeConnector(o: { id?: string; name?: string; clock?: () 
     async chatName(chat) { use('chatName'); return channels[chat] ?? people[chat.slice(1)] ?? null; },
     async findSent(chat, text, x) {
       use('findSent');
-      const m = said.find((s) => s.chat === chat.chat && s.by === FAKE_ME && s.at >= x.since && !x.known.has(s.id) && s.thread === x.thread && s.text === text);
+      const m = said.find((s) => s.chat === chat.chat && s.by === FAKE_ME && s.at >= x.since && s.at <= x.until && !x.known.has(s.id) && s.thread === x.thread && s.text === text);
       return m ? { id: m.id, at: m.at, thread: m.thread, by: m.by, link: link(m.chat, m.id) } : null;
     },
   };

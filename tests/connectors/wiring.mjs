@@ -48,6 +48,8 @@ async function boot(userData) {
   return m;
 }
 const A = await boot(path.join(SCRATCH, 'A')), B = await boot(path.join(SCRATCH, 'B'));
+check('off by default, on only by the setting', !A.connectorsOn() && (A.setUiSettings({ connectors: { enabled: true } }), A.connectorsOn()));
+B.setUiSettings({ connectors: { enabled: true } });
 const where = { source: 'slack', workspace: 'T1', chat: 'C1', scope: 'thread' };
 const msg = (id) => ({ id, at: Number(id), thread: null, by: 'U0', link: 'https://x.slack.com/' + id });
 const entries = (m) => M.connectorRows(M.indexRefs(m.getConnectorRefs()));
@@ -73,6 +75,18 @@ check('unreadable (iCloud placeholder) at a cold start: refuses, writes nothing 
 fs.writeFileSync(C.file, good);
 check('…and works once it is back', C.commitConnectorRefs([]) === true && entries(C).length === 2);
 
+{ // off: what another Mac sends is left alone, and is there once it is on
+  const D = await boot(path.join(SCRATCH, 'D')); const from = JSON.stringify({ version: 1, updatedAt: 1, entries: Object.fromEntries(two.ops.map((o) => [o.key, { c: 1, v: o.value }])) });
+  drive.delete('settings.json'); drive.set('connector-refs.json', from); let heard = 0; D.onRemoteConnectorRefs(() => { heard++; });
+  await D.pullAllNow(); const r = D.ingestRemoteConnectorRefs(from); await D.pushAllNow();
+  check('off: a pull and the watcher write nothing, push nothing, say nothing', !fs.existsSync(D.file) && !r.changed && heard === 0 && drive.get('connector-refs.json') === from);
+  D.setUiSettings({ connectors: { enabled: true } }); await D.pullAllNow();
+  check('…switched on: the same file is taken in', entries(D).length === 1 && fs.existsSync(D.file));
+  D.commitConnectorRefs(one.ops); D.setUiSettings({ connectors: { enabled: false } }); const mine = fs.readFileSync(D.file, 'utf8');
+  drive.set('connector-refs.json', from); await D.pullAllNow(); await D.pushAllNow();
+  check('…switched off again: the file stays as it is, here and on Drive', fs.readFileSync(D.file, 'utf8') === mine && drive.get('connector-refs.json') === from);
+}
+
 // encrypted files
 const key = A.createSecretFile('connector-slack.key'); key.set('hush');
 const p = path.join(A.ud, 'connector-slack.key');
@@ -87,13 +101,12 @@ A.keychain.good = true; key.set('x'); key.set(null);
 check('forgetting the key removes the file', !fs.existsSync(p));
 
 // the switch
-check('off by default, on only by the setting', A.getUiSettings().connectors?.enabled !== true && (A.setUiSettings({ connectors: { enabled: true } }), A.getUiSettings().connectors.enabled === true));
 A.setUiSettings({ showWeekNums: true });
 check('…and the window saving its own settings keeps it', A.getUiSettings().connectors.enabled === true);
 
 const src = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
 check('tripwire: the watcher merges connector-refs.json', /case 'connector-refs\.json':[\s\S]{0,120}ingestRemoteConnectorRefs\(body\)/.test(src('src/main/index.ts')));
-check('tripwire: the service gate reads the setting, off unless true', /enabled: \(\) => getUiSettings\(\)\.connectors\?\.enabled === true/.test(src('src/main/connectorsRunner.ts')));
+check('tripwire: the service gate reads the setting, off unless true', /enabled: connectorsOn,/.test(src('src/main/connectorsRunner.ts')) && /getUiSettings\(\)\.connectors\?\.enabled === true/.test(src('src/main/connectorRefsStore.ts')));
 check('tripwire: the demo never gets the real Slack', /if \(demo\) return \[createFakeConnector\(\)\]/.test(src('src/main/connectors/index.ts')) && /registerConnectorsIpc\(isDemoMode\(\)\)/.test(src('src/main/index.ts')));
 check('tripwire: only the registry names a source', ['src/main/connectorService.ts', 'src/main/connectorDrafts.ts', 'src/main/connectorsRunner.ts'].every((f) => !/slack/i.test(src(f).replace(/\/\/.*$/gm, ''))));
 fs.rmSync(SCRATCH, { recursive: true, force: true });

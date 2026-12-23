@@ -29,7 +29,7 @@ export function clock(start = T0) { const c = () => c.t; c.t = start; return c; 
 export function mac(o = {}) {
   const now = o.now ?? clock();
   const disk = o.disk ?? { refs: M.emptyLww(), drafts: null, aside: 0 };
-  const m = { now, disk, on: o.on ?? true, blocked: false, draftsFail: false, refWrites: 0, changes: 0, intents: new Set(['office', 'hiring']) };
+  const m = { now, disk, on: o.on ?? true, blocked: false, draftsFail: false, refWrites: 0, changes: 0, intents: new Set(['office', 'hiring']), archived: new Set() };
   m.connector = o.connector ?? M.createFakeConnector({ clock: now });
   m.service = new M.ConnectorService({
     enabled: () => m.on,
@@ -43,7 +43,7 @@ export function mac(o = {}) {
       get: () => disk.refs,
       commit: (ops) => { if (m.blocked) return false; if (ops.length) { m.refWrites++; disk.refs = M.applyRefOps(disk.refs, ops, now()); } return true; },
     },
-    intentExists: (id) => m.intents.has(id),
+    intentExists: (id) => m.intents.has(id), liveIntents: () => (id) => m.intents.has(id) && !m.archived.has(id),
     now, changed: () => { m.changes++; },
   });
   return m;

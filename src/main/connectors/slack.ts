@@ -28,8 +28,6 @@ const TIMEOUT_MS = 15_000;
 const MAX_PAGES = 10;
 /** Slack splits a longer text into several messages. */
 const MAX_TEXT = 4000;
-/** A send still on its way lands within this. */
-const LATE_MS = 10 * 60_000;
 const LIST_TTL_MS = 60 * 60_000;
 /** Unchanged threads of a direct chat read again each time, for edits. */
 const THREADS_AGAIN = 5;
@@ -344,9 +342,9 @@ export function createSlackConnector(ports: SlackPorts): Connector {
       return name;
     },
 
-    async findSent(chat, text, { thread: ts, since, known }) {
+    async findSent(chat, text, { thread: ts, since, until, known }) {
       const who = await self();
-      const between = { oldest: slackTs(since), latest: slackTs(since + LATE_MS), inclusive: 'true' };
+      const between = { oldest: slackTs(since), latest: slackTs(until), inclusive: 'true' };
       const raw = ts ? await thread(chat.chat, ts, between)
         : await pages<SlackMessage>('conversations.history', { channel: chat.chat, ...between }, 'messages', 999);
       const hit = raw.filter((m) => m.user === who.user && SAID.has(m.subtype ?? '') && slackTime(m.ts) >= since && !known.has(m.ts))

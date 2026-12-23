@@ -3,15 +3,14 @@
 
 import { BrowserWindow, ipcMain, type WebContents } from 'electron';
 import type { ConnectorCommand, ConnectorDraftInput, ConnectorTarget } from '@shared/connectors';
-import { intentsFromFile } from '@shared/intents';
+import { intentsFromFile, isIntentArchived, resolveAlias } from '@shared/intents';
 import { IPC } from '@shared/types';
 import { ConnectorDrafts } from './connectorDrafts';
-import { commitConnectorRefs, getConnectorRefs, onRemoteConnectorRefs } from './connectorRefsStore';
+import { commitConnectorRefs, connectorsOn, getConnectorRefs, onRemoteConnectorRefs } from './connectorRefsStore';
 import { createConnectors } from './connectors';
 import { ConnectorService } from './connectorService';
 import { peekIntentState } from './intentsStore';
 import { createSecretFile, type SecretFile } from './secretFile';
-import { getUiSettings } from './settings';
 
 const TICK_MS = 15_000;
 let service: ConnectorService | null = null;
@@ -41,11 +40,15 @@ export function connectorsChanged(): void {
 export function registerConnectorsIpc(demo: boolean): void {
   const file = demo ? memoryFile() : createSecretFile('connector-drafts.enc');
   const s = service = new ConnectorService({
-    enabled: () => getUiSettings().connectors?.enabled === true,
+    enabled: connectorsOn,
     connectors: createConnectors(demo),
     drafts: new ConnectorDrafts({ read: () => file.get(), write: (b) => file.set(b), setAside: () => file.setAside() }),
     refs: { get: getConnectorRefs, commit: (ops) => commitConnectorRefs(ops) },
     intentExists: (id) => intentsFromFile(peekIntentState().intents).some((i) => i.id === id),
+    liveIntents: () => {
+      const s = peekIntentState(), all = intentsFromFile(s.intents);
+      return (id) => !isIntentArchived(all, resolveAlias(s.alias, id));
+    },
     now: Date.now,
     changed: connectorsChanged,
   });

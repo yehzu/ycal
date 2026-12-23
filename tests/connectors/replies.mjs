@@ -280,6 +280,22 @@ void JONAS;
   x.blocked = false; for (let k = 0; k < 8; k++) { x.now.t += 15_000; await x.service.tick(); }
   check('…and all of it is there once the file can be written', texts(rows(x)[0]).every((t) => t !== null), texts(rows(x)[0]));
 }
+{ // an intent that was archived or deleted
+  for (const gone of ['archived', 'deleted']) {
+    const m = mac(); await write(m, { target: PRIYA, text: 'dm' }); await write(m, { target: OFFICE, text: 'root' }); m.now.t += MIN; m.connector.say('DU1', 'early'); m.now.t += 6 * MIN; await m.service.tick();
+    if (gone === 'archived') m.archived.add('office'); else m.intents.delete('office');
+    m.connector.say('DU1', 'late'); m.connector.say('C1', 'late too', { thread: m.connector.said[1].id }); m.connector.calls.length = 0; const w = m.refWrites;
+    for (let k = 0; k < 30; k++) { m.now.t += HOUR; await m.service.tick(); }
+    check(`${gone}: its conversations are not read in the background, and nothing is written`, !m.connector.calls.includes('fetchReplies') && m.refWrites === w, m.connector.calls);
+    const x = restart(m); x.archived = m.archived; if (gone === 'deleted') x.intents.delete('office'); x.archived.add('office'); await readNow(x);
+    check('…its page, open, still shows the words, and writes nothing', rows(x).every((r) => r.messages.every((y) => y.text !== null)) && rows(x).flatMap(texts).includes('early') && x.refWrites === 0, rows(x).map(texts));
+    x.connector.calls.length = 0; for (let k = 0; k < 10; k++) { x.now.t += MIN; await x.service.tick(); }
+    check('…and is not read over and over', !x.connector.calls.includes('fetchReplies'));
+    x.service.focus([]); x.archived.clear(); x.intents.add('office'); for (let k = 0; k < 8; k++) { x.now.t += 6 * MIN; await x.service.tick(); }
+    check('…back again: what was said meanwhile comes in', rows(x).flatMap(texts).includes('late') && rows(x).flatMap(texts).includes('late too'), rows(x).map(texts));
+  }
+  const o = mac(); o.on = false; check('off: disconnecting is refused, the key stays', !o.service.disconnect('slack').ok && o.connector.hasKey());
+}
 { // a chat that can't be read says so, it doesn't load for ever
   const m = mac(); await write(m, { target: OFFICE, text: 'x' }); const x = restart(m); const f = x.connector.fetchReplies; x.connector.fetchReplies = async () => { throw new M.ConnectorError('rejected', 'channel_not_found'); };
   await readNow(x); check('a refused chat: the row says why, the source is fine', rows(x)[0].problem === 'rejected' && x.service.view().sources[0].problem === null);

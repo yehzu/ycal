@@ -9,11 +9,23 @@ import type { ConnectorDraftInput, ConnectorDraftState, ConnectorDraftView, Foun
 import type { LwwOp } from '@shared/intents';
 import type { ConnectorChat } from './connectors/types';
 
+export interface Attempt {
+  source: string; workspace: string; chat: ConnectorChat; thread: string | null;
+  since: number;
+  /** The first time the source could be asked and didn't have it: `at` by this Mac's clock; what comes after `until` (the source's) is something else. */
+  looked?: { at: number; until: number };
+}
+
 export interface StoredDraft extends ConnectorDraftInput {
   state: ConnectorDraftState;
   problem: ConnectorDraftView['problem'];
-  /** Set from the moment it is being sent: where, and since when (`since` by the source's clock, `at` by this Mac's). */
-  attempt?: { source: string; workspace: string; chat: ConnectorChat; thread: string | null; since: number; at: number };
+  /** Set from the moment it is being sent: where, and since when (`since` by the source's clock). */
+  attempt?: Attempt;
+  /**
+   * An attempt that was given up as "not there". It can still turn up, so
+   * before anything is sent again it is looked for once more.
+   */
+  tried?: Attempt & { text: string; target: ConnectorDraftInput['target'] };
   /** Sent, but connector-refs.json could not be written yet. */
   sent?: { message: FoundMessage; ops: LwwOp[] };
 }
