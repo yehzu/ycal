@@ -128,6 +128,60 @@ try {
   check('no other intent: says that, and offers nothing to press', (await z.texts('.c-split')).length > 0 && (await z.texts('.c-split')).every((t) => t === 'Not split by intent: there is no other intent to file its parts under yet.'), await z.texts('.c-split'));
   await z.close();
 
+  // In the note itself.
+  const v = await open('?split=on');
+  await v.page('GoNexus'); await v.click2('.c-x-src'); await sleep(500); await v.shot('note-from-part');
+  const sp = () => v.evaluate(() => { const e = document.querySelector('.nt-sp'); const lit = e?.querySelector('.lit'); const r = lit?.getBoundingClientRect(); return { line: e?.querySelector('.nt-sp-line').innerText.replace(/\s+/g, ' '), open: e?.querySelector('.nt-fold-b').getAttribute('aria-expanded'), lit: lit?.innerText.replace(/\s+/g, ' '), onScreen: !!r && r.top > 0 && r.bottom < innerHeight, parts: [...(e?.querySelectorAll('.nt-sp-p') ?? [])].map((x) => x.innerText.replace(/\s+/g, ' ')) }; });
+  const from = await sp();
+  check('opened from a part: the note unfolds By intent, and that part is on screen and marked', from.open === 'true' && /GoNexus demo/.test(from.lit) && from.onScreen, from);
+  check('it says where every part went, the not sorted ones too', /Team adoption 1 GoNexus 1 · 1 not sorted/.test(from.line) && from.parts.length === 3 && from.parts.some((t) => /Team lunch/.test(t)), from);
+  await v.evaluate(() => [...document.querySelectorAll('.nt-sp-p')].find((e) => e.textContent.includes('Team lunch')).querySelector('.c-x-mv').click()); await sleep(300);
+  await v.click2('.f-menu-it', 'Asurada team');
+  const moved = await sp();
+  check('filed from the note: there, and it says by whom and from where', moved.parts.some((t) => /Asurada team.*Team lunch.*Filed by you; the split had it under Not sorted ?Undo/.test(t)) && (await v.texts('.c-x-toast'))[0]?.startsWith('Moved to Asurada team'), moved);
+  await v.click2('.nt-sp-was .f-lnk', 'Undo');
+  check('Undo: back to not sorted', !(await sp()).parts.some((t) => /Filed by you/.test(t)));
+  await v.click2('.nt-sp .f-tag', 'GoNexus');
+  check('a tag opens its intent', (await v.texts('h1')).some((t) => /GoNexus/.test(t)), await v.texts('h1'));
+  await v.close();
+
+  const o = await open('?split=on');
+  await o.page('Standups');
+  await o.evaluate(() => [...document.querySelectorAll('.c-tt')].filter((e) => e.textContent.startsWith('Standup'))[2].click()); await sleep(500); await o.shot('note-failed');
+  check('a note that couldn’t be split says so, folded away or not, with Try again', /couldn’t be split: claude didn’t answer in time\. Try again/.test((await o.texts('.nt-sp-line')).join()) && (await o.texts('.nt-sp button.nt-fold-b')).length === 0, await o.texts('.nt-sp-line'));
+  await o.click2('.nt-sp-line .f-lnk', 'Try again'); await sleep(600);
+  check('…and then shows its parts, folded', (await o.texts('.nt-sp button.nt-fold-b')).join() !== '' && await o.$eval('.nt-sp .nt-fold-b', (e) => e.getAttribute('aria-expanded')) === 'false');
+  await o.close();
+
+  // A note shown from its full text, as real ones are.
+  const t = await open('?split=on');
+  await t.page('Agent pipeline'); await t.click2('.c-x-src'); await sleep(500); await t.shot('note-markdown');
+  const place = await t.evaluate(() => ({ md: !!document.querySelector('.nt-doc .nt-md'), folds: [...document.querySelectorAll('.nt-folds > section')].map((e) => e.dataset.section), lit: document.querySelector('.nt-sp .lit')?.innerText, open: [...document.querySelectorAll('.nt-folds .nt-fold-b')].map((e) => e.getAttribute('aria-expanded')) }));
+  check('a note shown from its full text: By intent comes first of the folded lines, and only it is open', place.md && place.folds[0] === 'split' && place.folds.includes('decisions') && /Eval harness/.test(place.lit) && place.open[0] === 'true' && place.open.slice(1).every((x) => x === 'false'), place);
+  await t.close();
+
+  // Switched off, the note page of a FORMAT meeting that WAS split is, byte for byte, the page without the line.
+  for (const [id, what] of [['Agent pipeline', 'from its full text'], ['GoNexus', 'from its lists']]) {
+    const y = await open('?split=on');
+    await y.page(id); await y.click2('.c-x-src'); await sleep(3000);   // the mark has gone
+    const [on, off2, line] = await y.evaluate(async () => {
+      const doc = document.querySelector('.nt-doc'), line = !!doc.querySelector('.nt-sp');
+      const bare = doc.cloneNode(true); bare.querySelector('.nt-sp')?.remove();
+      window.__split.turn(false); await new Promise((r) => setTimeout(r, 300));
+      return [bare.outerHTML, document.querySelector('.nt-doc').outerHTML, line];
+    });
+    check(`switched off: a split note (${what}) has no By intent line and nothing else is different`, line && on === off2 && !/nt-sp|c-split|By intent/.test(off2));
+    await y.close();
+  }
+
+  for (const [q, what] of [['', 'OFF'], ['?split=on', 'a meeting under an ordinary intent']]) {
+    const x = await open(q);
+    await x.click2('button', 'notes'); await sleep(400);
+    await x.evaluate(() => [...document.querySelectorAll('button, .f-ttl')].find((e) => /GoNexus × Asurada sync/.test(e.textContent))?.click()); await sleep(600);
+    check(`${what}: the note has no By intent`, (await x.texts('.nt-title')).join().includes('GoNexus') && (await x.texts('.nt-sp')).length === 0, await x.texts('.nt-title'));
+    await x.close();
+  }
+
   if (process.env.SHOTS) { const d = await open('?split=on&theme=dark'); await d.page('Standups'); await d.shot('page-format-dark'); await d.close(); }
 } finally { await browser.close(); await server.close(); }
 console.log(`\n${pass} passed, ${fail} failed`);

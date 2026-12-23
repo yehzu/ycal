@@ -27,6 +27,7 @@ import { mdInline } from '../mdInline';
 import { MergeDialog } from './MergeDialog';
 import { OutsideBadge } from './OutsideBadge';
 import { ActionGroups } from './NoteActions';
+import { NoteSplit } from './NoteSplitUI';
 import { NoteMarkdown } from './NoteMarkdown';
 import { asOwnList, dropCopies, noteFixes, ownActionList, ownActions, ownList, shownActions, toggleShown, type ShownAction } from '@shared/noteActions';
 import { addTextFixes, applyTextFixes, arrangeNote, itemCount, listToSection, readActionTable, sectionToList, splitSections, type NoteSection } from '@shared/noteMarkdown';
@@ -1159,6 +1160,8 @@ function NoteDoc({
     );
   };
   const layout = sections && arrangeNote(sections);
+  // Where the parts of a format meeting's note went; nothing for any other.
+  const bySplit = <NoteSplit key="split" base={base} overlay={overlay} />;
 
   // Locate the recording on disk (Finder). For a Drive-only note we fetch
   // it into the local cache first, then reveal that copy.
@@ -1323,7 +1326,7 @@ function NoteDoc({
         {layout ? <>
           {layout.open.map((s) => textSection(s, false))}
           {myActions}
-          <div className="nt-folds">{layout.folded.map((s) => (s.key === 'actions' ? otherActions : textSection(s, true)))}</div>
+          <div className="nt-folds">{bySplit}{layout.folded.map((s) => (s.key === 'actions' ? otherActions : textSection(s, true)))}</div>
         </> : <>
         {/* SUMMARY */}
         <section className="nt-section" ref={(el) => { secRefs.current.summary = el; }}>
@@ -1350,6 +1353,7 @@ function NoteDoc({
 
         {/* DECISIONS */}
         <div className="nt-folds">
+        {bySplit}
         <Fold id="decisions" head="Decisions" count={note.decisions.length} className="nt-decisions"
           open={isOpen('decisions')} onOpen={(v) => setFold('decisions', v)} sectionRef={(el) => { secRefs.current.decisions = el; }}
           tools={<button className="add" onClick={() => addListItem('decisions', 'New decision…')}>+ decision</button>}>
