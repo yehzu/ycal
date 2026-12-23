@@ -251,15 +251,21 @@ export function createSlackConnector(ports: SlackPorts): Connector {
     }
   }
 
-  /** The threads under these messages of a direct chat. */
+  /** What was said in the threads under these messages of a direct chat — not the messages themselves: the history just read says how they are now. */
   async function threadsUnder(chat: string, heads: SlackMessage[]): Promise<SlackMessage[]> {
     const all = heads.map((m) => ({ ts: m.ts, key: `${chat}|${m.ts}`, sig: `${m.reply_count}|${m.latest_reply ?? ''}` }));
     const same = (t: { key: string; sig: string }): boolean => threads.get(t.key)?.sig === t.sig;
     // An edit inside a thread changes neither count nor time, so the ones read
     // longest ago are read again too, a few each time.
     const again = all.filter(same).sort((a, b) => threads.get(a.key)!.at - threads.get(b.key)!.at).slice(0, THREADS_AGAIN);
-    for (const t of [...all.filter((x) => !same(x)), ...again]) threads.set(t.key, { sig: t.sig, at: now(), list: await thread(chat, t.ts) });
-    return all.flatMap((t) => threads.get(t.key)!.list);
+    const ask = new Set([...all.filter((x) => !same(x)), ...again]);
+    // Taken now: another key empties the cache while we ask.
+    const lists = new Map(all.filter((t) => !ask.has(t)).map((t) => [t.key, threads.get(t.key)!.list]));
+    for (const t of ask) {
+      const list = (await thread(chat, t.ts)).filter((m) => m.ts !== t.ts);
+      threads.set(t.key, { sig: t.sig, at: now(), list }); lists.set(t.key, list);
+    }
+    return [...lists.values()].flat();
   }
 
   return {

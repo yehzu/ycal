@@ -543,14 +543,17 @@ export class ConnectorService {
         if (r.until !== null && r.readTo < r.until && sentIn(r).every((m) => m.at + REPLY_WINDOW_MS <= r.readTo || this.over.has(m.key))) this.p.refs.commit(readOps(r.key, r.until));
       }
       this.lastRead.set(r.key, this.p.now());
-      // Not filed = no headway: again when it is due, not every round.
-      if (more && filed) this.backlog.add(r.key); else { this.backlog.delete(r.key); this.wanted.delete(r.key); }
       this.rowRest.delete(r.key); this.rowProblem.delete(r.key);
+      // Not filed = no headway: the same again, but not every round.
+      if (!filed) this.rowRest.set(r.key, this.p.now() + 30_000);
+      else if (more) this.backlog.add(r.key);
+      else { this.backlog.delete(r.key); this.wanted.delete(r.key); }
       this.fine(s);
       return true;
     } catch (e) {
       const err = asConnectorError(e);
       this.fail(s, err);
+      if (this.st(r.source) !== s) return false; // what the old key ran into
       // About this chat alone: it rests, the others go on. Otherwise the source
       // rests, and the row is still wanted when it is back.
       if (err.kind === 'rejected' || err.kind === 'error' || err.kind === 'scope') {

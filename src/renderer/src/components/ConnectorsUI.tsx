@@ -135,9 +135,11 @@ export function Composer({ cx, alias, intentId, row, suggest, onClose, onSent }:
     setBusy(true); setErr(null);
     const r = await window.ycal.connectorsSend(id, { text, target, row: row?.key ?? null }).catch((e) => ({ ok: false as const, draft: null, error: String(e?.message ?? e) }));
     if (r.ok) { dirty.current = false; typed.delete(place); }
-    if (!here.current) return; // another page by now: its box is not ours to close
+    // Also when this box is gone (its row folded, another page): the page decides what is still open.
+    if (r.ok) onSent(r.row, name);
+    if (!here.current) return;
     setBusy(false);
-    if (r.ok) { onSent(r.row, name); return; }
+    if (r.ok) return;
     setReview(false);
     if (!r.draft?.problem) setErr(`Not sent: ${r.error}.`);
   };
@@ -425,6 +427,7 @@ export function useIntentMessages(p: { alias: IntentAlias | undefined; intentId:
   const [filter, setFilter] = useState<Filter>('all');
   const [fresh, setFresh] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const shown = useRef(p.intentId); shown.current = p.intentId;
   useEffect(() => { setWriting(false); setOpen(new Set()); setReplying(null); setFilter('all'); setFresh(null); }, [p.intentId]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 3200); return () => clearTimeout(t); }, [toast]);
   const names = useMemo(() => [...new Set(rows.map((r) => r.chatName).filter(Boolean) as string[])], [rows]);
@@ -464,7 +467,7 @@ export function useIntentMessages(p: { alias: IntentAlias | undefined; intentId:
           <div className="cx-flo">
             <Composer
               key={p.intentId} cx={cx} alias={p.alias} intentId={p.intentId} row={null} suggest={names} onClose={() => setWriting(false)}
-              onSent={(row, name) => { setWriting(false); setFresh(row); setToast(`Sent to ${name}`); }}
+              onSent={(row, name) => { setToast(`Sent to ${name}`); if (shown.current === p.intentId) { setWriting(false); setFresh(row); } }}
             />
           </div>
         )}
@@ -492,7 +495,7 @@ export function useIntentMessages(p: { alias: IntentAlias | undefined; intentId:
             key={r.key} cx={cx} alias={p.alias} row={r} intentId={p.intentId} fresh={fresh === r.key}
             open={open.has(r.key)} onToggle={() => toggle(r.key)}
             replying={replying === r.key} onReply={() => setReplying(r.key)} onCloseReply={() => setReplying((k) => (k === r.key ? null : k))}
-            onSent={(_row, name) => { setReplying(null); setToast(`Sent to ${name}`); }}
+            onSent={(_row, name) => { setReplying((k) => (k === r.key ? null : k)); setToast(`Sent to ${name}`); }}
           />
         ),
       })),

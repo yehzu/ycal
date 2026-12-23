@@ -27,6 +27,7 @@ function slack(now) {
   s.fetch = async (url, init) => {
     const method = url.split('/').at(-1); const q = Object.fromEntries(new URLSearchParams(init.body));
     s.calls.push({ method, q, auth: init.headers.Authorization, url });
+    if (s.hook) await s.hook(method);
     s.recent = (s.recent ?? []).filter((c) => c.t > now.t - MIN); if (s.limit?.[method] && s.recent.filter((c) => c.method === method).length >= s.limit[method]) return new Response('', { status: 429, headers: { 'retry-after': '30' } });
     s.recent.push({ method, t: now.t });
     if (s.next && (!s.next.on || s.next.on === method)) { const n = s.next; s.next = null; if (n.after) api[method](q); if (n.throw) throw n.throw; return new Response(n.text ?? JSON.stringify(n.body), { status: n.status ?? 200, headers: n.headers ?? {} }); }
@@ -161,6 +162,19 @@ const netError = (code, syscall) => Object.assign(new TypeError('fetch failed'),
   check('…and one with something new at once', texts(rows(m)[0]).includes('late one'));
   s.msgs.find((x) => x.text === 'a7').text = 'a7 edited'; for (let k = 0; k < 26; k++) { m.now.t += 31_000; await m.service.tick(); }
   check('…an edit inside an old thread shows too', texts(rows(m)[0]).includes('a7 edited'));
+}
+{ // the message a thread hangs under, changed or deleted, among many threads (third review)
+  const { s, m } = world(); await write(m, { target: PRIYA, text: 'hi' });
+  for (let k = 0; k < 13; k++) { const t = s.add('D1', 'U1', `q${k}`); s.add('D1', 'U1', `a${k}`, { thread_ts: t }); }
+  await readNow(m); m.now.t += 2 * DAY; await readNow(m);
+  s.msgs.find((x) => x.text === 'q12').text = 'q12 edited'; Object.assign(s.msgs.find((x) => x.text === 'q11'), { subtype: 'tombstone', text: 'This message was deleted.' }); await readNow(m);
+  const r = rows(m)[0]; check('…reads as it is now, at once', texts(r).includes('q12 edited') && !texts(r).includes('q11') && r.messages.filter((x) => x.deleted).length === 1 && texts(r).includes('a11'), texts(r));
+  // another key while it is being read
+  const w = world(); await write(w.m, { target: PRIYA, text: 'hi' }); for (let k = 0; k < 7; k++) { const t = w.s.add('D1', 'U1', `q${k}`); w.s.add('D1', 'U1', `a${k}`, { thread_ts: t }); }
+  await readNow(w.m); w.m.now.t += 31_000; let p = null;
+  w.s.hook = async (method) => { if (method === 'conversations.replies' && !p) { p = w.m.service.connect('slack', 'another-key'); await p; } };
+  await w.m.service.tick(); check('another key while a direct chat is read: it did happen, and the row is not held up by it', !!p && rows(w.m)[0].problem === null, rows(w.m)[0].problem);
+  w.m.now.t += 15_000; await w.m.service.tick(); check('…it is there on the next round', texts(rows(w.m)[0]).every((t) => t !== null), texts(rows(w.m)[0]));
 }
 { // what Slack says about waiting
   const { s, m, connector } = world(); await write(m, { target: OFFICE, text: 'Root' }); m.now.t += 6 * MIN;

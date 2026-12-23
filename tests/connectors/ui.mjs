@@ -168,6 +168,14 @@ try {
     check('…and what is written there goes out', (await mine(p)).slice(-2).join('|') === 'v2, longer|next reply', await mine(p));
     check('no errors in the console', p.errors.length === 0, p.errors); await p.close();
   }
+  { // the row is folded while its reply is on its way
+    const p = await open('?connectors=on'); await reply(p); await p.keyboard.type('slow one'); await sleep(400);
+    await p.evaluate(() => { const s = window.__cx.fake.send; window.__cx.fake.send = async (...a) => { await new Promise((r) => { window.__go = r; }); return s(...a); }; });
+    await send(p); await p.press('Priya Nair', '.cx-tt'); await sleep(100); const folded = !(await box(p));
+    await p.evaluate(() => window.__go()); await sleep(300); const toast = await p.has('Sent to Priya Nair'); await p.press('Priya Nair', '.cx-tt'); await sleep(150);
+    check('a row folded while its reply goes out: says it was sent, and leaves no empty box', folded && toast && !(await box(p)) && (await mine(p)).at(-1) === 'slow one', [folded, toast, await box(p)]);
+    check('no errors in the console', p.errors.length === 0, p.errors); await p.close();
+  }
   { // the draft can't be written to disk
     const p = await open('?connectors=on'); await reply(p);
     await p.evaluate(() => { window.__save = window.ycal.connectorsSaveDraft; window.ycal.connectorsSaveDraft = async () => ({ ok: false, error: 'disk full' }); });

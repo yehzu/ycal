@@ -271,6 +271,15 @@ void JONAS;
   x.service.focus([key]); for (let k = 0; k < 4; k++) { await x.service.tick(); x.now.t += 15_000; }
   check('20 separate days: at most 8 at a time, all there in three rounds', Math.max(...sizes) === 8 && texts(rows(x)[0]).every((t) => t !== null), sizes);
 }
+{ // the synced file can't be written for a moment while a long chat is read
+  const m = mac(); await write(m, { target: PRIYA, text: 'd0' }); const key = rows(m)[0].key;
+  for (let k = 1; k < 20; k++) { m.now.t += 2 * DAY; await write(m, { row: key, text: `d${k}` }); }
+  m.now.t += 2 * DAY; for (let k = 0; k < 6; k++) { m.now.t += 6 * MIN; await m.service.tick(); }
+  const x = restart(m); x.blocked = true; x.service.focus([key]); await x.service.tick(); x.connector.calls.length = 0; await x.service.tick();
+  check('not filed: not asked again at once', !x.connector.calls.includes('fetchReplies'));
+  x.blocked = false; for (let k = 0; k < 8; k++) { x.now.t += 15_000; await x.service.tick(); }
+  check('…and all of it is there once the file can be written', texts(rows(x)[0]).every((t) => t !== null), texts(rows(x)[0]));
+}
 { // a chat that can't be read says so, it doesn't load for ever
   const m = mac(); await write(m, { target: OFFICE, text: 'x' }); const x = restart(m); const f = x.connector.fetchReplies; x.connector.fetchReplies = async () => { throw new M.ConnectorError('rejected', 'channel_not_found'); };
   await readNow(x); check('a refused chat: the row says why, the source is fine', rows(x)[0].problem === 'rejected' && x.service.view().sources[0].problem === null);
