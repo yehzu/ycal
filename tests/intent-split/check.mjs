@@ -223,10 +223,14 @@ for (const [name, answer, why] of [['timeout', () => ({ ok: false, why: 'timeout
   check('…with other lines: asked', (await r.s.split(EV, 'if-changed')).result === 'split' && r.asked === 2);
   r.answer = () => ({ ok: false, why: 'timeout', detail: '' }); r.note = NOTE; await r.s.split(EV, 'if-changed');
   r.answer = rig().answer;
-  check('…and again after a failure, though nothing changed since', r.asked === 3 && (await r.s.split(EV, 'if-changed')).result === 'split' && r.asked === 4);
-  check('the user’s own Split again always asks', (await r.s.split(EV, true)).result === 'split' && r.asked === 5);
+  check('…with lines whose split failed: asked again, for they were never split', r.asked === 3 && (await r.s.split(EV, 'if-changed')).result === 'split' && r.asked === 4);
+  // These lines were split; then the user's own Split again failed.
+  r.answer = () => ({ ok: false, why: 'timeout', detail: '' }); await r.s.split(EV, true);
+  r.answer = rig().answer;
+  check('split before, then a Split again by hand failed: the automatic way does not ask, the failure stays on the row', r.asked === 5 && (await r.s.split(EV, 'if-changed')).why === 'unchanged' && r.asked === 5 && r.status() === 'failed');
+  check('…Try again (by hand) always asks, and clears it', (await r.s.split(EV, true)).result === 'split' && r.asked === 6 && r.status() === 'done');
   const [, byHand] = await Promise.all([r.s.split(EV, 'if-changed'), r.s.split(EV, true)]);
-  check('…also while the automatic one is waiting', byHand.result === 'split' && r.asked === 6);
+  check('…also while the automatic one is waiting', byHand.result === 'split' && r.asked === 7);
 }
 {
   const r = rig({ writable: false });
