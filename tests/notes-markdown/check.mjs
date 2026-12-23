@@ -93,9 +93,9 @@ const me = { accounts: [{ name: 'Robin Vale', email: 'robin.vale@example.com' },
 const spk = (label, name, voice) => ({ id: 'sp-' + label.toLowerCase(), label, name, ...(voice ? { voice } : {}) });
 const speakers = [spk('SPK1', 'Ann', { status: 'auto', name: 'Ann', personId: 'e', score: 0.7 }), spk('SPK2', 'Robin Vale', { status: 'auto', name: 'Robin Vale', personId: 'owner', score: 0.8, owner: true }), spk('SPK3', 'Speaker 3', { status: 'candidate', name: 'Me', personId: 'owner', score: 0.5, owner: true }), spk('SPK4', 'Speaker 4'), spk('SPK5', 'Robin Vale')];
 const rules = (owners, over = {}) => { const r = O.ownerRules({ me, speakers, owners, ...over }); return owners.map((o) => r.isMine(o)); };
-const mineCells = ['Me', '[Me]', '**Me**', '我', '我（小羅）', 'Me（錄音者）', 'Robin Vale', 'robin', 'robin.vale', 'RV', '小羅', '[SPK2]', 'SPK2', 'SPK5', 'Me / Dana', 'Dana + 我', '小羅 + Sam（推測）', 'Dana, Me, Carl', 'Robin Vale (absent)'];
+const mineCells = ['Me', '[Me]', '**Me**', '我', '我（小羅）', 'Me（錄音者）', 'Robin Vale', 'robin', 'robin.vale', 'RV', '小羅', '[SPK2]', 'SPK2', 'SPK5', 'Me / Dana', 'Dana + 我', '小羅 + Sam（推測）', 'Dana, Me, Carl', 'Robin Vale (absent)', '所有成員（含 SPK1、我）', '全員（包含：小羅）', 'Everyone (including Dana, me)'];
 eq('the user\'s own', mineCells.filter((_, i) => !rules(mineCells)[i]), []);
-const notMine = [null, '', '—', 'Me?', 'Robin?', '[SPK3]', '[SPK4]', '[SPK9]', 'Ann', '[SPK1]', 'Robin 團隊', 'Team', 'Everyone', '所有成員（含 SPK1、我）', 'Mei', 'James', '未明確（有人說「我來改」）'];
+const notMine = [null, '', '—', 'Me?', 'Robin?', '[SPK3]', '[SPK4]', '[SPK9]', 'Ann', '[SPK1]', 'Robin 團隊', 'Team', 'Everyone', '所有成員（含 SPK1、Dana）', '所有成員（不含我）', 'Everyone (includingme)', 'Dana（我會提醒）', 'Mei', 'James', '未明確（有人說「我來改」）'];
 eq('somebody else, or unsure', notMine.filter((_, i) => rules(notMine)[i]), []);
 eq('a name with an underscore, from the address or the setting; emphasis around one', ['robin_vale', '_r_v_', '__Me__'].map((o) => O.ownerRules({ me: { accounts: [{ name: null, email: 'robin_vale@example.com' }], aliases: ['_r_v'] }, speakers: [], owners: [o] }).isMine(o)), [true, true, true]);
 eq('no alias set → the nickname is somebody else', O.ownerRules({ me: { ...me, aliases: [] }, speakers, owners: ['小羅'] }).isMine('小羅'), false);
@@ -103,6 +103,8 @@ eq('two Robins in the note → the given name alone is nobody\'s, the full name 
 eq('a name given by hand beats the voice', [rules(['[SPK4]'], { manualNames: { 'sp-spk4': 'Robin Vale' } }), rules(['[SPK2]'], { manualNames: { 'sp-spk2': 'Dana' } })], [[true], [false]]);
 
 eq('…also of the user\'s own mic', O.ownerRules({ me, speakers: [{ id: 'sp-me', label: 'Me', name: 'Dana' }], owners: ['Me'], manualNames: { 'sp-me': 'Dana' } }).isMine('Me'), false);
+const mic = (name, over = {}) => O.ownerRules({ me, speakers: [{ id: 'sp-me', label: 'Me', name }], owners: ['Me'], manualNames: { 'sp-me': name }, ...over }).isMine('Me');
+eq('…but the mic renamed to the user\'s own name is still theirs: the recording\'s, its given name, an alias', [mic('Roberta Q', { meName: 'Roberta Q' }), mic('Roberta', { meName: 'Roberta Q' }), mic('小羅'), mic('Roberta Q')], [true, true, true, false]);
 const solo = { accounts: [{ name: 'Robin Vale', email: 'robin@example.com' }], aliases: [] };
 eq('an address that is just the given name is no more certain than it', [['Robin', 'Robin Ostrom'], ['Robin', 'Ann']].map((owners) => O.ownerRules({ me: solo, speakers: [], owners }).isMine('Robin')), [false, true]);
 const parts = [1, 2].map((k) => ({ id: `sp-s${k}-me`, label: `S${k}·Me`, name: `Robin Vale (part ${k})` }));
@@ -111,6 +113,8 @@ eq('a merged note: Me of either part, and the given name still counts', ['S2·Me
 const rows = table.rows.map((r, i) => ({ ...r, i }));
 const G = O.groupByOwner(rows, { me, speakers });
 eq('one group a person: mine first, then by first appearance; order kept inside', G.map((g) => [g.title, g.mine, g.items.map((x) => x.i)]), [['Me', true, [2, 6]], ['[SPK4]', false, [0, 5]], ['Ann', false, [1, 3]], ['carl', false, [4]]]);
+const added = [{ id: 'a1766400000000', owner: '' }, { id: 'a1766400000001', owner: null }, { id: 'a-3', owner: null }, { id: 'r-4', owner: null }, { id: 'a1766400000002', owner: 'Ann' }];
+eq('an item I added and left without an owner is mine; one the summary left without is nobody\'s', O.groupByOwner(added, { me, speakers }).map((g) => [g.title, g.items.map((x) => x.id)]), [['Me', ['a1766400000000', 'a1766400000001']], ['Unassigned', ['a-3', 'r-4']], ['Ann', ['a1766400000002']]]);
 eq('no owner → Unassigned, last come', O.groupByOwner([{ owner: null }, { owner: 'Ann' }, { owner: null }], { me, speakers }).map((g) => [g.title, g.items.length]), [['Unassigned', 2], ['Ann', 1]]);
 
 // ── ticks ──
@@ -143,6 +147,21 @@ eq('a stored copy is not an edit', [A.ownList(base, { summary: [...base.summary]
 const frozen = { resolvedTermIds: ['t-0'], summary: base.summary.map(swap), decisions: base.decisions.map(swap), actions: structured.map((a, i) => ({ ...a, done: i === 2 })) };
 eq('nor is a copy with a term fixed; the fix goes on to the full text', [A.ownList(base, frozen, 'summary'), A.ownList(base, frozen, 'decisions'), A.noteFixes(base, frozen)], [null, null, [{ heard: 'Akme', correct: 'Acme' }]]);
 eq('…its ticks are kept, and a new one goes where 0.8.76 looks', [shown(frozen)[2].done, A.toggleShown(frozen, shown(frozen)[6]).actions.map((a) => a.done)], [true, [false, false, true, false, false, false, true]]);
+// The other ways 0.8.76 fixed a word left no suggestion to go by; the glossary was taught it.
+const plainBase = { ...base, terms: [] }, viaGlossary = { ...plainBase, glossaryFixes: [{ heard: 'Akme', correct: 'Acme' }, { heard: 'demo', correct: 'DEMO' }] };
+const copies = (extra = {}) => ({ summary: frozen.summary, decisions: frozen.decisions, actions: frozen.actions, ...extra });
+const judged = (b, o) => [A.ownList(b, o, 'summary'), A.ownList(b, o, 'decisions'), A.ownActionList(b, o)].map((x) => (x ? 'edit' : 'copy'));
+const three = (x) => [x, x, x];
+eq('a word fixed from selected text: a copy, by the glossary', [judged(viaGlossary, copies()), A.noteFixes(viaGlossary, copies())], [three('copy'), [{ heard: 'Akme', correct: 'Acme' }]]);
+eq('…the full rows show, with Due and ticks', shown(copies(), viaGlossary).filter((a) => a.done || a.due).map((a) => [a.id, a.due ?? null, a.done]), [['r-0', '1/8', false], ['r-2', '今天', true], ['r-3', 'Q1', false], ['r-5', 'today', false]]);
+eq('a flagged word with no suggestion', judged({ ...viaGlossary, terms: [{ id: 't-0', heard: 'Akme', suggestion: null, type: 'org' }] }, copies({ resolvedTermIds: ['t-0'] })), three('copy'));
+const typed = { ...viaGlossary, terms: [{ id: 't-0', heard: 'Akme', suggestion: 'Akamai', type: 'org' }] };
+eq('a correction typed instead of the suggested one: that one is made', [judged(typed, copies({ resolvedTermIds: ['t-0'] })), A.noteFixes(typed, copies({ resolvedTermIds: ['t-0'] }))], [three('copy'), [{ heard: 'Akme', correct: 'Acme' }]]);
+const twice = { ...plainBase, summary: ['ask lin.w', 'b'], glossaryFixes: [{ heard: 'lin', correct: 'lin.w' }] };
+eq('a fix 0.8.76 made a second time inside the corrected word is still a copy, and shows right', [A.ownList(twice, { summary: ['ask lin.w.w', 'b'] }, 'summary'), M.applyTextFixes('ask lin.w, lin', A.noteFixes(twice, { summary: ['ask lin.w.w', 'b'] }))], [null, 'ask lin.w, lin.w']);
+eq('nothing knows the word, or something else changed too → an edit', [judged(plainBase, copies())[0], judged(viaGlossary, copies({ summary: [frozen.summary[0] + ' (mine)', 'b'] }))[0]], ['edit', 'edit']);
+eq('a glossary word the copy does not show fixed is not fixed in the text', A.noteFixes(viaGlossary, { summary: [...base.summary], decisions: [...base.decisions] }), []);
+eq('…and none of it without a stored copy', A.noteFixes(viaGlossary, {}), []);
 eq('a real edit is one', A.ownList(base, { summary: ['mine'] }, 'summary'), ['mine']);
 eq('…also of the actions, shown as the user left them', shown({ actions: [act('mine', 'Me', 0, true)] }), [act('mine', 'Me', 0, true)]);
 // An edit that happens to equal the short list, or undoes a fix, is still the user's.

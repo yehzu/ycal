@@ -192,7 +192,7 @@ export interface EffNote extends Omit<MeetingNote, 'segments' | 'speakers' | 'ac
 
 /** The note's action items by person, the user's own first (@shared/noteOwner). */
 export function actionGroups(note: EffNote, ov: NoteOverlay | undefined, me: MeIdentity): OwnerGroup<ShownAction>[] {
-  return groupByOwner(note.actions, { me, speakers: note.speakers, manualNames: ov?.speakerNames });
+  return groupByOwner(note.actions, { me, meName: note.meName, speakers: note.speakers, manualNames: ov?.speakerNames });
 }
 
 export function effectiveNote(base: MeetingNote, ov: NoteOverlay | undefined): EffNote {

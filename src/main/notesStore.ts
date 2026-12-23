@@ -197,6 +197,15 @@ function glossaryLookup(entries: GlossaryEntry[], heard: string): string | null 
   return null;
 }
 
+/** What the glossary corrects in these texts: its aliases as written, and a flagged word it knows in another case. */
+function glossaryFixesFor(texts: string[], terms: NoteTerm[], entries: GlossaryEntry[]): Array<{ heard: string; correct: string }> {
+  const all = [
+    ...entries.flatMap((e) => e.aliases.map((a) => ({ heard: a, correct: e.canonical }))),
+    ...terms.flatMap((t) => { const c = glossaryLookup(entries, t.heard); return c ? [{ heard: t.heard, correct: c }] : []; }),
+  ];
+  return all.filter((f) => f.heard && f.heard !== f.correct && texts.some((t) => t.includes(f.heard)));
+}
+
 // Wrap every flagged `heard` occurrence in a low-confidence span so the
 // transcript surfaces it for fixing. Operates on already-escaped text and
 // only injects our own markup.
@@ -728,6 +737,8 @@ export async function getNote(
     correctedBy: null,
     source,
     ...(opts.markdown && summaryMd?.trim() ? { markdown: summaryMd } : {}),
+    ...(opts.markdown ? { glossaryFixes: glossaryFixesFor([...summary, ...decisions, ...actions.map((a) => a.text)], terms, entries) } : {}),
+    ...(opts.markdown && meName ? { meName } : {}),
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
     ...(merged ? { merged } : {}),
     ...(outside.length ? { outside, outsideCount: outside.length } : {}),

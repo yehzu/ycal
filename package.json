@@ -46,7 +46,7 @@
     "test:voiceprint": "node tests/voiceprint/check.mjs",
     "test:notes-list": "node tests/notes-list/check.mjs",
     "test:notes-markdown": "node tests/notes-markdown/check.mjs",
-    "test:notes-markdown-ui": "node tests/notes-markdown/ui.mjs",
+    "test:notes-markdown-ui": "node tests/notes-markdown/ui.mjs && node tests/notes-markdown/xss.mjs",
     "test:note-meta": "node tests/note-meta/check.mjs",
     "test:intents-ui": "node tests/intents/panel-ui.mjs",
     "test:intents-motion": "node tests/intents/motion-plan.mjs && node tests/intents/history-motion.mjs",

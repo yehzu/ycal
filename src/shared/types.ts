@@ -1326,6 +1326,11 @@ export interface MeetingNote extends MeetingNoteSummary {
   // summary.md as written, for the note's full text. Only when asked for
   // (NoteGet); absent = there is none, and the lists above are all there is.
   markdown?: string;
+  // Asked for with it: the corrections the glossary knows (global and this
+  // meeting's) for words in the lists above, to recognize the copies older
+  // builds stored on a term fix; and the user's name as the recording has it.
+  glossaryFixes?: Array<{ heard: string; correct: string }>;
+  meName?: string;
   peaks: number[];              // 0..1 pseudo-waveform for the scrubber
   merged?: MergedPart[];        // a merged note: the recordings behind it, in time order
   outside?: OutsideTake[];      // …and the recordings of its event that are not in it

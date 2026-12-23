@@ -85,41 +85,58 @@ export function ownActions(base: Pick<MeetingNote, 'actions' | 'markdown'>): { i
   };
 }
 
-type Lists = Pick<MeetingNote, 'summary' | 'decisions' | 'actions' | 'terms' | 'markdown'>;
+type Lists = Pick<MeetingNote, 'summary' | 'decisions' | 'actions' | 'terms' | 'markdown' | 'glossaryFixes'>;
 
 // Up to 0.8.76 a term fix stored all three lists with the word replaced. Such
 // a list is a copy, not something the user wrote: the full text is shown
-// instead, with the same words fixed.
-const resolvedFixes = (base: Lists, ov: NoteOverlay | undefined): TextFix[] => {
+// instead, with the same words fixed. The words were not recorded, so they
+// are looked for: a flagged term's suggestion, or what the glossary says —
+// both ways of correcting by hand (selected text, the dictionary panel)
+// taught it. Only a correction the copy really shows counts.
+const knownFixes = (base: Lists, ov: NoteOverlay | undefined): TextFix[] => {
   const ids = new Set(ov?.resolvedTermIds ?? []);
-  return base.terms.flatMap((t) => (ids.has(t.id) && t.suggestion ? [{ heard: t.heard, correct: t.suggestion }] : []));
+  return [
+    ...base.terms.flatMap((t) => (ids.has(t.id) && t.suggestion ? [{ heard: t.heard, correct: t.suggestion }] : [])),
+    ...(base.glossaryFixes ?? []),
+  ];
 };
-const actionsCopied = (base: Lists, list: readonly NoteAction[], fixes: readonly TextFix[]): boolean =>
-  list.length === base.actions.length
-  && list.every((a, i) => (a.owner ?? '') === (base.actions[i].owner ?? ''))
-  && isCopyOf(list.map((a) => a.text), base.actions.map((a) => a.text), fixes);
+const times = (s: string, w: string): number => s.split(w).length - 1;
+// "lin" → "lin.w" was also made on a "lin.w" already there ("lin.w.w"), which
+// adds no "lin.w": then any change of the item will do (isCopyOf decides).
+const fixesMade = (list: readonly string[], own: readonly string[], known: readonly TextFix[]): TextFix[] =>
+  addTextFixes(undefined, known.filter((f) => f.heard && f.correct && list.some((s, i) =>
+    (own[i] ?? '').includes(f.heard) && s !== own[i]
+    && (times(s, f.correct) > times(own[i], f.correct) || (f.correct.includes(f.heard) && s.includes(f.correct))))));
+
+type ListKey = 'summary' | 'decisions' | 'actions';
+const textsOf = (l: Pick<NoteOverlay, ListKey>, k: ListKey): string[] | null =>
+  (k === 'actions' ? l.actions?.map((a) => a.text) : l[k]) ?? null;
+
+/** The fixes a stored list was copied with, or null when it is no copy of the note's. */
+function copiedWith(base: Lists, ov: NoteOverlay | undefined, k: ListKey): TextFix[] | null {
+  const list = ov && textsOf(ov, k), own = textsOf(base, k)!;
+  if (!list?.length || ov![`${k}Own`] || list.length !== own.length) return null;
+  if (k === 'actions' && !ov!.actions!.every((a, i) => (a.owner ?? '') === (base.actions[i].owner ?? ''))) return null;
+  const made = fixesMade(list, own, knownFixes(base, ov));
+  return isCopyOf(list, own, addTextFixes(made, ov!.textFixes ?? [])) ? made : null;
+}
 
 /** The words to correct in this note wherever its own text is shown. */
 export function noteFixes(base: Lists, ov: NoteOverlay | undefined): TextFix[] {
-  const old = resolvedFixes(base, ov);
-  const viaCopy = old.length > 0 && !!ov && (
-    (['summary', 'decisions'] as const).some((k) => !!ov[k]?.length && !ov[`${k}Own`] && isCopyOf(ov[k]!, base[k], old) && !isCopyOf(ov[k]!, base[k], []))
-    || (!!ov.actions?.length && !ov.actionsOwn && actionsCopied(base, ov.actions, old) && !actionsCopied(base, ov.actions, [])));
-  return addTextFixes(viaCopy ? old : [], ov?.textFixes ?? []);
+  const made = (['summary', 'decisions', 'actions'] as const).flatMap((k) => copiedWith(base, ov, k) ?? []);
+  return addTextFixes(made, ov?.textFixes ?? []);
 }
-
-const everyFix = (base: Lists, ov: NoteOverlay | undefined): TextFix[] => addTextFixes(resolvedFixes(base, ov), ov?.textFixes ?? []);
 
 /** The user's own version of a list, or null when what is stored is only a copy of the note's. */
 export function ownList(base: Lists, ov: NoteOverlay | undefined, k: 'summary' | 'decisions'): string[] | null {
   const list = ov?.[k];
   if (list && ov?.[`${k}Own`]) return list;   // also an emptied one
-  return list?.length && !isCopyOf(list, base[k], everyFix(base, ov)) ? list : null;
+  return list?.length && !copiedWith(base, ov, k) ? list : null;
 }
 export function ownActionList(base: Lists, ov: NoteOverlay | undefined): NoteAction[] | null {
   const list = ov?.actions;
   if (list && ov?.actionsOwn) return list;
-  return list?.length && !actionsCopied(base, list, everyFix(base, ov)) ? list : null;
+  return list?.length && !copiedWith(base, ov, 'actions') ? list : null;
 }
 
 /** What Notes shows: the user's own list if they made one, else the note's with ticks and word fixes. */

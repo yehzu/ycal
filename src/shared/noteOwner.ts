@@ -8,7 +8,9 @@
 //      address before the @; or a name in Settings' "Names that mean me";
 //   3. a speaker label ([SPK4]) whose speaker is the user: by voice, by the
 //      name the user gave, or by the summary's own speaker mapping;
-//   4. one of several owners, when the cell names the user among them.
+//   4. one of several owners, when the cell names the user among them, a list
+//      in brackets included: "Everyone (including Ann, me)", "所有成員（含我）";
+//   5. an item the user added and left without an owner (0.8.76's "+ action").
 // A given name alone does not count while the note has somebody else with the
 // same one. "Me?" is the transcriber's own doubt, so it doesn't either.
 //
@@ -30,6 +32,8 @@ export interface OwnerContext {
   speakers: readonly Speaker[];
   /** Speakers the user renamed by hand (overlay `speakerNames`). */
   manualNames?: Readonly<Record<string, string>>;
+  /** The user's name in the recording's own context (MeetingNote.meName). */
+  meName?: string;
   /** Every Owner cell of the note. */
   owners: ReadonlyArray<string | null>;
 }
@@ -52,6 +56,10 @@ export function ownerParts(owner: string): string[] {
     .map((p) => plain(p)).filter(Boolean);
 }
 
+/** Who a bracketed list names; any other remark in brackets is only a remark. */
+const included = (owner: string): string[] =>
+  [...owner.matchAll(/[（(]\s*(?:包含|含|including\b)\s*[:：]?([^（()）]*)[)）]/gi)].flatMap((m) => ownerParts(m[1]));
+
 const LABEL = /^(?:S\d+·)?(?:SPK\s*\d+|Room·\d+|Other|Me|Unsure)$/i;
 const sameLabel = (a: string, b: string): boolean => a.replace(/\s+/g, '').toLowerCase() === b.replace(/\s+/g, '').toLowerCase();
 
@@ -66,7 +74,7 @@ const givenOf = (full: string): string | null => {
 export function ownerRules(ctx: OwnerContext): { isMine: (owner: string | null) => boolean; group: (owner: string | null) => { key: string; title: string } } {
   const full = new Set<string>();
   const given = new Set<string>();
-  for (const a of ctx.me.accounts) {
+  for (const a of [...ctx.me.accounts, { name: ctx.meName ?? null }]) {
     if (a.name?.trim()) {
       full.add(norm(a.name));
       const g = givenOf(a.name);
@@ -106,7 +114,7 @@ export function ownerRules(ctx: OwnerContext): { isMine: (owner: string | null) 
   };
 
   return {
-    isMine: (owner) => !!owner && ownerParts(owner).some(isMe),
+    isMine: (owner) => !!owner && [...ownerParts(owner), ...included(owner)].some(isMe),
     group: (owner) => {
       const parts = owner ? ownerParts(owner).map(named) : [];
       if (!parts.length) return { key: owner?.trim() ? norm(owner) : '', title: owner?.trim() || 'Unassigned' };
@@ -116,13 +124,16 @@ export function ownerRules(ctx: OwnerContext): { isMine: (owner: string | null) 
   };
 }
 
+/** Added with "+ action": its id is the time of the click. The summary's own are "a-3" / "r-3". */
+const isAddedByHand = (it: { id?: string }): boolean => /^a\d{10,}$/.test(it.id ?? '');
+
 /** The user's items first, then everybody else in order of first appearance. */
-export function groupByOwner<T extends { owner: string | null }>(items: readonly T[], ctx: Omit<OwnerContext, 'owners'>): OwnerGroup<T>[] {
+export function groupByOwner<T extends { id?: string; owner: string | null }>(items: readonly T[], ctx: Omit<OwnerContext, 'owners'>): OwnerGroup<T>[] {
   const rules = ownerRules({ ...ctx, owners: items.map((i) => i.owner) });
   const mine: OwnerGroup<T> = { key: 'me', title: 'Me', mine: true, items: [] };
   const others = new Map<string, OwnerGroup<T>>();
   for (const it of items) {
-    if (rules.isMine(it.owner)) { mine.items.push(it); continue; }
+    if (rules.isMine(it.owner) || (!it.owner?.trim() && isAddedByHand(it))) { mine.items.push(it); continue; }
     const g = rules.group(it.owner);
     const at = others.get(g.key);
     if (at) at.items.push(it);
