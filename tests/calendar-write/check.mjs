@@ -30,6 +30,7 @@ const NOW = Date.now();
 const T0 = Math.floor(NOW / DAY) * DAY + 30 * HOUR;
 const RANGE = { timeMin: new Date(NOW - 60 * DAY).toISOString(), timeMax: new Date(NOW + 90 * DAY).toISOString(), force: true };
 const all = [];
+const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await sleep(50); };
 const answers = (G, n) => Array.from({ length: n }, (_, k) => G.mine(`s_${k}`).responseStatus[0]).join('');
 /** Its own Google and Mac each time. */
 async function world(o = {}) {
@@ -207,6 +208,69 @@ for (const [name, rule, want, sent] of [
   check('the series’ answer lost on the way: can’t tell', [r.ok, r.reason, answers(G, 6)], [false, 'unknown', 'aaaaaa']);
   const again = await reply('s_1', 'accepted', 'following', '', r.resume);
   check('… tried again: the date said No to is No again', [again.ok, answers(G, 6), again.kept], [true, 'aaadaa', 1]);
+}
+{
+  // Something is still owed, and the series gets a different answer: that one is news to the organizer.
+  const { G, reply } = await world();
+  G.weekly('s', 'Weekly', T0, 6);
+  await reply('s_2', 'declined');
+  G.set((q) => (q.method === 'PATCH' && !q.path.endsWith('/s') ? 'reset' : 'ok'));
+  await reply('s_0', 'accepted', 'following');
+  G.writes.length = 0;
+  const r = await reply('s_0', 'tentative', 'following', 'Not sure');
+  check('a new answer while something can’t be put back: not sent, and says why', [r.ok, r.reason, /^Your own answer for [A-Z][a-z]+ \d+ has to be put back first\. /.test(r.message), r.resume, G.writes.length], [false, 'refused', true, undefined, 0]);
+  G.set('ok');
+  const again = await reply('s_0', 'tentative', 'following', 'Not sure', r.resume);
+  check('… tried again: the organizer hears of it, with the note', [again.ok, answers(G, 6), G.writes.filter((x) => x.sendUpdates === 'all').map((x) => [x.eventId, x.body.attendees[0].comment])], [true, 'ttdttt', [['s', 'Not sure']]]);
+}
+for (const [name, cut] of [['quit', 'hang'], ['offline, then quit', 'reset']]) {
+  // The series is answered; yCal is gone before the dates' own answers are back.
+  const G = await writableGoogle();
+  all.push(G);
+  G.weekly('s', 'Weekly', T0, 6);
+  const mac = { ...newMac(G.base), write: { enabled: true }, scopes: () => [SCOPE] };
+  const file = path.join(mac.userData, 'calendar-put-back.json');
+  const say = (main, eventId, answer, scope = 'this', note) => main.replyToInvite({ accountId: 'work-acct', eventId, answer, scope, note });
+  const first = await launch(mac, bundle);
+  await say(first, 's_2', 'declined', 'this', 'On leave');
+  await say(first, 's_3', 'declined');
+  await say(first, 's_4', 'tentative');
+  check(`${name}: nothing on disk while nothing is owed`, fs.existsSync(file), false);
+  let done = false;
+  G.set((q) => { if (done) return cut; if (q.method === 'PATCH') done = true; return 'ok'; });
+  const half = say(first, 's_0', 'accepted', 'following');
+  if (cut === 'reset') await half; else await until(() => done && G.writes.length === 4);
+  check(`${name}: Google says yes for all, what is owed is on disk, for this user only`, [answers(G, 6), JSON.parse(fs.readFileSync(file, 'utf8'))[0].dates.map((d) => [d.id, d.answer, d.note]), fs.statSync(file).mode & 0o777],
+    ['aaaaaa', [['s_2', 'declined', 'On leave'], ['s_3', 'declined', ''], ['s_4', 'tentative', '']], 0o600]);
+  G.set('ok');
+  G.mine('s_3').responseStatus = 'tentative';                                // changed since, in Google Calendar
+  // Switched off in the meantime: it waits.
+  mac.write = { enabled: false };
+  const off = await launch(mac, bundle);
+  G.writes.length = 0;
+  await off.calendarWriteStatus();
+  await sleep(200);
+  check(`${name}: opened again with the setting off: nothing is written, it is still on disk`, [G.writes.length, fs.existsSync(file)], [0, true]);
+  mac.write = { enabled: true };
+  const next = await launch(mac, bundle);
+  await next.calendarWriteStatus();
+  await until(() => !fs.existsSync(file));
+  check(`${name}: opened again: put back without mail, not a date changed since`, [answers(G, 6), G.mine('s_2').comment, G.writes.map((x) => [x.eventId, x.sendUpdates]).sort()], ['aadtta', 'On leave', [['s_2', 'none'], ['s_4', 'none']]]);
+}
+{
+  // Being put back while the user answers that very date: the user's answer stays.
+  const { G, main, reply } = await world();
+  G.weekly('s', 'Weekly', T0, 6);
+  await reply('s_2', 'declined');
+  G.set((q) => (q.method === 'PATCH' && !q.path.endsWith('/s') ? 'reset' : 'ok'));
+  await reply('s_0', 'tentative', 'following');
+  let slow = 0;
+  G.set((q) => (q.method === 'PATCH' && slow++ === 0 ? { delay: 300 } : 'ok'));
+  await main.calendarWriteStatus();                                           // starts putting it back, slowly (but within the timeout)
+  await sleep(50);
+  const r = await reply('s_2', 'accepted');
+  await sleep(800);
+  check('answered while it is being put back: the later answer stays', [r.ok, answers(G, 6)], [true, 'ttattt']);
 }
 {
   // Which dates have an answer of their own can't be asked: nothing is sent.

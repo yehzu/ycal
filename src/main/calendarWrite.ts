@@ -5,6 +5,9 @@
 // success is what Google's own answer says (not a 200), and a write that got
 // no answer is looked up before it is called failed.
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { app } from 'electron';
 import type { calendar_v3 } from 'googleapis';
 import { accountGrantedScopes } from './auth';
 import { onCalendar, ownedCalendars, recordCreated, recordReplies, shapeEvent } from './calendar';
@@ -72,6 +75,7 @@ async function allowed(accountId: string): Promise<void> {
 
 export async function calendarWriteStatus(): Promise<WriteStatus> {
   if (!calendarWriteEnabled()) return { enabled: false, accounts: {} };
+  void settleOwed();
   const accounts = await Promise.all(listAccounts().map(async (a) => {
     const scopes = await accountGrantedScopes(a);
     return [a.id, scopes && scopes.includes(CALENDAR_WRITE_SCOPE)] as const;
@@ -187,11 +191,65 @@ export async function canAnswerFollowing(req: Pick<ReplyRequest, 'accountId' | '
 
 // Google answers every date of a series with it, also one the user had answered
 // by itself: "No, on leave that week" turns into a yes nobody meant. Those are
-// written back right after. What is not back yet is kept here, by series:
-// Google doesn't show it any more.
-interface Owed { answer: InviteAnswer; dates: Map<string, GEvent> }
-const owed = new Map<string, Owed>();
-const owedKey = (accountId: string, seriesId: string | null | undefined): string => `${accountId}|${seriesId}`;
+// written back right after. What is not back yet is on disk before the series
+// is answered, for Google doesn't show it any more: yCal may be quit, or the
+// network gone, in between. Per device: only this Mac knows it is half done.
+interface Owed { accountId: string; seriesId: string; /** what the series was answered */ answer: InviteAnswer; dates: OwnAnswer[] }
+interface OwnAnswer { id: string; start: string; allDay: boolean; answer: InviteAnswer; note: string }
+const OWED_FILE = 'calendar-put-back.json';
+const OWED_AGAIN_MS = 5 * 60_000;
+let owedList: Owed[] | null = null;
+let owedTimer: ReturnType<typeof setTimeout> | undefined;
+const owedPath = (): string => path.join(app.getPath('userData'), OWED_FILE);
+
+function owed(): Owed[] {
+  if (!owedList) {
+    try { owedList = JSON.parse(fs.readFileSync(owedPath(), 'utf-8')) as Owed[]; } catch { /* none */ }
+    if (!Array.isArray(owedList)) owedList = [];
+  }
+  return owedList;
+}
+
+function saveOwed(next: Owed[]): void {
+  owedList = next.filter((o) => o.dates.length > 0);
+  try {
+    if (owedList.length === 0) { fs.rmSync(owedPath(), { force: true }); return; }
+    fs.writeFileSync(`${owedPath()}.tmp`, JSON.stringify(owedList), { mode: 0o600 });
+    fs.renameSync(`${owedPath()}.tmp`, owedPath());
+  } catch (e) { console.error('[yCal] could not save the answers to put back:', e); }
+}
+
+const owedFor = (accountId: string, seriesId: string | null | undefined): Owed | undefined => owed().find((o) => o.accountId === accountId && o.seriesId === seriesId);
+/** `dates` are all that is owed of this series now. */
+const setOwed = (o: Owed, dates: OwnAnswer[]): void => saveOwed([...owed().filter((x) => x.accountId !== o.accountId || x.seriesId !== o.seriesId), { ...o, dates }]);
+
+// One at a time: putting back must not cross with an answer being given.
+let turn: Promise<unknown> = Promise.resolve();
+function inTurn<T>(fn: () => Promise<T>): Promise<T> {
+  const p = turn.then(fn);
+  turn = p.catch(() => {});
+  return p;
+}
+
+/** What an earlier run, or a lost connection, left to put back. */
+export async function settleOwed(): Promise<void> {
+  clearTimeout(owedTimer);
+  if (!calendarWriteEnabled() || isDemoMode() || owed().length === 0) return;
+  await inTurn(async () => {
+    for (const o of [...owed()]) {
+      if (!getAccount(o.accountId)) { setOwed(o, []); continue; }
+      await allowed(o.accountId).then(() => putBack(o.accountId, o.seriesId, true)).catch(() => {});
+    }
+  });
+  settleLater();
+}
+
+function settleLater(): void {
+  clearTimeout(owedTimer);
+  if (owed().length === 0) return;
+  owedTimer = setTimeout(() => void settleOwed(), OWED_AGAIN_MS);
+  owedTimer.unref?.();
+}
 
 /** The dates whose own answer (or note) a new answer to the series would replace; the same answer as `first` has is being changed. */
 async function ownAnswers(accountId: string, series: GEvent, first: GEvent, answer: InviteAnswer): Promise<GEvent[]> {
@@ -209,34 +267,44 @@ async function ownAnswers(accountId: string, series: GEvent, first: GEvent, answ
     && answerOf(e) !== 'needsAction' && answerOf(e) !== answerOf(first) && (answerOf(e) !== answer || selfOf(e)!.comment));
 }
 
-/** Writes back what is owed; `later`: only where the series' answer still stands. Null when all is back. */
-async function putBack(accountId: string, seriesId: string, later: boolean): Promise<WriteResult | null> {
-  const key = owedKey(accountId, seriesId);
-  const o = owed.get(key);
+/** Writes back what is owed; `later`: only where the series' answer still stands. Null when all is back, else which dates are not. */
+async function putBack(accountId: string, seriesId: string, later: boolean): Promise<{ dates: string; why: string } | null> {
+  const o = owedFor(accountId, seriesId);
   if (!o) return null;
   let failed: Failed | null = null;
-  const todo = [...o.dates.values()];
+  let left = o.dates;
+  const todo = [...o.dates];
   const back: GEvent[] = [];
   const worker = async (): Promise<void> => {
-    for (let e = todo.shift(); e; e = todo.shift()) {
+    for (let d = todo.shift(); d; d = todo.shift()) {
+      const { id, answer, note } = d;
       try {
-        const now = later ? await getEvent(accountId, e.id!) : e;
-        if (!later || answerOf(now) === o.answer) back.push(await answerOne(accountId, now, answerOf(e) as InviteAnswer, selfOf(e)!.comment ?? '', 'none'));
+        const now = await getEvent(accountId, id);
+        if (!later || answerOf(now) === o.answer) back.push(await answerOne(accountId, now, answer, note, 'none'));
       } catch (x) {
         const f = failure(x);
-        if (f.reason !== 'gone') { failed ??= f; continue; }
+        if (f.reason !== 'gone') {
+          failed ??= f;
+          if (f.reason !== 'refused') todo.length = 0;     // the next one would fail as well
+          continue;
+        }
       }
-      o.dates.delete(e.id!);
+      left = left.filter((x) => x.id !== id);
+      setOwed(o, left);
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, worker));
   recordReplies(shaped(accountId, back));
-  if (!failed) { owed.delete(key); return null; }
-  const left = [...o.dates.values()].sort((a, b) => Date.parse(startOf(a)) - Date.parse(startOf(b)));
-  const day = (e: GEvent): string => new Date(startOf(e)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(e.start?.date ? { timeZone: 'UTC' } : {}) });
+  if (!failed) return null;
+  settleLater();
+  const day = (d: OwnAnswer): string => new Date(d.start).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(d.allDay ? { timeZone: 'UTC' } : {}) });
   const names = left.slice(0, 3).map(day).join(', ') + (left.length > 3 ? ` and ${left.length - 3} more` : '');
-  return { ok: false, reason: 'partial', message: `Your reply went out, but it also replaced your own answer for ${names}. ${(failed as Failed).message}`, resume: { told: true, was: null, whole: true } };
+  return { dates: names, why: (failed as Failed).message };
 }
+
+const replaced = (x: { dates: string; why: string }, events: CalendarEvent[]): WriteResult => ({
+  ok: false, reason: 'partial', message: `Your reply went out, but it also replaced your own answer for ${x.dates}. ${x.why}`, events, resume: { told: true, was: null, whole: true },
+});
 
 async function answerSeries(
   accountId: string, first: GEvent, answer: InviteAnswer, note: string | undefined, scope: ReplyScope, resume: Resume | undefined,
@@ -245,20 +313,28 @@ async function answerSeries(
   const from = Date.parse(startOf(first));
   // Left over from the last time: first, or it would count as what the user wants.
   const before = await putBack(accountId, seriesId, true);
-  if (before) return before;
+  if (before) {
+    if (resume?.told) return replaced(before, []);
+    // Not this answer's doing, and nothing of it is sent.
+    throw new Failed('refused', `Your own answer for ${before.dates} has to be put back first. ${before.why}`);
+  }
   if (resume ? resume.whole : scope === 'all' || await untouchedBefore(accountId, seriesId, from)) {
     // Nothing is sent before it is known what has to be put back.
     const asking = (e: unknown): never => { const f = failure(e); throw f.reason === 'unknown' ? new Failed('offline', 'Google can’t be reached.') : f; };
     const series = await getEvent(accountId, seriesId).catch(asking);
     const own = await ownAnswers(accountId, series, first, answer).catch(asking);
     if (own.length > MAX_DATES) throw new Failed('refused', 'Too many dates of this series have an answer of their own. Answer them one by one.');
-    const key = owedKey(accountId, seriesId);
-    if (own.length > 0) owed.set(key, { answer, dates: new Map(own.map((e) => [e.id!, e])) });
+    const o: Owed = { accountId, seriesId, answer, dates: [] };
+    if (own.length > 0) {
+      setOwed(o, own.map((e) => ({ id: e.id!, start: startOf(e), allDay: !!e.start?.date, answer: answerOf(e) as InviteAnswer, note: selfOf(e)!.comment ?? '' }))
+        .sort((a, b) => Date.parse(a.start) - Date.parse(b.start)));
+    }
     try {
       await answerOne(accountId, series, answer, resume?.told ? undefined : note, resume?.told ? 'none' : 'all');
     } catch (e) {
       const f = failure(e);
-      if (f.reason !== 'unknown') { owed.delete(key); throw f; }
+      if (f.reason !== 'unknown') { if (own.length > 0) setOwed(o, []); throw f; }
+      settleLater();
       return { ok: false, reason: 'unknown', message: f.message, resume: { told: false, was: null, whole: true } };
     }
     const after = await putBack(accountId, seriesId, false);
@@ -267,7 +343,7 @@ async function answerSeries(
     const mine = new Set(own.map((e) => e.id));
     const events = shaped(accountId, now.filter((e) => answerOf(e) === answer || mine.has(e.id)));
     recordReplies(events);
-    if (after) return { ...after, events };
+    if (after) return replaced(after, events);
     const kept = own.filter((e) => answerOf(e) !== answer && Date.parse(startOf(e)) >= from).length;
     return { ok: true, events, ...(kept > 0 ? { kept } : {}) };
   }
@@ -306,7 +382,7 @@ function shaped(accountId: string, evs: GEvent[]): CalendarEvent[] {
 }
 
 export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
-  return run(req.accountId, async () => {
+  const go = (): Promise<WriteResult> => run(req.accountId, async () => {
     const note = (req.note ?? '').trim().slice(0, 500) || undefined;
     if (!['accepted', 'tentative', 'declined'].includes(req.answer)) throw new Failed('refused', 'Not a reply.');
     const ev = await getEvent(req.accountId, req.eventId).catch((e) => {
@@ -316,10 +392,12 @@ export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
     if (selfOf(ev)?.organizer || ev.organizer?.self) throw new Failed('refused', 'You’re the organizer of this event.');
     if (req.scope !== 'this' && ev.recurringEventId) return answerSeries(req.accountId, ev, req.answer, note, req.scope, req.resume);
     const events = shaped(req.accountId, [await answerOne(req.accountId, ev, req.answer, note, 'all')]);
-    owed.get(owedKey(req.accountId, ev.recurringEventId))?.dates.delete(ev.id!);     // the later answer counts
+    const o = owedFor(req.accountId, ev.recurringEventId);
+    if (o) setOwed(o, o.dates.filter((d) => d.id !== ev.id));     // the later answer counts
     recordReplies(events);
     return { ok: true, events };
   });
+  return req.scope !== 'this' || owed().length > 0 ? inTurn(go) : go();
 }
 
 // ── creating ────────────────────────────────────────────────────────────
