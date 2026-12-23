@@ -297,6 +297,8 @@ export class ConnectorService {
       attempt = { source: c.id, workspace: acc.workspace, chat, thread, since: t.now - t.within, at: this.p.now() };
     } catch (e) { return this.notSent(d, asConnectorError(e), s); }
     if (!this.p.enabled()) return no('connectors are off', d);
+    // Another key meanwhile: it would go out as whoever that is, to a chat looked up as somebody else.
+    if (this.st(c.id) !== s) return no('the connection was changed meanwhile', d);
 
     const out: StoredDraft = { ...d, text, state: 'sending', problem: null, attempt };
     // Not on disk = not sent: a quit now would leave nothing to check.
@@ -375,6 +377,8 @@ export class ConnectorService {
       const acc = await this.account(c);
       if (acc.workspace !== a.workspace) return checking(); // only the right one can tell
       const hit = await c.findSent(a.chat, d.text, { thread: a.thread, since: a.since, known: this.knownIn(a, d.id) });
+      // Another key meanwhile: what it can't see may be there all the same.
+      if (this.st(c.id) !== s) return checking();
       if (hit) {
         // Found by another draft with the same words meanwhile: look again later.
         const owner = this.claimed.get(messageKey(a.source, a.workspace, a.chat.chat, hit.id));

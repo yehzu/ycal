@@ -197,6 +197,20 @@ const drafts = (m) => m.service.view().drafts;
     check('…after a restart it says it is checking, and can be let go', drafts(n)[0].state === 'checking' && drafts(n)[0].text === 'Quit' && n.service.discardDraft(d.id).ok && drafts(n).length === 0, drafts(n));
   }
 }
+{ // another key while a message is being prepared, or looked for (automated review)
+  const other = async () => ({ workspace: 'W2', workspaceName: '', userName: 'other', missing: [] });
+  const m = mac(); const d = draft({ target: PRIYA, text: 'As me' }); m.service.saveDraft(d); const open = m.connector.open;
+  m.connector.open = async (t) => { m.connector.check = other; await m.service.connect('slack', 'another'); return open(t); };
+  const r = await press(m, d); m.connector.open = open;
+  check('the connection changes while a message is being prepared: it does not go out, the draft stays', !r.ok && mine(m).length === 0 && rows(m).length === 0 && drafts(m)[0].state === 'draft' && drafts(m)[0].text === 'As me', r);
+  check('…and can be sent again, once', (await press(m, d)).ok && mine(m).length === 1 && rows(m)[0].key.includes('|W2|'));
+  const n = mac(); const e = draft({ target: PRIYA, text: 'Out there' }); n.service.saveDraft(e); n.connector.failNextSend(E('error', { sent: 'unknown' }), true);
+  const find = n.connector.findSent, back = n.connector.check; n.connector.findSent = async () => { throw E('offline'); }; await press(n, e); n.now.t += 2 * MIN;
+  n.connector.findSent = async () => { n.connector.check = other; await n.service.connect('slack', 'another'); return null; }; await n.service.tick();
+  check('…while one is being looked for: still checking, not "not sent"', drafts(n)[0]?.state === 'checking', drafts(n));
+  n.connector.findSent = find; n.connector.check = back; await n.service.connect('slack', 'mine'); await n.service.tick();
+  check('…and found with the right one', drafts(n).length === 0 && rows(n).length === 1 && mine(n).length === 1);
+}
 { // a wait that is over is not shown for ever
   const m = mac(); const list = m.connector.targets; m.connector.targets = async () => { throw E('rate', { retryAfterMs: 1000 }); }; await m.service.targets();
   check('asked to wait: says so', m.service.view().sources[0].problem === 'rate');
