@@ -12,16 +12,26 @@ export { CONNECTOR_REFS_FILE };
 
 const store = new LwwStore(CONNECTOR_REFS_FILE);
 const listeners = new Set<() => void>();
+/** The last write failed: memory holds what the disk doesn't. The store repairs that by itself only once the file exists. */
+let unsaved = false;
 
 /** The switch. Off, the file is not merged, written, pulled or pushed: it stays as it is. */
 export const connectorsOn = (): boolean => getUiSettings().connectors?.enabled === true;
 
 export const getConnectorRefs = (): LwwFile => store.get();
 
-/** False when the file is there but can't be read yet (iCloud): nothing was written. */
+/**
+ * True: everything filed so far is on disk (no ops: it only makes sure of
+ * that). False when the file is there but can't be read yet (iCloud): nothing
+ * was written. Throws when the write fails.
+ */
 export function commitConnectorRefs(ops: readonly LwwOp[], now = Date.now()): boolean {
   if (store.isBlocked()) return false;
-  if (ops.length) store.commit(applyRefOps(store.get(), ops, now));
+  if (ops.length || unsaved) {
+    unsaved = true;
+    store.commit(applyRefOps(store.get(), ops, now));
+    unsaved = false;
+  }
   return true;
 }
 

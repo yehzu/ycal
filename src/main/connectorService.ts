@@ -23,6 +23,7 @@ export interface ServicePorts {
   enabled(): boolean;
   connectors: readonly Connector[];
   drafts: ConnectorDrafts;
+  /** `commit` is true only when everything filed so far is on disk; `get` may be ahead of it after a failed write. */
   refs: { get(): LwwFile; commit(ops: readonly LwwOp[]): boolean };
   intentExists(id: string): boolean;
   /** As the intents are now: is this one (or the one it was merged into) there and not archived? */
@@ -387,8 +388,9 @@ export class ConnectorService {
   }
   private file(id: string, ops: LwwOp[]): void {
     // Filed before, and only clearing the draft failed: writing it again would
-    // undo what was done to the row since.
-    try { if (this.filedAs(id) || this.p.refs.commit(ops)) this.p.drafts.delete(id); } catch (e) { console.error('[yCal connectors] sent, not filed yet', (e as Error).message); }
+    // undo what was done to the row since. But the draft goes only once the
+    // ref is on disk: until then it is all that survives a quit.
+    try { if (this.p.refs.commit(this.filedAs(id) ? [] : ops)) this.p.drafts.delete(id); } catch (e) { console.error('[yCal connectors] sent, not filed yet', (e as Error).message); }
   }
 
   /** The row this draft is already in: it was sent, and only clearing it away failed. */
@@ -431,7 +433,7 @@ export class ConnectorService {
     const filed = this.filedAs(d.id);
     if (filed) {
       this.done.set(d.id, { row: filed, text: d.text.trim() });
-      try { this.p.drafts.delete(d.id); } catch { /* next round */ }
+      try { if (this.p.refs.commit([])) this.p.drafts.delete(d.id); } catch { /* next round */ }
       return { ok: true, row: filed };
     }
     let s: SourceState | null = null;

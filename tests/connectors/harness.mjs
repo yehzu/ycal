@@ -29,7 +29,7 @@ export function clock(start = T0) { const c = () => c.t; c.t = start; return c; 
 export function mac(o = {}) {
   const now = o.now ?? clock();
   const disk = o.disk ?? { refs: M.emptyLww(), drafts: null, aside: 0 };
-  const m = { now, disk, on: o.on ?? true, blocked: false, draftsFail: false, refWrites: 0, changes: 0, intents: new Set(['office', 'hiring']), archived: new Set() };
+  const m = { now, disk, on: o.on ?? true, blocked: false, draftsFail: false, refsFail: false, ahead: null, refWrites: 0, changes: 0, intents: new Set(['office', 'hiring']), archived: new Set() };
   m.connector = o.connector ?? M.createFakeConnector({ clock: now });
   m.service = new M.ConnectorService({
     enabled: () => m.on,
@@ -40,8 +40,15 @@ export function mac(o = {}) {
       setAside: () => { disk.aside++; disk.drafts = null; },
     }),
     refs: {
-      get: () => disk.refs,
-      commit: (ops) => { if (m.blocked) return false; if (ops.length) { m.refWrites++; disk.refs = M.applyRefOps(disk.refs, ops, now()); } return true; },
+      // Like the real store: a failed write leaves memory (`ahead`) ahead of the disk.
+      get: () => m.ahead ?? disk.refs,
+      commit: (ops) => {
+        if (m.blocked) return false;
+        if (!ops.length && !m.ahead) return true;
+        m.ahead = M.applyRefOps(m.ahead ?? disk.refs, ops, now());
+        if (m.refsFail) throw new Error('disk full');
+        m.refWrites++; disk.refs = m.ahead; m.ahead = null; return true;
+      },
     },
     intentExists: (id) => m.intents.has(id), liveIntents: () => (id) => m.intents.has(id) && !m.archived.has(id),
     now, changed: () => { m.changes++; },

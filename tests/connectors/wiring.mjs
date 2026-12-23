@@ -75,6 +75,14 @@ check('unreadable (iCloud placeholder) at a cold start: refuses, writes nothing 
 fs.writeFileSync(C.file, good);
 check('…and works once it is back', C.commitConnectorRefs([]) === true && entries(C).length === 2);
 
+{ // the very first write fails: the ref is in memory only, and has to reach the disk
+  const F = await boot(path.join(SCRATCH, 'F')); fs.chmodSync(F.ud, 0o555);
+  const fails = (ops) => { try { F.commitConnectorRefs(ops); return false; } catch { return true; } };
+  const both = fails(one.ops) && fails([]); fs.chmodSync(F.ud, 0o755);
+  check('a failed first write is not called saved', both && !fs.existsSync(F.file) && entries(F).length === 1);
+  check('…and is made up for before anything is', F.commitConnectorRefs([]) === true && fs.existsSync(F.file) && entries(await boot(F.ud)).length === 1);
+}
+
 { // off: what another Mac sends is left alone, and is there once it is on
   const D = await boot(path.join(SCRATCH, 'D')); const from = JSON.stringify({ version: 1, updatedAt: 1, entries: Object.fromEntries(two.ops.map((o) => [o.key, { c: 1, v: o.value }])) });
   drive.delete('settings.json'); drive.set('connector-refs.json', from); let heard = 0; D.onRemoteConnectorRefs(() => { heard++; });

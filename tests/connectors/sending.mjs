@@ -107,6 +107,21 @@ const drafts = (m) => m.service.view().drafts;
   const g = restart(f); g.now.t += 5 * MIN; await g.service.tick();
   check('a sent draft that could not be cleared is never called "not sent"', drafts(g).length === 0 && mine(f).length === 1, drafts(g));
 }
+for (const bothFail of [false, true]) { // sent, and the first write of the synced file fails: in memory is not filed
+  const name = bothFail ? 'refs and draft state not written' : 'refs not written';
+  const m = mac(); const d = draft({ target: OFFICE, text: 'Only in memory' }); m.service.saveDraft(d); m.refsFail = true;
+  const send = m.connector.send; m.connector.send = async (...a) => { const r = await send(...a); m.draftsFail = bothFail; return r; };
+  await press(m, d); m.draftsFail = false; m.now.t += 5 * MIN; await m.service.tick(); await m.service.tick();
+  const lost = restart(m); await lost.service.tick(); lost.now.t += 5 * MIN; await lost.service.tick();
+  check(`${name}: the draft stays until they are, a quit loses nothing`, rows(lost).length === 1 && mine(m).length === 1, rows(lost));
+  const k = mac(); const d2 = draft({ target: OFFICE, text: 'Written later' }); k.service.saveDraft(d2); k.refsFail = true;
+  const send2 = k.connector.send; k.connector.send = async (...a) => { const r = await send2(...a); k.draftsFail = bothFail; return r; };
+  await press(k, d2); k.draftsFail = false; k.refsFail = false; k.now.t += 5 * MIN;
+  let body = k.disk.drafts, early = false; // cleared before the ref was on disk?
+  Object.defineProperty(k.disk, 'drafts', { get: () => body, set: (b) => { if (b.includes('"drafts":[]') && !Object.keys(k.disk.refs.entries).length) early = true; body = b; } });
+  await k.service.tick();
+  check(`${name}: once it can be, the next round writes them, then clears the draft`, !early && rows(restart(k)).length === 1 && k.disk.drafts.includes('"drafts":[]') && mine(k).length === 1);
+}
 { // replies
   const m = mac(); await write(m, { target: OFFICE, text: 'Root' });
   const key = rows(m)[0].key; m.now.t += MIN;
