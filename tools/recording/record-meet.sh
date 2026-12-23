@@ -48,8 +48,8 @@
 #                          disappears" is on (Settings, off by default).
 #                          Needs perl.
 #   YCAL_MIC_GONE_SECS     (feeder layout) seconds without mic data after
-#                          which the feeder is replaced IF an input device
-#                          has left the list since it started (default 3)
+#                          which the feeder is replaced IF its microphone
+#                          has left the device list (default 3)
 #   YCAL_MIC_FREEZE_SECS   (feeder layout) seconds without mic data after
 #                          which it is replaced whatever the list says
 #                          (default 20)
@@ -61,7 +61,8 @@
 #   YCAL_MIC_RETRY_SECS    (feeder layout) how often to look again for an
 #                          input device while there is none (default 10)
 #   YCAL_MIC_START_SECS    (feeder layout) how long start waits for the
-#                          first mic audio, per device (default 5)
+#                          first mic audio, per device (default 5; the
+#                          first device gets twice that)
 #   YCAL_OUTPUT_FREEZE_SECS  output-not-growing time after which the
 #                          recording is ended (default 240)
 #   YCAL_WATCH_POLL_SECS   watcher poll interval (default 10; 1 in the
@@ -182,13 +183,17 @@ recorder_ffmpeg_line() {
   echo "WARNING ${what}${loses}: ${REC_FFMPEG_NOT_OWN}"
 }
 
+# LIST_LIMIT (the feeder layout's watcher only): seconds a listing may take. One
+# that hangs would keep the watcher from everything else it looks after.
+LIST_LIMIT=""
+RUN_LIMITED='alarm shift; exec @ARGV; exit 1'
 list_devices() {
   pick_recorder_ffmpeg
   # ffmpeg exits non-zero when given an empty input — expected. We strip
   # to just the audio-device lines so callers can grep. From 9.1 on a line
   # ends in `  [uid:…]` (and `[serial:…]` for some devices), which is not
   # part of the name the pickers compare.
-  { "$REC_FFMPEG" -hide_banner -f avfoundation -list_devices true -i "" 2>&1 || true; } \
+  { ${LIST_LIMIT:+perl -e "$RUN_LIMITED" "$LIST_LIMIT"} "$REC_FFMPEG" -hide_banner -f avfoundation -list_devices true -i "" 2>&1 || true; } \
     | awk '
         /AVFoundation audio devices:/ { flag=1; next }
         /AVFoundation video devices/  { flag=0; next }
@@ -293,6 +298,17 @@ device_names() {
 # mics of one name are two entries).
 device_left() {
   [[ -n "$(LC_ALL=C comm -23 <(printf '%s\n' "$1") <(printf '%s\n' "$2"))" ]]
+}
+
+# Has the microphone being recorded left the list? $1 = the names when it was
+# opened, $2 = now. Without its name (voiceproc-mic picks it itself) any name
+# that is missing counts. An empty $2 does not: that may be a listing that
+# failed, and there would be nothing to switch to.
+mic_left() {
+  local before="$1"
+  [[ -n "$2" ]] || return 1
+  if [[ -n "$FEED_NAME" ]]; then before="$(printf '%s\n' "$1" | grep -Fx -- "$FEED_NAME")" || return 1; fi
+  device_left "$before" "$2"
 }
 
 device_index()    { list_devices | pick_device_index_substring "$1"; }
@@ -435,7 +451,7 @@ resolve_mic() {
 #           meetRecorder.ts reads as it does <id>.system-audio.log.
 #
 # How long "quiet" is depends on the device list. A mic that went away has
-# left it, and MIC_GONE_SECS is enough. While every device is still there the
+# left it, and MIC_GONE_SECS is enough. While it is still there the
 # silence may be a hiccup, so it takes MIC_FREEZE_SECS: opening the mic again
 # costs a gap of its own.
 #
@@ -458,9 +474,11 @@ resolve_mic() {
 # files yCal syncs into ~/.ycal stay three.
 #   argv: <source fifo> <mux fifo> <state file>
 #   env:  PUMP_LATE_MS (default 150), PUMP_KEEP_MS (default 60),
-#         PUMP_EARLY_MS (default 20)
+#         PUMP_EARLY_MS (default 20), PUMP_QUEUE_SECS (default 30)
 # The state file is one line, rewritten about once a second:
-#   <epoch of last real mic data, 0 = none yet> <real bytes> <silence bytes> <dropped bytes>
+#   <epoch of last real mic data, 0 = none yet> <real bytes> <silence bytes> <dropped bytes> <held up>
+# held up = 1 while the mux takes nothing and the queue is full: the feeder is
+# not read then, so the first number says nothing about the microphone.
 mic_pump_program() {
   cat <<'PERL'
 use strict; use warnings;
@@ -476,7 +494,7 @@ my $KEEP  = int($RATE * ($ENV{PUMP_KEEP_MS}  // 60)  / 1000) * $BPS;
 my $EARLY = int($RATE * ($ENV{PUMP_EARLY_MS} // 20)  / 1000) * $BPS;
 my $WARMUP = 0.25;                                   # seconds of feeder output ignored at the start
 my $starved = 1;                                     # no mic data since the last fill (or the start)
-my $MAXPEND = $RATE * $BPS * 2;                      # 2 s queued for a mux that is not reading
+my $MAXPEND = int($RATE * ($ENV{PUMP_QUEUE_SECS} // 30)) * $BPS;   # queued for a mux that is not reading
 $SIG{PIPE} = 'IGNORE';
 my $run = 1; $SIG{TERM} = $SIG{INT} = sub { $run = 0 };
 # O_RDWR on the source: the open never blocks and a feeder exiting is not EOF.
@@ -496,12 +514,17 @@ my ($real, $sil, $drop, $last_real, $last_state) = (0, 0, 0, 0, 0);
 # file as long as the meeting). So: a queue that never got under LAG in 3 s in
 # which the mux read at normal speed is there to stay. Drop it, and count the
 # time from here — less what the full FIFO holds, which can only be let run out.
+# Only until the queue has run empty once: from then on the tap is known to be
+# running, and a queue that stays is a busy Mac, which the tap makes up for.
+# Cutting there once left the channels seconds apart for good.
+my $drained = 0;
 my $LAG = int($RATE * 0.25) * $BPS;
 my $FIFO = int($RATE * 0.3) * $BPS;
 my ($win_t, $win_out, $win_min) = ($t0, 0, $MAXPEND * 2);
+my $full = 0;
 sub write_state {
   if (open(my $s, '>', "$state.tmp")) {
-    printf $s "%d %d %d %d\n", $last_real, $real, $sil, $drop;
+    printf $s "%d %d %d %d %d\n", $last_real, $real, $sil, $drop, $full;
     close $s; rename "$state.tmp", $state;
   }
 }
@@ -514,7 +537,7 @@ while ($run) {
   # than MAXPEND: leave the feeder's data in its pipe and add no silence.
   # $sent stops with it, so the backlog is made up by the wall clock once
   # the mux reads again — the same catch-up the tap does on its side.
-  my $full = length($pending) >= $MAXPEND;
+  $full = length($pending) >= $MAXPEND ? 1 : 0;
   while (!$full) {
     my $n = sysread($in, my $buf, 65536);
     last unless $n;
@@ -554,9 +577,10 @@ while ($run) {
     last;                                            # EAGAIN: the pipe is full
   }
   $win_min = length($pending) if length($pending) < $win_min;
+  $drained = 1 if $win_out > $RATE * $BPS && length($pending) <= $LAG;
   if ($now - $win_t >= 3) {
     my $speed = $win_out / (($now - $win_t) * $RATE * $BPS);
-    if ($win_min > $LAG && $speed > 0.8 && $speed < 1.2) {
+    if (!$drained && $win_min > $LAG && $speed > 0.8 && $speed < 1.2) {
       my $cut = $win_min - $win_min % $BPS;          # whole samples: the first may be half written
       my $behind = $target - $sent - $KEEP; $behind = 0 if $behind < 0;
       substr($pending, 0, $cut, ''); $sent -= $cut; $drop += $cut;
@@ -595,19 +619,21 @@ start_mic_feeder() {
   local src_fifo="${STATE_DIR}/${event_id}.micsrc.fifo"
   local mic_log="${STATE_DIR}/${event_id}.mic.log"
   FEED_PID=""; FEED_NAME=""
-  rm -f "${STATE_DIR}/${event_id}.mic.pid"
+  rm -f "${STATE_DIR}/${event_id}.mic.pid" "${STATE_DIR}/${event_id}.vpio.pid"
   # Only ever write into the FIFO. If it is gone the recording is being
   # torn down, and `>` would create a plain file and fill it with PCM.
   [[ -p "$src_fifo" ]] || return 3
   pick_recorder_ffmpeg
   FEED_DEVICES="$(list_devices | device_names)"
   if [[ "${YCAL_MIC_VPIO:-}" == "1" && -x "$VPIO_BIN" && $MIC_NO_VPIO -eq 0 ]]; then
-    # With no device there is nothing for it to open.
-    [[ -n "$FEED_DEVICES" ]] || { MIC_NOTE=""; return 2; }
+    # With no device there is nothing for it to open. Not checked at start:
+    # the default layout does not either, and a listing can fail.
+    [[ -n "$FEED_DEVICES" || -z "$LIST_LIMIT" ]] || { MIC_NOTE=""; return 2; }
     # YCAL_MIC_NAME (if set) is read by the helper to pin the device;
     # otherwise it opens the system default input itself.
     nohup "$VPIO_BIN" > "$src_fifo" 2>> "${STATE_DIR}/${event_id}.vpio.log" &
     FEED_PID=$!
+    echo "$FEED_PID" > "${STATE_DIR}/${event_id}.mic.pid"   # before anything else: `stop` goes by it
     echo "$FEED_PID" > "${STATE_DIR}/${event_id}.vpio.pid"
     rec_log "$event_id" "mic: voiceproc-mic (${YCAL_MIC_NAME:-system default input}) feeder pid=$FEED_PID"
   else
@@ -620,10 +646,10 @@ start_mic_feeder() {
       -vn -ac 1 -ar 48000 -f f32le -flush_packets 1 pipe:1 \
       > "$src_fifo" 2>> "$mic_log" &
     FEED_PID=$!
+    echo "$FEED_PID" > "${STATE_DIR}/${event_id}.mic.pid"
     FEED_NAME="$MIC_LABEL"
     rec_log "$event_id" "mic: \"${MIC_LABEL}\" [avfoundation :${MIC_IDX}] via ${MIC_HOW}${MIC_NOTE:+ — $MIC_NOTE} feeder pid=$FEED_PID"
   fi
-  echo "$FEED_PID" > "${STATE_DIR}/${event_id}.mic.pid"
   return 0
 }
 
@@ -657,13 +683,20 @@ pump_last_real() {
   echo "$v"
 }
 
+# Is the pump held up by a mux that reads nothing?
+pump_held_up() {
+  local a b c d held="" f="${STATE_DIR}/${1}.mic.state"
+  if [[ -f "$f" ]]; then read -r a b c d held < "$f" || true; fi
+  [[ "$held" == "1" ]]
+}
+
 # What the watcher makes of the current feeder — pure, table-tested in
 # tests/recorder/check.mjs. Prints one word, or nothing when all is well.
 #   $1 process alive (1/0)
 #   $2 it has delivered audio since it started (1/0)
 #   $3 seconds since its last audio (or since its start, if none)
-#   $4 how long that may be: MIC_FREEZE_SECS, or MIC_GONE_SECS when a device
-#      has left the list; MIC_OPEN_SECS for one that has delivered nothing yet
+#   $4 how long that may be: MIC_FREEZE_SECS, or MIC_GONE_SECS when its
+#      device has left the list; MIC_OPEN_SECS for one that has delivered nothing yet
 #
 #   exited          it worked, then the process ended    → replace, uses budget
 #   stalled         it worked, then went quiet           → replace, uses budget
@@ -794,6 +827,7 @@ watch_recording() {
   local mic_gave_up=0 mic_absent_logged=0 now last_real delivered quiet_for alive verdict wait_s patience
   local gap_log="${STATE_DIR}/${event_id}.mic-gap.log" mic_lost=0 mic_what
   if [[ -f "$pump_pid_file" ]]; then
+    LIST_LIMIT=5
     feed_started="$(date +%s)"
     if [[ -f "$mic_pid_file" ]]; then
       feed_pid="$(cat "$mic_pid_file" 2>/dev/null)"
@@ -833,7 +867,8 @@ watch_recording() {
     # ── Trigger 3: mic supervision (feeder layout only) ────────────────
     if [[ -f "$pump_pid_file" ]]; then
       now="$(date +%s)"
-      if [[ -n "$feed_pid" ]]; then
+      # Held up: nobody is listening to the feeder, so its silence means nothing.
+      if [[ -n "$feed_pid" ]] && ! pump_held_up "$event_id"; then
         last_real="$(pump_last_real "$event_id")"
         alive=0; kill -0 "$feed_pid" 2>/dev/null && alive=1
         # Later than the second it was started in: that one may still hold
@@ -841,7 +876,7 @@ watch_recording() {
         if (( last_real > feed_started )); then
           delivered=1; quiet_for=$(( now - last_real )); patience=$MIC_FREEZE_SECS
           if (( alive == 1 && quiet_for >= MIC_GONE_SECS && quiet_for < MIC_FREEZE_SECS )) \
-            && device_left "$FEED_DEVICES" "$(list_devices | device_names)"; then
+            && mic_left "$FEED_DEVICES" "$(list_devices | device_names)"; then
             patience=$MIC_GONE_SECS
           fi
         else
@@ -861,7 +896,7 @@ watch_recording() {
             mic_what=""
             if [[ "$verdict" == "stalled" ]]; then
               mic_what=" after ${quiet_for}s without audio, every device still listed"
-              (( patience < MIC_FREEZE_SECS )) && mic_what=" after ${quiet_for}s without audio, a device has left the list"
+              (( patience < MIC_FREEZE_SECS )) && mic_what=" after ${quiet_for}s without audio, it has left the device list"
             fi
             rec_log "$event_id" "mic: feeder ${verdict}${mic_what} (${mic_restarts}/${MIC_MAX_RESTARTS} of the restart budget) — silence on the mic channel, new feeder in ${wait_s}s"
             kill_feeder "$feed_pid"; feed_pid=""; rm -f "$mic_pid_file"
@@ -958,6 +993,15 @@ start() {
       start_once "$@" || rc=$?
     fi
   fi
+  # Feeder layout only, see start_once.
+  local base="${STATE_DIR}/${1:-}"
+  if [[ -f "${base}.starting" ]]; then
+    if [[ $rc -ne 0 ]]; then
+      rm -f "${base}.pid" "${base}.tap.pid" "${base}.keep.pid" "${base}.mic.pump.pid" "${base}.mic.pid" \
+        "${base}.vpio.pid" "${base}.file" "${base}.mic.state"
+    fi
+    rm -f "${base}.starting"
+  fi
   return $rc
 }
 
@@ -976,6 +1020,12 @@ start_once() {
     [[ -f "$audio_marker" ]] && cat "$audio_marker"
     return 0
   fi
+
+  # In the feeder layout this can take half a minute, trying one microphone
+  # after the other, and `stop` may come meanwhile (the user, or yCal quitting).
+  # So it says that it is at it, and every process below is written down as
+  # soon as it runs, not once all of them do.
+  if [[ "${YCAL_MIC_FEEDER:-}" == "1" ]]; then echo $$ > "${STATE_DIR}/${event_id}.starting"; fi
 
   if [[ ! -x "$TAP_BIN" ]]; then
     echo "[record-meet] coreaudio-tap not found at $TAP_BIN" >&2
@@ -1075,6 +1125,10 @@ start_once() {
   nohup env ${tap_max_env:+"$tap_max_env"} "$TAP_BIN" \
     < "$stdin_fifo" > "$fifo" 2> "${STATE_DIR}/${event_id}.tap.log" &
   local tap_pid=$!
+  if [[ $use_feeder -eq 1 ]]; then
+    echo "$tap_pid"  > "$tap_pid_file"
+    echo "$keep_pid" > "${STATE_DIR}/${event_id}.keep.pid"
+  fi
 
   # Mic leg. mic_input holds the ffmpeg args for input #1.
   #   default, VPIO  a second FIFO fed by voiceproc-mic (48 kHz mono
@@ -1090,6 +1144,7 @@ start_once() {
     nohup perl -e "$(mic_pump_program)" "$src_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.mic.state" \
       >/dev/null 2>> "${STATE_DIR}/${event_id}.mic.log" &
     pump_pid=$!
+    echo "$pump_pid" > "${STATE_DIR}/${event_id}.mic.pump.pid"
     local feeder_rc=0
     start_mic_feeder "$event_id" || feeder_rc=$?
     if [[ $feeder_rc -ne 0 ]]; then
@@ -1173,6 +1228,10 @@ start_once() {
     "$file" \
     > "${STATE_DIR}/${event_id}.ffmpeg.log" 2>&1 &
   local pid=$!
+  if [[ $use_feeder -eq 1 ]]; then
+    echo "$pid"  > "$pid_file"
+    echo "$file" > "$audio_marker"
+  fi
 
   # ffmpeg fails fast if mic permission isn't granted, or if the FIFO
   # producer never opens. Give the group a short grace period; if any
@@ -1213,15 +1272,17 @@ start_once() {
   if [[ $use_feeder -eq 1 ]]; then
     # Fail fast, as the direct layout does when ffmpeg cannot open the mic.
     # "The feeder process is alive" proves nothing — only audio does. So wait
-    # for the pump to report real mic data, YCAL_MIC_START_SECS per device,
-    # and try up to two others — except for a pinned mic, which the user
-    # chose. Whatever the direct layout would have recorded must be recorded
+    # for the pump to report real mic data, YCAL_MIC_START_SECS per device
+    # and twice that for the first — it is the one the user expects, a headset
+    # can be slow to open, and once passed over it stays so for the meeting.
+    # Try up to two others — except for a pinned mic, which the user chose.
+    # Whatever the direct layout would have recorded must be recorded
     # here too: there an ffmpeg that is still opening the mic counts as
     # started, so here a feeder that is alive but has not delivered yet does
     # not fail the start either. The watcher takes it from there.
     local mic_ok=0 mic_tries=1 slow=0 silent=""
     while :; do
-      if mic_heard "$event_id" "$feed_pid" "$pump_pid"; then mic_ok=1; break; fi
+      if mic_heard "$event_id" "$feed_pid" "$pump_pid" $(( mic_tries == 1 ? 2 : 1 )); then mic_ok=1; break; fi
       kill -0 "$feed_pid" 2>/dev/null && slow=1
       kill -0 "$pump_pid" 2>/dev/null || { slow=0; break; }
       [[ -n "$FEED_NAME" && "$MIC_HOW" == "pinned" ]] && break
@@ -1284,9 +1345,9 @@ start_once() {
 }
 
 # Feeder layout, at start: wait for real mic data in the pump, until feeder $2
-# or pump $3 dies or YCAL_MIC_START_SECS pass.
+# or pump $3 dies or $4 times YCAL_MIC_START_SECS pass.
 mic_heard() {
-  local waited=0 limit=$(( ${YCAL_MIC_START_SECS:-5} * 10 ))
+  local waited=0 limit=$(( ${YCAL_MIC_START_SECS:-5} * 10 * $4 ))
   while (( waited < limit )); do
     if (( $(pump_last_real "$1") > 0 )); then return 0; fi
     kill -0 "$2" 2>/dev/null || break
@@ -1322,7 +1383,23 @@ stop() {
   local file=""
   [[ -f "$audio_marker" ]] && file="$(cat "$audio_marker")"
 
-  if [[ ! -f "$pid_file" && ! -f "$tap_pid_file" ]]; then
+  # Feeder layout, and `start` is still at it: end that first, or it would go
+  # on opening microphones behind our back. Halted, then asked what it has
+  # running, then killed: something it started a moment ago may not be written
+  # down yet.
+  local starting="${STATE_DIR}/${event_id}.starting" start_pid="" start_kids="" kid
+  if [[ -f "$starting" ]]; then
+    start_pid="$(cat "$starting" 2>/dev/null)" || true
+    if [[ -n "$start_pid" ]] && ps -o command= -p "$start_pid" 2>/dev/null | grep -q "record-meet.* start "; then
+      kill -STOP "$start_pid" 2>/dev/null || true
+      start_kids="$(pgrep -P "$start_pid")" || true
+      kill -KILL "$start_pid" 2>/dev/null || true
+      rec_log "$event_id" "stopped while it was still starting"
+    fi
+    rm -f "$starting"
+  fi
+
+  if [[ ! -f "$pid_file" && ! -f "$tap_pid_file" && -z "$start_pid" ]]; then
     echo "[record-meet] no active recording for $event_id" >&2
     [[ -n "$file" ]] && printf '%s\n' "$file"
     return 1
@@ -1410,10 +1487,11 @@ stop() {
     local watch_pid; watch_pid="$(cat "$watch_pid_file")"
     kill -TERM "$watch_pid" 2>/dev/null || true
   fi
+  for kid in $start_kids; do kill -TERM "$kid" 2>/dev/null || true; done
   rm -f "$pid_file" "$tap_pid_file" "$keep_pid_file" "$watch_pid_file" "$vpio_pid_file" "$audio_marker" "$fifo" "$stdin_fifo" "$mic_fifo" \
     "$mic_pid_file" "$pump_pid_file" "$src_fifo" "${STATE_DIR}/${event_id}.mic.state"
   echo "[record-meet] stopped $event_id" >&2
-  [[ -n "$file" ]] && printf '%s\n' "$file"
+  if [[ -n "$file" ]]; then printf '%s\n' "$file"; fi
 }
 
 status() {

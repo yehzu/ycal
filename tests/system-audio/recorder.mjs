@@ -38,6 +38,10 @@ export const SCENARIOS = {
     ['transcribed, with both stretches marked and the switch left out', [r.end, r.marks?.map((l) => l.replace(/^\d+\t\[gap [\d:]+–[\d:]+\]/, ''))], ['done', [' microphone missing, system audio only', ' microphone missing, system audio only']]],
     ['kept beside the audio', r.left, ['system-audio.json']],
   ] },
+  stopStarting: { expect: (r) => [
+    ['stopped while the recorder was still trying microphones: what there is gets transcribed', r.end, 'done'],
+    ['…it is not called a failed start, and the display is let go once', [r.failed, r.held], [[], 0]],
+  ] },
   longMicLoss: { expect: (r) => [['an hour without a microphone, the others silent: it still records', [r.state, r.why], ['recording', []]]] },
   noise: { expect: (r) => [['-65 dB with a gap: still not transcribed', [r.end, r.marks], ['failed', null]]] },
   display: { expect: (r) => [['recorderKeepDisplayOn off: the display is left alone', r.blocker, ['prevent-app-suspension']]] },
@@ -63,7 +67,7 @@ export async function child(sc) {
   if (!path.basename(HOME).startsWith(`ycal-sa-${sc}-`) || os.homedir() !== HOME) { console.error(`STOP: HOME not switched (${HOME})`); process.exit(2); }
   const USERDATA = path.join(HOME, 'userData'), STATE = path.join(HOME, '.ycal/recordings'), BIN = path.join(HOME, 'bin'), STUB = path.join(HOME, 'stub');
   for (const d of [USERDATA, REC, STATE, path.join(HOME, '.ycal/bin'), BIN, STUB]) fs.mkdirSync(d, { recursive: true });
-  fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local', ...(sc === 'micLost' ? { micSwitch: true } : {}) }));
+  fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local', ...(['micLost', 'stopStarting'].includes(sc) ? { micSwitch: true } : {}) }));
   fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: {
     autoRecordMeetings: sc.startsWith('long'), recordingTrigger: 'activeMeet', recordingUploadAudio: false, ...(sc === 'display' ? { recorderKeepDisplayOn: { enabled: false } } : {}),
   } }));
@@ -75,9 +79,10 @@ case "$1" in
     f='${REC}'/"2026-12-23_1104__Weekly__$2.m4a"
     head -c 3000000 /dev/zero > "$f"
     echo "\${YCAL_MIC_FEEDER-unset}" > '${HOME}/feeder'
+    ${sc === 'stopStarting' ? `echo "$f" > '${HOME}/file'; echo $$ > '${PID}'; exec sleep 30` : ''}
     nohup sleep 100 >/dev/null 2>&1 &
     echo $! > '${PID}'; cp '${PID}' '${STATE}'/"$2.pid"; echo "$f" > '${STATE}'/"$2.file"; echo "$f" ;;
-  stop) kill "$(cat '${PID}')" 2>/dev/null; unlink '${STATE}'/"$2.pid" ;;
+  stop) kill "$(cat '${PID}')" 2>/dev/null; unlink '${STATE}'/"$2.pid"; ${sc === 'stopStarting' ? `cat '${HOME}/file'` : ''} ;;
 esac
 exit 0
 `);
@@ -86,7 +91,7 @@ base="\${1%.m4a}"
 [ -n "$YCAL_SYSTEM_AUDIO_GAPS" ] && cp "$YCAL_SYSTEM_AUDIO_GAPS" '${MARKS}'
 echo '[00:01] Me: hello' > "$base.transcript.txt"; echo '## TL;DR' > "$base.summary.md"; echo "$base.summary.md"
 `);
-  const db = sc === 'noise' ? -65 : sc === 'micLost' ? -30 : -53;
+  const db = sc === 'noise' ? -65 : ['micLost', 'stopStarting'].includes(sc) ? -30 : -53;
   exe(path.join(BIN, 'ffmpeg'), `#!/bin/sh
 echo '[Parsed_volumedetect_1 @ 0x1] mean_volume: ${db}.0 dB' >&2
 echo '[Parsed_volumedetect_2 @ 0x2] mean_volume: ${db}.0 dB' >&2
@@ -178,7 +183,8 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     await until(() => row());
   } else void MR.startRecordingManual({ id: ID, calendarId: 'cal-1', accountId: 'acc-1', title: 'Weekly', start: new Date(now0 - 60_000).toISOString(), end: new Date(now0 + 3_600_000).toISOString(),
     allDay: false, location: null, description: null, color: '#000', colorId: null, htmlLink: null, status: 'confirmed', eventType: 'default', rsvp: 'accepted', meetUrl: null, attendees: [] });
-  await until(() => row()?.audioFile);
+  if (sc === 'stopStarting') await until(() => fs.existsSync(PID) && fs.statSync(PID).size > 0);
+  else await until(() => row()?.audioFile);
   const sys = path.join(STATE, `${ID}.system-audio.log`), tap = path.join(STATE, `${ID}.tap.log`);
   const secs = (ms) => Math.floor(ms / 1000);
   const micGap = path.join(STATE, `${ID}.mic-gap.log`);
@@ -239,6 +245,7 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     out.why = (fs.readFileSync(path.join(HOME, 'Library/Logs/yCal/recorder.log'), 'utf8').match(/stopRecording\([^,]+, reason=[\w-]+/g) ?? []).map((l) => l.split('=')[1]);
     out.log = fs.readFileSync(path.join(HOME, 'Library/Logs/yCal/recorder.log'), 'utf8').split('\n').filter((l) => /levels|stop/.test(l)).slice(-6);
   } else if (sc === 'noise') { lose(); beat(4); await finish(); }
+  else if (sc === 'stopStarting') { await finish(); out.failed = g.__notes.map((n) => n.title).filter((t) => /fail|missing/.test(t)); }
   else if (sc === 'quiet') { beat(2); await finish(); }
   else if (sc === 'exited') {
     g.__idle = 'locked';

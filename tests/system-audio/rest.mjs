@@ -103,6 +103,14 @@ export default async function rest({ T, ROOT, SELF, RECORD, RECORD_BEFORE, POST,
     [tell('lost 100\ntold\ngap 100 150\n', 200), tell('lost 100\ntold\ngap 100 150\nlost 300\n', 320)], [null, 300_000]);
   same('menu bar: no microphone; neither of them', [bar([rec({ micLostSince: 5 })]), bar([rec({ micLostSince: 5, systemAudioLostSince: 5 })])], ['⚠ no mic · Weekly', '⚠ no sound · Weekly']);
 
+  const line = (n, i) => `[record-meet] mic: "${n}" [avfoundation :${i}] via system-default feeder pid=1`;
+  const other = (...l) => G.startedOnAnotherMic(['[record-meet] recording with x 9.1', ...l].join('\n'));
+  const silentOne = '[record-meet] mic: no audio from "AirPods" — trying another device';
+  same('started on another microphone: which gave no sound and which is recorded; else nothing',
+    [other(line('AirPods', 1), silentOne, line('Built-in', 0)), other(line('AirPods', 1)), other(line('AirPods', 1), silentOne, line('Built-in', 0), '[record-meet] mic: no audio yet — recording system audio, still trying the microphone'),
+      other('[record-meet] mic: voiceproc-mic (system default input) feeder pid=1', '[record-meet] mic: no audio from "voiceproc-mic" — trying another device', line('AirPods', 1))],
+    [{ silent: 'AirPods', used: 'Built-in' }, null, null, { silent: 'voice processing', used: 'AirPods without it' }]);
+
   // ── 3. the scripts: what a meeting that lost nothing gets, and a mark ──
   const has = (b) => spawnSync('/bin/bash', ['-c', `command -v ${b}`]).status === 0;
   if (!has('ffmpeg') || !has('python3')) { check('ffmpeg and python3 are on PATH', false); return; }

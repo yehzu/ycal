@@ -60,7 +60,10 @@ setInterval(() => {
   if (mute && fs.existsSync(mute)) { sent += need; return; }
   if (need > rate) { if (mute) sent += need - rate; need = rate; }
   const b = Buffer.alloc(need * 4);
-  for (let i = 0; i < need; i++) b.writeFloatLE(0.3 * Math.sin(2 * Math.PI * freq * (sent + i) / rate), i * 4);
+  // BEEP: loud for 100 ms every 8 s of wall time, on both sources, so the two
+  // channels of a recording can be laid side by side.
+  const amp = (i) => (!process.env.BEEP || (t0 + (sent + i) * 1000 / rate) % 8000 < 100 ? 0.3 : 0.01);
+  for (let i = 0; i < need; i++) b.writeFloatLE(amp(i) * Math.sin(2 * Math.PI * freq * (sent + i) / rate), i * 4);
   sent += need;
   try { let o = 0; while (o < b.length) o += fs.writeSync(1, b, o); } catch (e) { if (e.code !== 'EAGAIN') process.exit(0); }
 }, 20);
@@ -123,6 +126,11 @@ exec "${NODE}" "${GEN}" 48000 440 "${D}/mute/$n"
     const starts = [...e.matchAll(/silence_start: (-?[\d.]+)/g)].map((m) => Math.max(0, +m[1])), ends = [...e.matchAll(/silence_end: ([\d.]+)/g)].map((m) => +m[1]);
     return { len, gaps: starts.map((s, i) => (ends[i] ?? len) - s) };
   }
+  /** When the beeps start on a channel, in seconds of the file. */
+  beeps(channel) {
+    const e = spawnSync(FFMPEG, ['-hide_banner', '-nostats', '-i', this.file, '-af', `pan=mono|c0=c${channel},silencedetect=n=-25dB:d=0.5`, '-f', 'null', '-'], { encoding: 'utf8' }).stderr;
+    return [...e.matchAll(/silence_end: ([\d.]+)/g)].map((m) => +m[1]);
+  }
 }
 const macs = [];
 const mac = (...a) => { const m = new Mac(...a); macs.push(m); return m; };
@@ -134,7 +142,8 @@ const SCENARIOS = {
     const m = mac('vanished', ['AirPods', 'Built-in'], 'AirPods');
     const s = await m.start();
     same('vanished: the default input records', [s.code, m.opened()], [0, ['own 0']]);
-    await sleep(4000);
+    // Past the first seconds, in which the channels are still being laid side by side.
+    await sleep(9000);
     // From here on yCal's ffmpeg no longer says its version: asking again
     // would end on the old one on PATH.
     fs.writeFileSync(path.join(m.dir, 'no-own'), '');
@@ -145,7 +154,7 @@ const SCENARIOS = {
     m.set('mute', 0, false);
     check('vanished: the other one delivers', await m.until(() => /^gap /m.test(m.gaps()), 8000), m.gaps() + m.log());
     same('vanished: opened with the ffmpeg the recording started with', m.opened(), ['own 0', 'own 0']);
-    check('vanished: the log says why', /feeder stalled after \d+s without audio, a device has left the list/.test(m.log()), m.log());
+    check('vanished: the log says why', /feeder stalled after \d+s without audio, it has left the device list/.test(m.log()), m.log());
     await sleep(2500);
     const pids = ['pid', 'tap.pid', 'mic.pid', 'mic.pump.pid', 'watch.pid'].map((x) => m.pid(x));
     await m.stop();
@@ -167,7 +176,73 @@ const SCENARIOS = {
     check('…it goes on by itself, and the pause is on record', await m.until(() => /^gap /m.test(m.gaps()), 5000) && alive(feeder), m.gaps());
     m.list(['AirPods', 'Built-in', 'New']); m.set('mute', 0); await sleep(6000);
     check('…a device that is new to the list is no reason either', alive(feeder) && m.opened().length === 1, m.log());
+    m.set('mute', 0, false);
+    check('…nor one that leaves while another is recorded', await m.until(() => m.gaps().match(/^gap /gm)?.length === 2, 5000), m.gaps());
+    m.list(['AirPods', 'New']); m.set('mute', 0); await sleep(6000);
+    check('…even in a pause', alive(feeder) && m.opened().length === 1, m.log());
     m.set('mute', 0, false); await m.stop();
+  },
+  // A Mac too busy to write the file in time. The channels must not slide apart
+  // (they did, by up to 13 s and for good), and the user must stay on it.
+  async busy() {
+    const m = mac('busy', ['AirPods'], 'AirPods');
+    await m.start({ BEEP: '1' }); await sleep(10_000);
+    const mux = m.pid('pid'), until = Date.now() + 24_000;
+    while (Date.now() < until) { process.kill(mux, 'SIGSTOP'); await sleep(350); process.kill(mux, 'SIGCONT'); await sleep(6); }
+    await sleep(18_000); await m.stop();
+    // Whole beeps only: not one the recording starts or ends in.
+    const { len } = m.silences(1);
+    const [mic, sys] = [0, 1].map((c) => m.beeps(c).filter((t) => t > 3 && t < len - 1.5));
+    const apart = mic.map((t, i) => Math.round((t - sys[i]) * 1000));
+    console.log(`     busy Mac: beeps on mic at ${mic.map((t) => t.toFixed(1)).join(' ')}, mic−system ${apart.join(' ')} ms`);
+    check('busy: every beep is on both channels', mic.length >= 4 && mic.length === sys.length, `${mic}\n       ${sys}`);
+    check('busy: afterwards the channels are where they were, to 100 ms', Math.abs(apart.at(-1) - apart[0]) <= 100, apart.join());
+    check('busy: the microphone was heard throughout', m.silences(0).gaps.length === 0, JSON.stringify(m.silences(0)));
+    same('busy: no loss is noted, the microphone is left alone', [m.gaps(), m.opened()], ['', ['own 0']]);
+  },
+  // The same at the pump alone, where the speed can be set: a reader at 0.85x for
+  // 12 s, long after the start, is not system audio that started late.
+  async pumpSlow() {
+    const dir = path.join(SCRATCH, 'pump'); fs.mkdirSync(dir);
+    const f = path.join(dir, 'run.cjs');
+    fs.writeFileSync(f, `
+const fs = require('node:fs'), { spawn, spawnSync } = require('node:child_process'), C = fs.constants;
+const [src, out, state] = ['src', 'out', 'state'].map((x) => ${JSON.stringify(dir)} + '/' + x);
+spawnSync('mkfifo', [src, out]);
+const rd = fs.openSync(out, C.O_RDONLY | C.O_NONBLOCK), wr = fs.openSync(src, 'r+');
+let said = ''; const pump = spawn('perl', ['-e', process.argv[2], src, out, state]); pump.stderr.on('data', (d) => { said += d; });
+const t0 = performance.now(), now = () => (performance.now() - t0) / 1000;
+let sent = 0, pos = 0, owed = 0, last = 0, early = null, off = 0;
+const b = Buffer.alloc(48000 * 4);
+setInterval(() => {              // every sample says when it was made
+  const t = now(), n = Math.min(48000, Math.floor(t * 48000) - sent), w = Buffer.alloc(n * 4);
+  for (let i = 0; i < n; i++) w.writeFloatLE((sent + i) / 48000, i * 4);
+  if (n > 0) { fs.writeSync(wr, w); sent += n; }
+  owed += (t - last) * 48000 * (t > 4 && t < 16 ? 0.85 : 20); last = t; owed = Math.min(owed, 4800);
+  for (;;) {
+    const want = Math.min(48000, Math.floor(owed)); if (want < 480) break;
+    let k; try { k = fs.readSync(rd, b, 0, want * 4); } catch { break; }
+    if (k < 4) break;            // the pump writes whole samples, so what is read is whole too
+    owed -= k / 4; const v = b.readFloatLE(0); if (v > 0) off = v - pos / 48000; pos += k / 4;
+  }
+  if (early === null && t > 3.5) early = off;
+  if (t > 21) { pump.kill(); console.log(JSON.stringify({ moved: Math.round((off - early) * 1000), behind: Math.round((t - pos / 48000 - early) * 1000), said })); process.exit(0); }
+}, 10);
+`);
+    const out = await new Promise((done) => { let o = ''; const p = spawn(NODE, [f, lib('mic_pump_program')]); p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; }); p.on('exit', () => done(o)); });
+    let r = {}; try { r = JSON.parse(out); } catch { /* shown below */ }
+    check('pump: a file written at 0.85x for 12 s moves nothing, and is caught up with', Math.abs(r.moved) <= 60 && Math.abs(r.behind) <= 300 && r.said === '', out);
+  },
+  // The file not written at all for a while says nothing about the microphone.
+  async muxStuck() {
+    const m = mac('muxstuck', ['AirPods', 'Built-in'], 'AirPods');
+    await m.start({ PUMP_QUEUE_SECS: '1', YCAL_MIC_FREEZE_SECS: '5' }); await sleep(4000);
+    const mux = m.pid('pid'), feeder = m.pid('mic.pid');
+    process.kill(mux, 'SIGSTOP'); await sleep(12_000); process.kill(mux, 'SIGCONT'); await sleep(4000);
+    same('mux stuck for 12 s: the feeder is left alone, no loss is noted', [alive(feeder), m.opened(), m.gaps()], [true, ['own 0'], '']);
+    m.set('dead', 0); process.kill(feeder, 'SIGKILL');
+    check('…and a loss after it is seen', await m.until(() => /feeder exited/.test(m.log()), 5000), m.log());
+    await m.stop();
   },
   async stalled() {
     const m = mac('stalled', ['AirPods', 'Built-in'], 'AirPods');
@@ -208,6 +283,38 @@ const SCENARIOS = {
     same('start: the default input opens and stays silent, the next device records', [s.code, m.opened()], [0, ['own 0', 'own 1']]);
     await m.stop();
   },
+  // The one the user expects gets longer than those tried after it.
+  async startSlowFirst() {
+    const m = mac('startslowfirst', ['Built-in', 'AirPods'], 'AirPods');
+    m.set('mute', 1); setTimeout(() => m.set('mute', 1, false), 3500);
+    const s = await m.start();
+    same('start: the default input is slow to open — it is waited for', [s.code, m.opened()], [0, ['own 1']]);
+    await m.stop();
+  },
+  // `stop` while `start` is still trying one microphone after the other.
+  async stopWhileStarting() {
+    const m = mac('stopearly', ['AirPods', 'Built-in'], 'AirPods');
+    m.set('mute', 0); m.set('mute', 1);
+    const started = m.start();
+    check('stop during the start: it is under way', await m.until(() => Number.isFinite(m.pid('pid')), 8000));
+    await sleep(500);
+    const pids = ['starting', 'pid', 'tap.pid', 'keep.pid', 'mic.pid', 'mic.pump.pid'].map((x) => m.pid(x));
+    const t = Date.now(), r = await m.stop();
+    check('stop during the start: works, within what quitting yCal allows', r.code === 0 && r.out.endsWith('.m4a') && Date.now() - t < 7500, `${r.code} ${r.err} ${Date.now() - t} ms`);
+    const s = await started;
+    check('…and ends the start', s.code !== 0, `${s.code}`);
+    await sleep(3000);
+    check('…nothing goes on recording', pids.every((p) => p > 0 && !alive(p)) && m.opened().length === 1, `${pids} alive: ${pids.filter(alive)} opened: ${m.opened()}`);
+    same('…leaving nothing but logs', fs.readdirSync(m.state).filter((f) => !f.endsWith('.log')), []);
+    // Without a mux yet: the devices are still being looked at.
+    fs.writeFileSync(m.profiler, '#!/bin/bash\nsleep 5\n', { mode: 0o755 });
+    const again = m.start();
+    check('stop before the file exists: under way', await m.until(() => Number.isFinite(m.pid('mic.pump.pid')), 8000));
+    const kids = ['starting', 'tap.pid', 'keep.pid', 'mic.pump.pid'].map((x) => m.pid(x));
+    same('…stops too', [(await m.stop()).code, (await again).code !== 0], [0, true]);
+    await sleep(1500);
+    check('…nothing is left of it', kids.every((p) => p > 0 && !alive(p)), kids.filter(alive).join());
+  },
   async startSlow() {
     const m = mac('startslow', ['Slow'], 'Slow');
     m.set('mute', 0);
@@ -238,6 +345,21 @@ const SCENARIOS = {
     same('start: voice processing does not run, the plain microphone records', [s.code, m.opened()], [0, ['own 0']]);
     process.kill(m.pid('mic.pid'), 'SIGKILL');
     check('…and stays the way to record it', await m.until(() => m.opened().length === 2, 8000), m.log());
+    check('…with nothing left that names the dead helper', !Number.isFinite(m.pid('vpio.pid')));
+    await m.stop();
+    const e = mac('voicelist', [], '');
+    exe(path.join(e.dir, 'vpio'), `#!/bin/bash\nexec "${NODE}" "${GEN}" 48000 440\n`);
+    same('start: voice processing works though no device could be listed', (await e.start({ YCAL_MIC_VPIO: '1' })).code, 0);
+    await e.stop();
+  },
+  // A listing that hangs must not take the watcher with it.
+  async listingHangs() {
+    const m = mac('hangs', ['AirPods', 'Built-in'], 'AirPods');
+    await m.start(); await sleep(3000);
+    const own = path.join(m.dir, 'own-ffmpeg');
+    fs.writeFileSync(own, fs.readFileSync(own, 'utf8').replace(/\*" -list_devices "\*\).*/, '*" -list_devices "*) exec sleep 60 ;;'));
+    m.set('mute', 0); await sleep(5000); m.set('mute', 0, false);
+    check('a device listing that hangs: given up on, the watcher goes on', await m.until(() => /^gap /m.test(m.gaps()), 9000), m.gaps() + m.log());
     await m.stop();
   },
   // Off: the watcher of the default layout must not know any of this.
@@ -254,7 +376,9 @@ const SCENARIOS = {
 };
 
 try {
-  const todo = Object.entries(SCENARIOS);
+  // node tests/recorder/switch.mjs [scenario…] runs only those.
+  const only = process.argv.slice(2);
+  const todo = Object.entries(SCENARIOS).filter(([n]) => only.length === 0 || only.includes(n));
   await Promise.all([1, 2, 3, 4].map(async () => {
     for (let next = todo.shift(); next; next = todo.shift()) {
       try { await next[1](); } catch (e) { check(`${next[0]} ran`, false, String(e?.stack ?? e)); }

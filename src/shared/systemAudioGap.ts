@@ -105,6 +105,19 @@ export function micLostToTell(log: string, now: number, locked: boolean): number
   return log.lastIndexOf('told') > log.lastIndexOf('lost') ? null : lostSince;
 }
 
+/**
+ * Did the recording start on another microphone because the first gave no
+ * sound? From what record-meet.sh wrote while starting. Null when none has
+ * delivered yet: that is a microphone missing, which is told on its own.
+ */
+export function startedOnAnotherMic(stderr: string): { silent: string; used: string } | null {
+  if (/^\[record-meet\] mic: no audio yet/m.test(stderr)) return null;
+  const silent = /^\[record-meet\] mic: no audio from "(.*)" — trying another device$/m.exec(stderr)?.[1];
+  const used = [...stderr.matchAll(/^\[record-meet\] mic: "(.*)" \[avfoundation :\d+\]/gm)].pop()?.[1];
+  if (!silent || !used || silent === used) return null;
+  return silent === 'voiceproc-mic' ? { silent: 'voice processing', used: `${used} without it` } : { silent, used };
+}
+
 /** What a live recording goes without right now, in the words of the menus; null = nothing. */
 export function missingNow(r: Pick<RecordingStatus, 'systemAudioLostSince' | 'micLostSince'>): { short: string; long: string } | null {
   const [sys, mic] = [r.systemAudioLostSince !== undefined, r.micLostSince !== undefined];
