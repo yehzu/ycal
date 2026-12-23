@@ -100,6 +100,9 @@ import { isAdHocId,
   parseChannelLevels, parseSilences, planCuts, resolveContinuous, sessionFacts,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
+import {
+  MIC_ONLY_MEAN_DB_THRESHOLD, SYSTEM_AUDIO_GAP_MIN_MS, gapsOfRecording, judgeMicOnlyNotice, parseSystemAudioLog, systemAudioMarks, type AudioGap,
+} from '@shared/systemAudioGap';
 import { remapCutTranscriptFile } from './gapCutFiles';
 import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, keepsOffOthers, localMerges, noteMergeAccount, ownTranscripts, rememberSent, replacesOthers, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedNoteIsUp, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
@@ -257,7 +260,7 @@ function ensureHelpersInstalled(): void {
 
 // Per-recording scratch lives in STATE_DIR. record-meet.sh deletes the
 // live runtime files (.pid/.fifo/.stdin/.meta.json/.file) on stop, but the
-// diagnostic logs (.ffmpeg.log/.tap.log/.vpio.log/.tap-exhausted) are
+// diagnostic logs (.ffmpeg.log/.tap.log/.vpio.log/.system-audio.log) are
 // deliberately KEPT — they're the forensic trail when a recording comes
 // back silent / cut / garbled, which you only notice AFTER it finishes
 // (so deleting on stop would destroy the evidence at the worst moment).
@@ -554,16 +557,18 @@ let powerHandlersBound = false;
 // what is in effect a silent stream. powerSaveBlocker tells macOS to
 // keep the app schedulable while a recording is in flight; we refcount
 // it so concurrent recordings (rare but possible) only release the
-// hold once all are stopped. 'prevent-app-suspension' is enough — we
-// don't need to block display sleep, just App Nap / low-power throttling.
+// hold once all are stopped. 'prevent-app-suspension' stops App Nap /
+// low-power throttling. The display may still sleep, and then there is no
+// system audio to capture; recorderKeepDisplayOn (default off) keeps it on.
 let powerSaveBlockerId: number | null = null;
 let powerSaveRefcount = 0;
 function acquirePowerSaveBlocker(): void {
   powerSaveRefcount += 1;
   if (powerSaveBlockerId !== null) return;
   try {
-    powerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
-    rlog(`powerSaveBlocker.start → id=${powerSaveBlockerId} (Low Power Mode mitigation)`);
+    const keepDisplayOn = getUiSettings().recorderKeepDisplayOn?.enabled === true;
+    powerSaveBlockerId = powerSaveBlocker.start(keepDisplayOn ? 'prevent-display-sleep' : 'prevent-app-suspension');
+    rlog(`powerSaveBlocker.start → id=${powerSaveBlockerId} (Low Power Mode mitigation${keepDisplayOn ? ', display kept on' : ''})`);
   } catch (e) {
     console.error('[yCal recorder] powerSaveBlocker.start failed', e);
     powerSaveBlockerId = null;
@@ -2842,6 +2847,7 @@ function noteQuitMidRecording(s: RecordingStatus): void {
       eventId: s.eventId, title: s.title, meetCode: s.meetCode ?? null, startedAt: s.startedAt, endedAt: stoppedAt,
       manual: s.manual === true, reason: 'app-quit',
     });
+    keepSystemAudioGaps(s.eventId, audioFile, s.startedAt, stoppedAt);
   } catch (e) {
     rlog(`stopActiveRecordingsSync(${s.eventId}) could not note that it is still to be processed: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -2872,6 +2878,43 @@ function stopActiveRecordingsSync(): void {
   }
 }
 
+// ── System audio lost while recording (@shared/systemAudioGap) ──────────
+// record-meet.sh's watcher writes down when it went missing and came back.
+// The recording goes on with the microphone; what is known about it when it
+// ends is kept next to the audio, so a Reprocess can mark it again.
+function readSystemAudioLog(eventId: string): string {
+  try { return fs.readFileSync(path.join(STATE_DIR, `${eventId}.system-audio.log`), 'utf8'); } catch { return ''; }
+}
+const systemAudioGapsPath = (audioFile: string): string => audioFile.replace(/\.m4a$/, '.system-audio.json');
+
+function keepSystemAudioGaps(eventId: string, audioFile: string, startedAt: number, stoppedAt: number): void {
+  const gaps = gapsOfRecording(readSystemAudioLog(eventId), startedAt, stoppedAt);
+  if (gaps.length === 0) return;
+  rlog(`systemAudio(${eventId}) missing for ${gaps.map((g) => `${Math.round((g.to - g.from) / 1000)}s`).join(', ')} — only the microphone was recorded then`);
+  try { fs.writeFileSync(systemAudioGapsPath(audioFile), JSON.stringify({ version: 1, startedAt, gaps }, null, 2)); }
+  catch (e) { rlog(`systemAudio(${eventId}) could not be noted: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+function systemAudioGapsOf(audioFile: string): { startedAt: number; gaps: AudioGap[] } | null {
+  try {
+    const d = JSON.parse(fs.readFileSync(systemAudioGapsPath(audioFile), 'utf8')) as { startedAt: number; gaps: AudioGap[] };
+    return Array.isArray(d.gaps) && d.gaps.length > 0 ? d : null;
+  } catch { return null; }
+}
+
+const screenLocked = (): boolean => {
+  try { return powerMonitor.getSystemIdleState(ACTIVE_MEET_IDLE_THRESHOLD_SECS) === 'locked'; } catch { return false; }
+};
+
+// A notification with sound. macOS holds one back while the screen is locked
+// and then shows it silently, so it is sent when the screen is unlocked.
+function notifyAloud(title: string, body: string): void {
+  if (!screenLocked()) { notify(title, body, undefined, true); return; }
+  powerMonitor.once('unlock-screen', () => { notify(title, body, undefined, true); });
+}
+
+const clockTime = (ms: number): string => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+
 // Nothing worth transcribing in a finished recording: an empty file is
 // deleted, a silent one kept, and the row says why. `elapsedMs` = how long it
 // ran (0 skips the silence gates).
@@ -2889,6 +2932,7 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
       try { fs.unlinkSync(audioFile); } catch { /* */ }
       // Its segment.json goes with it — no orphan sidecar for a file that is gone.
       try { fs.unlinkSync(audioFile.replace(/\.m4a$/, '.segment.json')); } catch { /* */ }
+      try { fs.unlinkSync(systemAudioGapsPath(audioFile)); } catch { /* */ }
       // Surface this as a visible failure instead of silently dropping
       // the row. Empty recordings used to vanish from the popover with
       // no explanation — the user just saw "yCal was recording" with no
@@ -2911,23 +2955,18 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
     if (elapsedMs > 60_000) {
       const avgBps = st.size / (elapsedMs / 1000);
       if (avgBps < SILENT_BPS_THRESHOLD) {
-        // Distinguish "tap helper exhausted retries" from a generic
-        // silent recording. record-meet.sh's watcher writes the marker
-        // file when it SIGINTs ffmpeg after `restart 10/10` + sustained
-        // dead-audio events — gives the user a concrete cause instead
-        // of just "your file is silent".
-        const tapMarker = path.join(STATE_DIR, `${eventId}.tap-exhausted`);
-        const tapExhausted = fs.existsSync(tapMarker);
-        try { fs.unlinkSync(tapMarker); } catch { /* */ }
-        rlog(`silenceGate(${eventId}) avgBytesPerSec=${Math.round(avgBps)} sizeBytes=${st.size} elapsedSec=${Math.round(elapsedMs / 1000)} tapExhausted=${tapExhausted} → marking failed`);
+        // Distinguish "system audio was missing" from a generic silent
+        // recording: a concrete cause instead of just "your file is silent".
+        const micOnly = systemAudioGapsOf(audioFile) !== null;
+        rlog(`silenceGate(${eventId}) avgBytesPerSec=${Math.round(avgBps)} sizeBytes=${st.size} elapsedSec=${Math.round(elapsedMs / 1000)} systemAudioMissing=${micOnly} → marking failed`);
         status.state = 'failed';
-        status.error = tapExhausted
-          ? `Recording stopped early — coreaudio-tap helper exhausted its 10 retries and the system audio stream never recovered. File kept at ${audioFile}; check Screen Recording permission and Mac power state.`
+        status.error = micOnly
+          ? `System audio was missing and the microphone picked up almost nothing. File kept at ${audioFile}; check Screen Recording permission, and that the display stays on.`
           : `Recording produced only silence (${Math.round(avgBps)} B/s over ${Math.round(elapsedMs / 60_000)} min). Mac was likely in Low Power Mode or App Nap. Audio file kept at ${audioFile}.`;
         pushStatus();
         notify(
-          tapExhausted ? 'yCal · system audio tap died' : 'yCal · recording was silent',
-          `${status.title || 'meeting'} — file kept locally, not uploaded.${tapExhausted ? '' : ' Disable Low Power Mode for in-room recordings.'}`,
+          micOnly ? 'yCal · system audio was missing' : 'yCal · recording was silent',
+          `${status.title || 'meeting'} — file kept locally, not uploaded.${micOnly ? '' : ' Disable Low Power Mode for in-room recordings.'}`,
         );
         return true;
       }
@@ -2942,10 +2981,13 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
       // Two full-file ffmpeg passes: off the main thread when the next
       // recording is starting beside this.
       const meanDb = offThread ? await meanVolumeDbAsync(audioFile) : meanVolumeDb(audioFile);
-      if (meanDb !== null && meanDb < SILENT_MEAN_DB_THRESHOLD) {
-        rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb} threshold=${SILENT_MEAN_DB_THRESHOLD} → marking failed`);
+      // With system audio missing the microphone may be all there is, and
+      // -53 dB of it was a readable meeting (2026-12-23).
+      const floorDb = systemAudioGapsOf(audioFile) ? MIC_ONLY_MEAN_DB_THRESHOLD : SILENT_MEAN_DB_THRESHOLD;
+      if (meanDb !== null && meanDb < floorDb) {
+        rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb} threshold=${floorDb} → marking failed`);
         status.state = 'failed';
-        status.error = `Recording captured only low-level noise (mean ${meanDb} dB, floor ${SILENT_MEAN_DB_THRESHOLD} dB) — yCal received almost no audio even though the room sounded fine. Likely the system-audio tap or the selected mic input didn't engage. Audio file kept at ${audioFile}.`;
+        status.error = `Recording captured only low-level noise (mean ${meanDb} dB, floor ${floorDb} dB) — yCal received almost no audio even though the room sounded fine. Likely the system-audio tap or the selected mic input didn't engage. Audio file kept at ${audioFile}.`;
         pushStatus();
         notify(
           'yCal · recording was silent',
@@ -3010,6 +3052,11 @@ async function stopRecording(
   // to start/stop again.
   status.state = 'processing';
   status.silentSeconds = undefined;
+  status.systemAudioLostSince = undefined;
+  if (reason === 'ffmpeg-exited') {
+    status.stoppedItselfAt = Date.now();
+    notifyAloud('yCal · recording stopped', `${status.title || 'Meeting'} — it stopped by itself at ${clockTime(status.stoppedItselfAt)}. Check whether it should be started again.`);
+  }
   pushStatus();
   skipped.add(eventId);
   stopHealthMonitor(eventId);
@@ -3061,6 +3108,7 @@ async function stopRecording(
           manual: status.manual === true, reason,
         });
       } catch (e) { rlog(`segment.json for ${eventId} failed: ${e instanceof Error ? e.message : String(e)}`); }
+      keepSystemAudioGaps(eventId, audioFile, status.startedAt, stoppedAt);
     }
 
     if (!audioFile || !fs.existsSync(audioFile)) {
@@ -3621,6 +3669,7 @@ async function postProcess(
       // setting is on; with it off neither path below runs.
       let voiceLibraryFile: string | null = null;
       let intentsBlockFile: string | null = null;
+      let systemAudioFile: string | null = null;
       let transcribeCopy: { file: string; cuts: Array<{ start: number; end: number }> } | null = null;
       let scriptStartedAt = 0;
       let scriptOk = false;
@@ -3682,6 +3731,14 @@ async function postProcess(
         transcribeCopy = (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
           () => prepareTranscribeCopy(eventId, audioFile))) ?? null;
         if (transcribeCopy) envExtras.YCAL_TRANSCRIBE_AUDIO = transcribeCopy.file;
+        // Stretches where only the microphone was recorded: marked in the
+        // transcript and above the note. None → no file, nothing changes.
+        const missing = summaryOnly ? null : systemAudioGapsOf(audioFile);
+        if (missing) {
+          systemAudioFile = `${audioFile.replace(/\.m4a$/, '')}.system-audio.txt`;
+          fs.writeFileSync(systemAudioFile, systemAudioMarks(missing.gaps, missing.startedAt, -new Date().getTimezoneOffset(), transcribeCopy?.cuts));
+          envExtras.YCAL_SYSTEM_AUDIO_GAPS = systemAudioFile;
+        }
         // Intents: the user's intent list for the summary to guess from
         // (same claude call, no extra one). Only when intents exist — with
         // none, no file and the prompt is unchanged.
@@ -3808,6 +3865,7 @@ async function postProcess(
         if (transcribeCopy) { try { fs.unlinkSync(transcribeCopy.file); } catch { /* */ } }
         if (voiceLibraryFile) { try { fs.unlinkSync(voiceLibraryFile); } catch { /* */ } }
         if (intentsBlockFile) { try { fs.unlinkSync(intentsBlockFile); } catch { /* */ } }
+        if (systemAudioFile) { try { fs.unlinkSync(systemAudioFile); } catch { /* */ } }
         if (voiceprintOn) {
           try {
             // Vectors from diarization are moved into meeting-voices.json
@@ -4000,11 +4058,11 @@ function pushStatus(): void {
 // Notifications that carry a button are held here until they close, so the
 // handler isn't collected with the object while the banner is still up.
 const liveNotifications = new Set<Notification>();
-function notify(title: string, body: string, action?: { text: string; run: () => void }): void {
+function notify(title: string, body: string, action?: { text: string; run: () => void }, sound = false): void {
   if (!Notification.isSupported()) return;
   try {
     const n = new Notification({
-      title, body, silent: true,
+      title, body, silent: !sound,
       ...(action ? { actions: [{ type: 'button' as const, text: action.text }] } : {}),
     });
     if (action) {
@@ -4064,10 +4122,28 @@ function startHealthMonitor(eventId: string): void {
   let ticks = 0;            // HEALTH_TICK_MS ticks since start (for cadence)
   let lastFreezeSnapAt = 0; // throttle the forensic snapshot while frozen
   let ffmpegDeadBeats = 0;  // consecutive heartbeats that found ffmpeg gone
+  let micOnlySent = false;  // "only the microphone" was said, once per recording
+  let micOnlySeenOn = false;
   const timer = setInterval(() => {
     ticks++;
     const status = recordings.get(eventId);
     if (!status || status.state !== 'recording' || !status.audioFile) return;
+    const { lostSince } = parseSystemAudioLog(readSystemAudioLog(eventId));
+    const missingSince = lostSince !== null && Date.now() - lostSince >= SYSTEM_AUDIO_GAP_MIN_MS ? lostSince : undefined;
+    if (status.systemAudioLostSince !== missingSince) {
+      status.systemAudioLostSince = missingSince;
+      pushStatus();
+    }
+    const notice = judgeMicOnlyNotice({
+      lostSince, now: Date.now(), sent: micOnlySent, seenOnBefore: micOnlySeenOn,
+      screenOff: lostSince !== null && (screenLocked() || tapLogTail(eventId, 6).includes('no display available')),
+    });
+    micOnlySeenOn = notice.seenOn;
+    if (notice.notify && lostSince !== null) {
+      micOnlySent = true;
+      rlog(`systemAudio(${eventId}) missing since ${clockTime(lostSince)} — telling the user`);
+      notify('yCal · recording the microphone only', `${status.title || 'Meeting'} — no system audio since ${clockTime(lostSince)}. Your microphone is still being recorded.`, undefined, true);
+    }
     let size: number;
     try { size = fs.statSync(status.audioFile).size; }
     catch { return; }

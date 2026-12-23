@@ -39,6 +39,7 @@ import { getUiSettings } from './settings';
 import { dedupEvents } from '@shared/dedup';
 import { DEFAULT_MERGE_CRITERIA } from '@shared/types';
 import type { CalendarEvent, RecordingStatus } from '@shared/types';
+import { menuBarRecording } from '@shared/systemAudioGap';
 import { getRecordings, onRecordingsChanged } from './recorderBus';
 import {
   getCaptureMic, setCaptureMic, getCaptureVoiceProcessing, setCaptureVoiceProcessing,
@@ -73,6 +74,7 @@ const emptyIcon = nativeImage.createEmpty();
 // menu bar managers one durable identity for the lifetime of the Tray.
 let lastTitle: string | null = null;
 let lastMenuSig: string | null = null;
+let menuOpenedAt = 0;
 
 function applyTitle(title: string): void {
   if (!tray || lastTitle === title) return;
@@ -318,15 +320,14 @@ async function refresh(): Promise<void> {
   }
 
   const recordings = getRecordings();
-  const activeRec = recordings.find((r) => r.state === 'recording');
+  const rec = menuBarRecording(recordings, menuOpenedAt, Date.now());
 
-  if (activeRec) {
+  if (rec) {
     // Keep the stable yCal icon and add a leading dot to make recording
     // state unmistakable. The icon costs a little width, but avoiding an
     // image swap is what preserves the user's Thaw placement after the
     // meeting ends.
-    const title = activeRec.title?.trim() || 'Recording';
-    applyTitle(` ● ${truncate(title, TITLE_MAX)}`);
+    applyTitle(` ${rec.mark} ${truncate(rec.title, TITLE_MAX)}`);
   } else {
     const next = findCurrentOrNext(events);
     if (next) {
@@ -343,7 +344,11 @@ async function refresh(): Promise<void> {
   const sig = menuSignature(template);
   if (sig !== lastMenuSig) {
     lastMenuSig = sig;
-    tray.setContextMenu(Menu.buildFromTemplate(template));
+    const menu = Menu.buildFromTemplate(template);
+    // Opening the menu is how the user has seen "✗ Rec stopped".
+    menu.on('menu-will-show', () => { menuOpenedAt = Date.now(); });
+    menu.on('menu-will-close', () => { void refresh(); });
+    tray.setContextMenu(menu);
   }
   scheduleNotifications(events);
 }
@@ -364,7 +369,7 @@ function buildMenu(
       if (rec.state === 'recording') {
         const mins = Math.max(0, Math.round((Date.now() - rec.startedAt) / 60_000));
         items.push({
-          label: `● Recording — ${t} · ${mins}m`,
+          label: `${rec.systemAudioLostSince === undefined ? '● Recording' : '⚠ Recording the microphone only'} — ${t} · ${mins}m`,
           enabled: false,
         });
         items.push({

@@ -43,6 +43,11 @@
 #                          (names, acronyms, what to emphasise). Appended to
 #                          the __CONTEXT__ block in the summary prompt.
 #                          Optional.
+#   YCAL_SYSTEM_AUDIO_GAPS path to the stretches with no system audio, one
+#                          "<second><TAB><transcript line>" each (written by
+#                          yCal, @shared/systemAudioGap). The lines go into
+#                          the transcript; a transcript that has any gets a
+#                          notice above its summary, every time one is made.
 #   YCAL_SPEAKER_AUDIO     when "0", skip every audio-level speaker step (room
 #                          mode, silence gate, repeat collapse, bleed marking)
 #                          and merge on text alone: the transcript is then
@@ -1335,6 +1340,32 @@ if [[ -n "${YCAL_TRANSCRIPT_FILTER:-}" && -s "${YCAL_TRANSCRIPT_FILTER:-/dev/nul
   fi
 fi
 
+# Stretches where only the microphone was recorded: said in the transcript,
+# above the first line spoken after each began. Only a fresh transcript — a
+# summary-only run finds the lines already there.
+if [[ "${YCAL_SUMMARY_ONLY:-}" != "1" && -n "${YCAL_SYSTEM_AUDIO_GAPS:-}" && -s "${YCAL_SYSTEM_AUDIO_GAPS}" ]]; then
+  if awk -v marks="$YCAL_SYSTEM_AUDIO_GAPS" '
+      BEGIN {
+        n = 0; next_mark = 0
+        while ((getline line < marks) > 0) {
+          tab = index(line, "\t"); if (!tab) continue
+          at[n] = substr(line, 1, tab - 1) + 0; say[n++] = substr(line, tab + 1)
+        }
+      }
+      /^\[[0-9]+:[0-9]+(:[0-9]+)?\]/ {
+        k = split(substr($0, 2, index($0, "]") - 2), p, ":"); t = 0
+        for (i = 1; i <= k; i++) t = t * 60 + p[i]
+        while (next_mark < n && at[next_mark] <= t) print say[next_mark++]
+      }
+      { print }
+      END { while (next_mark < n) print say[next_mark++] }
+    ' "$transcript" > "${transcript}.marked"; then
+    mv "${transcript}.marked" "$transcript"
+  else
+    echo "[post-meet] could not mark the missing system audio in the transcript" >&2
+  fi
+fi
+
 if [[ "${YCAL_TRANSCRIPT_ONLY:-}" == "1" ]]; then echo "$transcript"; exit 0; fi
 
 # === Summarization ==========================================================
@@ -1529,6 +1560,16 @@ if grep -Eq '^\[[0-9:]*\] (S[0-9]+·)?(Room·[0-9]+|Unsure):' "$transcript" 2>/d
   {
     echo ""
     echo "Note on [Room·n] and [Unsure] lines: other people sat in the user's room and spoke into the user's microphone. Each [Room·n] is one of them — NOT the user; map it to an attendee on evidence, as you would an [SPKn], and include it in the speaker mapping and speakerMap (key \"Room·1\", exactly as the label is written). [Unsure] lines are too short or too mixed to tell who spoke: never attribute them to the user or to anyone by name."
+    echo ""
+  } >> "$context_block_file"
+fi
+
+# [gap …] system audio missing: the remote side is not in the transcript there.
+SYSTEM_AUDIO_MARK='^\[gap [0-9:]*[^0-9]*[0-9:]*\] system audio missing, mic only$'
+if grep -q "$SYSTEM_AUDIO_MARK" "$transcript" 2>/dev/null; then
+  {
+    echo ""
+    echo "Note on [gap HH:MM–HH:MM] system audio missing, mic only: during that time of day only the user's microphone was recorded. Remote participants may have spoken and are NOT in the transcript. Do not read it as silence, agreement or a one-sided conversation, and do not guess what was said."
     echo ""
   } >> "$context_block_file"
 fi
@@ -1744,6 +1785,14 @@ rm -f "$summary_raw"
 
 if [[ ! -s "$summary" ]]; then
   echo "[post-meet] summary empty — see ${base}.summary.log" >&2; exit 5
+fi
+
+# Said by the script, not left to the model: this note may be incomplete.
+if grep -q "$SYSTEM_AUDIO_MARK" "$transcript" 2>/dev/null; then
+  gap_times="$(grep "$SYSTEM_AUDIO_MARK" "$transcript" | sed -e 's/^\[gap //' -e 's/\].*$//' | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')"
+  if { printf '> ⚠ System audio missing %s — only the microphone was recorded then, so this note may be incomplete.\n\n' "$gap_times"; cat "$summary"; } > "${summary}.marked"; then
+    mv "${summary}.marked" "$summary"
+  fi
 fi
 
 echo "[post-meet] done." >&2

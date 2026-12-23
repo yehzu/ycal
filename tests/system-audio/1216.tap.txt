@@ -1,0 +1,558 @@
+coreaudio-tap: starting (ScreenCaptureKit, resilient; out=16000Hz/1ch f32le, maxS=21600 wedgeS=120 stdinWatch=true)
+coreaudio-tap: capture started
+coreaudio-tap: stats: real=224052 silencePad=2726 ring=13382 sinceRealAudio=0s maxWriteMs=825 restartCount=0 emitted=226778
+coreaudio-tap: stats: real=203112 silencePad=0 ring=34590 sinceRealAudio=0s maxWriteMs=1108 restartCount=0 emitted=429890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=50590 sinceRealAudio=0s maxWriteMs=1106 restartCount=0 emitted=653890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=72640 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=861890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=79360 sinceRealAudio=0s maxWriteMs=1124 restartCount=0 emitted=1069890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67520 sinceRealAudio=0s maxWriteMs=1128 restartCount=0 emitted=1293890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76160 sinceRealAudio=0s maxWriteMs=1126 restartCount=0 emitted=1501890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1121 restartCount=0 emitted=1709890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=68800 sinceRealAudio=0s maxWriteMs=1116 restartCount=0 emitted=1933890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74560 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=2141890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66560 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=2365890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71680 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=2573890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=77120 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=2781890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66560 sinceRealAudio=0s maxWriteMs=1109 restartCount=0 emitted=3005890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75520 sinceRealAudio=0s maxWriteMs=1102 restartCount=0 emitted=3213890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=3437890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=69120 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=3645890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=77440 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=3853890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67200 sinceRealAudio=0s maxWriteMs=1125 restartCount=0 emitted=4077890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73280 sinceRealAudio=0s maxWriteMs=1114 restartCount=0 emitted=4285890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78720 sinceRealAudio=0s maxWriteMs=1128 restartCount=0 emitted=4493890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=69440 sinceRealAudio=0s maxWriteMs=1129 restartCount=0 emitted=4717890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78400 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=4925890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64640 sinceRealAudio=0s maxWriteMs=1123 restartCount=0 emitted=5149890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=69760 sinceRealAudio=0s maxWriteMs=1110 restartCount=0 emitted=5357890
+coreaudio-tap: stream stopped by the system: Failed to find any displays or windows to capture — restarting
+coreaudio-tap: restart 1/10 (retry in 1s)
+coreaudio-tap: no display available
+coreaudio-tap: restart 2/10 (retry in 2s)
+coreaudio-tap: no display available
+coreaudio-tap: restart 3/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 3s
+coreaudio-tap: dead audio — no system samples for 7s
+coreaudio-tap: no display available
+coreaudio-tap: restart 4/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 10s
+coreaudio-tap: stats: real=135040 silencePad=56960 ring=0 sinceRealAudio=11s maxWriteMs=1260 restartCount=4 emitted=5549890
+coreaudio-tap: no display available
+coreaudio-tap: restart 5/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 14s
+coreaudio-tap: no display available
+coreaudio-tap: restart 6/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 18s
+coreaudio-tap: no display available
+coreaudio-tap: restart 7/10 (retry in 4s)
+coreaudio-tap: restart 10/10 (no system audio for 20s — giving up)
+coreaudio-tap: dead audio — no system samples for 22s
+coreaudio-tap: no display available
+coreaudio-tap: restart 8/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 26s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=26s maxWriteMs=1273 restartCount=8 emitted=5741890
+coreaudio-tap: no display available
+coreaudio-tap: restart 9/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 29s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 33s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 37s
+coreaudio-tap: dead audio — no system samples for 41s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=41s maxWriteMs=1256 restartCount=12 emitted=5933890
+coreaudio-tap: dead audio — no system samples for 44s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 48s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 52s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 56s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=56s maxWriteMs=1262 restartCount=15 emitted=6125890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 59s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 63s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 67s
+coreaudio-tap: dead audio — no system samples for 71s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=71s maxWriteMs=1254 restartCount=19 emitted=6317890
+coreaudio-tap: dead audio — no system samples for 74s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 78s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 82s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 86s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=86s maxWriteMs=1250 restartCount=22 emitted=6509890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 90s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 93s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 97s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 101s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=101s maxWriteMs=1496 restartCount=26 emitted=6701890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 105s
+coreaudio-tap: dead audio — no system samples for 108s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 112s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 116s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=116s maxWriteMs=1268 restartCount=29 emitted=6893890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 120s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 123s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 127s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 131s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=131s maxWriteMs=1251 restartCount=33 emitted=7085890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 135s
+coreaudio-tap: dead audio — no system samples for 138s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 142s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 146s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=146s maxWriteMs=1253 restartCount=36 emitted=7277890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 150s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 154s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 157s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 161s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=161s maxWriteMs=1244 restartCount=40 emitted=7469890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 165s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 169s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 173s
+coreaudio-tap: dead audio — no system samples for 176s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=176s maxWriteMs=1266 restartCount=43 emitted=7661890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 180s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 184s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 188s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 191s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=191s maxWriteMs=1256 restartCount=47 emitted=7853890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 195s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 199s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 203s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=206s maxWriteMs=1286 restartCount=50 emitted=8045890
+coreaudio-tap: dead audio — no system samples for 206s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 210s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 214s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 218s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=176000 ring=0 sinceRealAudio=221s maxWriteMs=1276 restartCount=54 emitted=8221890
+coreaudio-tap: dead audio — no system samples for 222s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 225s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 229s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 233s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=236s maxWriteMs=1266 restartCount=58 emitted=8413890
+coreaudio-tap: dead audio — no system samples for 237s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 240s
+coreaudio-tap: dead audio — no system samples for 244s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 248s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=251s maxWriteMs=1269 restartCount=61 emitted=8605890
+coreaudio-tap: dead audio — no system samples for 252s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 255s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 259s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 263s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=266s maxWriteMs=1247 restartCount=65 emitted=8797890
+coreaudio-tap: dead audio — no system samples for 267s
+coreaudio-tap: dead audio — no system samples for 270s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 274s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 278s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=281s maxWriteMs=1268 restartCount=68 emitted=8989890
+coreaudio-tap: dead audio — no system samples for 282s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 286s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 289s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 293s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=296s maxWriteMs=1303 restartCount=72 emitted=9181890
+coreaudio-tap: dead audio — no system samples for 297s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 301s
+coreaudio-tap: dead audio — no system samples for 304s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 308s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=311s maxWriteMs=1226 restartCount=75 emitted=9373890
+coreaudio-tap: dead audio — no system samples for 312s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 315s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 319s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 323s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=326s maxWriteMs=1302 restartCount=79 emitted=9565890
+coreaudio-tap: dead audio — no system samples for 327s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 331s
+coreaudio-tap: dead audio — no system samples for 334s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 338s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=341s maxWriteMs=1238 restartCount=82 emitted=9757890
+coreaudio-tap: dead audio — no system samples for 342s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 346s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 349s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 353s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=356s maxWriteMs=1268 restartCount=86 emitted=9949890
+coreaudio-tap: dead audio — no system samples for 357s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 361s
+coreaudio-tap: dead audio — no system samples for 364s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 368s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=371s maxWriteMs=1266 restartCount=89 emitted=10141890
+coreaudio-tap: dead audio — no system samples for 372s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 376s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 379s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 383s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=386s maxWriteMs=1525 restartCount=93 emitted=10333890
+coreaudio-tap: dead audio — no system samples for 387s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 391s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 394s
+coreaudio-tap: dead audio — no system samples for 398s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=401s maxWriteMs=1248 restartCount=96 emitted=10525890
+coreaudio-tap: dead audio — no system samples for 402s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 406s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 409s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 413s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=417s maxWriteMs=1233 restartCount=100 emitted=10717890
+coreaudio-tap: dead audio — no system samples for 417s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 421s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 424s
+coreaudio-tap: dead audio — no system samples for 428s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=432s maxWriteMs=1268 restartCount=103 emitted=10909890
+coreaudio-tap: dead audio — no system samples for 432s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 436s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 439s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 443s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=447s maxWriteMs=1285 restartCount=107 emitted=11101890
+coreaudio-tap: dead audio — no system samples for 447s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 451s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 455s
+coreaudio-tap: dead audio — no system samples for 458s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=462s maxWriteMs=1268 restartCount=110 emitted=11293890
+coreaudio-tap: dead audio — no system samples for 462s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 466s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 470s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 473s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=477s maxWriteMs=1236 restartCount=114 emitted=11485890
+coreaudio-tap: dead audio — no system samples for 477s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 481s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 485s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 488s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=492s maxWriteMs=1253 restartCount=117 emitted=11677890
+coreaudio-tap: dead audio — no system samples for 492s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 496s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 500s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 504s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=507s maxWriteMs=1275 restartCount=121 emitted=11869890
+coreaudio-tap: dead audio — no system samples for 507s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 511s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 515s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 519s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=522s maxWriteMs=1251 restartCount=124 emitted=12061890
+coreaudio-tap: dead audio — no system samples for 522s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 526s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 530s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 533s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=537s maxWriteMs=1267 restartCount=128 emitted=12253890
+coreaudio-tap: dead audio — no system samples for 537s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 541s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 545s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 548s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=552s maxWriteMs=1262 restartCount=131 emitted=12445890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 552s
+coreaudio-tap: dead audio — no system samples for 556s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 560s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 564s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=567s maxWriteMs=1261 restartCount=135 emitted=12637890
+coreaudio-tap: dead audio — no system samples for 567s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 571s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 575s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 579s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=582s maxWriteMs=1259 restartCount=138 emitted=12829890
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 582s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 586s
+coreaudio-tap: dead audio — no system samples for 590s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 594s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=597s maxWriteMs=1263 restartCount=142 emitted=13021890
+coreaudio-tap: dead audio — no system samples for 597s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 601s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 605s
+coreaudio-tap: capture started
+coreaudio-tap: audio flowing — restart counter reset
+coreaudio-tap: stats: real=32640 silencePad=159360 ring=20800 sinceRealAudio=0s maxWriteMs=1381 restartCount=0 emitted=13213890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=36800 sinceRealAudio=0s maxWriteMs=1121 restartCount=0 emitted=13437890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=68800 sinceRealAudio=0s maxWriteMs=1107 restartCount=0 emitted=13645890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66560 sinceRealAudio=0s maxWriteMs=1105 restartCount=0 emitted=13869890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=72000 sinceRealAudio=0s maxWriteMs=1111 restartCount=0 emitted=14077890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=77760 sinceRealAudio=0s maxWriteMs=1126 restartCount=0 emitted=14285890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=69760 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=14509890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75200 sinceRealAudio=0s maxWriteMs=1123 restartCount=0 emitted=14717890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1116 restartCount=0 emitted=14941890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=70400 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=15149890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=62080 sinceRealAudio=0s maxWriteMs=1110 restartCount=0 emitted=15373890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=69440 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=15581890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75840 sinceRealAudio=0s maxWriteMs=1106 restartCount=0 emitted=15789890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1392 restartCount=0 emitted=16013890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=69120 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=16221890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74560 sinceRealAudio=0s maxWriteMs=1301 restartCount=0 emitted=16429890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66880 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=16653890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=72000 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=16861890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=79040 sinceRealAudio=0s maxWriteMs=1122 restartCount=0 emitted=17069890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67200 sinceRealAudio=0s maxWriteMs=1116 restartCount=0 emitted=17293890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73600 sinceRealAudio=0s maxWriteMs=1114 restartCount=0 emitted=17501890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67520 sinceRealAudio=0s maxWriteMs=1097 restartCount=0 emitted=17725890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73280 sinceRealAudio=0s maxWriteMs=1126 restartCount=0 emitted=17933890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1113 restartCount=0 emitted=18141890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67840 sinceRealAudio=0s maxWriteMs=1138 restartCount=0 emitted=18365890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74240 sinceRealAudio=0s maxWriteMs=1126 restartCount=0 emitted=18573890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=79680 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=18781890
+coreaudio-tap: stats: real=224000 silencePad=0 ring=69120 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=19005890
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75840 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=19213890
+coreaudio-tap: stream stopped by the system: Failed to find any displays or windows to capture — restarting
+coreaudio-tap: restart 1/10 (retry in 1s)
+coreaudio-tap: no display available
+coreaudio-tap: restart 2/10 (retry in 2s)
+coreaudio-tap: dead audio — no system samples for 3s
+coreaudio-tap: no display available
+coreaudio-tap: restart 3/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 6s
+coreaudio-tap: no display available
+coreaudio-tap: restart 4/10 (retry in 4s)

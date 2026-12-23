@@ -44,6 +44,7 @@
     "test:offline-ui": "node tests/offline/ui.mjs",
     "test:connectors": "node tests/connectors/replies.mjs && node tests/connectors/sending.mjs && node tests/connectors/slack.mjs && node tests/connectors/wiring.mjs",
     "test:connectors-ui": "node tests/connectors/ui.mjs",
+    "test:system-audio": "node tests/system-audio/check.mjs",
     "test:launch": "node tests/launch/check.mjs",
     "test:voiceprint": "node tests/voiceprint/check.mjs",
     "test:notes-list": "node tests/notes-list/check.mjs",

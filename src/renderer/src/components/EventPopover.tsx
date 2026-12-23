@@ -351,21 +351,22 @@ function RecordingRow({
       // 60s rolling window. Show ⚠ + tooltip so the user can intervene
       // mid-meeting (wake the Mac, disable Low Power Mode, switch mic).
       const silent = (recording.silentSeconds ?? 0) >= 60;
+      const micOnly = recording.systemAudioLostSince !== undefined;
       return (
         <div className="pp-row b-pr2">
           <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
           <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span
               style={{
-                color: silent ? '#b58605' : '#c4451a',
+                color: silent || micOnly ? '#b58605' : '#c4451a',
                 fontVariantNumeric: 'tabular-nums',
               }}
               title={silent
                 ? `No audio detected for ${recording.silentSeconds}s. Check mic / disable Low Power Mode.`
-                : undefined}
+                : micOnly ? 'System audio is missing — the microphone keeps recording.' : undefined}
             >
-              {silent ? '⚠' : '●'} {mm}:{String(ss).padStart(2, '0')}
-              {silent ? ' · silent?' : ''}
+              {silent || micOnly ? '⚠' : '●'} {mm}:{String(ss).padStart(2, '0')}
+              {silent ? ' · silent?' : micOnly ? ' · mic only' : ''}
             </span>
             <button
               className="pp-btn"

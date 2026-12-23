@@ -3416,6 +3416,9 @@ function ActiveRecordingRow({ rec }: { rec: RecordingStatus }) {
     glyph = '⚠'; color = '#b58605';
     label = `Recording · ${elapsed} · silent ${rec.silentSeconds}s?`;
   }
+  else if (rec.state === 'recording' && rec.systemAudioLostSince !== undefined) {
+    glyph = '⚠'; color = '#b58605'; label = `Recording · ${elapsed} · mic only`;
+  }
   else if (rec.state === 'recording')      { glyph = '●'; color = '#c4451a'; label = `Recording · ${elapsed}`; }
   else if (rec.state === 'processing'){ glyph = '⋯'; color = 'inherit'; label = 'Transcribing'; }
   else if (rec.state === 'done')      { glyph = '✓'; color = '#2a9461'; label = 'Notes ready'; }

@@ -637,14 +637,20 @@ export const GAP_LINE_RE = /^\[gap \d{2}:\d{2}[–-]\d{2}:\d{2}\]/;
 /**
  * One segment's lines as a merged transcript holds them: stamps shifted by
  * `offsetSec`, labels through `relabel` (the text after the stamp), its own
- * `[gap …]` / header lines left out.
+ * `[gap HH:MM–HH:MM]` / header lines left out. A gap line that says more
+ * (@shared/systemAudioGap: only the mic was recorded) is about the recording,
+ * not between two, and stays.
  */
 export function transcriptPart(text: string, offsetSec: number, long: boolean, relabel: (rest: string) => string): string[] {
   const out: string[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trimEnd();
     if (!line) continue;
-    if (GAP_LINE_RE.test(line) || line.startsWith('[merged transcript of ')) continue;   // a re-merge never nests old markers
+    if (GAP_LINE_RE.test(line)) {
+      if (line.replace(GAP_LINE_RE, '').trim()) out.push(line);
+      continue;   // a re-merge never nests old markers
+    }
+    if (line.startsWith('[merged transcript of ')) continue;
     const m = LINE_RE.exec(line);
     if (!m) { out.push(line); continue; }
     const sec = m[3] ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
