@@ -3,25 +3,25 @@
 import { useState } from 'react';
 import type { CalendarEvent } from '@shared/types';
 import { ANSWER_WORD, type InviteAnswer } from '@shared/calendarWrite';
-import { UNDO_MS, eventKey, useWrite, type CalendarWrite } from '../calendarWrite';
+import { UNDO_MS, about, eventKey, isAbout, useWrite, type CalendarWrite, type ReplyError } from '../calendarWrite';
 import { DOW_SHORT, MONTH_SHORT, formatTime } from '../dates';
 
 const ANSWERS: InviteAnswer[] = ['accepted', 'tentative', 'declined'];
 const MARK: Record<InviteAnswer, string> = { accepted: '✓', tentative: '?', declined: '✕' };
 
 const waitingFor = (w: CalendarWrite, e: CalendarEvent): InviteAnswer | undefined =>
-  w.sending.get(eventKey(e)) ?? (w.pending && eventKey(w.pending.event) === eventKey(e) ? w.pending.answer : undefined);
+  about(w.sending, e) ?? (w.pending && isAbout(w.pending, e) ? w.pending.answer : undefined);
 
-function ReplyProblem({ event }: { event: CalendarEvent }) {
+function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?: boolean }) {
   const w = useWrite()!;
-  const err = w.errors.get(eventKey(event));
   if (!err) return null;
   return (
     <div className="wr-err" role="alert">
       <span>{err.text}</span>
       {err.permission
         ? <button onClick={w.signInAgain}>Sign in again</button>
-        : <button onClick={() => w.reply(event, err.answer, err.scope, err.note)}>Try again</button>}
+        : <button onClick={() => w.tryAgain(err)}>Try again</button>}
+      {dismiss && <button onClick={() => w.dismiss(err)}>Dismiss</button>}
     </div>
   );
 }
@@ -42,7 +42,7 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
   const go = (a: InviteAnswer, scope: 'this' | 'following'): void => { setAsk(null); w.reply(event, a, scope); };
   return (
     <div className="wr-reply">
-      <ReplyProblem event={event} />
+      <ReplyProblem err={about(w.errors, event)} />
       <div className="wr-btns" role="group" aria-label="Your reply">
         {ANSWERS.map((a) => (
           <button
@@ -67,10 +67,20 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
 
 export function InviteList({ onOpen }: { onOpen: (e: CalendarEvent) => void }) {
   const w = useWrite();
-  if (!w || w.invites.length === 0) return null;
+  if (!w) return null;
+  // A reply that failed is said here too: its popover may be closed by now, and
+  // the event may have had an answer before.
+  const others = [...w.errors.values()].filter((x) => !w.invites.some((e) => isAbout(x, e)));
+  if (w.invites.length + others.length === 0) return null;
   return (
     <section className="wr-inv" aria-label="Needs your reply">
-      <div className="wr-inv-h">Needs your reply <span>{w.invites.length}</span></div>
+      <div className="wr-inv-h">Needs your reply <span>{w.invites.length + others.length}</span></div>
+      {others.map((x) => (
+        <div key={`err ${eventKey(x.event)}`} className="wr-ir">
+          <button className="wr-irt" onClick={() => onOpen(x.event)}><span>{x.event.title}</span></button>
+          <ReplyProblem err={x} dismiss />
+        </div>
+      ))}
       {w.invites.map((e) => {
         const d = new Date(e.start);
         const waiting = waitingFor(w, e);
@@ -93,7 +103,7 @@ export function InviteList({ onOpen }: { onOpen: (e: CalendarEvent) => void }) {
                 </span>
               )}
             </div>
-            <ReplyProblem event={e} />
+            <ReplyProblem err={about(w.errors, e)} />
           </div>
         );
       })}

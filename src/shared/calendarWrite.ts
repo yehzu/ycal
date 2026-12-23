@@ -18,6 +18,8 @@ export interface ReplyRequest {
   scope: 'this' | 'following';
   /** For the organizer; '' = none. */
   note?: string;
+  /** Trying again: the organizer has heard already (`told` of the last result). */
+  told?: boolean;
 }
 
 export interface CreateRequest {
@@ -45,7 +47,7 @@ export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone'
 
 export type WriteResult =
   | { ok: true; events: CalendarEvent[]; /** ISO: later dates were left alone */ until?: string }
-  | { ok: false; reason: WriteFailure; message: string; /** what did change (partial) */ events?: CalendarEvent[] };
+  | { ok: false; reason: WriteFailure; message: string; /** what did change (partial) */ events?: CalendarEvent[]; /** the organizer got the reply */ told?: boolean };
 
 /** Per account: may this Mac's sign-in write? null = could not be asked. */
 export interface WriteStatus { enabled: boolean; accounts: Record<string, boolean | null> }

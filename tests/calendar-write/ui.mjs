@@ -194,6 +194,36 @@ const scenarios = {
     check('list: no errors', u.errors, []);
   },
 
+  async partial() {
+    const u = await open({ seed: (G) => G.weekly('s', 'Weekly sync', at(-6, 13), 30, (k) => (k === 0 ? 'accepted' : 'needsAction')) });
+    await u.page.waitForSelector('.wr-ir');
+    let n = 0;
+    u.G.set((q) => (q.method === 'PATCH' && ++n > 1 ? 'reset' : 'ok'));
+    await u.page.evaluate(() => document.querySelector('[aria-label^="Yes: Weekly sync"]').click());
+    await u.page.waitForSelector('.wr-ir .wr-err', { timeout: 12_000 }).catch(() => {});
+    check('half-way from the list: said there, once, though its first date is answered', [/^1 of \d+ dates answered, then it stopped\./.test(await u.text('.wr-ir .wr-err')), (await u.all('.wr-ir')).length, await u.page.$('.wr-toast')], [true, 1, null]);
+    await u.shot('9-half-way');
+    u.G.set('ok');
+    await u.click('Try again', '.wr-ir button');
+    await u.until(() => !document.querySelector('.wr-ir'));
+    check('… tried again: every date, the organizer told once', [u.G.data.events.filter((e) => e.recurringEventId === 's').every((e) => u.G.mine(e.id).responseStatus === 'accepted'), PATCHES(u.G).filter((x) => x.sendUpdates === 'all').length, await u.page.$('.wr-inv')], [true, 1, null]);
+    check('half-way: no errors', u.errors, []);
+  },
+
+  async closedPopover() {
+    const u = await open({ seed: (G) => G.invite('a', 'Board review', at(0, 13), 'tentative') });
+    await u.event('Board review');
+    u.G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok'));
+    await u.click('No', '.wr-btns button');
+    await u.page.keyboard.press('Escape');
+    await u.page.waitForSelector('.wr-ir .wr-err', { timeout: 9000 }).catch(() => {});
+    check('refused after its popover was closed: said in the left column', [await u.page.$('.b-pop'), /^Not sent\..*Your reply is still Maybe\./.test(await u.text('.wr-ir .wr-err'))], [null, true]);
+    await u.shot('10-popover-closed');
+    await u.click('Dismiss', '.wr-ir button');
+    await u.until(() => !document.querySelector('.wr-inv'));
+    check('… and can be put away, sending nothing', [await u.page.$('.wr-inv'), u.G.mine('a').responseStatus], [null, 'tentative']);
+  },
+
   async openFromList() {
     const u = await open({ seed: (G) => G.invite('b', 'Next week review', at(8, 11)) });
     await u.page.waitForSelector('.wr-ir');

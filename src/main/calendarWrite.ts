@@ -132,38 +132,50 @@ async function instances(accountId: string, seriesId: string, range: { timeMin?:
   return out;
 }
 
-async function answerFollowing(accountId: string, first: GEvent, answer: InviteAnswer, note: string): Promise<WriteResult> {
+async function answerFollowing(accountId: string, first: GEvent, answer: InviteAnswer, note: string, toldBefore: boolean): Promise<WriteResult> {
   const seriesId = first.recurringEventId!;
   const from = Date.parse(startOf(first));
   const horizon = new Date(from + FOLLOWING_DAYS * 86_400_000).toISOString();
   const earlier = (await instances(accountId, seriesId, { timeMax: new Date(from).toISOString() }, 5)).some((e) => Date.parse(startOf(e)) < from);
-  let noted = false;
-  if (!earlier) {
-    // Its first date: the series as a whole, one message to the organizer.
-    await answerOne(accountId, await getEvent(accountId, seriesId), answer, note, 'all');
-    noted = true;
-  }
+  // The organizer hears of it once, not of fifty dates, nor again on a retry.
+  let told = toldBefore;
+  const answerIt = async (e: GEvent): Promise<GEvent> => {
+    const quiet = told;
+    const got = await answerOne(accountId, e, answer, quiet ? '' : note, quiet ? 'none' : 'all');
+    told = true;
+    return got;
+  };
+  // Its first date: the series as a whole.
+  if (!earlier) await answerIt(await getEvent(accountId, seriesId));
+  const sentButUnchecked = (f: Failed): WriteResult =>
+    ({ ok: false, reason: 'partial', message: `Your reply was sent, but yCal couldn’t check every date. ${f.message}`, told });
   // Dates with an answer of their own keep it through that; and without it,
   // every date is answered here.
-  const dates = (await instances(accountId, seriesId, { timeMin: new Date(from).toISOString(), timeMax: horizon }))
+  let listed: GEvent[];
+  try { listed = await instances(accountId, seriesId, { timeMin: new Date(from).toISOString(), timeMax: horizon }); } catch (e) {
+    if (earlier) throw e;
+    return sentButUnchecked(failure(e));
+  }
+  const dates = listed
     .filter((e) => Date.parse(startOf(e)) >= from && e.status !== 'cancelled' && selfOf(e))
     .sort((a, b) => Date.parse(startOf(a)) - Date.parse(startOf(b)));
   const rows = dates.filter((e) => selfOf(e)?.responseStatus === answer);
   const todo = dates.filter((e) => selfOf(e)?.responseStatus !== answer);
   let failed: Failed | null = null;
-  const one = async (e: GEvent, notify: 'all' | 'none'): Promise<void> => {
-    try { rows.push(await answerOne(accountId, e, answer, notify === 'all' ? note : '', notify)); } catch (x) { failed ??= failure(x); }
+  const one = async (e: GEvent): Promise<void> => {
+    try { rows.push(await answerIt(e)); } catch (x) { failed ??= failure(x); }
   };
-  // The organizer hears of the first date, not of fifty.
-  if (todo.length > 0) await one(todo.shift()!, noted ? 'none' : 'all');
-  const worker = async (): Promise<void> => { while (!failed && todo.length > 0) await one(todo.shift()!, 'none'); };
+  // The first by itself: it is the one the organizer hears of.
+  if (todo.length > 0) await one(todo.shift()!);
+  const worker = async (): Promise<void> => { while (!failed && todo.length > 0) await one(todo.shift()!); };
   if (!failed) await Promise.all(Array.from({ length: AT_ONCE }, worker));
   const events = shaped(accountId, rows);
   recordReplies(events);
   if (failed) {
     const f = failed as Failed;
-    if (rows.length === 0) throw f;
-    return { ok: false, reason: 'partial', message: `${rows.length} of ${dates.length} dates answered, then it stopped. ${f.message}`, events };
+    if (rows.length === 0 && earlier) throw f;
+    if (rows.length === 0) return sentButUnchecked(f);
+    return { ok: false, reason: 'partial', message: `${rows.length} of ${dates.length} dates answered, then it stopped. ${f.message}`, events, told };
   }
   const more = earlier && (await instances(accountId, seriesId, { timeMin: horizon }, 1).catch(() => [])).length > 0;
   return { ok: true, events, ...(more ? { until: horizon } : {}) };
@@ -181,7 +193,7 @@ export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
       const f = failure(e);
       throw f.reason === 'unknown' ? new Failed('offline', 'Google can’t be reached.') : f;     // nothing was sent yet
     });
-    if (req.scope === 'following' && ev.recurringEventId) return answerFollowing(req.accountId, ev, req.answer, note);
+    if (req.scope === 'following' && ev.recurringEventId) return answerFollowing(req.accountId, ev, req.answer, note, req.told === true);
     const events = shaped(req.accountId, [await answerOne(req.accountId, ev, req.answer, note, 'all')]);
     recordReplies(events);
     return { ok: true, events };
