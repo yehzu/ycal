@@ -1261,30 +1261,59 @@ export async function fetchArchiveMeta(eventId: string, accountId: string): Prom
 /** `ArchiveMeta.transcriptTimes` says its transcript's times are the recording's: only of the very text it names. */
 export const timesMarked = (meta: ArchiveMeta | null, transcript: string): boolean => meta?.transcriptTimes?.sha === textHash(transcript);
 
-/** Every transcript on Drive, read whole, with what tells whose recording it is. Throws when an account can't be asked. */
-export async function readArchivedTranscripts(only?: ReadonlySet<string>): Promise<Array<{
-  eventId: string; accountId: string; text: string; meta: ArchiveMeta | null; audioBytes: number | null; hidden: boolean;
+export interface ArchivedText {
+  eventId: string; accountId: string; text: string;
   /** false = not valid UTF-8: `text` is not the file byte for byte. */
   exact: boolean;
-}>> {
-  const unread: string[] = [], hidden = new Set<string>();
-  const rows = await listAllMeetingArchives({
-    onAccountError: (id) => unread.push(id),
-    onMergeFiles: (files) => { for (const m of files.marks) for (const h of m.mark.hides) hidden.add(h.eventId); },
-  });
-  if (unread.length > 0) throw new Error(`could not list the notes on Drive of ${unread.length} account(s)`);
-  const out: Awaited<ReturnType<typeof readArchivedTranscripts>> = [];
-  for (const accountId of new Set(rows.map((r) => r.accountId))) {
-    const api = await apiFor(accountId);
-    const files = new Map((await api.list()).map((f) => [f.name, f]));
-    const mine = rows.filter((r) => r.accountId === accountId && r.has.transcript && (!only || only.has(r.eventId)));
-    out.push(...await mapWithConcurrency(mine, META_FETCH_CONCURRENCY, async (r) => {
-      const t = files.get(nameFor(r.eventId, 'transcript')), a = files.get(nameFor(r.eventId, 'audio'));
-      if (!t) throw new Error(`the transcript of ${r.eventId} went away while Drive was read`);
-      const body = await api.read(t.id), text = body.toString('utf-8');
-      return { eventId: r.eventId, accountId, text, exact: Buffer.from(text).equals(body), meta: r.meta,
-        audioBytes: a?.size ? Number(a.size) : null, hidden: hidden.has(r.eventId) };
-    }));
+  /** The metadata says this very text has the recording's times. */
+  marked: boolean;
+  /** Metadata there, and not older than the transcript: no upload is under way, or was cut short. */
+  settled: boolean;
+  /** Size of the recording the transcript was made from (metadata), and of the audio there: they can be two takes. */
+  takeBytes: number | null; audioBytes: number | null;
+  imported: boolean;
+  /** A merged note replaces it. */
+  hidden: boolean;
+}
+export interface UnreadText { eventId: string | null; accountId: string; error: string }
+
+/**
+ * Every transcript on Drive, read whole, with what tells whose recording it
+ * is. The metadata is read there too, never from the cache: what it says keeps
+ * a transcript from being moved twice. One that can't be read is said, the
+ * rest go on.
+ */
+export async function readArchivedTranscripts(only?: ReadonlySet<string>): Promise<Array<ArchivedText | UnreadText>> {
+  const wanted = only && new Set([...only].map(safeEventId)), out: Array<ArchivedText | UnreadText> = [];
+  const said = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+  for (const { id: accountId } of listAccounts()) {
+    try {
+      const api = await apiFor(accountId), files = await api.list();
+      const merges = await readMergeFiles(files, async (id) => (await api.read(id)).toString('utf-8'));
+      if (merges.unreadMarks.length > 0) throw new Error('a mark of a merge there could not be read');
+      const hidden = new Set(merges.marks.flatMap((m) => m.mark.hides.map((h) => safeEventId(h.eventId))));
+      const group = new Map<string, Partial<Record<ArtifactKind | 'meta', AppDataFile[]>>>();
+      for (const f of files) {
+        const n = parseName(f.name);
+        if (!n || (wanted && !wanted.has(n.eventIdSafe))) continue;
+        const g = group.get(n.eventIdSafe) ?? {};
+        (g[n.kind] ??= []).push(f);
+        group.set(n.eventIdSafe, g);
+      }
+      out.push(...await mapWithConcurrency([...group].filter(([, g]) => g.transcript), META_FETCH_CONCURRENCY, async ([safe, g]): Promise<ArchivedText | UnreadText> => {
+        try {
+          if (g.transcript!.length > 1 || (g.meta?.length ?? 0) > 1 || (g.audio?.length ?? 0) > 1) throw new Error('two files of one name on Drive');
+          const [t] = g.transcript!, m = g.meta?.[0], body = await api.read(t.id), text = body.toString('utf-8');
+          const meta = m ? JSON.parse((await api.read(m.id)).toString('utf-8')) as ArchiveMeta : null;
+          return {
+            eventId: meta?.eventId ?? safe, accountId, text, exact: Buffer.from(text).equals(body), marked: timesMarked(meta, text),
+            settled: !!(m?.modifiedTime && t.modifiedTime && m.modifiedTime >= t.modifiedTime),
+            takeBytes: meta?.audioBytes ?? meta?.sizes?.audio ?? null, audioBytes: g.audio?.[0].size ? Number(g.audio[0].size) : null,
+            imported: meta?.origin === MEET_IMPORT_ORIGIN, hidden: hidden.has(safe),
+          };
+        } catch (e) { return { eventId: safe, accountId, error: said(e) }; }
+      }));
+    } catch (e) { out.push({ eventId: null, accountId, error: `the notes on Drive could not be listed: ${said(e)}` }); }
   }
   return out;
 }
@@ -1295,25 +1324,40 @@ export async function readArchivedTranscripts(only?: ReadonlySet<string>): Promi
  * recording's. The metadata says so before the text is there (it names the
  * text, so a run cut short between the two is not taken for a finished one)
  * and is written again after it: metadata older than the transcript reads as
- * another Mac half-way through an upload (otherMacsNote).
+ * another Mac half-way through an upload (otherMacsNote). `own`: this Mac has
+ * the transcript itself and knows its times are whisper's. Without that, only
+ * the metadata there can say so, and it must be there, whole and settled.
  */
-export async function replaceArchivedTranscript(eventId: string, accountId: string, was: string, text: string, real: boolean): Promise<void> {
+export async function replaceArchivedTranscript(eventId: string, accountId: string, was: string, text: string, opts: { real: boolean; own: boolean }): Promise<void> {
   const api = await apiFor(accountId);
   const drive = await OneWriter.begin(api, eventId);
   const file = await api.file(nameFor(eventId, 'transcript')), metaFile = await api.file(metaNameFor(eventId));
   const before = file ? (await api.read(file.id)).toString('utf-8') : null;
-  if (before === null || textHash(before) !== was) throw new Error('the transcript on Drive changed meanwhile');
+  if (!file || before === null || textHash(before) !== was) throw new Error('the transcript on Drive changed meanwhile');
   const meta = metaFile ? JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as ArchiveMeta : null;
+  if (opts.real && timesMarked(meta, before)) throw new Error('its times were moved already');
+  if (opts.real && !opts.own && !(metaFile?.modifiedTime && file.modifiedTime && metaFile.modifiedTime >= file.modifiedTime)) throw new Error('an upload of this note is under way, or was cut short');
   if (meta) {
-    if (real) meta.transcriptTimes = { sha: textHash(text) }; else delete meta.transcriptTimes;
+    if (opts.real) meta.transcriptTimes = { sha: textHash(text) }; else delete meta.transcriptTimes;
     if (meta.sizes) meta.sizes.transcript = Buffer.byteLength(text);
     await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
   }
   await drive.put(nameFor(eventId, 'transcript'), text);
-  if (meta) await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
   // This Mac's copy, when it is of that same text. The others fetch it: Drive's is newer.
   const cached = cachePath(eventId, 'transcript');
   try { if (textHash(fs.readFileSync(cached, 'utf-8')) === was) fs.writeFileSync(cached, text); } catch { /* none */ }
+  if (meta) await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
+}
+
+/** The last write of `replaceArchivedTranscript`, when that is what it was cut short before: the metadata as it is, newer than its transcript. */
+export async function settleArchivedTranscript(eventId: string, accountId: string): Promise<void> {
+  const api = await apiFor(accountId);
+  const drive = await OneWriter.begin(api, eventId);
+  const file = await api.file(nameFor(eventId, 'transcript')), metaFile = await api.file(metaNameFor(eventId));
+  if (!file || !metaFile) throw new Error('the note on Drive changed meanwhile');
+  const body = (await api.read(metaFile.id)).toString('utf-8');
+  if (!timesMarked(JSON.parse(body) as ArchiveMeta, (await api.read(file.id)).toString('utf-8'))) throw new Error('the note on Drive changed meanwhile');
+  await drive.put(metaNameFor(eventId), body);
 }
 
 /** The archived audio in a file of its own; `done` removes it. The cache is left alone: this is for reading once. */

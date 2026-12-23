@@ -116,14 +116,15 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
 {
   const dir = path.join(WORK, 'c'), backupDir = path.join(WORK, 'backup'); fs.mkdirSync(dir);
   const drive = new Map(), order = []; let recording = false, busy = new Set(), clock = Date.parse('2026-12-23T10:00:00Z');
-  const note = (id, o) => drive.set(id, { eventId: id, accountId: 'a', exact: true, marked: false, audioBytes: null, hidden: false, ...o });
+  const note = (id, o) => drive.set(id, { eventId: id, accountId: 'a', exact: true, marked: false, settled: true, takeBytes: null, audioBytes: null, imported: false, hidden: false, ...o });
   const deps = {
     recordingsDir: dir, backupDir, now: () => new Date(clock += 1000), log: () => {}, recordingNow: () => recording, busy: (f) => busy.has(path.basename(f, '.m4a')),
     probe: async (f) => (/none/.test(f) ? null : /fine/.test(f) ? packets(3600, () => false) : HOLED),
     willSend: (f, text) => order.push(['sent', path.basename(f), T.textHash(text)]),
     drive: {
       transcripts: async (only) => [...drive.values()].filter((d) => !only || only.has(d.eventId)).map((d) => ({ ...d })),
-      replace: async (id, acct, was, text, real) => { const d = drive.get(id); if (T.textHash(d.text) !== was) throw new Error('changed'); order.push(['drive', id, T.textHash(text)]); d.text = text; d.marked = real; },
+      settle: async (id) => { order.push(['settled', id]); drive.get(id).settled = true; },
+      replace: async (id, acct, was, text, { real }) => { const d = drive.get(id); if (T.textHash(d.text) !== was) throw new Error('changed'); order.push(['drive', id, T.textHash(text)]); d.text = text; d.marked = real; },
       audio: async (id) => ({ file: path.join(WORK, 'dl-x'), done: () => order.push(['removed', id]) }),
     },
   };
@@ -135,8 +136,8 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
 
   const both = put('both', LINES), fine = put('fine', LINES), none = put('none', LINES), merged = put('merged', `[merged transcript of 2 x]\n${LINES}`, { side: ['merge.json'] }), part = put('part', LINES, { side: ['merged-into.json'] });
   const other = put('other', LINES.replace('hello', 'hi')), same = put('same', LINES.replace('hello', 'one'), { bytes: 77 }), wait = put('wait', LINES);
-  note('both', { text: LINES }); note('fine', { text: LINES }); note('part', { text: LINES, hidden: true }); note('other', { text: LINES, audioBytes: 999 });
-  note('same', { text: LINES.replace('hello', 'two'), audioBytes: 77 }); note('gone', { text: LINES }); note('wait', { text: LINES }); note('bytes', { text: LINES, exact: false, audioBytes: 5 });
+  note('both', { text: LINES }); note('fine', { text: LINES }); note('part', { text: LINES, hidden: true }); note('other', { text: LINES, audioBytes: 999, takeBytes: 999 });
+  note('same', { text: LINES.replace('hello', 'two'), audioBytes: 5, takeBytes: 77 }); note('gone', { text: LINES }); note('wait', { text: LINES }); note('bytes', { text: LINES, exact: false, audioBytes: 5 });
   busy = new Set(['2026-06-01_1000__T__wait']);
   const was = snapshot(), dry = await run();
   check('C: a dry run writes nothing, here or on Drive', snapshot() === was && !fs.existsSync(backupDir) && of(dry, 'both', 'local') === 'fix' && of(dry, 'both', 'drive') === 'fix', dry.rows);
@@ -157,6 +158,24 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
   check('C: run again: not one byte changes', snapshot() === after && of(again, 'both', 'local') === 'fine:done' && of(again, 'both', 'drive') === 'fine:done', again.rows);
   const far = await run({ apply: true, fromDrive: true, ids: ['other'] });
   check('C: with the audio on Drive: that one too, and the download is removed', of(far, 'other', 'drive') === 'fixed' && drive.get('other').text === fixed && order.some((o) => o[0] === 'removed') && far.rows.length === 2, far.rows);
+  note('mixed', { text: LINES, audioBytes: 999, takeBytes: 1000 }); note('nobodys', { text: LINES, audioBytes: 999 }); note('cutup', { text: LINES, audioBytes: 9, takeBytes: 9, settled: false }); note('meet', { text: LINES, audioBytes: 9, takeBytes: 9, imported: true });
+  drive.set('unread', { eventId: 'unread', accountId: 'a', error: '503' });
+  const odd = await run({ apply: true, fromDrive: true, ids: ['mixed', 'nobodys', 'cutup', 'meet', 'unread'] });
+  check('C: the audio on Drive is another recording\'s, or nobody can say whose; an upload cut short; a Meet import; one Drive won\'t give: each said, none touched',
+    eq(['mixed', 'nobodys', 'cutup', 'meet', 'unread'].map((x) => of(odd, x, 'drive')), ['skip:audio-there-is-another-recording', 'skip:no-word-whose-audio-is-there', 'skip:upload-cut-short-or-under-way', 'fine:not-recorded-by-ycal', 'failed:503'])
+    && ['mixed', 'nobodys', 'cutup', 'meet'].every((x) => drive.get(x).text === LINES), odd.rows);
+  drive.delete('unread');
+  drive.get('other').settled = false;
+  const tidy = await run({ apply: true, ids: ['other'] });
+  check('C: moved, but cut short before the metadata was written again: only that is made good', of(tidy, 'other', 'drive') === 'fixed:metadata-only' && order.some((o) => o[0] === 'settled') && drive.get('other').text === fixed, tidy.rows);
+  {
+    const b = path.join(dir, '2026-06-01_1000__T___e4x'); fs.writeFileSync(`${b}.m4a`, 'x'); fs.writeFileSync(`${b}.transcript.txt`, LINES); note('_e4x', { text: LINES });
+    const u = await run({ apply: true, ids: ['_e4x'] });
+    check('C: an event id that begins with an underscore finds its note', of(u, '_e4x', 'local') === 'fixed' && of(u, '_e4x', 'drive') === 'fixed', u.rows);
+    fs.writeFileSync(path.join(backupDir, '_e4x', '2099-01-01.drive.a.torn.json'), '{"v":1,"at":');
+    const b4 = await T.restoreTimes(deps, '_e4x');
+    check('C: a torn backup entry is said, and the others are put back', b4.some((x) => /can't be read/.test(x.why)) && b4.filter((x) => x.outcome === 'fixed').length === 2 && file(b) === LINES && drive.get('_e4x').text === LINES, b4);
+  }
   drive.get('both').marked = false;
   check('C: an older version uploaded its metadata over the word of it: still not moved twice', of(await run({ apply: true }), 'both', 'drive') === 'fine:done' && drive.get('both').text === fixed);
 
@@ -209,7 +228,7 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
     './auth': 'export const authClientForAccount = () => ({});',
     './tokenStore': `const a = { id: 'acct', email: 'a@example.com' }; export const listAccounts = () => [a]; export const getAccount = () => a;`,
     './driveAppData': `const d = globalThis.__ycalTT; const f = (n) => ({ id: n, name: n, size: String(d.get(n).length), modifiedTime: d.at.get(n) }); export class DriveAppDataAPI {
-      async list() { return [...d.keys()].map(f); } async file(n) { return d.has(n) ? f(n) : null; } async modifiedTime(id) { return d.at.get(id); } async read(id) { return d.get(id); }
+      async list() { return [...d.keys()].map(f); } async file(n) { return d.has(n) ? f(n) : null; } async modifiedTime(id) { return d.at.get(id); } async read(id) { d.failRead?.(id); return d.get(id); }
       async upsert(n, b) { return (await this.write(n, b)).id; } async write(n, b) { d.fail?.(n); d.put(n, b); return { id: n, modifiedTime: d.at.get(n) }; } async delete(id) { d.delete(id); } }`,
   };
   const built = await esbuild.build({
@@ -260,6 +279,30 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
   check('D: a later upload from this Mac sends the new times and says so', there('ev-holed') === made && meta('ev-holed').transcriptTimes?.sha === T.textHash(made), meta('ev-holed'));
   const back = await FT.undoFixTimes('ev-holed');
   check('D: put back as it was, byte for byte', back.every((r) => r.outcome === 'fixed') && text(h) === old && there('ev-holed') === old && !('transcriptTimes' in meta('ev-holed')), back);
+
+  // Two recordings of one event, by the real archive. `other`: 100 bytes more, no holes, not on this Mac.
+  const name = (ev, k) => `meet__${ev}.${k}`, far = (ev, o = {}) => {
+    drive.put(name(ev, 'audio.m4a'), fs.readFileSync(holed)); drive.put(name(ev, 'transcript.txt'), old);
+    if (o.meta !== null) drive.put(name(ev, 'meta.json'), JSON.stringify({ eventId: ev, accountId: 'acct', hostname: 'air', deviceId: 'air', sizes: {}, audioBytes: fs.statSync(holed).size, ...o.meta }));
+  };
+  const one = async (ev, o = {}) => (await finish({ apply: true, fromDrive: true, ids: [ev], ...o })).rows.find((r) => r.where === 'drive');
+  far('ev-far'); far('ev-mix', { meta: { audioBytes: fs.statSync(holed).size + 100 } }); far('ev-nometa', { meta: null });
+  take('ev-mix', holed); fs.writeFileSync(path.join(REC, '2026-06-01_1000__Sync__ev-mix.transcript.txt'), old.replace(/\w+$/m, 'mine'));
+  const mix = await one('ev-mix'), nometa = await one('ev-nometa'), first = await one('ev-far');
+  check('D: Drive has this Mac\'s audio beside another Mac\'s words: they are not moved by its holes', mix.outcome === 'skip' && there('ev-mix') === old, mix);
+  check('D: no metadata to say it was moved: not moved', nometa.outcome === 'skip' && there('ev-nometa') === old, nometa);
+  check('D: recorded elsewhere, with the audio on Drive: right', first.outcome === 'fixed' && there('ev-far') === made, first);
+  fs.rmSync(path.join(USERDATA, 'meeting-cache'), { recursive: true, force: true });
+  drive.failRead = (id) => { if (id === name('ev-far', 'meta.json')) throw new Error('429'); };
+  const blind = await one('ev-far'); drive.failRead = undefined;
+  check('D: its metadata can\'t be read this time: not taken for one never moved', blind.outcome === 'failed' && there('ev-far') === made, blind);
+  drive.put(name('ev-far', 'transcript.txt'), made);   // newer than the metadata again, as after a run cut short
+  const late = await one('ev-far');
+  check('D: cut short before the last write: the metadata is made newer, the times stay', late.outcome === 'fixed' && late.why === 'metadata-only' && there('ev-far') === made && drive.at.get(name('ev-far', 'meta.json')) > drive.at.get(name('ev-far', 'transcript.txt')) && (await one('ev-far')).why === 'done', late);
+  let refused = 0;
+  for (const own of [false, true]) await MA.replaceArchivedTranscript('ev-far', 'acct', T.textHash(made), 'x', { real: true, own }).catch(() => { refused++; });
+  drive.put(name('ev-mix', 'transcript.txt'), old); await MA.replaceArchivedTranscript('ev-mix', 'acct', T.textHash(old), 'x', { real: true, own: false }).catch(() => { refused++; });
+  check('D: the write itself refuses what the metadata there says was moved, and a note half-way through an upload', refused === 3 && there('ev-far') === made && there('ev-mix') === old, refused);
 
   // The step is in the script only when asked for.
   const strip = (s) => s.replace(/# A recording made up to 0\.8\.80 has holes[\s\S]*?\nfi\n\n(?=# Substitution pass)/, '');

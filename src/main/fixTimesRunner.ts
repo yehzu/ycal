@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { type FixReport, type FixRow, type FixTimesDeps, restoreTimes, runFixTimes } from './fixTimes';
-import { downloadArchivedAudio, readArchivedTranscripts, replaceArchivedTranscript, timesMarked } from './meetingArchive';
+import { downloadArchivedAudio, readArchivedTranscripts, replaceArchivedTranscript, settleArchivedTranscript } from './meetingArchive';
 import { buildScriptEnv, isAnyRecordingLive, recordingBusy, recordingsDir } from './meetRecorder';
 import { rememberSent } from './recordingMerge';
 import { rlog } from './recorderLog';
@@ -21,7 +21,8 @@ const deps = (): FixTimesDeps => ({
   backupDir: path.join(app.getPath('userData'), 'transcript-times-backup'),
   probe: (f) => probePacketTimes(f, buildScriptEnv()),
   drive: {
-    transcripts: async (only) => (await readArchivedTranscripts(only)).map((a) => ({ ...a, marked: timesMarked(a.meta, a.text) })),
+    transcripts: readArchivedTranscripts,
+    settle: settleArchivedTranscript,
     replace: replaceArchivedTranscript,
     audio: (id, accountId) => downloadArchivedAudio(id, accountId, path.join(os.tmpdir(), 'ycal-fix-times')),
   },
