@@ -33,7 +33,9 @@ export const splitter: IntentSplitter = new IntentSplitter({
   // say so. The id is the last resort, for an event this Mac has never read.
   series: (eventId) => { const s = knownEventSeries(eventId); return s === undefined ? seriesIdFromEventId(eventId) : s; },
   loadNote: async (eventId) => {
-    const base = await getNote(eventId);
+    // As the window reads it (NoteGet): what counts as the user's own list depends on
+    // the full text and the dictionary, and both sides must name the same lines.
+    const base = await getNote(eventId, null, { markdown: true });
     if (!base.hasSummary) return null;
     const ov = getNotesOverlayFile().notes[eventId];
     // Word fixes are not applied: they are made where the text is shown, and
