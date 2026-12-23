@@ -33,7 +33,7 @@ cmd({ type: 'format', id: 'fmt', format: true });
 const ctx = { get intents() { return intents(); } };
 
 const NOTE = {
-  summary: ['Rollout is late; Rundeck is ready; testing is done'], decisions: ['Ship the wireframe'],
+  summary: ['Updates: Rollout is late; Rundeck is ready; and the load testing is done too'], decisions: ['Ship the wireframe'],
   actions: [{ text: 'Write the runbook', owner: 'Me' }, { text: 'Ping Bob', owner: 'Ann' }, { text: 'Ping Bob', owner: 'Ann' }],
   openQuestions: ['Who signs?'], followups: [],
 };
@@ -53,13 +53,14 @@ const meeting = () => M.indexSplits(file).get(EV);
 const view = (lines = L) => M.splitView(meeting(), ctx, lines);
 const textOf = (p, lines = L) => p.refs.map((r) => lines.find((l) => l.key === r.line).text.slice(r.from, r.to));
 const part = (h, lines) => view(lines).parts.find((p) => p.heading === h);
-check('a line about several topics goes to several intents', part('Rollout').to === 'ai' && textOf(part('Rollout')).includes('Rollout is late') && textOf(part('Rundeck')).includes('Rundeck is ready'));
+check('a line about several topics goes to several intents', part('Rollout').to === 'ai' && textOf(part('Rollout')).some((t) => t.includes('Rollout is late')) && textOf(part('Rundeck')).includes('Rundeck is ready'));
 {
   const seen = view().parts.flatMap((p) => p.refs.map((r) => [r.line, r.from, r.to]));
   const covered = L.every((l) => { const chars = new Array(l.text.length).fill(0); for (const [k, a, b] of seen) if (k === l.key) for (let i = a; i < b; i++) chars[i]++; return chars.every((n, i) => n === 1 || (n === 0 && !/[\p{L}\p{N}]/u.test(l.text[i]))); });
   check('every word of the note is in exactly one part', covered, seen);
 }
-check('what the answer left out is there, not sorted', view().parts.some((p) => p.by === 'rest' && p.to === null && textOf(p).some((t) => t.includes('testing is done'))) && view().parts.some((p) => p.by === 'rest' && textOf(p).includes('Who signs?')));
+check('the joints of a line used in pieces stay with a piece, and are no part of their own', textOf(part('Rollout'))[0] === 'Updates: Rollout is late; ' && !view().parts.some((p) => p.by === 'rest' && textOf(p).some((t) => t.includes('Updates'))), view());
+check('what the answer left out is there, not sorted', view().parts.some((p) => p.by === 'rest' && p.to === null && textOf(p).some((t) => t.includes('load testing is done'))) && view().parts.some((p) => p.by === 'rest' && textOf(p).includes('Who signs?')));
 check('without the note’s text the same filed parts are known (map counts)', M.splitView(meeting(), ctx).parts.filter((p) => p.to).length === 2);
 
 // ── answers that can't be trusted ─────────────────────────────────────────
@@ -86,7 +87,7 @@ check('moved: under the new intent, and it says where the split had it', part('R
   file = M.applySplitOps(file, M.splitDoneOps(EV, other), 9e12);
   check('a later split writes no correction entry', JSON.stringify(Object.entries(file.entries).filter(([k]) => k.startsWith('u|'))) === before);
   check('…and the moved part is still where the user put it', part('Rundeck').to === 'ai' && part('Rundeck').by === 'user' && textOf(part('Rundeck')).join('|') === 'Rundeck is ready|Write the runbook', view());
-  check('…the rest of the split line is not lost', textOf(part('All')).some((t) => t.includes('Rollout is late')) && textOf(part('All')).some((t) => t.includes('testing is done')));
+  check('…the rest of the split line is not lost', textOf(part('All')).some((t) => t.includes('Rollout is late')) && textOf(part('All')).some((t) => t.includes('load testing is done')));
 }
 {
   const undo = M.correctionOps(ctx, { type: 'forget', eventId: EV, keys: part('Rundeck').keys });

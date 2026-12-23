@@ -68,7 +68,7 @@ const special = { uploadMeetingArtifacts: "async () => ({ uploaded: { transcript
   fetchMeetingArtifact: "async () => { throw new Error('none'); }", archiveStateAnywhere: 'async () => ({ exists: false, origin: null, accountId: null })', archivedTranscriptName: "(id) => id + '.txt'", otherMacsNote: 'async () => null' };
 fs.writeFileSync(path.join(stub, 'meetingArchive.mjs'), names.map((k) => `export const ${k} = ${special[k] ?? 'async () => null'};`).join('\n') + '\nexport class NobodysNote extends Error {}\n');
 const out = await esbuild.build({
-  stdin: { contents: ['./meetRecorder', './intentSplitRunner', './intentsStore', './settings', './intentSegmentsStore', '@shared/intentSegments'].map((f) => `export * from '${f}';`).join('\n'), resolveDir: path.join(ROOT, 'src/main'), loader: 'ts' },
+  stdin: { contents: ['./meetRecorder', './cli', './intentSplitRunner', './intentsStore', './settings', './intentSegmentsStore', '@shared/intentSegments'].map((f) => `export * from '${f}';`).join('\n'), resolveDir: path.join(ROOT, 'src/main'), loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'error',
   alias: { '@shared': path.join(ROOT, 'src/shared'), electron: path.join(stub, 'electron.mjs') },
   plugins: [{ name: 'stubs', setup(b) { b.onResolve({ filter: /^\.\/(meetingArchive|mergeSyncDrive)$/ }, (x) => ({ path: path.join(stub, `${x.path.slice(2)}.mjs`) })); } }],
@@ -94,6 +94,7 @@ const take = (id, hhmm) => { const f = path.join(REC, `2026-12-07_${hhmm}__Daily
 const daily = take(DAILY, '1030'), other = take('other', '1130');
 const finish = async (id, f) => { await M.reprocessRecording(id, f, 'Daily', 'acct'); const t = Date.now(); while (M.splitter.running().length && Date.now() - t < 20_000) await new Promise((r) => setTimeout(r, 30)); };
 const noteOf = (f) => fs.existsSync(f.replace(/\.m4a$/, '.note.json'));
+const cli = async (...args) => { let out = '', err = ''; const w = (f) => ({ write: (s) => { f(String(s)); return true; } }); const code = await M.runCli(args, w((s) => { out += s; }), w((s) => { err += s; })); return { code, out, err }; };
 const at = () => M.indexSplits(M.getIntentSegments()).get(DAILY);
 
 await finish(DAILY, daily);
@@ -103,6 +104,8 @@ check('OFF: …and there is no intent-segments.json', !fs.existsSync(FILE));
 check('OFF: the window is told nothing but "off"', JSON.stringify(globalThis.__ipc['ycal:intentSplitGet']()) === '{"enabled":false}');
 await globalThis.__ipc['ycal:intentSplitRun'](null, DAILY);
 check('OFF: asking for it by hand does nothing either', asked() === 0 && !fs.existsSync(FILE));
+
+{ const r = await cli('intents', 'split', DAILY); check('OFF: the CLI says how to turn it on', r.code !== 0 && /config set intentSplit\.enabled true/.test(r.err) && asked() === 0 && !fs.existsSync(FILE), r); }
 
 M.setUiSettings({ intentSplit: { enabled: true } });
 await finish('other', other);
@@ -117,10 +120,23 @@ check('claude fails: the note is there, the split says failed, the last split st
 fs.rmSync(path.join(HOME, 'broken')); fs.writeFileSync(path.join(HOME, 'old'), '');
 await finish(DAILY, daily);
 check('an older claude without the flags is asked the plain way', !at().failed && asked() === 3);
+{
+  const n = asked();
+  const dry = await cli('intents', 'split', '--from', '2026-12-07', '--to', '2026-12-07', '--dry-run', '--force', '--format', 'json');
+  const list = JSON.parse(dry.out).meetings;
+  check('CLI --dry-run over a range: only the format meeting, claude not asked', list.length === 1 && list[0].eventId === DAILY && list[0].result === 'would-split' && asked() === n, dry);
+  const again = await cli('intents', 'split', DAILY, '--format', 'json');
+  check('CLI: already split is skipped…', JSON.parse(again.out).meetings[0].why === 'already-split' && asked() === n, again);
+  const forced = await cli('intents', 'split', DAILY, '--force', '--format', 'json');
+  check('CLI: …unless --force; it reports the tokens', JSON.parse(forced.out).meetings[0].usage.inputTokens === 110 && asked() === n + 1, forced);
+  const other2 = await cli('intents', 'split', 'other', '--format', 'json');
+  check('CLI: a meeting under an ordinary intent is not split', JSON.parse(other2.out).meetings[0].why === 'not-a-format' && asked() === n + 1, other2);
+}
+const last = asked();
 M.setUiSettings({ intentSplit: { enabled: false } });
 const kept = fs.readFileSync(FILE, 'utf8');
 await finish(DAILY, daily);
-check('switched off again: not asked, the file is left as it is', asked() === 3 && fs.readFileSync(FILE, 'utf8') === kept);
+check('switched off again: not asked, the file is left as it is', asked() === last && fs.readFileSync(FILE, 'utf8') === kept);
 fs.rmSync(HOME, { recursive: true, force: true }); fs.rmSync(stub, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
