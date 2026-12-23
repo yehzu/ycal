@@ -11,6 +11,8 @@
 //   r|<row>|intent                              { id } or { none: true }
 //   r|<row>|stopped                             { at }: no replies after this
 //   r|<row>|seen                                { at }: newest message seen
+//   r|<row>|read                                { at }: a direct chat's days up to
+//                                                here were read after they were over
 // A row is one conversation started from yCal; its key is the key of the
 // first message sent.
 //
@@ -28,9 +30,6 @@ import { applyLwwOps, normalizeLww, type LwwFile, type LwwOp } from './intents';
 export const CONNECTOR_REFS_FILE = 'connector-refs.json';
 /** How long after each message you send a direct chat's replies are taken in. */
 export const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
-/** Slack may split a longer text into several messages. */
-export const MESSAGE_MAX = 4000;
-
 /**
  * Which replies count. `thread`: only those in the thread of the message sent
  * (a channel). `day`: whatever the other side says within a day (a direct chat).
@@ -76,6 +75,8 @@ export interface ConnectorRow {
   stopped: boolean;
   /** Direct chats: until when replies are taken in. Null for threads. */
   until: number | null;
+  /** Direct chats: days ending by then need no more reading, on any Mac. */
+  readTo: number;
 }
 
 /** What to read from the source for one row. */
@@ -83,7 +84,7 @@ export interface ReplyWatch {
   row: string;
   chat: string;
   scope: ReplyScope;
-  /** Messages sent from yCal, oldest first (a thread's first message leads). */
+  /** Messages sent from yCal to read around, oldest first (a thread's first message leads). */
   sent: Array<{ id: string; at: number }>;
 }
 
@@ -104,7 +105,7 @@ export function parseMessageKey(key: string): { source: string; workspace: strin
 }
 
 const removedKey = (key: string): string => `x|${key}`;
-const rowKey = (row: string, field: 'intent' | 'stopped' | 'seen'): string => `r|${row}|${field}`;
+const rowKey = (row: string, field: 'intent' | 'stopped' | 'seen' | 'read'): string => `r|${row}|${field}`;
 
 // ── reading ───────────────────────────────────────────────────────────────
 
@@ -145,7 +146,7 @@ const byTime = (a: MessageRef, b: MessageRef): number => a.at - b.at || (a.key <
 export interface RefIndex {
   refs: Map<string, MessageRef>;
   /** Rows by key: what was sent, and the row's own fields. */
-  rows: Map<string, { sent: MessageRef[]; intentId: string | null; stoppedAt: number | null; seenAt: number }>;
+  rows: Map<string, { sent: MessageRef[]; intentId: string | null; stoppedAt: number | null; seenAt: number; readTo: number }>;
   removed: Set<string>;
 }
 
@@ -165,9 +166,9 @@ export function indexRefs(raw: unknown): RefIndex {
     const first = refs.get(r.row);
     if (!first || first.dir !== 'out' || first.chat !== r.chat || first.source !== r.source || first.workspace !== r.workspace) continue;
     const row = rows.get(r.row);
-    if (row) row.sent.push(r); else rows.set(r.row, { sent: [r], intentId: null, stoppedAt: null, seenAt: 0 });
+    if (row) row.sent.push(r); else rows.set(r.row, { sent: [r], intentId: null, stoppedAt: null, seenAt: 0, readTo: 0 });
   }
-  const field = (row: string, f: 'intent' | 'stopped' | 'seen'): Record<string, unknown> => {
+  const field = (row: string, f: 'intent' | 'stopped' | 'seen' | 'read'): Record<string, unknown> => {
     const v = entries[rowKey(row, f)]?.v;
     return v && typeof v === 'object' ? v as Record<string, unknown> : {};
   };
@@ -178,6 +179,8 @@ export function indexRefs(raw: unknown): RefIndex {
     row.stoppedAt = finite(stopped) ? stopped : null;
     const seen = field(key, 'seen').at;
     row.seenAt = finite(seen) ? seen : 0;
+    const read = field(key, 'read').at;
+    row.readTo = finite(read) ? read : 0;
   }
   return { refs, rows, removed };
 }
@@ -248,17 +251,19 @@ export function connectorRows(ix: RefIndex): ConnectorRow[] {
       unseen: got.filter((r) => r.at > row.seenAt).length,
       stopped: row.stoppedAt !== null && lastSent.at <= row.stoppedAt,
       until: first.scope === 'day' ? lastSent.at + REPLY_WINDOW_MS : null,
+      readTo: row.readTo,
     });
   }
   return out.sort((a, b) => b.at - a.at || (a.key < b.key ? -1 : 1));
 }
 
-export function watchFor(row: ConnectorRow): ReplyWatch {
-  return {
-    row: row.key, chat: row.chat, scope: row.scope,
-    sent: row.messages.filter((m) => m.dir === 'out').map((m) => ({ id: m.id, at: m.at })),
-  };
-}
+export const sentIn = (row: ConnectorRow): MessageRef[] => row.messages.filter((m) => m.dir === 'out');
+
+export const watchFor = (row: ConnectorRow, sent: readonly MessageRef[]): ReplyWatch =>
+  ({ row: row.key, chat: row.chat, scope: row.scope, sent: sent.map((m) => ({ id: m.id, at: m.at })) });
+
+/** A direct chat's days up to `at` were read after they were over. */
+export const readOps = (row: string, at: number): LwwOp[] => [{ key: rowKey(row, 'read'), value: { at } }];
 
 // ── writing ───────────────────────────────────────────────────────────────
 
@@ -331,17 +336,24 @@ export const applyRefOps = (raw: unknown, ops: readonly LwwOp[], now: number): L
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
 
+/** A day is over for good this long after it ends: a reply sent in its last second has arrived. */
+export const OVER_AFTER_MS = 2 * MIN;
+
 /**
  * How long after the last read a row is read again; null = not by itself
- * (opening its page reads it once, whatever its age).
+ * (coming on screen always reads it once). A direct chat goes on until its
+ * last day has been read after it was over — also when yCal was closed at the
+ * time. A thread has no end: read less and less often, for a year.
  */
 export function readEvery(row: ConnectorRow, onScreen: boolean, now: number): number | null {
   if (row.stopped) return null;
-  const last = row.messages.at(-1)!.at;
-  // Two minutes past the end: a reply sent in the last second is still found.
-  if (row.until !== null && now > row.until + 2 * MIN) return null;
-  const idle = now - last;
-  if (idle > 14 * DAY) return null;
+  if (row.until !== null) {
+    if (now <= row.until + OVER_AFTER_MS) return onScreen ? 30_000 : 5 * MIN;
+    return row.readTo >= row.until ? null : 5 * MIN;
+  }
+  const idle = now - row.messages.at(-1)!.at;
+  if (idle > 365 * DAY) return null;
+  if (idle > 14 * DAY) return DAY;
   if (onScreen) return 30_000;
   return idle <= DAY ? 5 * MIN : 30 * MIN;
 }
@@ -364,6 +376,8 @@ export interface ConnectorSourceView {
   connected: boolean;
   problem: ConnectorProblem | null;
   needed: string[];
+  /** The longest message it takes as one. */
+  maxLength: number;
   /** Who you are there, and where (only while connected). */
   account: string | null;
   workspace: string | null;
@@ -426,9 +440,3 @@ export interface ConnectorsView {
 }
 
 export const CONNECTORS_OFF: ConnectorsView = { enabled: false, sources: [], rows: [], drafts: [] };
-
-/** Same words, whatever the source did to spaces and line ends. */
-export const sameText = (a: string, b: string): boolean => {
-  const n = (s: string): string => s.normalize('NFC').replace(/\s+/g, ' ').trim();
-  return n(a) === n(b);
-};

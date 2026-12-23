@@ -12,8 +12,8 @@ import type { ConnectorChat } from './connectors/types';
 export interface StoredDraft extends ConnectorDraftInput {
   state: ConnectorDraftState;
   problem: ConnectorDraftView['problem'];
-  /** Set from the moment it is being sent: where, and since when. */
-  attempt?: { source: string; workspace: string; chat: ConnectorChat; thread: string | null; since: number };
+  /** Set from the moment it is being sent: where, and since when (`since` by the source's clock, `at` by this Mac's). */
+  attempt?: { source: string; workspace: string; chat: ConnectorChat; thread: string | null; since: number; at: number };
   /** Sent, but connector-refs.json could not be written yet. */
   sent?: { message: FoundMessage; ops: LwwOp[] };
 }

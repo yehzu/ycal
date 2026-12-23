@@ -9,26 +9,26 @@ const ts = (ms) => (ms / 1000).toFixed(6);
 
 /** Slack, as much of it as is used. */
 function slack(now) {
-  const s = { calls: [], scopes: ALL, msgs: [], next: null, page: 200, users: [{ id: 'U0', name: 'me' }, { id: 'U1', profile: { display_name: 'Priya' }, real_name: 'Priya Nair' }, { id: 'U3', name: 'gone', deleted: true }, { id: 'B9', name: 'bot', is_bot: true }] };
+  const s = { calls: [], scopes: ALL, msgs: [], next: null, ahead: 0, page: 200, users: [{ id: 'U0', name: 'me' }, { id: 'U1', profile: { display_name: 'Priya' }, real_name: 'Priya Nair' }, { id: 'U3', name: 'gone', deleted: true }, { id: 'B9', name: 'bot', is_bot: true }] };
   s.add = (channel, user, text, o = {}) => { const m = { channel, user, text, ts: ts(now.t), ...o }; now.t += 1000; s.msgs.push(m); return m.ts; };
   const paged = (list, q, field) => { const from = Number(q.cursor ?? 0); const to = from + Math.min(Number(q.limit ?? 100), s.page); return { ok: true, [field]: list.slice(from, to), response_metadata: { next_cursor: to < list.length ? String(to) : '' } }; };
   const api = {
     'auth.test': () => ({ ok: true, url: 'https://northwind.slack.com/', team: 'Northwind', team_id: 'T1', user: 'me', user_id: 'U0' }),
     'users.list': (q) => paged(s.users, q, 'members'),
-    'users.info': (q) => (q.user === 'UX' ? { ok: true, user: { id: 'UX', real_name: 'Partner Person' } } : { ok: false, error: 'user_not_found' }),
+    'users.info': (q) => { const u = q.user === 'UX' ? { id: 'UX', real_name: 'Partner Person' } : s.users.find((x) => x.id === q.user); return u ? { ok: true, user: u } : { ok: false, error: 'user_not_found' }; },
     'users.conversations': (q) => paged([{ id: 'C1', name: 'office-move' }], q, 'channels'),
     'conversations.info': (q) => ({ ok: true, channel: q.channel === 'D1' ? { id: 'D1', is_im: true, user: 'U1' } : { id: q.channel, name: 'office-move' } }),
     'conversations.open': () => ({ ok: true, channel: { id: 'D1' } }),
     'chat.postMessage': (q) => ({ ok: true, channel: q.channel, ts: s.add(q.channel, 'U0', q.text, q.thread_ts ? { thread_ts: q.thread_ts } : {}) }),
-    'conversations.history': (q) => paged(s.msgs.filter((m) => m.channel === q.channel && (!m.thread_ts || m.thread_ts === m.ts) && Number(m.ts) >= Number(q.oldest) && (!q.latest || Number(m.ts) <= Number(q.latest)))
+    'conversations.history': (q) => paged(s.msgs.filter((m) => m.channel === q.channel && (!m.thread_ts || m.thread_ts === m.ts) && Number(m.ts) >= Number(q.oldest ?? 0) && (!q.latest || Number(m.ts) <= Number(q.latest)))
       .map((m) => { const n = s.msgs.filter((x) => x.thread_ts === m.ts && x !== m).length; return n ? { ...m, thread_ts: m.ts, reply_count: n } : m; }).reverse(), q, 'messages'),
-    'conversations.replies': (q) => { const l = s.msgs.filter((m) => m.channel === q.channel && (m.ts === q.ts || m.thread_ts === q.ts)); return l.length ? paged(l, q, 'messages') : { ok: false, error: 'thread_not_found' }; },
+    'conversations.replies': (q) => { const l = s.msgs.filter((m) => m.channel === q.channel && (m.ts === q.ts || m.thread_ts === q.ts)); return l.length ? paged(l.filter((m) => m.ts === q.ts || (Number(m.ts) >= Number(q.oldest ?? 0) && Number(m.ts) <= Number(q.latest ?? 9e12))), q, 'messages') : { ok: false, error: 'thread_not_found' }; },
   };
   s.fetch = async (url, init) => {
     const method = url.split('/').at(-1); const q = Object.fromEntries(new URLSearchParams(init.body));
     s.calls.push({ method, q, auth: init.headers.Authorization, url });
     if (s.next && (!s.next.on || s.next.on === method)) { const n = s.next; s.next = null; if (n.after) api[method](q); if (n.throw) throw n.throw; return new Response(n.text ?? JSON.stringify(n.body), { status: n.status ?? 200, headers: n.headers ?? {} }); }
-    return new Response(JSON.stringify(api[method](q)), { headers: { 'x-oauth-scopes': s.scopes } });
+    return new Response(JSON.stringify(api[method](q)), { headers: { 'x-oauth-scopes': s.scopes, date: new Date(now.t + s.ahead).toUTCString() } });
   };
   return s;
 }
@@ -37,7 +37,7 @@ function world() {
   const connector = M.createSlackConnector({ key: { get: () => key, set: (k) => { key = k; } }, fetch: s.fetch, now });
   return { s, m: mac({ now, connector }), connector, key: () => key };
 }
-const netError = (code) => Object.assign(new TypeError('fetch failed'), { cause: { code } });
+const netError = (code, syscall) => Object.assign(new TypeError('fetch failed'), { cause: { code, ...(syscall ? { syscall } : {}) } });
 
 {
   const { s, m } = world();
@@ -81,6 +81,8 @@ const netError = (code) => Object.assign(new TypeError('fetch failed'), { cause:
 { // how each failure of a send is taken
   const cases = [
     ['no network at all', { throw: netError('ENOTFOUND') }, 'not-sent', 'offline'],
+    ['Wi-Fi off, no connection made', { throw: netError('ENETUNREACH', 'connect') }, 'not-sent', 'offline'],
+    ['Wi-Fi gone while waiting (review 9)', { throw: netError('EHOSTUNREACH', 'read') }, 'checking'],
     ['cut off half-way', { throw: netError('ECONNRESET') }, 'checking'],
     ['time out', { throw: new DOMException('aborted', 'AbortError') }, 'checking'],
     ['Slack broke (500)', { status: 500, text: '<html>' }, 'checking'],
@@ -107,6 +109,27 @@ const netError = (code) => Object.assign(new TypeError('fetch failed'), { cause:
   const w2 = await write(e.m, { target: OFFICE, text: 'See https://a.b 😀 &co' });
   check('…also as Slack writes it back: links marked up, emoji by name', w2.result.ok && e.m.service.view().drafts.length === 0);
 }
+{ // found again whatever Slack makes of the text (review 1)
+  const pairs = [['Meet at 10:30👍', 'Meet at 10:30:+1:'], ['ETA:5pm👍 ok', 'ETA:5pm:thumbsup: ok'], ['Status:done✅', 'Status:done:white_check_mark:'], ['1️⃣ first', ':one: first'], ['🏴󠁧󠁢󠁥󠁮󠁧󠁿 go', ':flag-england: go'], ['👍', ':+1:'],
+    ['a (b) [c] *d* $1 ^x| \\ - /', 'a (b) [c] *d* $1 ^x| \\ - /'], ['two\n\nlines ', 'two\nlines'], ['👨‍👩‍👧 home', ':man-woman-girl: home'], ['🇹🇼 台灣', ':flag-tw: 台灣'], ['got :smile: typed', 'got :smile: typed']];
+  check('the text as Slack hands it back is recognised', pairs.every(([a, b]) => M.sameAsSent(a, b)), pairs.filter(([a, b]) => !M.sameAsSent(a, b)));
+  const not = [['Meet at 10:30', 'Meet at 10:45'], ['OK', 'OK then'], ['👍', 'yes'], ['yes 👍', 'yes no'], ['a.b', 'axb']];
+  check('…and another text is not', not.every(([a, b]) => !M.sameAsSent(a, b)), not.filter(([a, b]) => M.sameAsSent(a, b)));
+  const { s, m } = world(); s.ahead = -3 * MIN; await m.service.targets(); // this Mac's clock is 3 minutes fast
+  s.next = { on: 'chat.postMessage', throw: netError('ECONNRESET') }; s.msgs.push({ channel: 'C1', user: 'U0', ts: ts(m.now.t - 3 * MIN + 1000), text: 'skewed' });
+  check('a Mac whose clock is fast still finds it', (await write(m, { target: OFFICE, text: 'skewed' })).result.ok);
+}
+{ // a big workspace (review 7), and a thread under the other side's message
+  const { s, m, connector } = world(); for (let k = 0; k < 12_000; k++) s.users.push({ id: `Z${k}`, name: `z${k}`, deleted: k % 2 === 0 }); s.page = 1000;
+  check('thousands of people: there is a list to pick from', (await connector.targets()).some((x) => x.name === 'Priya'));
+  const n = s.calls.filter((c) => c.method === 'users.list').length; await connector.targets();
+  check('…asked for once', s.calls.filter((c) => c.method === 'users.list').length === n);
+  const w = world(); await write(w.m, { target: PRIYA, text: 'Hi' }); const theirs = w.s.add('D1', 'U1', 'look'); w.s.add('D1', 'U1', 'in my own thread', { thread_ts: theirs }); await readNow(w.m);
+  check('direct chat: what they add in a thread under their own message comes in', texts(rows(w.m)[0]).includes('in my own thread') && !w.s.calls.some((c) => c.method === 'users.list' && c.q.x), texts(rows(w.m)[0]));
+  const g = world(); g.s.next = { on: 'chat.postMessage', body: null }; const f0 = g.s.fetch; void f0; g.s.next = null;
+  const c = g.connector; const sent = c.send({ chat: 'C1', scope: 'thread' }, 'x', { thread: null }); c.setKey(null);
+  check('disconnected while it goes out: the link is whole all the same', (await sent.catch(() => ({ link: 'refused' }))).link !== '');
+}
 {
   const { s, m, connector } = world(); s.scopes = ALL.replace('chat:write,', '');
   await m.service.targets(); let v = m.service.view().sources[0];
@@ -117,8 +140,8 @@ const netError = (code) => Object.assign(new TypeError('fetch failed'), { cause:
   check('people and channels to pick from: not yourself, bots or people who left', t.join() === '#office-move,Priya', t);
 }
 {
-  const { s, m, key } = world(); s.next = { on: 'auth.test', body: { ok: false, error: 'invalid_auth' } };
-  check('a refused key is not kept', !(await m.service.connect('slack', 'bad')).ok && key() === null);
+  const { s, m, key } = world(); void s; s.next = { on: 'auth.test', body: { ok: false, error: 'invalid_auth' } };
+  check('a refused key is not kept, and the one before it is', !(await m.service.connect('slack', 'bad')).ok && key() === TOKEN);
   const e = world(); e.s.next = { on: 'auth.test', body: { ok: true, url: 'https://evil.example/', team_id: 'T1', user_id: 'U0' } };
   await e.m.service.targets();
   check('links are only ever built on slack.com', e.connector.link('C1', '1.2', null) === '');

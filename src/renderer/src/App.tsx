@@ -31,6 +31,7 @@ import { SearchPalette } from './components/SearchPalette';
 import { NotesView } from './components/NotesView';
 import { IntentsView } from './components/IntentsView';
 import { useIntents } from './intents';
+import { ConnectorsCtx, useConnectors } from './connectors';
 import { stripIntentsPlaceholder } from '@shared/recorderPrompt';
 import { FreshCtx, IntentCtx, IntentPage } from './components/IntentsUI';
 import { isFullyReadOnlyEvent, presentForVisibleCalendars } from './calRoles';
@@ -421,6 +422,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     now: today,
   });
   const intentUi = useMemo(() => ({ store: intents, openIntent }), [intents, openIntent]);
+  const connectors = useConnectors();
   // The intents tab is hidden with zero intents; leave it if the last one goes.
   useEffect(() => {
     if (view === 'intents' && !intents.hasIntents) setView('month');
@@ -795,6 +797,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   return (
     <UnreadCtx.Provider value={unread}>
     <IntentCtx.Provider value={intentUi}>
+    <ConnectorsCtx.Provider value={connectors}>
     <FreshCtx.Provider value={intents.freshIds}>
     <div className="desktop">
       <div className="mac-window">
@@ -1084,6 +1087,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       <UpdateOverlay />
     </div>
     </FreshCtx.Provider>
+    </ConnectorsCtx.Provider>
     </IntentCtx.Provider>
     </UnreadCtx.Provider>
   );

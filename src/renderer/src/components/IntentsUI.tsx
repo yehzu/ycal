@@ -24,6 +24,7 @@ import type { ResummarizeBatchStatus } from '@shared/resummarizeBatch';
 import { legacyActionDone, toggleActionDone } from '@shared/noteActionDone';
 import { isAdhocRecordingId, noteAsEvent } from '@shared/noteEvent';
 import { OutsideBadge } from './OutsideBadge';
+import { useIntentMessages } from './ConnectorsUI';
 
 // ── context (calendar views + popover read it; null = feature off) ────────
 
@@ -606,6 +607,8 @@ export function IntentPage({
   }), [winEvents, olderEvents, resolve, scope]);
   const olderIdSet = useMemo(() => new Set(olderEvents.map((e) => e.id)), [olderEvents]);
   const nowMs = now.getTime();
+  // Messages sent from here and their replies; null with connectors off.
+  const msgs = useIntentMessages({ alias: store.state.alias, intentId, scope, since: store.olderFrom ?? store.windowStart });
   const past = useMemo(() => matching.filter((e) => Date.parse(e.start) < nowMs)
     .sort((a, b) => Date.parse(b.start) - Date.parse(a.start)), [matching, nowMs]);
   const next = useMemo(() => matching.filter((e) => Date.parse(e.start) >= nowMs)
@@ -674,24 +677,25 @@ export function IntentPage({
       <div className="c-in">
         <button className="f-back" onClick={onBack}>← {backLabel}<span className="kbd">Esc</span></button>
         {crumb && <div className="c-crumb">{crumb}</div>}
-        <IntentContextEditor store={store} intent={intent} />
+        <IntentContextEditor store={store} intent={intent} action={msgs?.button} />
         <div className="c-stats">
-          <span><b>{past.length}</b> events · <b>{hours.toFixed(1)}h</b></span>
+          <span><b>{past.length}</b> events · <b>{hours.toFixed(1)}h</b>{msgs?.any && <> · <b>{msgs.count}</b> message{msgs.count === 1 ? '' : 's'}</>}</span>
           {kids.map((k) => <IntentTag key={k.id} intent={k} onOpen={open} />)}
           <ResummarizeIntent past={past} notesById={notesById} notes={notes} isChild={(id) => { const a = resolve(past.find((e) => e.id === id)!); return a.state === 'filed' && !a.ids.includes(intentId); }} olderIds={olderIdSet} />
         </div>
+        {msgs?.composer}
         <div className="c-grid">
           <div>
-            <h4>Timeline</h4>
-            {past.length === 0 && <p className="mute">Nothing filed here in the last {INTENT_WINDOW_DAYS} days.</p>}
-            {past.map((e) => {
+            {msgs ? msgs.header : <h4>Timeline</h4>}
+            {past.length === 0 && !msgs?.any && <p className="mute">Nothing filed here in the last {INTENT_WINDOW_DAYS} days.</p>}
+            {((list: Array<{ at: number; el: JSX.Element }>) => (msgs ? msgs.timeline(list) : list.map((x) => x.el)))(past.map((e) => {
               const n = notesById.get(e.id);
               const a = store.resolve(e);
               const others = a.state === 'filed' ? a.ids.filter((x) => !scope.has(x)) : [];
               const head = n ? (notes.bases[n.id]
                 ? effectiveNote(notes.bases[n.id], notes.overlay.notes[n.id]).summary[0]
                 : n.summaryHead) : undefined;
-              return (
+              return { at: Date.parse(e.start), el: (
                 <div
                   key={e.id}
                   className="c-ev"
@@ -707,8 +711,8 @@ export function IntentPage({
                     {head && <p>{head}</p>}
                   </div>
                 </div>
-              );
-            })}
+              ) };
+            }))}
             <button className="f-lnk c-older" onClick={store.loadOlder}>
               Show older (before {md(new Date(store.olderFrom ?? store.windowStart).toISOString())})
             </button>
@@ -721,6 +725,7 @@ export function IntentPage({
                 <span>{fmtGroup(new Date(next.start), now)} · {formatTime(new Date(next.start))}</span>
               </div>
             ) : <p className="mute">—</p>}
+            {msgs?.chats}
             {decisionGroups.length > 0 && (
               <>
                 <h4>Decisions</h4>
@@ -769,7 +774,7 @@ export function IntentPage({
  * title line, so the page takes no extra space. Saved through ordinary
  * commands ('goal' / 'description': LWW keys `i|<id>|goal|description`).
  */
-function IntentContextEditor({ store, intent }: { store: IntentsStore; intent: Intent }) {
+function IntentContextEditor({ store, intent, action }: { store: IntentsStore; intent: Intent; action?: JSX.Element }) {
   const [edit, setEdit] = useState<'goal' | 'description' | null>(null);
   const [draft, setDraft] = useState('');
   const [err, setErr] = useState<string | null>(null);
@@ -802,6 +807,7 @@ function IntentContextEditor({ store, intent }: { store: IntentsStore; intent: I
             Add a goal or description
           </button>
         )}
+        {action}
       </h1>
       {!empty && (
         <div className="c-ctx">

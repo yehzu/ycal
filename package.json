@@ -43,6 +43,7 @@
     "test:offline": "node tests/offline/check.mjs && node tests/offline/watch.mjs && node tests/offline/recorder.mjs && node tests/offline/mirror.mjs",
     "test:offline-ui": "node tests/offline/ui.mjs",
     "test:connectors": "node tests/connectors/replies.mjs && node tests/connectors/sending.mjs && node tests/connectors/slack.mjs && node tests/connectors/wiring.mjs",
+    "test:connectors-ui": "node tests/connectors/ui.mjs",
     "test:launch": "node tests/launch/check.mjs",
     "test:voiceprint": "node tests/voiceprint/check.mjs",
     "test:notes-list": "node tests/notes-list/check.mjs",
