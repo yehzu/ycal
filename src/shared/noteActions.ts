@@ -147,7 +147,8 @@ export function dropCopies(base: Lists, ov: NoteOverlay): NoteOverlay {
   for (const k of ['summary', 'decisions'] as const) if (ov[k] && !ownList(base, ov, k)) delete next[k];
   if (ov.actions && !ownActionList(base, ov)) {
     const keys = actionKeys(base.actions);
-    const done = Object.fromEntries(ov.actions.flatMap((a, i) => (a.done && keys[i] !== undefined ? [[keys[i], true]] : [])));
+    // The copy has the latest state: an untick there also undoes an older tick here.
+    const done = Object.fromEntries(ov.actions.flatMap((a, i) => (a.done || ov.actionDone?.[keys[i]] ? [[keys[i], a.done]] : [])));
     if (Object.keys(done).length) next.actionDone = { ...(ov.actionDone ?? {}), ...done };
     delete next.actions;
   }

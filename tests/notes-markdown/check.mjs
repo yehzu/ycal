@@ -157,6 +157,7 @@ eq('…and it reads the fixed words, with the Due dates', [E.effectiveLists(base
 // Before a re-summary the copies go, what they carried stays.
 const dropped = A.dropCopies(base, frozen);
 eq('a copy leaves its fixes and ticks behind', [Object.keys(dropped).sort(), dropped.textFixes, dropped.actionDone], [['actionDone', 'resolvedTermIds', 'textFixes'], [{ heard: 'Akme', correct: 'Acme' }], { 'send the summary today#0': true }]);
+eq('…an untick in the copy too', A.dropCopies(base, { ...frozen, actionDone: { 'fix two tickets#0': true } }).actionDone, { 'fix two tickets#0': false, 'send the summary today#0': true });
 const nextBase = { ...base, summary: ['new'], decisions: ['new d'], terms: [], actions: [act('Send the summary today', 'Me', 0), act('New one', 'Me', 1)], markdown: undefined };
 eq('…so the next summary shows, the tick still on its item', [A.ownList(nextBase, dropped, 'summary'), shown(dropped, nextBase).map((a) => a.done)], [null, [true, false]]);
 eq('a real edit is not dropped', A.dropCopies(base, { summary: ['mine'], decisions: base.decisions, decisionsOwn: true }), { summary: ['mine'], decisions: base.decisions, decisionsOwn: true });
