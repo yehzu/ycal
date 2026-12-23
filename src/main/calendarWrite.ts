@@ -99,7 +99,7 @@ const startOf = (ev: GEvent): string => ev.start?.dateTime ?? `${ev.start?.date}
 const getEvent = async (accountId: string, eventId: string): Promise<GEvent> =>
   (await onCalendar(accountId, 'events.get', (c, o) => c.events.get({ calendarId: 'primary', eventId }, o))).data;
 
-async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, note: string, notify: 'all' | 'none'): Promise<GEvent> {
+async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, /** undefined: as it is */ note: string | undefined, notify: 'all' | 'none'): Promise<GEvent> {
   const self = selfOf(ev);
   if (!ev.id || !self?.email || ev.status === 'cancelled') throw new Failed('gone', 'You’re not on this event’s guest list any more.');
   const id = ev.id;
@@ -107,7 +107,7 @@ async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, no
   const send = async (): Promise<GEvent> => (await onCalendar(accountId, 'events.patch', (c, o) => c.events.patch({
       calendarId: 'primary', eventId: id, sendUpdates: notify,
       // attendeesOmitted: this is one guest's own answer, not the guest list.
-      requestBody: { attendeesOmitted: true, attendees: [{ email: self.email, responseStatus: answer, ...(note ? { comment: note } : {}) }] },
+      requestBody: { attendeesOmitted: true, attendees: [{ email: self.email, responseStatus: answer, ...(note !== undefined ? { comment: note } : {}) }] },
     }, { ...o, ...ONCE }))).data;
   let sent: GEvent;
   try {
@@ -185,22 +185,90 @@ export async function canAnswerFollowing(req: Pick<ReplyRequest, 'accountId' | '
   } catch { return true; }
 }
 
+// Google answers every date of a series with it, also one the user had answered
+// by itself: "No, on leave that week" turns into a yes nobody meant. Those are
+// written back right after. What is not back yet is kept here, by series:
+// Google doesn't show it any more.
+interface Owed { answer: InviteAnswer; dates: Map<string, GEvent> }
+const owed = new Map<string, Owed>();
+const owedKey = (accountId: string, seriesId: string | null | undefined): string => `${accountId}|${seriesId}`;
+
+/** The dates whose own answer (or note) a new answer to the series would replace; the same answer as `first` has is being changed. */
+async function ownAnswers(accountId: string, series: GEvent, first: GEvent, answer: InviteAnswer): Promise<GEvent[]> {
+  const out: GEvent[] = [];
+  let pageToken: string | undefined;
+  do {
+    const pt = pageToken;
+    // Not expanded: the series, and only those of its dates that were changed.
+    const { data } = await onCalendar(accountId, 'events.list', (c, o) =>
+      c.events.list({ calendarId: 'primary', iCalUID: series.iCalUID!, singleEvents: false, maxResults: 250, pageToken: pt }, o));
+    out.push(...(data.items ?? []));
+    pageToken = data.nextPageToken ?? undefined;
+  } while (pageToken);
+  return out.filter((e) => e.recurringEventId === series.id && e.status !== 'cancelled' && selfOf(e)
+    && answerOf(e) !== 'needsAction' && answerOf(e) !== answerOf(first) && (answerOf(e) !== answer || selfOf(e)!.comment));
+}
+
+/** Writes back what is owed; `later`: only where the series' answer still stands. Null when all is back. */
+async function putBack(accountId: string, seriesId: string, later: boolean): Promise<WriteResult | null> {
+  const key = owedKey(accountId, seriesId);
+  const o = owed.get(key);
+  if (!o) return null;
+  let failed: Failed | null = null;
+  const todo = [...o.dates.values()];
+  const back: GEvent[] = [];
+  const worker = async (): Promise<void> => {
+    for (let e = todo.shift(); e; e = todo.shift()) {
+      try {
+        const now = later ? await getEvent(accountId, e.id!) : e;
+        if (!later || answerOf(now) === o.answer) back.push(await answerOne(accountId, now, answerOf(e) as InviteAnswer, selfOf(e)!.comment ?? '', 'none'));
+      } catch (x) {
+        const f = failure(x);
+        if (f.reason !== 'gone') { failed ??= f; continue; }
+      }
+      o.dates.delete(e.id!);
+    }
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, worker));
+  recordReplies(shaped(accountId, back));
+  if (!failed) { owed.delete(key); return null; }
+  const left = [...o.dates.values()].sort((a, b) => Date.parse(startOf(a)) - Date.parse(startOf(b)));
+  const day = (e: GEvent): string => new Date(startOf(e)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(e.start?.date ? { timeZone: 'UTC' } : {}) });
+  const names = left.slice(0, 3).map(day).join(', ') + (left.length > 3 ? ` and ${left.length - 3} more` : '');
+  return { ok: false, reason: 'partial', message: `Your reply went out, but it also replaced your own answer for ${names}. ${(failed as Failed).message}`, resume: { told: true, was: null, whole: true } };
+}
+
 async function answerSeries(
-  accountId: string, first: GEvent, answer: InviteAnswer, note: string, scope: ReplyScope, resume: Resume | undefined,
+  accountId: string, first: GEvent, answer: InviteAnswer, note: string | undefined, scope: ReplyScope, resume: Resume | undefined,
 ): Promise<WriteResult> {
   const seriesId = first.recurringEventId!;
   const from = Date.parse(startOf(first));
-  if (!resume && (scope === 'all' || await untouchedBefore(accountId, seriesId, from))) {
-    const series = await getEvent(accountId, seriesId);
-    const was = answerOf(series);
-    await answerOne(accountId, series, answer, note, 'all');
-    // And that is all that is written. A date with an answer of its own keeps
-    // it: "No, on leave that week" must not turn into a yes nobody hears of.
-    // One still showing `was` may just not have caught up: not counted as kept.
+  // Left over from the last time: first, or it would count as what the user wants.
+  const before = await putBack(accountId, seriesId, true);
+  if (before) return before;
+  if (resume ? resume.whole : scope === 'all' || await untouchedBefore(accountId, seriesId, from)) {
+    // Nothing is sent before it is known what has to be put back.
+    const asking = (e: unknown): never => { const f = failure(e); throw f.reason === 'unknown' ? new Failed('offline', 'Google can’t be reached.') : f; };
+    const series = await getEvent(accountId, seriesId).catch(asking);
+    const own = await ownAnswers(accountId, series, first, answer).catch(asking);
+    if (own.length > MAX_DATES) throw new Failed('refused', 'Too many dates of this series have an answer of their own. Answer them one by one.');
+    const key = owedKey(accountId, seriesId);
+    if (own.length > 0) owed.set(key, { answer, dates: new Map(own.map((e) => [e.id!, e])) });
+    try {
+      await answerOne(accountId, series, answer, resume?.told ? undefined : note, resume?.told ? 'none' : 'all');
+    } catch (e) {
+      const f = failure(e);
+      if (f.reason !== 'unknown') { owed.delete(key); throw f; }
+      return { ok: false, reason: 'unknown', message: f.message, resume: { told: false, was: null, whole: true } };
+    }
+    const after = await putBack(accountId, seriesId, false);
+    // A date still showing its old answer has not caught up: not on screen yet, nor called kept.
     const now = await datesFrom(accountId, seriesId, from).catch(() => []);
-    const events = shaped(accountId, now.filter((e) => answerOf(e) === answer));
+    const mine = new Set(own.map((e) => e.id));
+    const events = shaped(accountId, now.filter((e) => answerOf(e) === answer || mine.has(e.id)));
     recordReplies(events);
-    const { kept } = sortDates(now, answer, was);
+    if (after) return { ...after, events };
+    const kept = own.filter((e) => answerOf(e) !== answer && Date.parse(startOf(e)) >= from).length;
     return { ok: true, events, ...(kept > 0 ? { kept } : {}) };
   }
   const dates = await datesFrom(accountId, seriesId, from);
@@ -213,7 +281,7 @@ async function answerSeries(
   const one = async (e: GEvent): Promise<void> => {
     const quiet = told;
     try {
-      rows.push(await answerOne(accountId, e, answer, quiet ? '' : note, quiet ? 'none' : 'all'));
+      rows.push(await answerOne(accountId, e, answer, quiet ? undefined : note, quiet ? 'none' : 'all'));
       told = true;
     } catch (x) { failed ??= failure(x); }
   };
@@ -239,7 +307,7 @@ function shaped(accountId: string, evs: GEvent[]): CalendarEvent[] {
 
 export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
   return run(req.accountId, async () => {
-    const note = (req.note ?? '').trim().slice(0, 500);
+    const note = (req.note ?? '').trim().slice(0, 500) || undefined;
     if (!['accepted', 'tentative', 'declined'].includes(req.answer)) throw new Failed('refused', 'Not a reply.');
     const ev = await getEvent(req.accountId, req.eventId).catch((e) => {
       const f = failure(e);
@@ -248,6 +316,7 @@ export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
     if (selfOf(ev)?.organizer || ev.organizer?.self) throw new Failed('refused', 'You’re the organizer of this event.');
     if (req.scope !== 'this' && ev.recurringEventId) return answerSeries(req.accountId, ev, req.answer, note, req.scope, req.resume);
     const events = shaped(req.accountId, [await answerOne(req.accountId, ev, req.answer, note, 'all')]);
+    owed.get(owedKey(req.accountId, ev.recurringEventId))?.dates.delete(ev.id!);     // the later answer counts
     recordReplies(events);
     return { ok: true, events };
   });

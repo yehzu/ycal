@@ -250,7 +250,7 @@ const scenarios = {
   },
 
   async listAsks() {
-    const u = await open({ seed: (G) => { const d = G.weekly('s', 'Weekly sync', at(1, 13), 5); d[2].own = true; d[2].attendees[1].responseStatus = 'declined'; } });
+    const u = await open({ seed: (G) => { const d = G.weekly('s', 'Weekly sync', at(1, 13), 5); d[2].attendees[1].responseStatus = 'declined'; } });
     await u.event('Weekly sync');
     u.G.set((q) => (/\/instances$/.test(q.path) ? { delay: 300 } : 'ok'));
     await u.page.evaluate(() => document.querySelector('[aria-label="Yes: Weekly sync"]').click());
@@ -260,7 +260,7 @@ const scenarios = {
     await u.page.waitForSelector('.wr-wait');
     u.G.set('ok');
     check('the series answered, a date with its own answer said', await u.toast(), 'Replied Yes · Weekly sync · this and following · 1 date kept another answer');
-    check('… and written once', [u.G.writes.length, u.G.mine('s_2').responseStatus], [1, 'declined']);
+    check('… the organizer told once, that date put back', [u.G.writes.map((x) => [x.eventId, x.sendUpdates]), u.G.mine('s_2').responseStatus], [[['s', 'all'], ['s_2', 'none']], 'declined']);
     check('list asks: no errors', u.errors, []);
   },
 

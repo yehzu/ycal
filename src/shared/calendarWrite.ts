@@ -13,12 +13,14 @@ export const ANSWER_WORD: Record<InviteAnswer, string> = { accepted: 'Yes', tent
 /** This event only; this and every later one of its series; or the whole series. */
 export type ReplyScope = 'this' | 'following' | 'all';
 
-/** A series answered date by date and cut short: what trying again has to know. */
+/** A series whose answering was cut short: what trying again has to know. */
 export interface Resume {
   /** The organizer has heard already. */
   told: boolean;
   /** The answer being changed: what the date it started from had before. */
   was: CalendarEvent['rsvp'];
+  /** The series itself was being answered, not date by date. */
+  whole?: true;
 }
 
 export interface ReplyRequest {
@@ -52,7 +54,8 @@ export interface CreateRequest {
 // refused     Google said no
 // gone        the event is not there any more
 // unknown     no answer: it may or may not have gone through
-// partial     some dates of a series were answered, others not
+// partial     some dates of a series were answered, others not; or it was, and
+//             a date's own answer could not be put back
 export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown' | 'partial';
 
 export type WriteResult =
