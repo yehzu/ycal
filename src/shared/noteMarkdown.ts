@@ -83,14 +83,14 @@ export function splitSections(md: string): NoteSection[] {
  * How a note opens: `open` is read at once — what the file says before its
  * first known section, and the summary — and `folded` is one line each until
  * clicked, in the file's order. The action section stays among those, to mark
- * the place of everybody else's items. The speaker mapping is not shown: the
- * names are on the transcript.
+ * the place of everybody else's items. Not shown: the speaker mapping (the
+ * names are on the transcript) and a bare title line (the page has the title).
  */
 export function arrangeNote(sections: readonly NoteSection[]): { open: NoteSection[]; folded: NoteSection[] } {
   const known = sections.findIndex((s) => s.key !== 'other');
   const isOpen = (s: NoteSection, i: number): boolean => s.key === 'summary' || (s.key === 'other' && (known < 0 || i < known));
   return {
-    open: sections.filter(isOpen),
+    open: sections.filter((s, i) => isOpen(s, i) && (s.key !== 'other' || known < 0 || !!s.body.trim())),
     folded: sections.filter((s, i) => !isOpen(s, i) && s.key !== 'speakers'),
   };
 }
