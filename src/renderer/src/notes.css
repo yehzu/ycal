@@ -524,7 +524,7 @@
   align-items: baseline;
   justify-content: space-between;
 }
-.nt-section-h .add {
+.nt-section-h .add, .nt-fold-h .add {
   appearance: none;
   background: transparent;
   border: 0;
@@ -536,7 +536,7 @@
   color: var(--ink-faint);
   cursor: pointer;
 }
-.nt-section-h .add:hover { color: var(--ink); }
+.nt-section-h .add:hover, .nt-fold-h .add:hover { color: var(--ink); }
 
 /* Editable prose — shared affordance */
 [data-nt-edit] {
@@ -1650,6 +1650,25 @@ mark.nt-hl {
 .nt-sec-edit-b { display: flex; gap: 8px; align-items: center; margin-top: 7px; }
 .nt-sec-edit-b > span { flex: 1; font-size: 11.5px; color: var(--ink-mute); }
 
+/* ── A section as one line that unfolds ── */
+.nt-folds { margin-top: 26px; border-top: 0.5px solid var(--rule); }
+.nt-folds:empty { display: none; }
+.nt-section.nt-fold { margin-top: 0; border-bottom: 0.5px solid var(--rule); }
+.nt-fold-h { display: flex; align-items: baseline; gap: 14px; }
+.nt-fold-b {
+  appearance: none; flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; text-align: left;
+  background: transparent; border: 0; border-radius: 2px; padding: 10px 2px; cursor: pointer;
+  font-family: var(--serif-body); font-size: 14px; font-weight: 600; color: var(--ink);
+}
+.nt-fold-b:hover { background: color-mix(in srgb, var(--ink) 3.5%, transparent); }
+.nt-fold-b:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--rule); }
+.nt-fold-b .chev { flex: none; align-self: center; width: 12px; line-height: 1; text-align: center; font-size: 13px; color: var(--ink-soft); transition: transform 120ms; }
+.nt-fold-b .chev.open { transform: rotate(90deg); }
+.nt-fold-b .c { font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--ink-mute); }
+.nt-fold-c { padding: 2px 0 14px 22px; }
+.nt-fold-c .nt-md { color: var(--ink-soft); }
+.nt-fold-c .nt-ag-g:last-child { margin-bottom: 0; }
+
 /* ── Action items, one group per person (NoteActions) ── */
 .nt-ag-g { margin: 0 0 14px; }
 .nt-ag-h { font-family: var(--serif-body); font-size: 13px; font-weight: 600; color: var(--ink-soft); margin: 0 0 2px; }
@@ -1690,3 +1709,9 @@ mark.nt-hl {
 .nt-digest .nt-ag ul { padding-left: 0; }
 .nt-digest .nt-md table { font-size: 12px; }
 .nt-digest .nt-ag-g { margin-bottom: 8px; }
+.nt-digest .nt-none { font: inherit; }
+.nt-digest .nt-folds { margin: 14px 0 20px; }
+.nt-digest .nt-section.nt-fold { margin-bottom: 0; }
+.nt-digest .nt-fold-b { font: inherit; font-weight: 600; padding: 7px 0; gap: 6px; }
+.nt-digest .nt-fold-c { padding: 0 0 10px 18px; }
+.nt-digest .nt-fold-c .nt-md { color: inherit; }
