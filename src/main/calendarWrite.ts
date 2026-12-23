@@ -5,9 +5,6 @@
 // success is what Google's own answer says (not a 200), and a write that got
 // no answer is looked up before it is called failed.
 import { createHash } from 'node:crypto';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { app } from 'electron';
 import type { calendar_v3 } from 'googleapis';
 import { accountGrantedScopes } from './auth';
 import { onCalendar, ownedCalendars, recordCreated, recordReplies, shapeEvent } from './calendar';
@@ -16,18 +13,12 @@ import { getUiSettings } from './settings';
 import { getAccount, listAccounts } from './tokenStore';
 import {
   CALENDAR_WRITE_SCOPE, isEmail,
-  type CreateRequest, type InviteAnswer, type ReplyRequest, type ReplyScope, type Resume, type WriteFailure, type WriteResult, type WriteStatus,
+  type CreateRequest, type InviteAnswer, type ReplyRequest, type WriteFailure, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import type { CalendarEvent } from '@shared/types';
 
 type GEvent = calendar_v3.Schema$Event;
 
-// "This and following" has no API of its own. A series with nothing answered
-// before that date is answered as a whole; otherwise date by date, this far
-// ahead, and only when that is not too many writes.
-const FOLLOWING_DAYS = 366;
-const MAX_DATES = 60;
-const AT_ONCE = 4;
 /** Waits before a write Google turned away for coming too fast is sent again. */
 const BACKOFF_MS = [1_000, 2_000, 4_000];
 
@@ -75,7 +66,6 @@ async function allowed(accountId: string): Promise<void> {
 
 export async function calendarWriteStatus(): Promise<WriteStatus> {
   if (!calendarWriteEnabled()) return { enabled: false, accounts: {} };
-  void settleOwed();
   const accounts = await Promise.all(listAccounts().map(async (a) => {
     const scopes = await accountGrantedScopes(a);
     return [a.id, scopes && scopes.includes(CALENDAR_WRITE_SCOPE)] as const;
@@ -97,21 +87,20 @@ async function run(accountId: string, fn: () => Promise<WriteResult>): Promise<W
 // ── replying ────────────────────────────────────────────────────────────
 
 const selfOf = (ev: GEvent) => (ev.attendees ?? []).find((a) => a.self);
-const startOf = (ev: GEvent): string => ev.start?.dateTime ?? `${ev.start?.date}T00:00:00Z`;
 
 /** The user's own copy: always the primary calendar, whatever the window shows. */
 const getEvent = async (accountId: string, eventId: string): Promise<GEvent> =>
   (await onCalendar(accountId, 'events.get', (c, o) => c.events.get({ calendarId: 'primary', eventId }, o))).data;
 
-async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, /** undefined: as it is */ note: string | undefined, notify: 'all' | 'none'): Promise<GEvent> {
+async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, note: string): Promise<GEvent> {
   const self = selfOf(ev);
   if (!ev.id || !self?.email || ev.status === 'cancelled') throw new Failed('gone', 'You’re not on this event’s guest list any more.');
   const id = ev.id;
   const took = (x: GEvent): boolean => selfOf(x)?.responseStatus === answer;
   const send = async (): Promise<GEvent> => (await onCalendar(accountId, 'events.patch', (c, o) => c.events.patch({
-      calendarId: 'primary', eventId: id, sendUpdates: notify,
+      calendarId: 'primary', eventId: id, sendUpdates: 'all',
       // attendeesOmitted: this is one guest's own answer, not the guest list.
-      requestBody: { attendeesOmitted: true, attendees: [{ email: self.email, responseStatus: answer, ...(note !== undefined ? { comment: note } : {}) }] },
+      requestBody: { attendeesOmitted: true, attendees: [{ email: self.email, responseStatus: answer, ...(note ? { comment: note } : {}) }] },
     }, { ...o, ...ONCE }))).data;
   let sent: GEvent;
   try {
@@ -135,95 +124,7 @@ async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, /*
   return now;
 }
 
-async function instances(accountId: string, seriesId: string, range: { timeMin?: string; timeMax?: string }, max?: number): Promise<GEvent[]> {
-  const out: GEvent[] = [];
-  let pageToken: string | undefined;
-  do {
-    const pt = pageToken;
-    const res = await onCalendar(accountId, 'events.instances', (c, o) =>
-      c.events.instances({ calendarId: 'primary', eventId: seriesId, ...range, maxResults: max ?? 250, pageToken: pt }, o));
-    out.push(...(res.data.items ?? []));
-    pageToken = max ? undefined : res.data.nextPageToken ?? undefined;
-  } while (pageToken);
-  return out;
-}
-
-const iso = (ms: number): string => new Date(ms).toISOString();
-
-/** Has the user answered none of the series' dates before `from`? */
-async function untouchedBefore(accountId: string, seriesId: string, from: number): Promise<boolean> {
-  return (await instances(accountId, seriesId, { timeMax: iso(from) }))
-    .filter((e) => Date.parse(startOf(e)) < from && e.status !== 'cancelled')
-    .every((e) => (selfOf(e)?.responseStatus ?? 'needsAction') === 'needsAction');
-}
-
-/** The series' dates from `from` on that the user is invited to, in order. */
-async function datesFrom(accountId: string, seriesId: string, from: number): Promise<GEvent[]> {
-  return (await instances(accountId, seriesId, { timeMin: iso(from), timeMax: iso(from + FOLLOWING_DAYS * 86_400_000) }))
-    .filter((e) => Date.parse(startOf(e)) >= from && e.status !== 'cancelled' && selfOf(e))
-    .sort((a, b) => Date.parse(startOf(a)) - Date.parse(startOf(b)));
-}
-
-const answerOf = (e: GEvent): Resume['was'] => (selfOf(e)?.responseStatus ?? null) as Resume['was'];
-
-/**
- * Date by date, only what the user is changing is changed: dates still
- * unanswered, and those with the answer the first one had (`was`). Any other
- * answer was given to that date by itself and is kept.
- */
-function sortDates(dates: GEvent[], answer: InviteAnswer, was: Resume['was']): { done: GEvent[]; todo: GEvent[]; kept: number } {
-  const done = dates.filter((e) => answerOf(e) === answer);
-  const todo = dates.filter((e) => answerOf(e) !== answer && (answerOf(e) === 'needsAction' || answerOf(e) === was));
-  return { done, todo, kept: dates.length - done.length - todo.length };
-}
-
-/** May "this and following" be offered? When it can't be told, yes: sending says what is wrong. */
-export async function canAnswerFollowing(req: Pick<ReplyRequest, 'accountId' | 'eventId' | 'answer'>): Promise<boolean> {
-  try {
-    await allowed(req.accountId);
-    const ev = await getEvent(req.accountId, req.eventId);
-    if (!ev.recurringEventId) return true;
-    const from = Date.parse(startOf(ev));
-    return await untouchedBefore(req.accountId, ev.recurringEventId, from)
-      || sortDates(await datesFrom(req.accountId, ev.recurringEventId, from), req.answer, answerOf(ev)).todo.length <= MAX_DATES;
-  } catch { return true; }
-}
-
-// Google answers every date of a series with it, also one the user had answered
-// by itself: "No, on leave that week" turns into a yes nobody meant. Those are
-// written back right after. What is not back yet is on disk before the series
-// is answered, for Google doesn't show it any more: yCal may be quit, or the
-// network gone, in between. Per device: only this Mac knows it is half done.
-interface Owed { accountId: string; seriesId: string; /** what the series was answered */ answer: InviteAnswer; dates: OwnAnswer[] }
-interface OwnAnswer { id: string; start: string; allDay: boolean; answer: InviteAnswer; note: string }
-const OWED_FILE = 'calendar-put-back.json';
-const OWED_AGAIN_MS = 5 * 60_000;
-let owedList: Owed[] | null = null;
-let owedTimer: ReturnType<typeof setTimeout> | undefined;
-const owedPath = (): string => path.join(app.getPath('userData'), OWED_FILE);
-
-function owed(): Owed[] {
-  if (!owedList) {
-    try { owedList = JSON.parse(fs.readFileSync(owedPath(), 'utf-8')) as Owed[]; } catch { /* none */ }
-    if (!Array.isArray(owedList)) owedList = [];
-  }
-  return owedList;
-}
-
-function saveOwed(next: Owed[]): void {
-  owedList = next.filter((o) => o.dates.length > 0);
-  try {
-    if (owedList.length === 0) { fs.rmSync(owedPath(), { force: true }); return; }
-    fs.writeFileSync(`${owedPath()}.tmp`, JSON.stringify(owedList), { mode: 0o600 });
-    fs.renameSync(`${owedPath()}.tmp`, owedPath());
-  } catch (e) { console.error('[yCal] could not save the answers to put back:', e); }
-}
-
-const owedFor = (accountId: string, seriesId: string | null | undefined): Owed | undefined => owed().find((o) => o.accountId === accountId && o.seriesId === seriesId);
-/** `dates` are all that is owed of this series now. */
-const setOwed = (o: Owed, dates: OwnAnswer[]): void => saveOwed([...owed().filter((x) => x.accountId !== o.accountId || x.seriesId !== o.seriesId), { ...o, dates }]);
-
-// One at a time: putting back must not cross with an answer being given.
+// One reply at a time, in the order they were asked for.
 let turn: Promise<unknown> = Promise.resolve();
 function inTurn<T>(fn: () => Promise<T>): Promise<T> {
   const p = turn.then(fn);
@@ -231,173 +132,26 @@ function inTurn<T>(fn: () => Promise<T>): Promise<T> {
   return p;
 }
 
-/** What an earlier run, or a lost connection, left to put back. */
-export async function settleOwed(): Promise<void> {
-  clearTimeout(owedTimer);
-  if (!calendarWriteEnabled() || isDemoMode() || owed().length === 0) return;
-  await inTurn(async () => {
-    for (const o of [...owed()]) {
-      if (!getAccount(o.accountId)) { setOwed(o, []); continue; }
-      await allowed(o.accountId).then(() => putBack(o.accountId, o.seriesId, true)).catch(() => {});
-    }
-  });
-  settleLater();
-}
-
-function settleLater(): void {
-  clearTimeout(owedTimer);
-  if (owed().length === 0) return;
-  owedTimer = setTimeout(() => void settleOwed(), OWED_AGAIN_MS);
-  owedTimer.unref?.();
-}
-
-/** The dates whose own answer (or note) a new answer to the series would replace; the same answer as `first` has is being changed. */
-async function ownAnswers(accountId: string, series: GEvent, first: GEvent, answer: InviteAnswer): Promise<GEvent[]> {
-  const out: GEvent[] = [];
-  let pageToken: string | undefined;
-  do {
-    const pt = pageToken;
-    // Not expanded: the series, and only those of its dates that were changed.
-    const { data } = await onCalendar(accountId, 'events.list', (c, o) =>
-      c.events.list({ calendarId: 'primary', iCalUID: series.iCalUID!, singleEvents: false, maxResults: 250, pageToken: pt }, o));
-    out.push(...(data.items ?? []));
-    pageToken = data.nextPageToken ?? undefined;
-  } while (pageToken);
-  return out.filter((e) => e.recurringEventId === series.id && e.status !== 'cancelled' && selfOf(e)
-    && answerOf(e) !== 'needsAction' && answerOf(e) !== answerOf(first) && (answerOf(e) !== answer || selfOf(e)!.comment));
-}
-
-/** Writes back what is owed; `later`: only where the series' answer still stands. Null when all is back, else which dates are not. */
-async function putBack(accountId: string, seriesId: string, later: boolean): Promise<{ dates: string; why: string } | null> {
-  const o = owedFor(accountId, seriesId);
-  if (!o) return null;
-  let failed: Failed | null = null;
-  let left = o.dates;
-  const todo = [...o.dates];
-  const back: GEvent[] = [];
-  const worker = async (): Promise<void> => {
-    for (let d = todo.shift(); d; d = todo.shift()) {
-      const { id, answer, note } = d;
-      try {
-        const now = await getEvent(accountId, id);
-        if (!later || answerOf(now) === o.answer) back.push(await answerOne(accountId, now, answer, note, 'none'));
-      } catch (x) {
-        const f = failure(x);
-        if (f.reason !== 'gone') {
-          failed ??= f;
-          if (f.reason !== 'refused') todo.length = 0;     // the next one would fail as well
-          continue;
-        }
-      }
-      left = left.filter((x) => x.id !== id);
-      setOwed(o, left);
-    }
-  };
-  await Promise.all(Array.from({ length: AT_ONCE }, worker));
-  recordReplies(shaped(accountId, back));
-  if (!failed) return null;
-  settleLater();
-  const day = (d: OwnAnswer): string => new Date(d.start).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(d.allDay ? { timeZone: 'UTC' } : {}) });
-  const names = left.slice(0, 3).map(day).join(', ') + (left.length > 3 ? ` and ${left.length - 3} more` : '');
-  return { dates: names, why: (failed as Failed).message };
-}
-
-const replaced = (x: { dates: string; why: string }, events: CalendarEvent[]): WriteResult => ({
-  ok: false, reason: 'partial', message: `Your reply went out, but it also replaced your own answer for ${x.dates}. ${x.why}`, events, resume: { told: true, was: null, whole: true },
-});
-
-async function answerSeries(
-  accountId: string, first: GEvent, answer: InviteAnswer, note: string | undefined, scope: ReplyScope, resume: Resume | undefined,
-): Promise<WriteResult> {
-  const seriesId = first.recurringEventId!;
-  const from = Date.parse(startOf(first));
-  // Left over from the last time: first, or it would count as what the user wants.
-  const before = await putBack(accountId, seriesId, true);
-  if (before) {
-    if (resume?.told) return replaced(before, []);
-    // Not this answer's doing, and nothing of it is sent.
-    throw new Failed('refused', `Your own answer for ${before.dates} has to be put back first. ${before.why}`);
-  }
-  if (resume ? resume.whole : scope === 'all' || await untouchedBefore(accountId, seriesId, from)) {
-    // Nothing is sent before it is known what has to be put back.
-    const asking = (e: unknown): never => { const f = failure(e); throw f.reason === 'unknown' ? new Failed('offline', 'Google can’t be reached.') : f; };
-    const series = await getEvent(accountId, seriesId).catch(asking);
-    const own = await ownAnswers(accountId, series, first, answer).catch(asking);
-    if (own.length > MAX_DATES) throw new Failed('refused', 'Too many dates of this series have an answer of their own. Answer them one by one.');
-    const o: Owed = { accountId, seriesId, answer, dates: [] };
-    if (own.length > 0) {
-      setOwed(o, own.map((e) => ({ id: e.id!, start: startOf(e), allDay: !!e.start?.date, answer: answerOf(e) as InviteAnswer, note: selfOf(e)!.comment ?? '' }))
-        .sort((a, b) => Date.parse(a.start) - Date.parse(b.start)));
-    }
-    try {
-      await answerOne(accountId, series, answer, resume?.told ? undefined : note, resume?.told ? 'none' : 'all');
-    } catch (e) {
-      const f = failure(e);
-      if (f.reason !== 'unknown') { if (own.length > 0) setOwed(o, []); throw f; }
-      settleLater();
-      return { ok: false, reason: 'unknown', message: f.message, resume: { told: false, was: null, whole: true } };
-    }
-    const after = await putBack(accountId, seriesId, false);
-    // A date still showing its old answer has not caught up: not on screen yet, nor called kept.
-    const now = await datesFrom(accountId, seriesId, from).catch(() => []);
-    const mine = new Set(own.map((e) => e.id));
-    const events = shaped(accountId, now.filter((e) => answerOf(e) === answer || mine.has(e.id)));
-    recordReplies(events);
-    if (after) return replaced(after, events);
-    const kept = own.filter((e) => answerOf(e) !== answer && Date.parse(startOf(e)) >= from).length;
-    return { ok: true, events, ...(kept > 0 ? { kept } : {}) };
-  }
-  const dates = await datesFrom(accountId, seriesId, from);
-  const was = resume ? resume.was : answerOf(first);
-  const { done: rows, todo, kept } = sortDates(dates, answer, was);
-  if (todo.length > MAX_DATES) throw new Failed('refused', 'This series has too many dates to answer from here on. Open it to answer this event or all events.');
-  // The organizer hears of it once, not of fifty dates, nor again on a retry.
-  let told = resume?.told === true;
-  let failed: Failed | null = null;
-  const one = async (e: GEvent): Promise<void> => {
-    const quiet = told;
-    try {
-      rows.push(await answerOne(accountId, e, answer, quiet ? undefined : note, quiet ? 'none' : 'all'));
-      told = true;
-    } catch (x) { failed ??= failure(x); }
-  };
-  // The first by itself: it is the one the organizer hears of.
-  if (todo.length > 0) await one(todo.shift()!);
-  const worker = async (): Promise<void> => { while (!failed && todo.length > 0) await one(todo.shift()!); };
-  if (!failed) await Promise.all(Array.from({ length: AT_ONCE }, worker));
-  const events = shaped(accountId, rows);
-  recordReplies(events);
-  if (failed) {
-    const f = failed as Failed;
-    if (rows.length === 0) throw f;
-    return { ok: false, reason: 'partial', message: `${rows.length} of ${dates.length - kept} dates answered, then it stopped. ${f.message}`, events, resume: { told, was } };
-  }
-  const horizon = iso(from + FOLLOWING_DAYS * 86_400_000);
-  const more = (await instances(accountId, seriesId, { timeMin: horizon }, 1).catch(() => [])).length > 0;
-  return { ok: true, events, ...(more ? { until: horizon } : {}), ...(kept > 0 ? { kept } : {}) };
-}
-
-function shaped(accountId: string, evs: GEvent[]): CalendarEvent[] {
-  return evs.flatMap((ev) => shapeEvent(accountId, 'primary', ev) ?? []);
-}
-
+/**
+ * One event, or one date of a series. Never the series itself: Google then
+ * replaces the answer and the note of every date, also one the user had
+ * answered by itself, so that is left to Google Calendar's own page.
+ */
 export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
-  const go = (): Promise<WriteResult> => run(req.accountId, async () => {
-    const note = (req.note ?? '').trim().slice(0, 500) || undefined;
+  return inTurn(() => run(req.accountId, async () => {
+    const note = (req.note ?? '').trim().slice(0, 500);
     if (!['accepted', 'tentative', 'declined'].includes(req.answer)) throw new Failed('refused', 'Not a reply.');
     const ev = await getEvent(req.accountId, req.eventId).catch((e) => {
       const f = failure(e);
       throw f.reason === 'unknown' ? new Failed('offline', 'Google can’t be reached.') : f;     // nothing was sent yet
     });
+    if (ev.recurrence) throw new Failed('refused', 'yCal answers one date of a series at a time.');
     if (selfOf(ev)?.organizer || ev.organizer?.self) throw new Failed('refused', 'You’re the organizer of this event.');
-    if (req.scope !== 'this' && ev.recurringEventId) return answerSeries(req.accountId, ev, req.answer, note, req.scope, req.resume);
-    const events = shaped(req.accountId, [await answerOne(req.accountId, ev, req.answer, note, 'all')]);
-    const o = owedFor(req.accountId, ev.recurringEventId);
-    if (o) setOwed(o, o.dates.filter((d) => d.id !== ev.id));     // the later answer counts
+    const row = shapeEvent(req.accountId, 'primary', await answerOne(req.accountId, ev, req.answer, note));
+    const events = row ? [row] : [];
     recordReplies(events);
     return { ok: true, events };
-  });
-  return req.scope !== 'this' || owed().length > 0 ? inTurn(go) : go();
+  }));
 }
 
 // ── creating ────────────────────────────────────────────────────────────

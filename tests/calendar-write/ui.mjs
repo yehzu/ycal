@@ -76,7 +76,6 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
       };
     }
     if (method === 'setUiSettings') { if (req.calendarWrite) mac.write = req.calendarWrite; return null; }
-    if (method === 'calendarCanFollow') return main.canAnswerFollowing(req);
     if (method === 'listAccounts') return main.listAccountSummaries();
     if (method === 'calendarWriteStatus') return main.calendarWriteStatus();
     if (method === 'calendarReply') return main.replyToInvite(req);
@@ -172,14 +171,19 @@ const scenarios = {
   },
 
   async series() {
-    const u = await open({ seed: (G) => { G.weekly('s', 'Weekly sync', at(0, 13), 5); } });
+    const u = await open({ seed: (G) => { G.weekly('s', 'Weekly sync', at(0, 13), 5); for (const e of G.data.events) if (e.recurringEventId === 's') e.htmlLink = `https://www.google.com/calendar/event?eid=${e.id}`; } });
     await u.event('Weekly sync');
+    check('series: says this date only, and where the whole series is answered', await u.text('.b-pop .wr-series'), 'yCal answers this date only. Answer the whole series in Google Calendar');
+    await u.shot('3-this-date');
+    await u.page.evaluate(() => { window.__opened = []; window.open = (url) => { window.__opened.push(url); return null; }; });
+    await u.click('Answer the whole series in Google Calendar', '.b-pop button');
+    check('… the link opens that date at Google, and sends nothing', [await u.page.evaluate(() => window.__opened), u.G.writes.length, await u.page.$('.wr-wait')], [['https://www.google.com/calendar/event?eid=s_0'], 0, null]);
     await u.click('Maybe', '.wr-btns button');
-    check('series: asks which dates before anything else', [await u.all('.wr-ask button'), await u.page.$('.wr-wait')], [['This event', 'This and following'], null]);
-    await u.shot('3-which-dates');
-    await u.click('This event', '.wr-ask button');
-    await u.toast();
-    check('series, this event: only that date', u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus), ['tentative', ...Array(4).fill('needsAction')]);
+    await u.page.waitForSelector('.wr-wait');
+    check('series: waits with an Undo at once, and says it is this date', [/Sending Maybe · Weekly sync · this date/.test(await u.text('.wr-wait')), u.G.writes.length], [true, 0]);
+    check('… said when it is sent', await u.toast(), 'Replied Maybe · Weekly sync · this date');
+    check('series: only that date', [u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus), u.G.writes.map((x) => x.eventId)], [['tentative', ...Array(4).fill('needsAction')], ['s_0']]);
+    check('series: no errors', u.errors, []);
   },
 
   async list() {
@@ -191,26 +195,11 @@ const scenarios = {
     await sleep(100);
     // The next one while the first still waits: the first goes out at once.
     await u.page.evaluate(() => document.querySelector('[aria-label="No: Late review"]').click());
-    await u.until(() => !document.querySelector('.wr-ir'));
-    await u.until(() => !document.querySelector('.wr-wait'));
-    check('list: both answered, the series from there on', [u.G.data.events.filter((e) => e.recurringEventId === 's').every((e) => u.G.mine(e.id).responseStatus === 'accepted'), u.G.mine('b').responseStatus, await u.page.$('.wr-inv')], [true, 'declined', null]);
+    await u.until(() => !document.querySelector('[aria-label="No: Late review"]') && !document.querySelector('.wr-wait'));
+    check('list: both answered, of the series that date only', [u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus), u.G.mine('b').responseStatus], [['accepted', ...Array(4).fill('needsAction')], 'declined']);
+    const next = new Date(at(8, 13));
+    check('… and its next date is asked about, saying it is that date only', [await u.all('.wr-irt span'), (await u.text('.wr-irt small')).includes(` ${next.getDate()} · `), /^yCal answers this date only\./.test(await u.text('.wr-ir .wr-series'))], [['Weekly sync'], true, true]);
     check('list: no errors', u.errors, []);
-  },
-
-  async partial() {
-    const u = await open({ seed: (G) => G.weekly('s', 'Weekly sync', at(-6, 13), 30, (k) => (k === 0 ? 'accepted' : 'needsAction')) });
-    await u.page.waitForSelector('.wr-ir');
-    let n = 0;
-    u.G.set((q) => (q.method === 'PATCH' && ++n > 1 ? 'reset' : 'ok'));
-    await u.page.evaluate(() => document.querySelector('[aria-label^="Yes: Weekly sync"]').click());
-    await u.page.waitForSelector('.wr-ir .wr-err', { timeout: 12_000 }).catch(() => {});
-    check('half-way from the list: said there, once, though its first date is answered', [/^1 of \d+ dates answered, then it stopped\./.test(await u.text('.wr-ir .wr-err')), (await u.all('.wr-ir')).length, await u.page.$('.wr-toast')], [true, 1, null]);
-    await u.shot('9-half-way');
-    u.G.set('ok');
-    await u.click('Try again', '.wr-ir button');
-    await u.until(() => !document.querySelector('.wr-ir'));
-    check('… tried again: every date, the organizer told once', [u.G.data.events.filter((e) => e.recurringEventId === 's').every((e) => u.G.mine(e.id).responseStatus === 'accepted'), PATCHES(u.G).filter((x) => x.sendUpdates === 'all').length, await u.page.$('.wr-inv')], [true, 1, null]);
-    check('half-way: no errors', u.errors, []);
   },
 
   async closedPopover() {
@@ -225,43 +214,6 @@ const scenarios = {
     await u.click('Dismiss', '.wr-ir button');
     await u.until(() => !document.querySelector('.wr-inv'));
     check('… and can be put away, sending nothing', [await u.page.$('.wr-inv'), u.G.mine('a').responseStatus], [null, 'tentative']);
-  },
-
-  async tooMany() {
-    const u = await open({ seed: (G) => G.weekly('d', 'Daily check', at(-3, 13), 120, (k) => (k < 4 ? 'accepted' : 'needsAction'), 1) });
-    await u.page.waitForSelector('.wr-ir');
-    // Slow enough to see what is offered before Google could be asked again.
-    u.G.set((q) => (/\/instances$/.test(q.path) ? { delay: 200 } : 'ok'));
-    await u.page.evaluate(() => document.querySelector('[aria-label="No: Daily check"]').click());
-    await u.page.waitForSelector('.wr-ir .wr-ask', { timeout: 9000 }).catch(() => {});
-    check('a long series from the list: asks, this one or all', [await u.all('.wr-ir .wr-ask button'), await u.page.$('.wr-wait')], [['This event', 'All events'], null]);
-    await u.shot('11-too-many');
-    // Its last date this week: before the first one nothing was answered.
-    await u.page.evaluate(() => [...document.querySelectorAll('.tv-event[title="Daily check"]')].at(-1).click());
-    await u.page.waitForSelector('.b-pop');
-    await u.click('No', '.b-pop .wr-btns button');
-    await u.until(() => /All events/.test(document.querySelector('.b-pop .wr-ask')?.innerText));
-    check('… and so does its popover', await u.all('.b-pop .wr-ask button'), ['This event', 'All events']);
-    await u.click('All events', '.b-pop .wr-ask button');
-    check('… said while it waits, on the button too', [/Daily check · all events/.test(await u.text('.wr-wait')), (await u.all('.b-pop .wr-btns button'))[2]], [true, 'Waiting…']);
-    await u.toast();
-    check('all events: one write', PATCHES(u.G).map((x) => [x.eventId, x.sendUpdates]), [['d', 'all']]);
-    check('too many: no errors', u.errors, []);
-  },
-
-  async listAsks() {
-    const u = await open({ seed: (G) => { const d = G.weekly('s', 'Weekly sync', at(1, 13), 5); d[2].attendees[1].responseStatus = 'declined'; } });
-    await u.event('Weekly sync');
-    u.G.set((q) => (/\/instances$/.test(q.path) ? { delay: 300 } : 'ok'));
-    await u.page.evaluate(() => document.querySelector('[aria-label="Yes: Weekly sync"]').click());
-    await sleep(100);
-    const off = await u.page.$$eval('.b-pop .wr-btns button', (b) => b.map((x) => x.disabled));
-    check('while the list asks Google, the popover’s buttons are off as well', [off, await u.page.$('.wr-wait')], [[true, true, true], null]);
-    await u.page.waitForSelector('.wr-wait');
-    u.G.set('ok');
-    check('the series answered, a date with its own answer said', await u.toast(), 'Replied Yes · Weekly sync · this and following · 1 date kept another answer');
-    check('… the organizer told once, that date put back', [u.G.writes.map((x) => [x.eventId, x.sendUpdates]), u.G.mine('s_2').responseStatus], [[['s', 'all'], ['s_2', 'none']], 'declined']);
-    check('list asks: no errors', u.errors, []);
   },
 
   async switchedOn() {

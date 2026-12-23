@@ -10,28 +10,12 @@ export const CALENDAR_WRITE_SCOPE = 'https://www.googleapis.com/auth/calendar.ev
 export type InviteAnswer = 'accepted' | 'tentative' | 'declined';
 export const ANSWER_WORD: Record<InviteAnswer, string> = { accepted: 'Yes', tentative: 'Maybe', declined: 'No' };
 
-/** This event only; this and every later one of its series; or the whole series. */
-export type ReplyScope = 'this' | 'following' | 'all';
-
-/** A series whose answering was cut short: what trying again has to know. */
-export interface Resume {
-  /** The organizer has heard already. */
-  told: boolean;
-  /** The answer being changed: what the date it started from had before. */
-  was: CalendarEvent['rsvp'];
-  /** The series itself was being answered, not date by date. */
-  whole?: true;
-}
-
 export interface ReplyRequest {
   accountId: string;
   eventId: string;
   answer: InviteAnswer;
-  scope: ReplyScope;
   /** For the organizer; '' = none. */
   note?: string;
-  /** Trying again: `resume` of the last result. */
-  resume?: Resume;
 }
 
 export interface CreateRequest {
@@ -54,13 +38,11 @@ export interface CreateRequest {
 // refused     Google said no
 // gone        the event is not there any more
 // unknown     no answer: it may or may not have gone through
-// partial     some dates of a series were answered, others not; or it was, and
-//             a date's own answer could not be put back
-export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown' | 'partial';
+export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown';
 
 export type WriteResult =
-  | { ok: true; events: CalendarEvent[]; /** ISO: later dates were left alone */ until?: string; /** dates that kept an answer of their own */ kept?: number }
-  | { ok: false; reason: WriteFailure; message: string; /** what did change (partial) */ events?: CalendarEvent[]; resume?: Resume };
+  | { ok: true; events: CalendarEvent[] }
+  | { ok: false; reason: WriteFailure; message: string };
 
 /** Per account: may this Mac's sign-in write? null = could not be asked. */
 export interface WriteStatus { enabled: boolean; accounts: Record<string, boolean | null> }
@@ -84,7 +66,7 @@ export function canAnswer(e: CalendarEvent, calendars: readonly CalendarSummary[
   return calendars.some((c) => c.id === e.calendarId && c.accountId === e.accountId && c.primary);
 }
 
-/** Invites still to be answered, soonest first; a series once, at its next date. */
+/** Invites still to be answered, soonest first; a series once, at its next unanswered date. */
 export function unansweredInvites(events: readonly CalendarEvent[], calendars: readonly CalendarSummary[], now: number): CalendarEvent[] {
   const seen = new Set<string>();
   return events

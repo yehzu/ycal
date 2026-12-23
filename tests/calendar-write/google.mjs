@@ -1,9 +1,9 @@
 // A fake Google that can be written to: the events part of the Calendar API
 // as src/main/calendarWrite.ts uses it, on top of tests/offline/backend.mjs.
-// It keeps what Google keeps apart: a series and its dates, a date changed by
-// itself, the mail each write asks for. As seen at the real one (2026-12-24):
-// a new answer to a series replaces the answer AND the note of every date, one
-// answered by itself too; the same answer again leaves those alone.
+// It keeps what Google keeps apart: a series and its dates, the mail each write
+// asks for. As seen at the real one (2026-12-24): answering a series replaces
+// the answer AND the note of every date, one answered by itself too. yCal must
+// never do that.
 import { buildMain, startGoogle } from '../offline/backend.mjs';
 
 export const SCOPE = 'https://www.googleapis.com/auth/calendar.events.owned';
@@ -15,27 +15,13 @@ export async function writableGoogle() {
   const writes = [];     // { method, calendarId, eventId, sendUpdates, body }
   const series = new Map();
   const startOf = (e) => (e.start.dateTime ? Date.parse(e.start.dateTime) : Date.parse(`${e.start.date}T00:00:00Z`));
-  const answerOf = (e) => e.attendees.find((a) => a.self)?.responseStatus;
   const primary = (accountId) => G.data.calendars.find((c) => c.accountId === accountId && c.primary).id;
 
   const route = ({ method, accountId, calendarId, url, body, send, data, what, socket }) => {
-    const [, , , , , , eventId, sub] = url.pathname.split('/');
-    const uid = url.searchParams.get('iCalUID');
-    if (method === 'GET' && !eventId && !uid) return false;
+    const [, , , , , , eventId] = url.pathname.split('/');
+    if (method === 'GET' && !eventId) return false;
     const cal = calendarId === 'primary' ? primary(accountId) : calendarId;
     const find = (id) => data.events.find((e) => e.id === id && e.calendarId === cal) ?? series.get(id);
-    if (sub === 'instances') {
-      const min = Date.parse(url.searchParams.get('timeMin') ?? 0) || 0;
-      const max = Date.parse(url.searchParams.get('timeMax') ?? '') || Infinity;
-      const items = data.events.filter((e) => e.recurringEventId === eventId && e.status !== 'cancelled' && startOf(e) < max && Date.parse(e.end.dateTime) > min).sort((a, b) => startOf(a) - startOf(b));
-      send(200, { items: items.slice(0, Number(url.searchParams.get('maxResults') ?? 250)) });
-      return true;
-    }
-    if (uid) {                                                                // the series, and its dates changed by themselves
-      const s = series.get(uid.split('@')[0]);
-      send(200, { items: s ? [s, ...data.events.filter((e) => e.recurringEventId === s.id && (e.own || answerOf(e) !== answerOf(s)))] : [] });
-      return true;
-    }
     if (method === 'GET') { const e = find(eventId); if (e) send(200, e); else send(404, { error: { code: 404, message: 'Not Found' } }); return true; }
     const json = JSON.parse(body || '{}');
     writes.push({ method, calendarId, eventId: eventId ?? json.id, sendUpdates: url.searchParams.get('sendUpdates'), body: json });
@@ -53,12 +39,8 @@ export async function writableGoogle() {
           for (const a of json.attendees) { const t = e.attendees.find((x) => x.email === a.email); if (t && !what.ignore) Object.assign(t, a); }
         } else Object.assign(e, structuredClone(json));
       };
-      const was = answerOf(out);
       apply(out);
-      if (out.recurringEventId) out.own = true;
-      if (series.has(eventId) && answerOf(out) !== was) {
-        for (const e of data.events) if (e.recurringEventId === eventId && !e.stale) { delete e.attendees.find((a) => a.self).comment; apply(e); }
-      }
+      if (series.has(eventId)) for (const e of data.events) if (e.recurringEventId === eventId) { delete e.attendees.find((a) => a.self)?.comment; apply(e); }
     }
     if (what.lost) { socket.destroy(); return true; }                         // done, but nobody hears of it
     send(200, out);
@@ -86,7 +68,7 @@ export async function writableGoogle() {
       return e;
     },
     weekly(id, title, first, n, answer = () => 'needsAction', every = 7) {
-      series.set(id, { calendarId: WORK, id, iCalUID: `${id}@google.com`, summary: title, status: 'confirmed', recurrence: ['RRULE:FREQ=WEEKLY'], ...at(first), attendees: guests(answer(0)) });
+      series.set(id, { calendarId: WORK, id, summary: title, status: 'confirmed', recurrence: ['RRULE:FREQ=WEEKLY'], ...at(first), attendees: guests(answer(0)) });
       return Array.from({ length: n }, (_, k) => {
         const ms = first + k * every * DAY;
         const e = { calendarId: WORK, id: `${id}_${k}`, recurringEventId: id, originalStartTime: { dateTime: new Date(ms).toISOString() }, summary: title, status: 'confirmed', eventType: 'default', ...at(ms), attendees: guests(answer(k)) };

@@ -5,9 +5,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { AccountSummary, CalendarEvent, CalendarSummary } from '@shared/types';
 import {
   ANSWER_WORD, canAnswer, unansweredInvites,
-  type CreateRequest, type GuestSuggestion, type InviteAnswer, type ReplyScope, type Resume, type WriteResult, type WriteStatus,
+  type CreateRequest, type GuestSuggestion, type InviteAnswer, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
-import { MONTH_SHORT, fmtDate } from './dates';
+import { fmtDate } from './dates';
 
 /** A reply, and an event with guests, wait this long for an Undo before anything is sent. */
 export const UNDO_MS = 5_000;
@@ -25,7 +25,6 @@ export interface Draft {
 export interface PendingReply {
   event: CalendarEvent;
   answer: InviteAnswer;
-  scope: ReplyScope;
   label: string;
   /** Stopped while a note is being written. */
   noting: boolean;
@@ -37,9 +36,7 @@ export interface ReplyError {
   /** What was answered: trying again starts from it, wherever this is shown. */
   event: CalendarEvent;
   answer: InviteAnswer;
-  scope: ReplyScope;
   note: string;
-  resume?: Resume;
   permission: boolean;
 }
 
@@ -53,12 +50,7 @@ export interface CalendarWrite {
   pending: PendingReply | null;
   sending: ReadonlyMap<string, InviteAnswer>;
   errors: ReadonlyMap<string, ReplyError>;
-  reply: (e: CalendarEvent, answer: InviteAnswer, scope: ReplyScope) => void;
-  /** May "this and following" be offered for this one? */
-  canFollow: (e: CalendarEvent, answer: InviteAnswer) => Promise<boolean>;
-  /** The same, on the way to replying: until it is known nothing else can be answered for that series. */
-  checkFollow: (e: CalendarEvent, answer: InviteAnswer) => Promise<boolean>;
-  checking: ReadonlyMap<string, InviteAnswer>;
+  reply: (e: CalendarEvent, answer: InviteAnswer) => void;
   tryAgain: (x: ReplyError) => void;
   dismiss: (x: ReplyError) => void;
   undoReply: () => void;
@@ -78,17 +70,9 @@ export const CalendarWriteCtx = createContext<CalendarWrite | null>(null);
 export const useWrite = (): CalendarWrite | null => useContext(CalendarWriteCtx);
 
 export const eventKey = (e: Pick<CalendarEvent, 'accountId' | 'id'>): string => `${e.accountId}|${e.id}`;
-const seriesKey = (e: CalendarEvent): string => `${e.accountId}|${e.recurringEventId ?? e.id}`;
-/** What a reply is about: one date, or the series, which other dates stand for as well. */
-const replyKey = (x: { event: CalendarEvent; scope: ReplyScope }): string => (x.scope === 'this' ? eventKey(x.event) : seriesKey(x.event));
-/** Kept under `replyKey`, asked for by any event it is about. */
-export const about = <V,>(m: ReadonlyMap<string, V>, e: CalendarEvent): V | undefined => m.get(eventKey(e)) ?? m.get(seriesKey(e));
-export const isAbout = (x: { event: CalendarEvent; scope: ReplyScope }, e: CalendarEvent): boolean => [eventKey(e), seriesKey(e)].includes(replyKey(x));
-
-const asked = (event: CalendarEvent, answer: InviteAnswer, scope: ReplyScope): PendingReply => {
-  const span = event.recurringEventId ? { this: ' · this event', following: ' · this and following', all: ' · all events' }[scope] : '';
-  return { event, answer, scope, label: `${ANSWER_WORD[answer]} · ${event.title}${span}`, noting: false, held: 0 };
-};
+/** A date of a series says so: the others are not answered with it. */
+const asked = (event: CalendarEvent, answer: InviteAnswer): PendingReply =>
+  ({ event, answer, label: `${ANSWER_WORD[answer]} · ${event.title}${event.recurringEventId ? ' · this date' : ''}`, noting: false, held: 0 });
 const failed = (message: string): WriteResult => ({ ok: false, reason: 'unknown', message });
 
 export function useCalendarWrite(p: {
@@ -105,7 +89,6 @@ export function useCalendarWrite(p: {
   const [status, setStatus] = useState<WriteStatus | null>(null);
   const [pending, setPending] = useState<PendingReply | null>(null);
   const [sending, setSending] = useState<ReadonlyMap<string, InviteAnswer>>(new Map());
-  const [checking, setChecking] = useState<ReadonlyMap<string, InviteAnswer>>(new Map());
   const [errors, setErrors] = useState<ReadonlyMap<string, ReplyError>>(new Map());
   const [toast, setToast] = useState<string | null>(null);
   const [draft, setDraftState] = useState<Draft | null>(null);
@@ -133,27 +116,26 @@ export function useCalendarWrite(p: {
     set((m) => { const n = new Map(m); if (v === null) n.delete(k); else n.set(k, v); return n; });
 
   const settle = useCallback((r: WriteResult, created: boolean) => {
-    if (r.events?.length) applyWritten(r.events, created);
-    if (r.ok || r.reason === 'partial' || r.reason === 'unknown' || r.reason === 'gone') void refreshEvents();
+    if (r.ok && r.events.length) applyWritten(r.events, created);
+    if (r.ok || r.reason === 'unknown' || r.reason === 'gone') void refreshEvents();
     if (!r.ok && r.reason === 'permission') void readStatus();
   }, [applyWritten, refreshEvents, readStatus]);
 
-  const send = useCallback(async (x: PendingReply, note: string, resume?: Resume) => {
-    const k = replyKey(x);
+  const send = useCallback(async (x: PendingReply, note: string) => {
+    const k = eventKey(x.event);
     change(setSending, k, x.answer);
-    const r = await window.ycal.calendarReply({ accountId: x.event.accountId, eventId: x.event.id, answer: x.answer, scope: x.scope, note, resume })
+    const r = await window.ycal.calendarReply({ accountId: x.event.accountId, eventId: x.event.id, answer: x.answer, note })
       .catch((e: unknown) => failed(e instanceof Error ? e.message : String(e)));
     change(setSending, k, null);
     settle(r, false);
     if (r.ok) {
-      const until = r.until ? new Date(r.until) : null;
-      say(`Replied ${x.label}${until ? ` until ${MONTH_SHORT[until.getMonth()]} ${until.getDate()}, ${until.getFullYear()}` : ''}${r.kept ? ` · ${r.kept} ${r.kept === 1 ? 'date' : 'dates'} kept another answer` : ''}`);
+      say(`Replied ${x.label}`);
       return;
     }
     const still = x.event.rsvp && x.event.rsvp !== 'needsAction' ? `Your reply is still ${ANSWER_WORD[x.event.rsvp]}.` : 'You haven’t replied yet.';
     change(setErrors, k, {
-      text: r.reason === 'partial' ? r.message : r.reason === 'unknown' ? r.message : `Not sent. ${r.message} ${still}`,
-      event: x.event, answer: x.answer, scope: x.scope, note, resume: r.resume ?? resume, permission: r.reason === 'permission',
+      text: r.reason === 'unknown' ? r.message : `Not sent. ${r.message} ${still}`,
+      event: x.event, answer: x.answer, note, permission: r.reason === 'permission',
     });
   }, [say, settle]);
 
@@ -166,7 +148,7 @@ export function useCalendarWrite(p: {
   }, []);
   const sendReply = useCallback((note: string) => { const x = take(); if (x) void send(x, note); }, [send, take]);
 
-  const reply = useCallback((event: CalendarEvent, answer: InviteAnswer, scope: ReplyScope) => {
+  const reply = useCallback((event: CalendarEvent, answer: InviteAnswer) => {
     // One waits at a time; the one before it goes out now, as it was asked for.
     // Not with a note half written: that can't be taken back from the organizer.
     if (pendingRef.current?.noting) {
@@ -176,24 +158,16 @@ export function useCalendarWrite(p: {
     }
     sendReply('');
     change(setErrors, eventKey(event), null);
-    change(setErrors, seriesKey(event), null);
-    const x = asked(event, answer, scope);
+    const x = asked(event, answer);
     pendingRef.current = x;
     setPending(x);
     setToast(null);
     timer.current = setTimeout(() => sendReply(''), UNDO_MS);
   }, [sendReply]);
 
-  const canFollow = useCallback((e: CalendarEvent, answer: InviteAnswer): Promise<boolean> =>
-    window.ycal.calendarCanFollow({ accountId: e.accountId, eventId: e.id, answer }).catch(() => true), []);
-  const checkFollow = useCallback(async (e: CalendarEvent, answer: InviteAnswer) => {
-    change(setChecking, seriesKey(e), answer);
-    try { return await canFollow(e, answer); } finally { change(setChecking, seriesKey(e), null); }
-  }, [canFollow]);
-
-  const dismiss = useCallback((x: ReplyError) => change(setErrors, replyKey(x), null), []);
+  const dismiss = useCallback((x: ReplyError) => change(setErrors, eventKey(x.event), null), []);
   // Already thought over: no wait.
-  const tryAgain = useCallback((x: ReplyError) => { dismiss(x); void send(asked(x.event, x.answer, x.scope), x.note, x.resume); }, [dismiss, send]);
+  const tryAgain = useCallback((x: ReplyError) => { dismiss(x); void send(asked(x.event, x.answer), x.note); }, [dismiss, send]);
 
   const startNote = useCallback(() => {
     clearTimeout(timer.current);
@@ -221,7 +195,6 @@ export function useCalendarWrite(p: {
     canAnswer: (e) => canAnswer(e, calendars),
     signInAgain: () => { void signIn().then(readStatus); },
     pending, sending, errors, reply, tryAgain, dismiss,
-    canFollow, checkFollow, checking,
     undoReply: () => { take(); }, startNote, sendReply,
     invites, toast, draft,
     openDraft: (d) => setDraftState({ ...d, title: '', requestId: crypto.randomUUID() }),
@@ -229,7 +202,7 @@ export function useCalendarWrite(p: {
     closeDraft: () => setDraftState(null),
     create,
     guests: () => window.ycal.calendarGuests(),
-  }), [enabled, calendars, accounts, status, signIn, readStatus, pending, sending, checking, errors, reply, tryAgain, dismiss, canFollow, checkFollow, take, startNote, sendReply, invites, toast, draft, create]);
+  }), [enabled, calendars, accounts, status, signIn, readStatus, pending, sending, errors, reply, tryAgain, dismiss, take, startNote, sendReply, invites, toast, draft, create]);
 }
 
 /** A new event on `day`: at the next full hour today, else 9:00. */

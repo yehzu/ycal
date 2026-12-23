@@ -2,15 +2,15 @@
 // still needs a reply, and the bar that waits before anything is sent.
 import { useEffect, useRef, useState } from 'react';
 import type { CalendarEvent } from '@shared/types';
-import { ANSWER_WORD, type InviteAnswer, type ReplyScope } from '@shared/calendarWrite';
-import { UNDO_MS, about, eventKey, isAbout, useWrite, type CalendarWrite, type ReplyError } from '../calendarWrite';
+import { ANSWER_WORD, type InviteAnswer } from '@shared/calendarWrite';
+import { UNDO_MS, eventKey, useWrite, type CalendarWrite, type ReplyError } from '../calendarWrite';
 import { DOW_SHORT, MONTH_SHORT, formatTime } from '../dates';
 
 const ANSWERS: InviteAnswer[] = ['accepted', 'tentative', 'declined'];
 const MARK: Record<InviteAnswer, string> = { accepted: '✓', tentative: '?', declined: '✕' };
 
 const waitingFor = (w: CalendarWrite, e: CalendarEvent): InviteAnswer | undefined =>
-  about(w.sending, e) ?? about(w.checking, e) ?? (w.pending && isAbout(w.pending, e) ? w.pending.answer : undefined);
+  w.sending.get(eventKey(e)) ?? (w.pending && eventKey(w.pending.event) === eventKey(e) ? w.pending.answer : undefined);
 
 function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?: boolean }) {
   const w = useWrite()!;
@@ -26,32 +26,19 @@ function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?:
   );
 }
 
-/** Which dates of a series? Too many to answer one by one (`tooMany`: known already): this one, or all. */
-function WhichDates({ event, answer, go, tooMany }: { event: CalendarEvent; answer: InviteAnswer; go: (scope: ReplyScope) => void; tooMany?: boolean }) {
-  const w = useWrite()!;
-  const [follow, setFollow] = useState<boolean | null>(tooMany ? false : null);
-  const { canFollow } = w;
-  useEffect(() => {
-    if (tooMany) return;
-    let on = true;
-    void canFollow(event, answer).then((v) => { if (on) setFollow(v); });
-    return () => { on = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [event.accountId, event.id, answer]);
+/** Why only one date of a series is answered here, and where all of them are. */
+function WholeSeries({ event }: { event: CalendarEvent }) {
+  if (!event.recurringEventId) return null;
   return (
-    <div className="wr-ask">
-      <span>{ANSWER_WORD[answer]} to</span>
-      <button onClick={() => go('this')}>This event</button>
-      {follow === false
-        ? <button onClick={() => go('all')}>All events</button>
-        : <button disabled={follow === null} onClick={() => go('following')}>This and following</button>}
+    <div className="wr-series">
+      yCal answers this date only.{' '}
+      {event.htmlLink && <button onClick={() => window.open(event.htmlLink!, '_blank', 'noopener')}>Answer the whole series in Google Calendar</button>}
     </div>
   );
 }
 
 export function PopoverReply({ event }: { event: CalendarEvent }) {
   const w = useWrite();
-  const [ask, setAsk] = useState<InviteAnswer | null>(null);
   if (!w || !w.canAnswer(event)) return null;
   if (!w.mayWrite(event.accountId)) {
     return (
@@ -62,24 +49,21 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
     );
   }
   const waiting = waitingFor(w, event);
-  const go = (a: InviteAnswer, scope: ReplyScope): void => { setAsk(null); w.reply(event, a, scope); };
   return (
     <div className="wr-reply">
-      <ReplyProblem err={about(w.errors, event)} />
+      <ReplyProblem err={w.errors.get(eventKey(event))} />
       <div className="wr-btns" role="group" aria-label="Your reply">
         {ANSWERS.map((a) => (
           <button
             key={a}
             disabled={!!waiting}
             aria-pressed={event.rsvp === a}
-            className={(event.rsvp === a ? 'on' : '') + (ask === a ? ' ask' : '')}
-            onClick={() => { if (event.recurringEventId) setAsk(ask === a ? null : a); else go(a, 'this'); }}
-          >{waiting !== a ? ANSWER_WORD[a] : about(w.sending, event) ? 'Sending…' : 'Waiting…'}</button>
+            className={event.rsvp === a ? 'on' : ''}
+            onClick={() => w.reply(event, a)}
+          >{waiting !== a ? ANSWER_WORD[a] : w.sending.has(eventKey(event)) ? 'Sending…' : 'Waiting…'}</button>
         ))}
       </div>
-      {ask && !waiting && (
-        <WhichDates key={ask} event={event} answer={ask} go={(scope) => go(ask, scope)} />
-      )}
+      <WholeSeries event={event} />
     </div>
   );
 }
@@ -89,7 +73,7 @@ export function InviteList({ onOpen }: { onOpen: (e: CalendarEvent) => void }) {
   if (!w) return null;
   // A reply that failed is said here too: its popover may be closed by now, and
   // the event may have had an answer before.
-  const others = [...w.errors.values()].filter((x) => !w.invites.some((e) => isAbout(x, e)));
+  const others = [...w.errors.values()].filter((x) => !w.invites.some((e) => eventKey(e) === eventKey(x.event)));
   if (w.invites.length + others.length === 0) return null;
   return (
     <section className="wr-inv" aria-label="Needs your reply">
@@ -107,35 +91,29 @@ export function InviteList({ onOpen }: { onOpen: (e: CalendarEvent) => void }) {
 
 function Invite({ e, onOpen }: { e: CalendarEvent; onOpen: (e: CalendarEvent) => void }) {
   const w = useWrite()!;
-  const [ask, setAsk] = useState<InviteAnswer | null>(null);
   const d = new Date(e.start);
   const waiting = waitingFor(w, e);
-  const go = (a: InviteAnswer): void => {
-    setAsk(null);
-    if (!e.recurringEventId) { w.reply(e, a, 'this'); return; }
-    void w.checkFollow(e, a).then((can) => { if (can) w.reply(e, a, 'following'); else setAsk(a); });
-  };
   return (
     <div className="wr-ir">
       <div className="wr-ir1">
         <i style={{ background: e.color }} />
         <button className="wr-irt" onClick={() => onOpen(e)}>
           <span>{e.title}</span>
-          <small>{DOW_SHORT[d.getDay()]}, {MONTH_SHORT[d.getMonth()]} {d.getDate()}{e.allDay ? '' : ` · ${formatTime(d)}`}{e.recurringEventId ? ' and following' : ''}</small>
+          <small>{DOW_SHORT[d.getDay()]}, {MONTH_SHORT[d.getMonth()]} {d.getDate()}{e.allDay ? '' : ` · ${formatTime(d)}`}</small>
         </button>
         {w.mayWrite(e.accountId) && (
           <span className="wr-irb">
             {ANSWERS.map((a) => (
               <button
                 key={a} className="tip" data-tip={ANSWER_WORD[a]} aria-label={`${ANSWER_WORD[a]}: ${e.title}`} disabled={!!waiting}
-                onClick={() => go(a)}
+                onClick={() => w.reply(e, a)}
               >{waiting === a ? '…' : MARK[a]}</button>
             ))}
           </span>
         )}
       </div>
-      {ask && !waiting && <WhichDates key={ask} event={e} answer={ask} tooMany go={(scope) => { setAsk(null); w.reply(e, ask, scope); }} />}
-      <ReplyProblem err={about(w.errors, e)} />
+      <WholeSeries event={e} />
+      <ReplyProblem err={w.errors.get(eventKey(e))} />
     </div>
   );
 }
