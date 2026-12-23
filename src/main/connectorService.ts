@@ -563,8 +563,7 @@ export class ConnectorService {
         this.rowProblem.set(r.key, 'not-connected');
         return !known;
       }
-      const alive = this.p.liveIntents(), live = alive(r.intentId);
-      const { sent, more } = this.toRead(r, live);
+      const { sent, more } = this.toRead(r, this.p.liveIntents()(r.intentId));
       const began = c.clock();
       const got = sent.length ? await c.fetchReplies(watchFor(r, sent)) : [];
       const ck = this.chatKey(r);
@@ -572,6 +571,8 @@ export class ConnectorService {
       // Switched off, or another key, while we were asking: not ours to use.
       if (!this.p.enabled() || this.st(r.source) !== s) return false;
       this.names.set(ck, name);
+      // As the intents are now: one may have been archived while we asked.
+      const alive = this.p.liveIntents(), live = alive(r.intentId);
       const where = { source: r.source, workspace: r.workspace, chat: r.chat, scope: r.scope };
       // What you type in the source's own app stays there.
       const ops = replyOps(this.p.refs.get(), where, got.filter((m) => !m.mine && !m.deleted), alive);

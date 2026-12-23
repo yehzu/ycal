@@ -300,6 +300,12 @@ void JONAS;
     check('a reply that belongs to an archived intent is not filed when the other one is read', m.connector.calls.includes('fetchReplies') && m.refWrites === w && !rows(m).flatMap(texts).includes('answer'), rows(m).map(texts));
     m.archived.clear(); m.now.t += 6 * MIN; await m.service.tick(); check('…it is once that one is back, under its own', texts(rows(m).find((r) => r.intentId === 'hiring')).includes('answer'));
   }
+  { // archived while its chat is being read
+    const m = mac(); await write(m, { target: PRIYA, text: 'hi' }); m.now.t += DAY + 3 * MIN; m.connector.say('DU1', 'in time', { at: m.now.t - 10 * MIN }); const w = m.refWrites;
+    const f = m.connector.fetchReplies; m.connector.fetchReplies = async (x) => { const got = await f(x); m.archived.add('office'); return got; }; await m.service.tick();
+    check('archived while its chat is being read: nothing is filed', m.refWrites === w); m.connector.fetchReplies = f;
+    m.archived.clear(); m.now.t += 6 * MIN; await m.service.tick(); check('…and the day is not taken for read: back again, the reply comes in', texts(rows(m)[0]).includes('in time'), texts(rows(m)[0]));
+  }
   const o = mac(); o.on = false; check('off: disconnecting is refused, the key stays', !o.service.disconnect('slack').ok && o.connector.hasKey());
 }
 { // a chat that can't be read says so, it doesn't load for ever
