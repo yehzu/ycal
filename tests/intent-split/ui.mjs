@@ -36,7 +36,7 @@ try {
 
   const off = await open('');
   await off.map(); await off.node('Agent pipeline');
-  check('OFF: no switch, no marks', (await off.texts('.isp-fmt, .imap .fmt, .imap .xc, .isp-chip.xc')).length === 0);
+  check('OFF: no switch, no marks, no "What belongs here"', (await off.texts('.isp-fmt, .imap .fmt, .imap .xc, .isp-chip.xc')).length === 0 && !(await off.texts('.isp-l')).some((t) => /what belongs here/i.test(t)));
   await off.click2('.isp-open');
   check('OFF: the page has no split part of any kind', (await off.texts('.c-x, .c-split, .c-un, .c-x-toast')).length === 0 && !off.errors.length, off.errors);
   await off.close();
@@ -66,6 +66,15 @@ try {
   await p.click2('.c-x-toast button', 'Undo');
   check('Undo: it is back', (await p.texts('.c-un li')).some((t) => t.startsWith('Vendor')));
   await p.close();
+
+  const w = await open('?split=on');
+  await w.map(); await w.node('Standups');
+  check('a format has no "What belongs here": nothing is filed under it', !(await w.texts('.isp-l')).some((t) => /what belongs here/i.test(t)));
+  const steps = () => w.evaluate(() => window.ycal.intentsHistory().then((r) => r.history.entries.length)), had = await steps();
+  await w.node('GoNexus'); await w.click2('.isp-add', 'Say what belongs here');
+  await w.keyboard.type('Demos and customers'); await w.keyboard.down('Meta'); await w.keyboard.press('Enter'); await w.keyboard.up('Meta'); await sleep(500); await w.shot('panel-hint');
+  check('What belongs here: typed in the panel, kept, and no history step', (await w.texts('.isp-v')).includes('Demos and customers') && await steps() === had && !w.errors.length, await w.texts('.isp-v'));
+  await w.close();
 
   const g = await open('?split=on');
   await g.page('GoNexus'); await g.shot('page-goal');

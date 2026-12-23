@@ -30,6 +30,7 @@ base="\${1%.m4a}"
 printf '[00:01] SPK1: hello\\n' > "$base.transcript.txt"
 printf '## TL;DR\\nok\\n' > "$base.summary.md"
 printf '{"summary":["The wireframe is done"],"decisions":["Ship it"],"actions":[]}' > "$base.note.json"
+cat "$YCAL_INTENTS_BLOCK" > '${HOME}/block'
 echo "$base.summary.md"
 `, { mode: 0o755 });
 const ASKED = path.join(HOME, 'asked'), ARGS = path.join(HOME, 'args'), REPLY = path.join(HOME, 'reply');
@@ -88,6 +89,7 @@ const FILE = path.join(USERDATA, 'intent-segments.json');
 for (const c of [{ type: 'create', id: 'fmt', name: 'Standup', parent: null }, { type: 'create', id: 'ai', name: 'AI', parent: null }, { type: 'assign', eventId: 'daily_20261201T023000Z', seriesId: SERIES, ids: ['fmt'] }, { type: 'assign', eventId: 'other', ids: ['ai'] }]) M.runIntentCommand(c);
 const history = M.getIntentHistory().entries.length;
 M.runIntentCommand({ type: 'format', id: 'fmt', format: true });
+M.runIntentCommand({ type: 'goal', id: 'ai', goal: 'Ship it' });
 check('the format switch is no history entry and takes no undo', M.getIntentHistory().entries.length === history);
 M.registerIntentSplit();
 const take = (id, hhmm) => { const f = path.join(REC, `2026-12-07_${hhmm}__Daily__${id}.m4a`); spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=d=1', '-c:a', 'aac', f]); return f; };
@@ -112,6 +114,13 @@ await finish('other', other);
 check('ON: a meeting under an ordinary intent is not split', noteOf(other) && asked() === 0 && !fs.existsSync(FILE));
 await finish(DAILY, daily);
 check('ON: a format meeting’s note is split once it is finished', asked() === 1 && at()?.record.segs[0].to === 'ai' && fs.existsSync(FILE));
+{
+  const block = () => fs.readFileSync(path.join(HOME, 'block'), 'utf8'), was = block(), n = M.getIntentHistory().entries.length;
+  const r = M.runIntentCommand({ type: 'splitHint', id: 'ai', splitHint: 'WIREFRAMES-AND-DEMOS' });
+  await finish(DAILY, daily);
+  check('what belongs here: post-meet.sh gets the same intents text as before, the split gets the words; no history entry', r.ok && was.includes('Ship it') && block() === was && fs.readFileSync(path.join(HOME, 'prompt'), 'utf8').includes('WIREFRAMES-AND-DEMOS') && M.getIntentHistory().entries.length === n, { r: r.ok, was, now: block(), n: M.getIntentHistory().entries.length - n });
+  fs.rmSync(ASKED); fs.writeFileSync(ASKED, 'x\n');
+}
 check('the note went in on stdin, not on the command line; no tools, no settings', fs.readFileSync(path.join(HOME, 'prompt'), 'utf8').includes('The wireframe is done') && !fs.readFileSync(ARGS, 'utf8').includes('wireframe') && /--tools\s+--setting-sources/.test(fs.readFileSync(ARGS, 'utf8')));
 check('tokens are counted, cached ones too', /split\(daily_20261207T023000Z\) parts=1 filed=1 tokens in=110 out=20/.test(fs.readFileSync(path.join(HOME, 'Library/Logs/yCal/recorder.log'), 'utf8')));
 fs.writeFileSync(path.join(HOME, 'broken'), '');

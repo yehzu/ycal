@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CalendarEvent, MeetingNoteSummary } from '@shared/types';
 import {
-  INTENT_DESCRIPTION_MAX, INTENT_GOAL_MAX, ancestorIds, descendantIds, type Intent,
+  INTENT_DESCRIPTION_MAX, INTENT_GOAL_MAX, INTENT_SPLIT_HINT_MAX, ancestorIds, descendantIds, type Intent,
 } from '@shared/intents';
 import { messageCount, rowsOf, useConnectorsStore } from '../connectors';
 import type { IntentsStore } from '../intents';
@@ -17,8 +17,10 @@ import { FormatField, PanelParts, usePanelSplit } from './IntentSplitPanel';
 
 const RECENT = 4;
 
-function Field({ label, value, multiline, readOnly, placeholder, max, onSave, onDone }: {
+function Field({ label, value, multiline, readOnly, placeholder, max, hint, onSave, onDone }: {
   label: string; value: string; multiline?: boolean; readOnly: boolean; placeholder: string; max: number;
+  /** A line under the field: what the text is used for. */
+  hint?: string;
   onSave: (v: string) => Promise<string | null>;
   /** After a save / cancel: focus goes back to the map if it was left on nothing (review item 7). */
   onDone: () => void;
@@ -82,6 +84,7 @@ function Field({ label, value, multiline, readOnly, placeholder, max, onSave, on
       ) : (
         <button className="isp-add" onClick={() => setDraft('')}>{placeholder}</button>
       )}
+      {hint && <div className="isp-sec-hint">{hint}</div>}
       {err && <div className="isp-err">Couldn’t save: {err}</div>}
     </div>
   );
@@ -126,10 +129,10 @@ export function IntentSidePanel({
   const noteIds = useMemo(() => new Set(notes.map((n) => n.eventId)), [notes]);
   const crumb = ancestorIds(intents, intent.id).map((id) => byId.get(id)?.name).filter(Boolean) as string[];
   const md = (iso: string): string => { const d = new Date(iso); return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`; };
-  const save = (field: 'goal' | 'description') => async (v: string): Promise<string | null> => {
+  const save = (field: 'goal' | 'description' | 'splitHint') => async (v: string): Promise<string | null> => {
     const r = await store.run(field === 'goal'
       ? { type: 'goal', id: intent.id, goal: v }
-      : { type: 'description', id: intent.id, description: v });
+      : field === 'description' ? { type: 'description', id: intent.id, description: v } : { type: 'splitHint', id: intent.id, splitHint: v });
     return r.ok ? null : r.error;
   };
   return (
@@ -158,6 +161,12 @@ export function IntentSidePanel({
         <Field label="Goal" value={intent.goal ?? ''} readOnly={readOnly} placeholder="Add a goal" max={INTENT_GOAL_MAX} onSave={save('goal')} onDone={onFieldDone} />
         <Field label="Description" value={intent.description ?? ''} multiline readOnly={readOnly} placeholder="Add a description" max={INTENT_DESCRIPTION_MAX} onSave={save('description')} onDone={onFieldDone} />
         <FormatField store={store} intent={intent} readOnly={readOnly} />
+        {parts && !intent.format && (
+          <Field
+            label="What belongs here" value={intent.splitHint ?? ''} multiline readOnly={readOnly} placeholder="Say what belongs here" max={INTENT_SPLIT_HINT_MAX}
+            hint="Only for filing parts of format meetings’ notes. How notes are written doesn’t change." onSave={save('splitHint')} onDone={onFieldDone}
+          />
+        )}
         {!readOnly && parts && <PanelParts parts={parts} onOpenNote={onOpenNote} />}
         <div className="isp-f">
           <div className="isp-l">Recent</div>

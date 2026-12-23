@@ -47,6 +47,19 @@ const good = JSON.stringify({ parts: [
 ] });
 const prompt = M.buildSplitPrompt('Daily', L, ctx);
 check('prompt: a format or archived intent is no target', prompt.prompt.includes('- ai: AI') && !prompt.prompt.includes('- fmt:') && !prompt.prompt.includes('- old:'));
+{
+  // "What belongs here": for the split alone. The notes prompt must not move by a byte, with or without goals.
+  const say = (s, c) => { const r = M.applyIntentCommand(s, c, ++T); if (!r.ok) throw new Error(r.error); return r.state; };
+  const notesPrompt = (s) => [M.intentPromptBlockForEvent(s, 'nobody'), M.intentPromptBlockForEvent({ ...s, assign: M.applyLwwOps(M.emptyLww(), [{ key: 'e|m1', value: { ids: ['ops'] } }], 1) }, 'm1')].join('|||');
+  for (const [name, base] of [['no goals', st], ['a goal', say(st, { type: 'goal', id: 'ai', goal: 'Two deals' })], ['a description', say(st, { type: 'description', id: 'ops', description: 'Background' })]]) {
+    const hinted = say(say(base, { type: 'splitHint', id: 'ops', splitHint: 'Incidents,\ncertificates' }), { type: 'splitHint', id: 'ai', splitHint: 'Demos' });
+    check(`what belongs here (${name}): the notes prompt is the same, byte for byte`, notesPrompt(hinted) === notesPrompt(base) && notesPrompt(base).includes('ops'));
+    check(`…and the split is told`, /- ops: Ops.* — Incidents, certificates\n/.test(M.buildSplitPrompt('Daily', L, { intents: M.intentsFromFile(hinted.intents) }).prompt));
+  }
+  const h = say(st, { type: 'splitHint', id: 'ops', splitHint: 'Incidents' });
+  check('…cleared: nothing is left of it', M.buildSplitPrompt('Daily', L, { intents: M.intentsFromFile(say(h, { type: 'splitHint', id: 'ops', splitHint: ' ' }).intents) }).prompt === prompt.prompt);
+  check('…too long, or a __PLACEHOLDER__: refused', !M.applyIntentCommand(st, { type: 'splitHint', id: 'ops', splitHint: 'x'.repeat(501) }, ++T).ok && !M.applyIntentCommand(st, { type: 'splitHint', id: 'ops', splitHint: '__NOTE__' }, ++T).ok);
+}
 const rec = M.readSplitAnswer(good, prompt, L, ctx, 5000);
 let file = M.applySplitOps(M.emptyLww(), M.splitDoneOps(EV, rec), 5000);
 const meeting = () => M.indexSplits(file).get(EV);

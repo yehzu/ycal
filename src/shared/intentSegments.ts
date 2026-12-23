@@ -369,7 +369,7 @@ export function buildSplitPrompt(title: string, lines: readonly NoteLine[], ctx:
     return `${l.kind}${n}: ${flat(l.text)}${l.owner ? ` (owner: ${flat(l.owner)})` : ''}`;
   });
   const targets = splitTargets(ctx.intents);
-  const tree = targets.map((i) => `- ${i.id}: ${intentPath(ctx.intents, i.id)}${i.goal ? ` — goal: ${i.goal}` : ''}${i.description ? ` — ${flat(i.description)}` : ''}`);
+  const tree = targets.map((i) => `- ${i.id}: ${intentPath(ctx.intents, i.id)}${i.goal ? ` — goal: ${i.goal}` : ''}${i.description ? ` — ${flat(i.description)}` : ''}${i.splitHint ? ` — ${flat(i.splitHint)}` : ''}`);
   const hints = corrections.filter((c) => c.text.trim()).slice(-MAX_HINTS)
     .map((c) => `- "${flat(c.text)}" → ${liveTarget(ctx, c.to) ?? 'null'}`);
   const prompt = `Below are the numbered lines of one meeting's note, and the list of intents (what the user's work is for). The meeting is a recurring format such as a standup, so its note covers several intents. Group the lines into parts by topic and file each part under the ONE intent it is about, or under null.

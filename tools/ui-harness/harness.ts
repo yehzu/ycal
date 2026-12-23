@@ -289,8 +289,8 @@ async function boot(): Promise<void> {
       if (!r.ok) return Promise.resolve(r);
       intents = { ...intents, assign: r.state.assign, intents: r.state.intents };
       const changes = diffChanges('i', before, r.state.intents, touchedKeys(before, r.state.intents));
-      // As in main (intentsStore TREE_COMMANDS): goal / description are never history entries.
-      if (changes.length && c.type !== 'format' && c.type !== 'goal' && c.type !== 'description') record({ kind: 'command', changes });
+      // As in main (intentsStore TREE_COMMANDS): goal / description / format / splitHint are never history entries.
+      if (changes.length && c.type !== 'format' && c.type !== 'splitHint' && c.type !== 'goal' && c.type !== 'description') record({ kind: 'command', changes });
       // ?latency=<ms>: the push arrives first, the invoke resolves later (an IPC round trip).
       const st = emit();
       const res = { ok: true, state: st, ...(c.type === 'create' ? { id: c.id } : {}) };

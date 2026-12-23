@@ -10,7 +10,8 @@
 //
 //   intents.json        key `i|<intentId>|<field>` — one key per FIELD of an
 //                       intent (name / parent / color / archived / order /
-//                       createdAt / goal / description / format), so a rename on one
+//                       createdAt / goal / description / format /
+//                       splitHint), so a rename on one
 //                       Mac and a move on the other both survive. goal and
 //                       description (0.8.61) are optional text keys; older
 //                       versions ignore them on read and keep them on merge.
@@ -143,19 +144,24 @@ export interface Intent {
   description?: string;
   /** A format (a standup, a review), not a goal: its meetings' notes are split by intent (@shared/intentSegments). */
   format?: true;
+  /** What belongs here, for splitting format meetings' notes ONLY: never in the summary prompt (buildIntentPromptBlock). */
+  splitHint?: string;
 }
 
-/** goal / description as read from a synced file: same cleaning, cap and placeholder rule as a write. */
-function readText(v: unknown, field: 'goal' | 'description'): string {
+type TextField = 'goal' | 'description' | 'splitHint';
+/** A text field as read from a synced file: same cleaning, cap and placeholder rule as a write. */
+function readText(v: unknown, field: TextField): string {
   if (typeof v !== 'string') return '';
-  const t = field === 'goal' ? cleanName(v).slice(0, INTENT_GOAL_MAX).trim() : cleanText(v).slice(0, INTENT_DESCRIPTION_MAX).trim();
+  const t = (field === 'goal' ? cleanName(v) : cleanText(v)).slice(0, TEXT_MAX[field]).trim();
   return PLACEHOLDER_RE.test(t) ? '' : t;
 }
 
 /** Text fields (0.8.61): not written by create, so a create stays byte-identical to 0.8.58. */
 export const INTENT_GOAL_MAX = 200;
 export const INTENT_DESCRIPTION_MAX = 2000;
-const tkey = (id: string, field: 'goal' | 'description'): string => `i|${id}|${field}`;
+export const INTENT_SPLIT_HINT_MAX = 500;
+const TEXT_MAX: Record<TextField, number> = { goal: INTENT_GOAL_MAX, description: INTENT_DESCRIPTION_MAX, splitHint: INTENT_SPLIT_HINT_MAX };
+const tkey = (id: string, field: TextField): string => `i|${id}|${field}`;
 /** Optional like goal / description: older versions keep it on merge and ignore it on read. */
 const fkey = (id: string): string => `i|${id}|format`;
 
@@ -183,6 +189,7 @@ export function intentsFromFile(raw: unknown): Intent[] {
     // cut to the limit, text with a __PLACEHOLDER__ is dropped.
     const goal = readText(val(f, tkey(id, 'goal')), 'goal');
     const description = readText(val(f, tkey(id, 'description')), 'description');
+    const splitHint = readText(val(f, tkey(id, 'splitHint')), 'splitHint');
     out.push({
       id,
       name,
@@ -194,6 +201,7 @@ export function intentsFromFile(raw: unknown): Intent[] {
       ...(goal ? { goal } : {}),
       ...(description ? { description } : {}),
       ...(val(f, fkey(id)) === true ? { format: true as const } : {}),
+      ...(splitHint ? { splitHint } : {}),
     });
   }
   // A parent that vanished, or a cycle (concurrent moves on two Macs),
@@ -412,6 +420,7 @@ export type IntentCommand =
   | { type: 'goal'; id: string; goal: string }
   | { type: 'description'; id: string; description: string }
   | { type: 'format'; id: string; format: boolean }
+  | { type: 'splitHint'; id: string; splitHint: string }
   | { type: 'assign'; eventId: string; seriesId?: string | null; ids: string[] }
   | { type: 'none'; eventId: string }
   | { type: 'clear'; eventId: string }
@@ -510,11 +519,11 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
       return done([{ key: ikey(cmd.id, 'order'), value: cmd.order }]);
     }
     case 'goal':
-    case 'description': {
+    case 'description':
+    case 'splitHint': {
       if (!byId.has(cmd.id)) return err('intent not found');
-      const isGoal = cmd.type === 'goal';
-      const text = isGoal ? cleanName(cmd.goal) : cleanText(cmd.description);
-      const max = isGoal ? INTENT_GOAL_MAX : INTENT_DESCRIPTION_MAX;
+      const text = cmd.type === 'goal' ? cleanName(cmd.goal) : cleanText(cmd.type === 'description' ? cmd.description : cmd.splitHint);
+      const max = TEXT_MAX[cmd.type];
       if (text.length > max) return err(`${cmd.type} is longer than ${max} characters`);
       if (PLACEHOLDER_RE.test(text)) return err(`${cmd.type} cannot contain a __PLACEHOLDER__`);
       const key = tkey(cmd.id, cmd.type);
