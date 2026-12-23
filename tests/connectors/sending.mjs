@@ -136,6 +136,45 @@ const drafts = (m) => m.service.view().drafts;
   check('a key the source refuses is not kept', !(await bad.service.connect('slack', 'k')).ok && !bad.connector.hasKey());
   const a = mac(); await write(a, { target: OFFICE }); a.connector.down = E('auth'); await readNow(a);
   a.connector.calls.length = 0; for (let k = 0; k < 5; k++) { a.now.t += HOUR; await a.service.tick(); }
-  check('a refused key is shown and not tried over and over', a.service.view().sources[0].problem === 'auth' && a.connector.calls.length === 0);
+  check('a refused key is shown, and tried once an hour at most', a.service.view().sources[0].problem === 'auth' && a.connector.calls.length <= 5, a.connector.calls);
+  a.connector.down = null; await write(a, { target: OFFICE, text: 'works again' }); a.connector.calls.length = 0; a.now.t += 6 * MIN; await a.service.tick();
+  check('…and once it works again, replies are read again (review 3)', a.service.view().sources[0].problem === null && a.connector.calls.includes('fetchReplies'));
+  // what the old key ran into is not the new one's
+  const b = mac(); await write(b, { target: OFFICE }); let fail; b.connector.fetchReplies = () => new Promise((_r, j) => { fail = () => j(E('auth')); });
+  b.now.t += 6 * MIN; const round = b.service.tick(); await new Promise((r) => setTimeout(r, 5)); await b.service.connect('slack', 'new key'); fail(); await round;
+  check('…nor does a late refusal of the old key count for a new one', b.service.view().sources[0].problem === null);
+}
+{ // the draft while it is being sent (review 4, 10, 11)
+  const m = mac(); const d = draft({ target: PRIYA, text: 'v1' }); m.service.saveDraft(d);
+  let go; const openChat = m.connector.open; m.connector.open = async (t) => { await new Promise((r) => { go = r; }); return openChat(t); };
+  const p = press(m, d); await new Promise((r) => setTimeout(r, 5));
+  check('typing on while it is being sent is refused, not silently dropped', !m.service.saveDraft({ ...d, text: 'v2' }).ok);
+  m.on = false; go(); const r = await p; m.on = true;
+  check('switched off before it went out: it doesn\'t', !r.ok && mine(m).length === 0 && drafts(m)[0].text === 'v1' && drafts(m)[0].state === 'draft');
+  const g = mac(); const d2 = draft({ target: OFFICE, text: 'bye' }); g.service.saveDraft(d2); g.connector.failNextSend(E('error', { sent: 'unknown' })); await press(g, d2);
+  g.connector.findSent = async () => { g.service.discardDraft(d2.id); return null; }; g.now.t += 2 * MIN; await g.service.tick();
+  check('a draft let go while it was being looked for stays gone', drafts(g).length === 0 && g.service.view().drafts.length === 0);
+}
+{ // the same words twice (review 12)
+  const m = mac(); m.connector.say('C1', 'OK', { by: M.FAKE_ME }); m.now.t += 30_000;
+  const d = draft({ target: OFFICE, text: 'OK' }); m.service.saveDraft(d); m.connector.failNextSend(E('error', { sent: 'unknown' })); await press(m, d); m.now.t += 2 * MIN; await m.service.tick();
+  check('the same words typed at the source just before are not taken for it', drafts(m)[0]?.state === 'not-sent');
+  const t = mac(); const x = draft({ target: OFFICE, text: 'Hi' }), y = draft({ target: OFFICE, text: 'Hi' }); t.service.saveDraft(x); t.service.saveDraft(y);
+  t.connector.failNextSend(E('error', { sent: 'unknown' }), true); const a = press(t, x); t.connector.failNextSend(E('error', { sent: 'unknown' })); const b = press(t, y); await Promise.all([a, b]); t.now.t += 2 * MIN; await t.service.tick(); await t.service.tick();
+  const z = mac(); const v = draft({ target: OFFICE, text: 'Hi' }), w = draft({ target: OFFICE, text: 'Hi' }); z.service.saveDraft(v); z.service.saveDraft(w);
+  z.connector.send = async () => { throw E('error', { sent: 'unknown' }); }; const only = { id: z.connector.say('C1', 'Hi', { by: M.FAKE_ME }), at: z.now(), thread: null, by: M.FAKE_ME, link: 'https://x' };
+  z.connector.findSent = async () => { await new Promise((r) => setTimeout(r, 5)); return only; };
+  const both = await Promise.all([press(z, v), press(z, w)]);
+  check('…found by both at the same moment: it is one of them, not both', both.filter((r) => r.ok).length === 1 && drafts(z).length === 1);
+  check('two drafts with the same words, one went out: one filed, one "not sent"', rows(t).length === 1 && drafts(t).length === 1 && drafts(t)[0].state === 'not-sent', [rows(t).length, drafts(t)]);
+}
+{ // minor ones from the review
+  const m = mac(); check('a very long paste is refused, never cut', !m.service.saveDraft(draft({ target: OFFICE, text: 'x'.repeat(100_001) })).ok && m.service.saveDraft(draft({ target: OFFICE, text: 'x'.repeat(20_000) })).ok && drafts(m)[0].text.length === 20_000);
+  const f = mac(); const d = draft({ target: OFFICE, text: 'Hi' }); f.service.saveDraft(d); const send = f.connector.send; f.connector.send = async (...a) => { const r = await send(...a); return r; };
+  f.blocked = true; await press(f, d); f.blocked = false; const w = f.disk.drafts; await f.service.tick(); const key = rows(f)[0].key; f.service.command({ type: 'unfile', row: key }); f.disk.drafts = w;
+  const next = restart(f); await next.service.tick(); await next.service.tick();
+  check('a sent draft that comes back does not put its row back', rows(next).length === 0 && drafts(next).length === 0);
+  const k = mac({ connector: M.createFakeConnector() }); k.connector.check = async (key) => { if (key) throw E('auth'); return { workspace: 'W1', workspaceName: '', userName: '', missing: [] }; };
+  check('a mistyped key does not cost the one that works', !(await k.service.connect('slack', 'typo')).ok && k.connector.hasKey());
 }
 done();

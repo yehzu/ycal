@@ -1,6 +1,6 @@
 // Which replies come in, and that three Macs agree on it.
 //   npm run test:connectors
-import { DAY, HOUR, JONAS, M, MIN, OFFICE, PRIYA, checker, mac, readNow, rows, sync, texts, write } from './harness.mjs';
+import { DAY, HOUR, JONAS, M, MIN, OFFICE, PRIYA, T0, checker, mac, readNow, restart, rows, sync, texts, write } from './harness.mjs';
 
 const { check, done } = checker();
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -155,13 +155,54 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   m.now.t += 5 * DAY;
   await readNow(m);
   check('a reply from while yCal was closed is found, days later', texts(rows(m)[0]).includes('while yCal was closed'));
-  const row = (ageMs, scope) => ({ stopped: false, until: scope === 'day' ? DAY - ageMs : null, messages: [{ at: -ageMs }] });
-  check('read again: often on screen, less in the background, not at all once over',
-    M.readEvery(row(HOUR, 'thread'), true, 0) === 30_000 && M.readEvery(row(HOUR, 'thread'), false, 0) === 5 * MIN && M.readEvery(row(3 * DAY, 'thread'), false, 0) === 30 * MIN
-    && M.readEvery(row(15 * DAY, 'thread'), true, 0) === null && M.readEvery(row(DAY + 3 * MIN, 'day'), true, 0) === null);
+  const row = (ageMs, scope, readTo = 0) => ({ stopped: false, until: scope === 'day' ? T0 + DAY - ageMs : null, readTo, messages: [{ at: T0 - ageMs }] });
+  const every = (...a) => M.readEvery(row(...a.slice(1)), a[0], T0);
+  check('a thread: often on screen, less and less in the background, for a year',
+    every(true, HOUR, 'thread') === 30_000 && every(false, HOUR, 'thread') === 5 * MIN && every(false, 3 * DAY, 'thread') === 30 * MIN && every(false, 15 * DAY, 'thread') === DAY && every(false, 366 * DAY, 'thread') === null);
+  check('a direct chat: until its last day was read after it was over',
+    every(true, HOUR, 'day') === 30_000 && every(false, 9 * DAY, 'day') === 5 * MIN && every(true, 9 * DAY, 'day', T0 - 8 * DAY) === null);
   const busy = mac(); for (let k = 0; k < 20; k++) { await write(busy, { target: OFFICE, text: `m${k}` }); busy.now.t += 1000; }
-  busy.connector.calls.length = 0; busy.now.t += MIN; await busy.service.tick();
-  check('one round never reads more than 8 rows', busy.connector.calls.filter((x) => x === 'fetchReplies').length === 8);
+  const reads = () => busy.connector.calls.filter((x) => x === 'fetchReplies').length;
+  busy.connector.calls.length = 0; busy.now.t += 6 * MIN; await busy.service.tick();
+  const bg = reads(); busy.connector.calls.length = 0; busy.service.focus(rows(busy).map((r) => r.key)); await busy.service.tick();
+  check('one round reads 3 rows in the background, 8 on screen', bg === 3 && reads() === 8, [bg, reads()]);
+  for (let k = 0; k < 4; k++) await busy.service.tick();
+  check('…and gets to every row on screen in turn', reads() === 17, reads()); // the other 3 were read a moment ago
+}
+{ // yCal closed when the day ended (review 2)
+  const m = mac(); const c = m.connector;
+  await write(m, { target: PRIYA, text: 'Hi' }); c.say('DU1', 'two hours later', { at: m.now() + 2 * HOUR });
+  m.now.t += 3 * DAY; const next = restart(m); await next.service.tick();
+  check('closed when the day ended: the reply is found without opening the page', rows(next)[0].unseen === 1);
+  c.calls.length = 0; for (let k = 0; k < 20; k++) { next.now.t += 10 * MIN; await next.service.tick(); }
+  const again = restart(next); again.now.t += HOUR; await again.service.tick();
+  check('…and then the chat is left alone, by the next launch and the other Macs too', c.calls.filter((x) => x === 'fetchReplies').length === 0);
+  await write(again, { row: rows(again)[0].key, text: 'Still there?' }); again.now.t += HOUR; c.say('DU1', 'yes'); again.now.t += 6 * MIN; await again.service.tick();
+  check('…until something is sent again', rows(again)[0].messages.length === 4);
+  const t = mac(); await write(t, { target: OFFICE, text: 'Root' }); t.now.t += 20 * DAY; t.connector.say('C1', 'three weeks later', { thread: t.connector.said[0].id }); t.now.t += DAY + MIN; await t.service.tick();
+  check('a thread quiet for weeks is still read by itself', rows(t)[0].unseen === 1);
+}
+{ // one chat that can't be read (review 5), a page opened offline (review 8)
+  const m = mac(); const c = m.connector;
+  await write(m, { target: PRIYA, text: 'DM' }); await write(m, { target: OFFICE, text: 'Channel' });
+  const real = c.fetchReplies; let tries = 0; c.fetchReplies = async (w) => { if (w.scope === 'day' && ++tries) throw new M.ConnectorError('error', 'too long'); return real(w); };
+  m.now.t += MIN; c.say('C1', 'here', { thread: c.said[1].id }); m.now.t += 6 * MIN; m.service.focus(rows(m).filter((r) => r.scope === 'day').map((r) => r.key)); await m.service.tick();
+  check('one chat fails: the next one is read in the same round', tries === 1 && rows(m).find((r) => r.scope === 'thread').unseen === 1);
+  for (let k = 0; k < 30; k++) { m.now.t += 15_000; await m.service.tick(); }
+  check('…and the failing one is left for a while', tries <= 3, tries);
+  const o = mac(); await write(o, { target: PRIYA, text: 'Hi' }); o.now.t += 3 * DAY; await o.service.tick();
+  const p = restart(o); p.connector.down = new M.ConnectorError('offline', 'x'); p.service.focus(rows(p).map((r) => r.key)); await p.service.tick(); p.connector.down = null;
+  for (let k = 0; k < 6; k++) { p.now.t += 15_000; await p.service.tick(); }
+  check('a page opened offline fills in once back online', texts(rows(p)[0])[0] === 'Hi' && p.service.view().sources[0].problem === null);
+}
+{ // a long direct chat (review 6)
+  const m = mac(); const c = m.connector; await write(m, { target: PRIYA, text: 'day 0' }); const key = rows(m)[0].key;
+  for (let k = 1; k < 30; k++) { m.now.t += 2 * DAY; await write(m, { row: key, text: `day ${k}` }); c.say('DU1', `answer ${k}`); }
+  const next = restart(m); const asked = []; const real = c.fetchReplies; c.fetchReplies = async (w) => { asked.push(w.sent.length); return real(w); };
+  next.now.t += MIN; next.service.focus([key]); for (let k = 0; k < 8; k++) await next.service.tick();
+  check('a long direct chat is read a few days at a time, all of it', Math.max(...asked) <= 8 && rows(next)[0].messages.length === 59 && texts(rows(next)[0]).every(Boolean) && rows(next)[0].messages.every((x) => !x.deleted), asked);
+  asked.length = 0; next.now.t += 31_000; await next.service.tick();
+  check('…and after that only the day still open', asked.join() === '1', asked);
 }
 { // hostile or broken synced data
   const bad = M.emptyLww();

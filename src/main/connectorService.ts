@@ -11,9 +11,9 @@
 //   - off means off: with the setting off nothing is read, asked or written.
 
 import {
-  CONNECTORS_OFF, MESSAGE_MAX, connectorCommandOps, connectorRows, indexRefs, messageKey, readEvery, replyOps, sentOps, watchFor,
+  CONNECTORS_OFF, OVER_AFTER_MS, REPLY_WINDOW_MS, connectorCommandOps, connectorRows, indexRefs, messageKey, parseMessageKey, readEvery, readOps, replyOps, sentIn, sentOps, watchFor,
   type ConnectorCommand, type ConnectorDraftInput, type ConnectorDraftView, type ConnectorProblem, type ConnectorRow,
-  type ConnectorSourceView, type ConnectorTarget, type ConnectorsView, type FoundMessage,
+  type ConnectorSourceView, type ConnectorTarget, type ConnectorsView, type FoundMessage, type MessageRef,
 } from '@shared/connectors';
 import type { LwwFile, LwwOp } from '@shared/intents';
 import type { ConnectorDrafts, StoredDraft } from './connectorDrafts';
@@ -34,10 +34,16 @@ type Done = { ok: true } | { ok: false; error: string };
 
 /** Look for a message whose answer never came for this long before saying it isn't there. */
 export const SETTLE_AFTER_MS = 60_000;
-/** The Mac's clock may run ahead of the source's by this much. */
-const CLOCK_SKEW_MS = 2 * 60_000;
 /** Reads per tick, so a long list of rows can't use up the source's limit. */
 const READS_PER_TICK = 8;
+/** …of which not on screen. */
+const BACKGROUND_PER_TICK = 3;
+/** Days read at once in a direct chat, each up to one request. */
+const DAYS_PER_READ = 8;
+/** A chat that can't be read rests this long; the others go on. */
+const ROW_REST_MS = 5 * 60_000;
+/** The longest draft kept. Far over what can be sent, so a paste can be cut down. */
+const DRAFT_MAX = 100_000;
 
 interface SourceState { account: ConnectorAccount | null; checkedAt: number; problem: ConnectorProblem | null; needed: string[]; until: number }
 
@@ -51,8 +57,15 @@ export class ConnectorService {
   private readonly done = new Map<string, string>();
   /** Rows on screen, by key. */
   private onScreen: ReadonlySet<string> = new Set();
-  /** Rows to read as soon as possible: their page was just opened. */
+  /** Rows to read as soon as possible, until they have been: they just came on screen. */
   private readonly wanted = new Set<string>();
+  /** Direct chats: messages sent whose day was read since its row came on screen… */
+  private readonly loaded = new Set<string>();
+  /** …and those whose day was read after it was over. */
+  private readonly over = new Set<string>();
+  private readonly rowRest = new Map<string, number>();
+  /** Found or sent in this run, by message key → draft: one message is never two drafts. */
+  private readonly claimed = new Map<string, string>();
   private ticking: Promise<void> | null = null;
 
   constructor(private readonly p: ServicePorts) {}
@@ -69,56 +82,73 @@ export class ConnectorService {
     if (!s) this.state.set(id, s = { account: null, checkedAt: 0, problem: null, needed: [], until: 0 });
     return s;
   }
-  private fail(c: Connector, e: ConnectorError): void {
-    const s = this.st(c.id);
+  /**
+   * `s`: the state as it was when the request began — after connect or
+   * disconnect a new one is in place, and what the old key ran into is not its.
+   */
+  private fail(s: SourceState, e: ConnectorError): void {
     if (e.kind === 'rejected') return; // about one chat, not the connection
     s.problem = e.kind;
     s.needed = e.needed;
-    // Let a failing source rest; a refused key waits for a new one (connect).
-    s.until = e.kind === 'auth' || e.kind === 'not-connected' ? Infinity : this.p.now() + (e.kind === 'rate' ? Math.max(e.retryAfterMs, 1000) : 60_000);
     if (e.kind === 'auth') s.account = null;
+    // The whole source rests only for what concerns all of it.
+    const rest = e.kind === 'rate' ? Math.max(e.retryAfterMs, 1000) : e.kind === 'offline' ? 60_000 : e.kind === 'auth' ? 60 * 60_000 : 0;
+    if (rest) s.until = this.p.now() + rest;
   }
   /** Who the key belongs to: asked once, or again each minute while a permission is missing. Throws with the reason. */
   private async account(c: Connector): Promise<ConnectorAccount> {
     const s = this.st(c.id);
     if (!c.hasKey()) throw new ConnectorError('not-connected', 'not connected on this Mac');
-    if (s.account && (!s.account.missing.length || this.p.now() - s.checkedAt < 60_000)) return s.account;
+    if (s.account && ((!s.account.missing.length && s.problem !== 'scope') || this.p.now() - s.checkedAt < 60_000)) return s.account;
     try {
       s.account = await c.check();
       s.checkedAt = this.p.now();
       s.problem = s.account.missing.length ? 'scope' : null;
       s.needed = s.account.missing;
+      s.until = 0;
       return s.account;
-    } catch (e) { const err = asConnectorError(e); this.fail(c, err); throw err; }
+    } catch (e) {
+      const err = asConnectorError(e);
+      this.fail(s, err);
+      if (err.kind === 'error' || err.kind === 'scope') s.until = this.p.now() + 60_000;
+      throw err;
+    }
   }
 
   async connect(sourceId: string, key: string): Promise<Done> {
     if (!this.p.enabled()) return { ok: false, error: 'connectors are off' };
     try {
       const c = this.source(sourceId);
-      c.setKey(key.trim() || null);
-      this.state.delete(sourceId);
-      try { await this.account(c); } catch (e) {
-        const err = asConnectorError(e);
-        // A key the source refuses is not kept; one that couldn't be checked is.
-        if (err.kind === 'auth') { c.setKey(null); this.state.delete(sourceId); }
-        this.p.changed();
-        return { ok: false, error: err.kind === 'auth' ? 'refused' : err.kind };
+      const k = key.trim();
+      if (!k) return { ok: false, error: 'refused' };
+      let error: ConnectorProblem | null = null;
+      try { await c.check(k); } catch (e) {
+        error = asConnectorError(e).kind;
+        // A key the source refuses is not kept, and the one before it is.
+        if (error === 'auth') return { ok: false, error: 'refused' };
       }
-      this.said.clear(); this.names.clear(); this.lastRead.clear();
+      if (!this.p.enabled()) return { ok: false, error: 'connectors are off' };
+      c.setKey(k);
+      this.startOver(sourceId);
+      if (!error) await this.account(c).catch(() => undefined);
       this.p.changed();
-      return { ok: true };
+      return error ? { ok: false, error } : { ok: true };
     } catch (e) { return { ok: false, error: asConnectorError(e).message }; }
   }
 
   disconnect(sourceId: string): Done {
     try {
       this.source(sourceId).setKey(null);
-      this.state.delete(sourceId);
-      this.said.clear(); this.names.clear(); this.lastRead.clear();
+      this.startOver(sourceId);
       this.p.changed();
       return { ok: true };
     } catch (e) { return { ok: false, error: asConnectorError(e).message }; }
+  }
+  /** Another key: nothing known through the last one is shown any more. */
+  private startOver(sourceId: string): void {
+    this.state.delete(sourceId);
+    this.said.clear(); this.names.clear(); this.lastRead.clear(); this.loaded.clear(); this.over.clear(); this.rowRest.clear();
+    for (const k of this.onScreen) this.wanted.add(k);
   }
 
   async targets(): Promise<{ ok: true; targets: ConnectorTarget[] } | { ok: false; error: string }> {
@@ -127,7 +157,8 @@ export class ConnectorService {
     let error: string | null = null;
     for (const c of this.p.connectors) {
       if (!c.hasKey()) continue;
-      try { await this.account(c); out.push(...await c.targets()); } catch (e) { const err = asConnectorError(e); this.fail(c, err); error = err.kind; }
+      const s = this.st(c.id);
+      try { await this.account(c); out.push(...await c.targets()); } catch (e) { const err = asConnectorError(e); this.fail(s, err); error = err.kind; }
     }
     return error && !out.length ? { ok: false, error } : { ok: true, targets: out };
   }
@@ -144,7 +175,7 @@ export class ConnectorService {
         const s = this.st(c.id);
         const connected = c.hasKey();
         return {
-          id: c.id, name: c.name, connected, problem: connected ? s.problem : 'not-connected', needed: s.needed,
+          id: c.id, name: c.name, connected, problem: connected ? s.problem : 'not-connected', needed: s.needed, maxLength: c.maxLength,
           account: s.account?.userName ?? null, workspace: s.account?.workspaceName ?? null,
         };
       }),
@@ -171,16 +202,18 @@ export class ConnectorService {
   saveDraft(d: ConnectorDraftInput): Done {
     if (!this.p.enabled()) return { ok: false, error: 'connectors are off' };
     if (typeof d?.id !== 'string' || !d.id || typeof d.text !== 'string' || typeof d.intentId !== 'string') return { ok: false, error: 'invalid draft' };
+    if (d.text.length > DRAFT_MAX) return { ok: false, error: `longer than ${DRAFT_MAX} characters` };
     if (this.done.has(d.id)) return { ok: true }; // a late autosave must not bring a sent message back
     try {
       const cur = this.p.drafts.get(d.id);
-      if (cur && (cur.sent || cur.state === 'sending' || cur.state === 'checking')) return { ok: false, error: 'being sent' };
+      if (this.sending.has(d.id) || (cur && (cur.sent || cur.state === 'sending' || cur.state === 'checking'))) return { ok: false, error: 'being sent' };
       const clean: StoredDraft = {
-        id: d.id, intentId: d.intentId, row: d.row ?? null, target: d.target ?? null, text: d.text.slice(0, MESSAGE_MAX * 2),
+        id: d.id, intentId: d.intentId, row: d.row ?? null, target: d.target ?? null, text: d.text,
         // Still says why it wasn't sent until it is sent.
         state: cur?.state === 'not-sent' ? 'not-sent' : 'draft', problem: cur?.problem ?? null,
       };
       if (!clean.text.trim() && !clean.target) this.p.drafts.delete(d.id); else this.p.drafts.put(clean);
+      this.p.changed();
       return { ok: true };
     } catch (e) { return { ok: false, error: asConnectorError(e).message }; }
   }
@@ -222,7 +255,6 @@ export class ConnectorService {
     if (d.sent || d.state === 'sending' || d.state === 'checking') return no('being sent', d);
     const text = d.text.trim();
     if (!text) return no('nothing to send', d);
-    if (text.length > MESSAGE_MAX) return no(`longer than ${MESSAGE_MAX} characters`, d);
     if (reviewed.text.trim() !== text || (reviewed.row ?? null) !== d.row || (d.row === null && (reviewed.target?.id !== d.target?.id || reviewed.target?.source !== d.target?.source))) {
       return no('changed since you looked it over', d);
     }
@@ -231,16 +263,22 @@ export class ConnectorService {
     if (!row && (!d.target || !this.p.intentExists(d.intentId))) return no(d.target ? 'this intent no longer exists' : 'nobody to send to', d);
 
     let c: Connector;
+    let s: SourceState | null = null;
     let attempt: NonNullable<StoredDraft['attempt']>;
     try {
       c = this.source(row ? row.source : d.target!.source);
+      if (text.length > c.maxLength) return no(`longer than ${c.maxLength} characters`, d);
+      s = this.st(c.id);
       const acc = await this.account(c);
       if (row && acc.workspace !== row.workspace) throw new ConnectorError('rejected', 'another workspace is connected on this Mac');
       const chat = row ? { chat: row.chat, scope: row.scope } : await c.open(d.target!);
       if (!row) this.names.set(this.chatKey({ source: c.id, workspace: acc.workspace, chat: chat.chat }), d.target!.name);
       const thread = row && row.scope === 'thread' ? row.messages.find((m) => m.key === row.key)!.id : null;
-      attempt = { source: c.id, workspace: acc.workspace, chat, thread, since: this.p.now() };
-    } catch (e) { return this.notSent(d, asConnectorError(e)); }
+      // By the source's clock, so that looking for it later starts where it can be.
+      const t = c.clock();
+      attempt = { source: c.id, workspace: acc.workspace, chat, thread, since: t.now - t.within, at: this.p.now() };
+    } catch (e) { return this.notSent(d, asConnectorError(e), s); }
+    if (!this.p.enabled()) return no('connectors are off', d);
 
     const out: StoredDraft = { ...d, text, state: 'sending', problem: null, attempt };
     // Not on disk = not sent: a quit now would leave nothing to check.
@@ -250,17 +288,16 @@ export class ConnectorService {
       return this.landed(out, await c.send(attempt.chat, text, { thread: attempt.thread }));
     } catch (e) {
       const err = asConnectorError(e);
-      if (err.sent === 'no') return this.notSent(out, err);
-      this.fail(c, err);
+      if (err.sent === 'no') return this.notSent(out, err, s);
+      this.fail(s, err);
       const checking: StoredDraft = { ...out, state: 'checking', problem: { kind: err.kind } };
       this.keep(checking);
       return this.settle(checking);
     }
   }
 
-  private notSent(d: StoredDraft, e: ConnectorError): SendResult {
-    const c = this.p.connectors.find((x) => x.id === (d.attempt?.source ?? d.target?.source));
-    if (c) this.fail(c, e);
+  private notSent(d: StoredDraft, e: ConnectorError, s: SourceState | null): SendResult {
+    if (s) this.fail(s, e);
     const next: StoredDraft = {
       ...d, state: 'not-sent', attempt: undefined,
       problem: {
@@ -283,13 +320,16 @@ export class ConnectorService {
     const { row, ops } = sentOps({ source: a.source, workspace: a.workspace, chat: a.chat.chat, scope: a.chat.scope }, m,
       d.row !== null ? { row: d.row } : { intentId: d.intentId }, d.id);
     this.done.set(d.id, row);
+    this.claimed.set(messageKey(a.source, a.workspace, a.chat.chat, m.id), d.id);
     this.said.set(messageKey(a.source, a.workspace, a.chat.chat, m.id), { author: null, text: d.text, deleted: false });
     this.keep({ ...d, state: 'sending', problem: null, sent: { message: m, ops } });
     this.file(d.id, ops);
     return { ok: true, row };
   }
   private file(id: string, ops: LwwOp[]): void {
-    try { if (this.p.refs.commit(ops)) this.p.drafts.delete(id); } catch (e) { console.error('[yCal connectors] sent, not filed yet', (e as Error).message); }
+    // Filed before, and only clearing the draft failed: writing it again would
+    // undo what was done to the row since.
+    try { if (this.filedAs(id) || this.p.refs.commit(ops)) this.p.drafts.delete(id); } catch (e) { console.error('[yCal connectors] sent, not filed yet', (e as Error).message); }
   }
 
   /** The row this draft is already in: it was sent, and only clearing it away failed. */
@@ -301,31 +341,45 @@ export class ConnectorService {
   /** Did it go out? Looks at the source; never sends. */
   private async settle(d: StoredDraft): Promise<SendResult> {
     const a = d.attempt!;
+    const checking = (): SendResult => ({ ok: false, error: 'checking', draft: draftView(d) });
     const filed = this.filedAs(d.id);
     if (filed) {
       this.done.set(d.id, filed);
       try { this.p.drafts.delete(d.id); } catch { /* next round */ }
       return { ok: true, row: filed };
     }
+    let s: SourceState | null = null;
     try {
       const c = this.source(a.source);
+      s = this.st(c.id);
       const acc = await this.account(c);
-      if (acc.workspace !== a.workspace) throw new ConnectorError('rejected', 'another workspace is connected');
-      const known = new Set<string>();
-      for (const r of indexRefs(this.p.refs.get()).refs.values()) if (r.source === a.source && r.workspace === a.workspace && r.chat === a.chat.chat) known.add(r.id);
-      const hit = await c.findSent(a.chat, d.text, { thread: a.thread, since: a.since - CLOCK_SKEW_MS, known });
-      if (hit) return this.landed(d, hit);
-      // A request on its way can still arrive: only "not there" after a while counts.
-      if (this.p.now() - a.since >= SETTLE_AFTER_MS) {
-        const gone: StoredDraft = { ...d, state: 'not-sent', attempt: undefined, problem: { kind: 'not-found' } };
-        this.keep(gone);
-        return { ok: false, error: 'not-found', draft: draftView(gone) };
+      if (acc.workspace !== a.workspace) return checking(); // only the right one can tell
+      const hit = await c.findSent(a.chat, d.text, { thread: a.thread, since: a.since, known: this.knownIn(a, d.id) });
+      if (hit) {
+        // Found by another draft with the same words meanwhile: look again later.
+        const owner = this.claimed.get(messageKey(a.source, a.workspace, a.chat.chat, hit.id));
+        if (owner !== undefined && owner !== d.id) return checking();
+        // It went out, whatever was done to the draft while we looked.
+        return this.landed(d, hit);
       }
+      // A request on its way can still arrive: only "not there" after a while counts.
+      if (this.p.now() - a.at < SETTLE_AFTER_MS) return checking();
+      const gone: StoredDraft = { ...d, state: 'not-sent', attempt: undefined, problem: { kind: 'not-found' } };
+      // Let go while we looked: it stays gone.
+      if (this.p.drafts.get(d.id)?.attempt) this.keep(gone);
+      return { ok: false, error: 'not-found', draft: draftView(gone) };
     } catch (e) {
-      const c = this.p.connectors.find((x) => x.id === a.source);
-      if (c) this.fail(c, asConnectorError(e));
+      if (s) this.fail(s, asConnectorError(e));
+      return checking();
     }
-    return { ok: false, error: 'checking', draft: draftView(d) };
+  }
+  /** Messages in this chat that are something else: filed, or another draft's. */
+  private knownIn(a: NonNullable<StoredDraft['attempt']>, draft: string): Set<string> {
+    const known = new Set<string>();
+    for (const r of indexRefs(this.p.refs.get()).refs.values()) if (r.source === a.source && r.workspace === a.workspace && r.chat === a.chat.chat) known.add(r.id);
+    for (const [key, owner] of this.claimed) if (owner !== draft) { const k = parseMessageKey(key); if (k && k.chat === a.chat.chat) known.add(k.id); }
+    for (const x of this.p.drafts.all()) if (x.sent && x.id !== draft && x.attempt?.chat.chat === a.chat.chat) known.add(x.sent.message.id);
+    return known;
   }
 
   // ── commands on what is here ──
@@ -345,8 +399,14 @@ export class ConnectorService {
     this.onScreen = new Set(rows);
     for (const k of this.wanted) if (!this.onScreen.has(k)) this.wanted.delete(k);
     if (!this.p.enabled() || !rows.length) return;
-    // A row that comes on screen is read once, however old.
-    for (const k of rows) if (!before.has(k) && this.p.now() - (this.lastRead.get(k) ?? 0) > 30_000) this.wanted.add(k);
+    // A row that comes on screen is read once, however old, and all of it:
+    // what it says may have been edited since.
+    const ix = indexRefs(this.p.refs.get());
+    for (const k of rows) {
+      if (before.has(k) || this.p.now() - (this.lastRead.get(k) ?? 0) <= 30_000) continue;
+      this.wanted.add(k);
+      for (const m of ix.rows.get(k)?.sent ?? []) this.loaded.delete(m.key);
+    }
     void this.tick();
   }
 
@@ -362,7 +422,10 @@ export class ConnectorService {
 
   private async round(): Promise<void> {
     let moved = false;
-    for (const d of this.p.drafts.all()) {
+    for (const { id } of this.p.drafts.all()) {
+      if (!this.p.enabled()) return;
+      const d = this.p.drafts.get(id); // as it is now, not when the round began
+      if (!d) continue;
       if (d.sent) { this.done.set(d.id, this.done.get(d.id) ?? ''); this.file(d.id, d.sent.ops); moved = true; continue; }
       // `sending` with nobody sending: yCal quit half-way.
       if ((d.state === 'sending' || d.state === 'checking') && d.attempt && !this.sending.has(d.id) && this.st(d.attempt.source).until <= this.p.now()) {
@@ -370,16 +433,18 @@ export class ConnectorService {
       }
     }
     const now = this.p.now();
+    const last = (r: ConnectorRow): number => this.lastRead.get(r.key) ?? 0;
     const due = this.rows().filter((r) => {
       const c = this.p.connectors.find((x) => x.id === r.source);
-      if (!c?.hasKey() || this.st(r.source).until > now) return false;
+      if (!c?.hasKey() || this.st(r.source).until > now || (this.rowRest.get(r.key) ?? 0) > now) return false;
       if (this.wanted.has(r.key)) return true;
       const every = readEvery(r, this.onScreen.has(r.key), now);
-      return every !== null && now - (this.lastRead.get(r.key) ?? 0) >= every;
-    }).sort((a, b) => Number(this.wanted.has(b.key)) - Number(this.wanted.has(a.key))
-      || Number(this.onScreen.has(b.key)) - Number(this.onScreen.has(a.key))
-      || (this.lastRead.get(a.key) ?? 0) - (this.lastRead.get(b.key) ?? 0));
-    for (const r of due.slice(0, READS_PER_TICK)) {
+      return every !== null && now - last(r) >= every;
+    });
+    const seen = due.filter((r) => this.onScreen.has(r.key))
+      .sort((a, b) => Number(this.wanted.has(b.key)) - Number(this.wanted.has(a.key)) || last(a) - last(b));
+    const rest = due.filter((r) => !this.onScreen.has(r.key)).sort((a, b) => last(a) - last(b) || b.at - a.at);
+    for (const r of [...seen.slice(0, READS_PER_TICK - Math.min(rest.length, BACKGROUND_PER_TICK)), ...rest.slice(0, BACKGROUND_PER_TICK)]) {
       if (!this.p.enabled()) return;
       if (this.st(r.source).until > this.p.now()) continue;
       if (await this.read(r)) moved = true;
@@ -387,35 +452,71 @@ export class ConnectorService {
     if (moved) this.p.changed();
   }
 
+  /**
+   * Which messages sent to read around. A thread is read whole. In a direct
+   * chat each has its own day: those not read since it was over, and on
+   * screen also those whose words aren't here — newest first, a few at a time,
+   * so a long conversation is never read from the start again.
+   */
+  private toRead(r: ConnectorRow): { sent: MessageRef[]; more: boolean } {
+    const all = sentIn(r);
+    if (r.scope === 'thread') return { sent: all, more: false };
+    const need = all.filter((m) => (m.at + REPLY_WINDOW_MS > r.readTo && !this.over.has(m.key))
+      || (this.onScreen.has(r.key) && !this.loaded.has(m.key))).reverse();
+    return { sent: need.slice(0, DAYS_PER_READ).reverse(), more: need.length > DAYS_PER_READ };
+  }
+
   private async read(r: ConnectorRow): Promise<boolean> {
     const c = this.source(r.source);
     const s = this.st(r.source);
     try {
       const acc = await this.account(c);
-      this.lastRead.set(r.key, this.p.now());
-      this.wanted.delete(r.key);
-      if (acc.workspace !== r.workspace) return false; // read on a Mac connected to it
-      const got = await c.fetchReplies(watchFor(r));
+      if (acc.workspace !== r.workspace) { // read on a Mac connected to it
+        this.lastRead.set(r.key, this.p.now()); this.wanted.delete(r.key);
+        return false;
+      }
+      const { sent, more } = this.toRead(r);
+      const began = c.clock();
+      const got = sent.length ? await c.fetchReplies(watchFor(r, sent)) : [];
       const ck = this.chatKey(r);
-      if (!this.names.get(ck)) this.names.set(ck, await c.chatName(r.chat).catch(() => null));
+      const name = this.names.get(ck) ?? await c.chatName(r.chat).catch(() => null);
+      // Switched off, or another key, while we were asking: not ours to use.
+      if (!this.p.enabled() || this.st(r.source) !== s) return false;
+      this.names.set(ck, name);
       const where = { source: r.source, workspace: r.workspace, chat: r.chat, scope: r.scope };
       // What you type in the source's own app stays there.
       const ops = replyOps(this.p.refs.get(), where, got.filter((m) => !m.mine && !m.deleted));
-      this.p.refs.commit(ops); // unreadable right now: found again next time
+      const filed = this.p.refs.commit(ops); // no: unreadable right now, found again next time
       const here = new Set<string>();
       for (const m of got) {
         const key = messageKey(r.source, r.workspace, r.chat, m.id);
         here.add(key);
         this.said.set(key, { author: m.author, text: m.text, deleted: m.deleted });
       }
-      for (const m of r.messages) if (!here.has(m.key)) this.said.set(m.key, { author: this.said.get(m.key)?.author ?? null, text: '', deleted: true });
+      const read = new Set(sent.map((m) => m.key));
+      const ids = new Set(got.map((m) => m.id));
+      // Only what this read would have shown can be missing from it.
+      const covered = (m: MessageRef): boolean => (m.dir === 'out' ? read.has(m.key)
+        : r.scope === 'thread' || (m.thread !== null ? ids.has(m.thread) : sent.some((x) => m.at > x.at && m.at <= x.at + REPLY_WINDOW_MS)));
+      for (const m of r.messages) if (!here.has(m.key) && covered(m)) this.said.set(m.key, { author: this.said.get(m.key)?.author ?? null, text: '', deleted: true });
+      if (r.scope === 'day' && filed) {
+        for (const m of sent) {
+          this.loaded.add(m.key);
+          if (began.now - began.within > m.at + REPLY_WINDOW_MS + OVER_AFTER_MS / 2) this.over.add(m.key);
+        }
+        // Every day of it over and read: no Mac has to again.
+        if (r.until !== null && r.readTo < r.until && sentIn(r).every((m) => m.at + REPLY_WINDOW_MS <= r.readTo || this.over.has(m.key))) this.p.refs.commit(readOps(r.key, r.until));
+      }
+      if (!more) { this.lastRead.set(r.key, this.p.now()); this.wanted.delete(r.key); }
+      this.rowRest.delete(r.key);
       if (s.problem && s.problem !== 'scope') { s.problem = s.account?.missing.length ? 'scope' : null; s.until = 0; }
       return true;
     } catch (e) {
       const err = asConnectorError(e);
-      this.lastRead.set(r.key, this.p.now());
-      this.wanted.delete(r.key);
-      this.fail(c, err);
+      this.fail(s, err);
+      // About this chat alone: it rests, the others go on. Otherwise the source
+      // rests, and the row is still wanted when it is back.
+      if (err.kind === 'rejected' || err.kind === 'error' || err.kind === 'scope') this.rowRest.set(r.key, this.p.now() + ROW_REST_MS);
       return true;
     }
   }

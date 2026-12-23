@@ -32,13 +32,16 @@ export interface ReadMessage extends FoundMessage {
 export interface Connector {
   readonly id: string;
   readonly name: string;
+  /** The longest text it takes as ONE message. */
+  readonly maxLength: number;
 
   // ── the three ──
   /** Resolves only when the source confirmed it. Throws ConnectorError; `sent` says whether it may have gone out. */
   send(chat: ConnectorChat, text: string, opts: { thread: string | null }): Promise<FoundMessage>;
   /**
-   * The conversation of one row: what was sent and what came back, texts
-   * included. A sent or known message missing from the answer is deleted there.
+   * What was sent and what was said around it, texts included: the thread, or
+   * the day after each of `watch.sent`. All of it or an error: a message
+   * missing from the answer is taken for deleted.
    */
   fetchReplies(watch: ReplyWatch): Promise<ReadMessage[]>;
   /** The https link that opens this message at the source. */
@@ -48,15 +51,17 @@ export interface Connector {
   hasKey(): boolean;
   /** Stored encrypted, on this Mac only. null forgets it. */
   setKey(key: string | null): void;
-  /** Asks the source who the key belongs to and what it may do. */
-  check(): Promise<ConnectorAccount>;
+  /** Asks the source who the key belongs to and what it may do. With `key`: that one, which is not kept. */
+  check(key?: string): Promise<ConnectorAccount>;
+  /** The time by the source's clock, right to within `within` ms. */
+  clock(): { now: number; within: number };
   targets(): Promise<ConnectorTarget[]>;
   /** The chat behind a target (opens the direct chat if need be; the other side sees nothing). */
   open(target: ConnectorTarget): Promise<ConnectorChat>;
   chatName(chat: string): Promise<string | null>;
   /**
-   * Did this text go out since `since`? Asked after a send whose answer never
-   * came. null = not there; throws when it can't tell.
+   * Did this text go out since `since` (the source's clock)? Asked after a send
+   * whose answer never came. null = not there; throws when it can't tell.
    */
   findSent(chat: ConnectorChat, text: string, opts: { thread: string | null; since: number; known: ReadonlySet<string> }): Promise<FoundMessage | null>;
 }

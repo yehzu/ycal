@@ -2,7 +2,7 @@
 // an unpackaged build). Being the second implementation, it is also what
 // shows the screens and the service know nothing about Slack.
 
-import { REPLY_WINDOW_MS, sameText, type ConnectorTarget } from '@shared/connectors';
+import { REPLY_WINDOW_MS, type ConnectorTarget } from '@shared/connectors';
 import { ConnectorError, type Connector, type ReadMessage } from './types';
 
 interface Said { chat: string; id: string; at: number; thread: string | null; by: string; text: string; deleted: boolean }
@@ -18,7 +18,6 @@ export interface FakeConnector extends Connector {
   down: ConnectorError | null;
   said: Said[];
   calls: string[];
-  clock: () => number;
 }
 
 export const FAKE_ME = 'U0ME';
@@ -33,12 +32,12 @@ export function createFakeConnector(o: { id?: string; name?: string; clock?: () 
   const said: Said[] = [];
   const link = (chat: string, mid: string): string => `https://example.com/${chat}/${mid}`;
   const f: FakeConnector = {
-    id, name: o.name ?? 'Slack', said, calls: [], down: null, clock: o.clock ?? Date.now, link,
+    id, name: o.name ?? 'Slack', maxLength: 4000, said, calls: [], down: null, link,
     hasKey: () => key !== null,
     setKey(k) { key = k; },
     say(chat, text, x = {}) {
       // Ids grow with time and never repeat, like Slack's.
-      const at = Math.max(x.at ?? f.clock(), x.at === undefined ? last + 1 : 0);
+      const at = Math.max(x.at ?? (o.clock ?? Date.now)(), x.at === undefined ? last + 1 : 0);
       last = Math.max(last, at);
       said.push({ chat, id: String(at), at, thread: x.thread ?? null, by: x.by ?? (chat.startsWith('D') ? chat.slice(1) : 'U2'), text, deleted: false });
       return String(at);
@@ -46,7 +45,8 @@ export function createFakeConnector(o: { id?: string; name?: string; clock?: () 
     edit(mid, text) { said.find((m) => m.id === mid)!.text = text; },
     erase(mid) { said.splice(said.findIndex((m) => m.id === mid), 1); },
     failNextSend(e, landed = false) { failure = { e, landed }; },
-    async check() { use('check'); return { workspace: 'W1', workspaceName: 'Northwind', userName: 'me', missing: [] }; },
+    clock: () => ({ now: (o.clock ?? Date.now)(), within: 1000 }),
+    async check(k) { if (k === undefined) use('check'); else if (f.down) throw f.down; return { workspace: 'W1', workspaceName: 'Northwind', userName: 'me', missing: [] }; },
     async send(chat, text, x) {
       use('send');
       const fail = failure; failure = null;
@@ -76,7 +76,7 @@ export function createFakeConnector(o: { id?: string; name?: string; clock?: () 
     async chatName(chat) { use('chatName'); return channels[chat] ?? people[chat.slice(1)] ?? null; },
     async findSent(chat, text, x) {
       use('findSent');
-      const m = said.find((s) => s.chat === chat.chat && s.by === FAKE_ME && s.at >= x.since && !x.known.has(s.id) && s.thread === x.thread && sameText(s.text, text));
+      const m = said.find((s) => s.chat === chat.chat && s.by === FAKE_ME && s.at >= x.since && !x.known.has(s.id) && s.thread === x.thread && s.text === text);
       return m ? { id: m.id, at: m.at, thread: m.thread, by: m.by, link: link(m.chat, m.id) } : null;
     },
   };
