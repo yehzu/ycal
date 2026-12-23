@@ -416,6 +416,15 @@ function keepJoints(segs: readonly SplitSegment[], lines: readonly NoteLine[]): 
   }
 }
 
+/** Where a quote is in a line: [from, to). The prompt shows a line without its line breaks (`flat`), so any white space fits any other. */
+function findQuote(text: string, q: string): [number, number] | null {
+  if (!q) return null;
+  const a = text.indexOf(q);
+  if (a >= 0) return [a, a + q.length];
+  const m = new RegExp(q.split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')).exec(text);
+  return m && [m.index, m.index + m[0].length];
+}
+
 /**
  * The model's answer as a record, or null when it is not a usable one. Every
  * line is checked: an unknown label, a quote that is not in its line and a
@@ -441,11 +450,9 @@ export function readSplitAnswer(answer: string, p: SplitPrompt, lines: readonly 
       const quote = typeof it === 'object' && it ? (it as { quote?: unknown }).quote : undefined;
       let a = 0, b = line.text.length;
       if (quote !== undefined) {
-        // The prompt shows a line without its line breaks; both have the same words.
-        const q = typeof quote === 'string' ? quote.trim() : '';
-        a = q ? line.text.indexOf(q) : -1;
-        if (a < 0) continue;
-        b = a + q.length;
+        const at = findQuote(line.text, typeof quote === 'string' ? quote.trim() : '');
+        if (!at) continue;
+        [a, b] = at;
       }
       const before = used.get(line.key) ?? [];
       if (before.some((s) => s.from < b && s.to > a)) continue;

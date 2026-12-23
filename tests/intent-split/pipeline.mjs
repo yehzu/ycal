@@ -72,7 +72,7 @@ const special = { uploadMeetingArtifacts: "async () => ({ uploaded: { transcript
   fetchMeetingArtifact: "async () => { throw new Error('none'); }", archiveStateAnywhere: 'async () => ({ exists: false, origin: null, accountId: null })', archivedTranscriptName: "(id) => id + '.txt'", otherMacsNote: 'async () => null' };
 fs.writeFileSync(path.join(stub, 'meetingArchive.mjs'), names.map((k) => `export const ${k} = ${special[k] ?? 'async () => null'};`).join('\n') + '\nexport class NobodysNote extends Error {}\n');
 const out = await esbuild.build({
-  stdin: { contents: ['./meetRecorder', './cli', './cliServer', './intentSplitRunner', './intentsStore', './settings', './intentSegmentsStore', '@shared/intentSegments'].map((f) => `export * from '${f}';`).join('\n'), resolveDir: path.join(ROOT, 'src/main'), loader: 'ts' },
+  stdin: { contents: ['./meetRecorder', './cli', './cliServer', './intentSplitRunner', './intentsStore', '@shared/intents', './settings', './intentSegmentsStore', '@shared/intentSegments', './notesOverlayStore', './notesStore'].map((f) => `export * from '${f}';`).join('\n') + `\nexport { meetingParts } from '${path.join(ROOT, 'src/renderer/src/intentSplit.ts')}';`, resolveDir: path.join(ROOT, 'src/main'), loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'error',
   alias: { '@shared': path.join(ROOT, 'src/shared'), electron: path.join(stub, 'electron.mjs') },
   plugins: [{ name: 'stubs', setup(b) { b.onResolve({ filter: /^\.\/(meetingArchive|mergeSyncDrive)$/ }, (x) => ({ path: path.join(stub, `${x.path.slice(2)}.mjs`) })); } }],
@@ -162,6 +162,18 @@ check('an older claude without the flags is asked the plain way', !at().failed &
   const t0 = Date.now(); let was = -1;
   while (Date.now() - t0 < 6000 && (M.splitter.running().length || was !== asked())) { was = asked(); await new Promise((r) => setTimeout(r, 700)); }
   check('CLI range: the caller is gone (Ctrl-C) = no further note is asked about', asked() - n - 2 >= 0 && asked() - n - 2 <= 1, asked() - n - 2);
+}
+{
+  // A term fix made in 0.8.76 or before left a copy of the lists with the word replaced. The window
+  // knows it for a copy by the dictionary; the splitter has to, or they name different lines.
+  fs.writeFileSync(path.join(USERDATA, 'glossary.json'), JSON.stringify({ version: 1, updatedAt: 1, entries: [{ id: 'g', canonical: 'wire-frame', aliases: ['wireframe'], category: 'term', addedAt: 1, source: 'manual' }] }));
+  const plain = await M.getNote(DAILY, null, { markdown: true });
+  const copy = (t) => t.replace('wireframe', 'wire-frame');
+  fs.writeFileSync(path.join(USERDATA, 'meeting-notes.json'), JSON.stringify({ version: 1, updatedAt: 1, notes: { [DAILY]: { updatedAt: 1, summary: plain.summary.map(copy), decisions: plain.decisions.map(copy) } } }));
+  await cli('intents', 'split', DAILY, '--force');
+  const base = await M.getNote(DAILY, null, { markdown: true }), ctx = { intents: M.intentsFromFile(M.peekIntentState().intents) };
+  const shown = M.meetingParts(DAILY, at(), ctx, base, M.getNotesOverlayFile().notes[DAILY]);
+  check('a list that is only an old term fix: the window finds the lines the splitter filed', plain.summary[0].includes('wireframe') && M.getNotesOverlayFile().notes[DAILY]?.summary?.[0].includes('wire-frame') && !shown.stale && shown.parts.some((p) => p.to === 'ai' && p.pieces.some((x) => x.text.includes('wire-frame'))), shown);
 }
 const last = asked();
 M.setUiSettings({ intentSplit: { enabled: false } });

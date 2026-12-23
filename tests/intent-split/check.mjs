@@ -92,6 +92,16 @@ check('JSON inside a code fence is read', read('```json\n' + good + '\n```').seg
   check('a line used twice stays where it was first; a made-up quote is dropped', r.segs[3].refs.length === 1 && r.segs[3].refs[0].line === L[2 + 1].key, r.segs[3]);
 }
 
+{
+  // An edited list keeps its nested bullets inside one line; the prompt shows it without the line breaks.
+  const nested = 'Alpha launch\n  - is ready (100%); Beta migration\nis blocked';
+  const LM = M.noteLines({ summary: [nested], decisions: [], actions: [], openQuestions: [], followups: [] }), pm = M.buildSplitPrompt('Daily', LM, ctx);
+  const quotes = ['Alpha launch - is ready (100%)', 'Beta migration is blocked'];
+  const r = M.readSplitAnswer(JSON.stringify({ parts: [{ heading: 'A', intent: 'ai', lines: [{ line: 's1', quote: quotes[0] }] }, { heading: 'B', intent: 'ops', lines: [{ line: 's1', quote: quotes[1] }] }] }), pm, LM, ctx, 1);
+  check('a quote as the prompt shows it is found in a line with line breaks, at the right place', quotes.every((q) => pm.prompt.includes(q)) && r?.segs.length === 2
+    && nested.slice(r.segs[0].refs[0].from, r.segs[0].refs[0].to).startsWith('Alpha launch\n  - is ready (100%)') && nested.slice(r.segs[1].refs[0].from, r.segs[1].refs[0].to) === 'Beta migration\nis blocked', r);
+}
+
 // ── corrections ───────────────────────────────────────────────────────────
 const move = (h, to, lines = L) => { const p = part(h, lines); const r = M.correctionOps(ctx, { type: 'move', eventId: EV, refs: p.refs, heading: p.heading, to, texts: textOf(p, lines) }); if (!r.ok) throw new Error(r.error); return r.ops; };
 for (const to of ['fmt', 'old', 'nope']) check(`can't move a part to ${to}`, !M.correctionOps(ctx, { type: 'move', eventId: EV, refs: part('Bob').refs, heading: 'x', to, texts: [] }).ok);
