@@ -37,7 +37,7 @@ async function world(o = {}) {
   const main = await launch({ ...newMac(G.base), write: { enabled: true }, scopes: () => [SCOPE], ...o }, bundle);
   await main.listEvents(RANGE, { keep: 'events' });
   G.requests.length = 0;
-  const reply = (eventId, answer, scope = 'this', note, told) => main.replyToInvite({ accountId: 'work-acct', eventId, answer, scope, note, told });
+  const reply = (eventId, answer, scope = 'this', note, resume) => main.replyToInvite({ accountId: 'work-acct', eventId, answer, scope, note, resume });
   const create = (more = {}) => main.createCalendarEvent({ requestId: 'r1', accountId: 'work-acct', calendarId: WORK, title: 'Planning', start: new Date(T0).toISOString(), end: new Date(T0 + HOUR).toISOString(), timeZone: 'Asia/Taipei', guests: ['ann@example.com', 'Bob@Example.com'], ...more });
   const shown = async (id, opts = RANGE) => (await main.listEvents(opts, { keep: 'events' })).events.find((e) => e.id === id);
   return { G, main, reply, create, shown };
@@ -174,16 +174,38 @@ for (const [name, rule, want, sent] of [
   const done = G.data.events.filter((e) => e.recurringEventId === 's' && G.mine(e.id).responseStatus === 'accepted').length - 2;
   check('cut off half-way: says how many, shows only those', [r.ok, r.reason, r.message.startsWith(`${done} of 8 dates`), r.events.length, (await shown('s_9')).rsvp], [false, 'partial', true, done, 'needsAction']);
   const before = G.writes.length;
-  const again = await reply('s_2', 'accepted', 'following', 'Glad to', r.told);
+  const again = await reply('s_2', 'accepted', 'following', 'Glad to', r.resume);
   check('… and trying again does the rest only', [again.ok, G.writes.length - before], [true, 8 - done]);
-  check('… without telling the organizer a second time', [r.told, G.writes.filter((x) => x.sendUpdates === 'all').map((x) => x.eventId), G.writes.some((x) => x.body.attendees[0].comment)], [true, ['s_2'], false]);
+  check('… without telling the organizer a second time', [r.resume, G.writes.filter((x) => x.sendUpdates === 'all').map((x) => x.eventId), G.writes.some((x) => x.body.attendees[0].comment)], [{ told: true, was: 'needsAction' }, ['s_2'], false]);
+}
+{
+  // Yes to every week so far, No to one, Maybe to another, one never answered.
+  const own = { 5: 'declined', 6: 'tentative', 7: 'needsAction' };
+  const { G, reply, shown } = await world();
+  G.weekly('s', 'Weekly', T0 - 14 * DAY, 10, (k) => own[k] ?? 'accepted');
+  const answers = () => Array.from({ length: 10 }, (_, k) => G.mine(`s_${k}`).responseStatus[0]).join('');
+  const r = await reply('s_3', 'tentative', 'following');
+  check('from the middle: what the first date had, and the unanswered, are changed; a No of its own is kept', [r.ok, answers(), r.kept], [true, 'aaattdtttt', 1]);
+  check('… that one is not written to, and shows as it is', [G.writes.some((x) => x.eventId === 's_5'), G.writes.length, (await shown('s_5')).rsvp], [false, 5, 'declined']);
+}
+{
+  const { G, reply } = await world();
+  G.weekly('s', 'Weekly', T0 - 14 * DAY, 10, (k) => (k === 6 ? 'tentative' : 'accepted'));
+  let n = 0;
+  G.set((q) => (q.method === 'PATCH' && ++n > 2 ? 'reset' : 'ok'));
+  const r = await reply('s_3', 'declined', 'following');
+  G.set('ok');
+  check('cut off while changing an answer: counts what is being changed', [r.reason, / of 6 dates answered/.test(r.message), r.resume], ['partial', true, { told: true, was: 'accepted' }]);
+  const again = await reply('s_3', 'declined', 'following', '', r.resume);
+  const answers = Array.from({ length: 10 }, (_, k) => G.mine(`s_${k}`).responseStatus[0]).join('');
+  check('… trying again still knows which answer was being changed', [again.ok, answers, again.kept, G.writes.filter((x) => x.sendUpdates === 'all').length], [true, 'aaadddtddd', 1, 1]);
 }
 {
   const { G, reply } = await world();
   G.weekly('s', 'Weekly', T0 - 14 * DAY, 10, (k) => (k < 2 ? 'accepted' : 'needsAction'));
   G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok'));
   const r = await reply('s_2', 'accepted', 'following');
-  check('refused at its first date: nothing sent, nobody told', [r.ok, r.reason, !!r.told], [false, 'refused', false]);
+  check('refused at its first date: nothing sent, nobody told', [r.ok, r.reason, !!r.resume], [false, 'refused', false]);
 }
 {
   // The series itself went through; listing its dates after it did not.

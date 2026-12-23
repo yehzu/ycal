@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { AccountSummary, CalendarEvent, CalendarSummary } from '@shared/types';
 import {
   ANSWER_WORD, canAnswer, unansweredInvites,
-  type CreateRequest, type GuestSuggestion, type InviteAnswer, type ReplyScope, type WriteResult, type WriteStatus,
+  type CreateRequest, type GuestSuggestion, type InviteAnswer, type ReplyScope, type Resume, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import { MONTH_SHORT, fmtDate } from './dates';
 
@@ -39,7 +39,7 @@ export interface ReplyError {
   answer: InviteAnswer;
   scope: ReplyScope;
   note: string;
-  told: boolean;
+  resume?: Resume;
   permission: boolean;
 }
 
@@ -138,10 +138,10 @@ export function useCalendarWrite(p: {
     if (!r.ok && r.reason === 'permission') void readStatus();
   }, [applyWritten, refreshEvents, readStatus]);
 
-  const send = useCallback(async (x: PendingReply, note: string, told = false) => {
+  const send = useCallback(async (x: PendingReply, note: string, resume?: Resume) => {
     const k = replyKey(x);
     change(setSending, k, x.answer);
-    const r = await window.ycal.calendarReply({ accountId: x.event.accountId, eventId: x.event.id, answer: x.answer, scope: x.scope, note, told })
+    const r = await window.ycal.calendarReply({ accountId: x.event.accountId, eventId: x.event.id, answer: x.answer, scope: x.scope, note, resume })
       .catch((e: unknown) => failed(e instanceof Error ? e.message : String(e)));
     change(setSending, k, null);
     settle(r, false);
@@ -153,7 +153,7 @@ export function useCalendarWrite(p: {
     const still = x.event.rsvp && x.event.rsvp !== 'needsAction' ? `Your reply is still ${ANSWER_WORD[x.event.rsvp]}.` : 'You haven’t replied yet.';
     change(setErrors, k, {
       text: r.reason === 'partial' ? r.message : r.reason === 'unknown' ? r.message : `Not sent. ${r.message} ${still}`,
-      event: x.event, answer: x.answer, scope: x.scope, note, told: told || r.told === true, permission: r.reason === 'permission',
+      event: x.event, answer: x.answer, scope: x.scope, note, resume: r.resume ?? resume, permission: r.reason === 'permission',
     });
   }, [say, settle]);
 
@@ -193,7 +193,7 @@ export function useCalendarWrite(p: {
 
   const dismiss = useCallback((x: ReplyError) => change(setErrors, replyKey(x), null), []);
   // Already thought over: no wait.
-  const tryAgain = useCallback((x: ReplyError) => { dismiss(x); void send(asked(x.event, x.answer, x.scope), x.note, x.told); }, [dismiss, send]);
+  const tryAgain = useCallback((x: ReplyError) => { dismiss(x); void send(asked(x.event, x.answer, x.scope), x.note, x.resume); }, [dismiss, send]);
 
   const startNote = useCallback(() => {
     clearTimeout(timer.current);

@@ -13,6 +13,14 @@ export const ANSWER_WORD: Record<InviteAnswer, string> = { accepted: 'Yes', tent
 /** This event only; this and every later one of its series; or the whole series. */
 export type ReplyScope = 'this' | 'following' | 'all';
 
+/** A series answered date by date and cut short: what trying again has to know. */
+export interface Resume {
+  /** The organizer has heard already. */
+  told: boolean;
+  /** The answer being changed: what the date it started from had before. */
+  was: CalendarEvent['rsvp'];
+}
+
 export interface ReplyRequest {
   accountId: string;
   eventId: string;
@@ -20,8 +28,8 @@ export interface ReplyRequest {
   scope: ReplyScope;
   /** For the organizer; '' = none. */
   note?: string;
-  /** Trying again: the organizer has heard already (`told` of the last result). */
-  told?: boolean;
+  /** Trying again: `resume` of the last result. */
+  resume?: Resume;
 }
 
 export interface CreateRequest {
@@ -49,7 +57,7 @@ export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone'
 
 export type WriteResult =
   | { ok: true; events: CalendarEvent[]; /** ISO: later dates were left alone */ until?: string; /** dates that kept an answer of their own */ kept?: number }
-  | { ok: false; reason: WriteFailure; message: string; /** what did change (partial) */ events?: CalendarEvent[]; /** the organizer got the reply */ told?: boolean };
+  | { ok: false; reason: WriteFailure; message: string; /** what did change (partial) */ events?: CalendarEvent[]; resume?: Resume };
 
 /** Per account: may this Mac's sign-in write? null = could not be asked. */
 export interface WriteStatus { enabled: boolean; accounts: Record<string, boolean | null> }

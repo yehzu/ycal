@@ -13,7 +13,7 @@ import { getUiSettings } from './settings';
 import { getAccount, listAccounts } from './tokenStore';
 import {
   CALENDAR_WRITE_SCOPE, isEmail,
-  type CreateRequest, type InviteAnswer, type ReplyRequest, type ReplyScope, type WriteFailure, type WriteResult, type WriteStatus,
+  type CreateRequest, type InviteAnswer, type ReplyRequest, type ReplyScope, type Resume, type WriteFailure, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import type { CalendarEvent } from '@shared/types';
 
@@ -160,7 +160,18 @@ async function datesFrom(accountId: string, seriesId: string, from: number): Pro
     .sort((a, b) => Date.parse(startOf(a)) - Date.parse(startOf(b)));
 }
 
-const without = (dates: GEvent[], answer: InviteAnswer): GEvent[] => dates.filter((e) => selfOf(e)?.responseStatus !== answer);
+const answerOf = (e: GEvent): Resume['was'] => (selfOf(e)?.responseStatus ?? null) as Resume['was'];
+
+/**
+ * Date by date, only what the user is changing is changed: dates still
+ * unanswered, and those with the answer the first one had (`was`). Any other
+ * answer was given to that date by itself and is kept.
+ */
+function sortDates(dates: GEvent[], answer: InviteAnswer, was: Resume['was']): { done: GEvent[]; todo: GEvent[]; kept: number } {
+  const done = dates.filter((e) => answerOf(e) === answer);
+  const todo = dates.filter((e) => answerOf(e) !== answer && (answerOf(e) === 'needsAction' || answerOf(e) === was));
+  return { done, todo, kept: dates.length - done.length - todo.length };
+}
 
 /** May "this and following" be offered? When it can't be told, yes: sending says what is wrong. */
 export async function canAnswerFollowing(req: Pick<ReplyRequest, 'accountId' | 'eventId' | 'answer'>): Promise<boolean> {
@@ -170,34 +181,34 @@ export async function canAnswerFollowing(req: Pick<ReplyRequest, 'accountId' | '
     if (!ev.recurringEventId) return true;
     const from = Date.parse(startOf(ev));
     return await untouchedBefore(req.accountId, ev.recurringEventId, from)
-      || without(await datesFrom(req.accountId, ev.recurringEventId, from), req.answer).length <= MAX_DATES;
+      || sortDates(await datesFrom(req.accountId, ev.recurringEventId, from), req.answer, answerOf(ev)).todo.length <= MAX_DATES;
   } catch { return true; }
 }
 
 async function answerSeries(
-  accountId: string, first: GEvent, answer: InviteAnswer, note: string, scope: ReplyScope, toldBefore: boolean,
+  accountId: string, first: GEvent, answer: InviteAnswer, note: string, scope: ReplyScope, resume: Resume | undefined,
 ): Promise<WriteResult> {
   const seriesId = first.recurringEventId!;
   const from = Date.parse(startOf(first));
-  if (!toldBefore && (scope === 'all' || await untouchedBefore(accountId, seriesId, from))) {
+  if (!resume && (scope === 'all' || await untouchedBefore(accountId, seriesId, from))) {
     const series = await getEvent(accountId, seriesId);
-    const was = selfOf(series)?.responseStatus;
+    const was = answerOf(series);
     await answerOne(accountId, series, answer, note, 'all');
     // And that is all that is written. A date with an answer of its own keeps
     // it: "No, on leave that week" must not turn into a yes nobody hears of.
     // One still showing `was` may just not have caught up: not counted as kept.
     const now = await datesFrom(accountId, seriesId, from).catch(() => []);
-    const events = shaped(accountId, now.filter((e) => selfOf(e)?.responseStatus === answer));
+    const events = shaped(accountId, now.filter((e) => answerOf(e) === answer));
     recordReplies(events);
-    const kept = without(now, answer).filter((e) => ![was, 'needsAction'].includes(selfOf(e)?.responseStatus ?? undefined)).length;
+    const { kept } = sortDates(now, answer, was);
     return { ok: true, events, ...(kept > 0 ? { kept } : {}) };
   }
   const dates = await datesFrom(accountId, seriesId, from);
-  const todo = without(dates, answer);
+  const was = resume ? resume.was : answerOf(first);
+  const { done: rows, todo, kept } = sortDates(dates, answer, was);
   if (todo.length > MAX_DATES) throw new Failed('refused', 'This series has too many dates to answer from here on. Open it to answer this event or all events.');
   // The organizer hears of it once, not of fifty dates, nor again on a retry.
-  let told = toldBefore;
-  const rows = dates.filter((e) => !todo.includes(e));
+  let told = resume?.told === true;
   let failed: Failed | null = null;
   const one = async (e: GEvent): Promise<void> => {
     const quiet = told;
@@ -215,11 +226,11 @@ async function answerSeries(
   if (failed) {
     const f = failed as Failed;
     if (rows.length === 0) throw f;
-    return { ok: false, reason: 'partial', message: `${rows.length} of ${dates.length} dates answered, then it stopped. ${f.message}`, events, told };
+    return { ok: false, reason: 'partial', message: `${rows.length} of ${dates.length - kept} dates answered, then it stopped. ${f.message}`, events, resume: { told, was } };
   }
   const horizon = iso(from + FOLLOWING_DAYS * 86_400_000);
   const more = (await instances(accountId, seriesId, { timeMin: horizon }, 1).catch(() => [])).length > 0;
-  return { ok: true, events, ...(more ? { until: horizon } : {}) };
+  return { ok: true, events, ...(more ? { until: horizon } : {}), ...(kept > 0 ? { kept } : {}) };
 }
 
 function shaped(accountId: string, evs: GEvent[]): CalendarEvent[] {
@@ -235,7 +246,7 @@ export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
       throw f.reason === 'unknown' ? new Failed('offline', 'Google can’t be reached.') : f;     // nothing was sent yet
     });
     if (selfOf(ev)?.organizer || ev.organizer?.self) throw new Failed('refused', 'You’re the organizer of this event.');
-    if (req.scope !== 'this' && ev.recurringEventId) return answerSeries(req.accountId, ev, req.answer, note, req.scope, req.told === true);
+    if (req.scope !== 'this' && ev.recurringEventId) return answerSeries(req.accountId, ev, req.answer, note, req.scope, req.resume);
     const events = shaped(req.accountId, [await answerOne(req.accountId, ev, req.answer, note, 'all')]);
     recordReplies(events);
     return { ok: true, events };
