@@ -74,7 +74,7 @@ import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
   type BackfillReport,
   addToMergedNote, mergedOnAnotherMac, mergeRecordingsCli, unmergeRecordingCli,
-  checkPlayback,
+  checkPlayback, checkRecorderFfmpeg,
 } from './meetRecorder';
 import { namesByLabel, renderPlaybackCheck, sortPlaybackLines } from '@shared/playbackCheck';
 import { dedupEvents } from '@shared/dedup';
@@ -1781,6 +1781,7 @@ function renderRecorderStatus(doc: ReturnType<typeof recorderStatusDoc>): string
     `  ${mark(doc.whisperCli.installed)} whisper-cli     ${tildify(doc.whisperCli.path)}`,
     `  ${mark(m.installed)} whisper model   ${m.id}  ${gb(m.sizeBytes)} of ${gb(m.expectedBytes)}  ${tildify(m.path)}`,
     `  ${mark(doc.coreaudioTap.installed)} coreaudio-tap   ${tildify(doc.coreaudioTap.path)}`,
+    `  ${mark(doc.recorderFfmpeg.installed)} ycal-ffmpeg     ${doc.recorderFfmpeg.detail}`,
     `  ${mark(doc.scripts.installed)} scripts         ~/.ycal/record-meet.sh + post-meet.sh`,
     `  ${mark(doc.claude.installed)} claude          ${tildify(doc.claude.path)}   (summaries)`,
     `  ${mark(doc.brew.installed)} brew            ${tildify(doc.brew.path)}   (installer only)`,
@@ -1927,6 +1928,7 @@ async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
   if (rest.length > 0) throw new CliError('usage: ycal recorder status | ycal recorder setup [--all] | ycal recorder backfill [--dry-run] [--reprocess] | ycal recorder rehome <eventId>... [--dry-run]');
   if (action === 'status') {
     const format = getFormat(args);
+    await checkRecorderFfmpeg();
     const doc = recorderStatusDoc();
     emit(
       { command: 'recorder', action: 'status', ...doc },

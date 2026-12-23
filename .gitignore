@@ -12,3 +12,6 @@ config.local.json
 build/oauth-client.json
 __pycache__/
 *.pyc
+# built for each release, native/recorder-ffmpeg/build.sh
+build/native/ycal-ffmpeg
+build/native/.ycal-ffmpeg.key

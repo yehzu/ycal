@@ -29,6 +29,7 @@ import { BrowserWindow } from 'electron';
 import { IPC } from '@shared/types';
 import type { RecorderSetupProgress, RecorderSetupStatus } from '@shared/types';
 import { getModelById } from '@shared/whisperModels';
+import type { RecorderFfmpegState } from '@shared/recorderFfmpeg';
 import { getUserShellPath } from './userShellPath';
 import { getUiSettings } from './settings';
 
@@ -247,6 +248,11 @@ function diarizeMarkerPresent(): boolean {
   return fs.existsSync(path.join(DIARIZE_VENV, '.ycal-diarize-ready'));
 }
 
+// What record-meet.sh last said about which ffmpeg records: the script picks it
+// by running it, so a file being there proves nothing.
+let recorderFfmpeg: RecorderFfmpegState = { installed: false, detail: 'not checked yet' };
+export function noteRecorderFfmpeg(state: RecorderFfmpegState): void { recorderFfmpeg = state; }
+
 export function getRecorderSetupStatus(): RecorderSetupStatus {
   const brew = whichOf('brew');
   const ffmpeg = whichOf('ffmpeg');
@@ -280,6 +286,8 @@ export function getRecorderSetupStatus(): RecorderSetupStatus {
     whisperModel: { installed: modelOk, path: model.path, sizeBytes: modelSize },
     scripts: { installed: scriptsOk },
     coreaudioTap: { installed: tapOk, path: TAP_BIN },
+    // Not part of `ready`: the installed ffmpeg records without it.
+    recorderFfmpeg,
     diarizeVenv: {
       installed: diarizeOk,
       venvPath: DIARIZE_VENV,
