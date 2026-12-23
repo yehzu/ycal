@@ -64,7 +64,9 @@ export async function harnessSplit(data: Json, get: () => IntentState, set: (s: 
       const e = data.events.find((ev: Json) => ev.id === id);
       if (!e) continue;
       const startedAt = Date.parse(e.start);
-      const n = { ...like, id, eventId: id, title: e.title, date: e.start.slice(0, 10), startedAt, durationSec: 900, updatedAt: startedAt, intentGuesses: [], summaryHead: x.sum[0], markdown: undefined,
+      const n = { ...like, id, eventId: id, title: e.title, date: e.start.slice(0, 10), startedAt, durationSec: 900, updatedAt: startedAt, intentGuesses: [], summaryHead: x.sum[0],
+        // One of them has its full text, as real notes do; the others show from their lists.
+        markdown: id === 'standup_18' ? `## TL;DR\n\n${x.sum.map((t: string) => `- ${t}`).join('\n')}\n\n## Decisions\n\n${x.dec.map((t: string) => `- ${t}`).join('\n')}\n\n## Action items\n\n| Owner | What |\n|---|---|\n${x.act.map(([t, o]: string[]) => `| ${o} | ${t} |`).join('\n')}\n` : undefined,
         summary: x.sum, decisions: x.dec, actions: x.act.map(([text, owner]: string[], k: number) => ({ id: `a${k}`, text, owner, done: false })), openQuestions: x.q, followups: [] };
       data.noteBodies[id] = n; data.notes.push(n);
     }

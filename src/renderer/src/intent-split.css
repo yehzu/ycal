@@ -55,3 +55,18 @@
   box-shadow: 0 6px 18px rgba(26, 24, 20, .18); display: flex; gap: 10px; align-items: center;
 }
 .c-x-toast button { appearance: none; border: 0; background: none; color: inherit; font: 600 12px var(--b-font); cursor: pointer; padding: 0; }
+
+/* in the note: one line with where its parts went, unfolding to the parts (NoteSplitUI.tsx) */
+.nt-sp .nt-fold-b.still { cursor: default; background: none; padding-left: 22px; }
+.nt-sp-line { padding: 0 2px 10px 22px; }
+.nt-sp-line .c-split { margin: 0 0 4px; }
+.nt-sp-l { list-style: none; margin: 0; padding: 0; }
+.nt-sp-p { margin: 0 0 14px; border-radius: 4px; transition: background 400ms; }
+.nt-sp-p.lit { background: color-mix(in srgb, var(--ic, var(--ink-mute)) 14%, transparent); }
+.nt-sp-h { display: flex; align-items: center; gap: 8px; font: 400 13px var(--b-font); color: var(--ink); }
+.nt-sp-h b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nt-sp-h > span:last-child { margin-left: auto; flex: none; }
+.nt-sp-p .c-x-lines { margin-left: 2px; }
+.nt-sp-was { margin: 4px 0 0 14px; font: 400 11.5px var(--b-font); color: var(--ink-mute); }
+.nt-sp-was .f-lnk { margin-left: 6px; }
+.nt-sp-un { margin: 4px 0 8px; font: 600 11.5px var(--b-font); color: var(--ink-mute); }

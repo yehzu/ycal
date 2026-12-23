@@ -1,6 +1,7 @@
 // Notes split by intent, on an intent's page: the parts filed under it, how
 // each format meeting was split, and what no intent took. Renders nothing with
-// the setting off. The side panel's part is IntentSplitPanel.tsx.
+// the setting off. The side panel's part is IntentSplitPanel.tsx, the note's
+// NoteSplitUI.tsx.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CalendarEvent, MeetingNoteSummary } from '@shared/types';
@@ -25,7 +26,7 @@ function trimLead(t: string, head: string): string {
   return t.slice(m[0].length).trim() ? t.slice(m[0].length) : t;
 }
 
-function PartLines({ part }: { part: ShownPart }) {
+export function PartLines({ part }: { part: ShownPart }) {
   return (
     <ul className="c-x-lines">
       {part.pieces.map((p) => {
@@ -42,7 +43,7 @@ function PartLines({ part }: { part: ShownPart }) {
   );
 }
 
-function MoveButton({ cx, store, part, label }: { cx: SplitStore; store: IntentsStore; part: ShownPart; label: string }) {
+export function MoveButton({ cx, store, part, label }: { cx: SplitStore; store: IntentsStore; part: ShownPart; label: string }) {
   const [at, setAt] = useState<DOMRect | null>(null);
   const name = (id: string | null): string => (id ? store.byId.get(id)?.name ?? '' : 'Not sorted');
   const go = (to: string | null): void => {
@@ -68,8 +69,10 @@ function PartRow({ cx, store, part, note, format, onOpenNote }: {
 }) {
   const fmt = format ? store.byId.get(format) : undefined;
   const at = note.startedAt ?? 0;
+  // The note opens on this part.
+  const go = (): void => { cx.show(part); onOpenNote(part.eventId); };
   return (
-    <div className="c-ev c-x" onClick={() => onOpenNote(part.eventId)}>
+    <div className="c-ev c-x" onClick={go}>
       <div className="c-d">{md(at)}<span>{formatTime(new Date(at))}</span></div>
       <div className="c-b">
         <div className="c-t">
@@ -78,7 +81,7 @@ function PartRow({ cx, store, part, note, format, onOpenNote }: {
           {part.by === 'user' && <span className="c-x-moved">moved here by you</span>}
           <MoveButton cx={cx} store={store} part={part} label="Move…" />
         </div>
-        <button className="c-x-src" title="Open the note" onClick={stop(() => onOpenNote(part.eventId))}>
+        <button className="c-x-src" title="Open the note" onClick={stop(go)}>
           <span className="t">from {note.title}</span>{fmt && <IntentTag intent={fmt} />}
         </button>
         <PartLines part={part} />
@@ -180,25 +183,30 @@ export function usePageSplit(p: {
         {unsorted.length > MEETINGS_SHOWN && !all && <button className="f-lnk" onClick={() => setAll(true)}>Show {unsorted.length - MEETINGS_SHOWN} more meeting{unsorted.length - MEETINGS_SHOWN === 1 ? '' : 's'}</button>}
       </div>
     ),
-    notice: cx.notice && (
-      <div className="c-x-toast" role="status">
-        {cx.notice.text}
-        {cx.notice.undo && <button onClick={cx.undo}>Undo</button>}
-        <button aria-label="Close" onClick={cx.dismiss}>×</button>
-      </div>
-    ),
+    notice: <SplitNotice cx={cx} />,
   };
 }
 
+/** What was just done, with an Undo. */
+export function SplitNotice({ cx }: { cx: SplitStore }) {
+  return cx.notice && (
+    <div className="c-x-toast" role="status">
+      {cx.notice.text}
+      {cx.notice.undo && <button onClick={cx.undo}>Undo</button>}
+      <button aria-label="Close" onClick={cx.dismiss}>×</button>
+    </div>
+  );
+}
+
 /** How a format meeting's note was split. A failure never reads like "nothing to split". */
-function SplitLine({ cx, store, eventId, parts: v }: { cx: SplitStore; store: IntentsStore; eventId: string; parts: MeetingParts | null }) {
+export function SplitLine({ cx, store, eventId, parts: v, onOpen }: { cx: SplitStore; store: IntentsStore; eventId: string; parts: MeetingParts | null; onOpen?: (id: string) => void }) {
   const again = (label: string) => <button className="f-lnk" onClick={stop(() => cx.split(eventId))}>{label}</button>;
   if (cx.running.has(eventId)) return <div className="c-split" role="status">Splitting this note by intent…</div>;
   if (!v) return null;   // the note is still being read
   const count = new Map<string, number>();
   let un = 0;
   for (const p of v.parts) { if (p.to) count.set(p.to, (count.get(p.to) ?? 0) + 1); else un++; }
-  const tags = [...count].map(([id, n]) => { const i = store.byId.get(id); return i && <span key={id} className="c-split-t"><IntentTag intent={i} /><span className="n">{n}</span></span>; });
+  const tags = [...count].map(([id, n]) => { const i = store.byId.get(id); return i && <span key={id} className="c-split-t"><IntentTag intent={i} onOpen={onOpen} /><span className="n">{n}</span></span>; });
   return (
     <>
       {v.status === 'failed' && <div className="c-split bad" role="alert">This note couldn’t be split: {v.why}. {again('Try again')}</div>}

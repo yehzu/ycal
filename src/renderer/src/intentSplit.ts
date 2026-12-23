@@ -23,6 +23,10 @@ export interface SplitStore {
   notice: { text: string; undo: SplitCommand | null } | null;
   undo: () => void;
   dismiss: () => void;
+  /** The part a note is being opened for; the note takes it with `seen`. */
+  focus: { eventId: string; part: string } | null;
+  show: (part: ShownPart) => void;
+  seen: () => void;
 }
 
 export const SplitCtx = createContext<SplitStore | null>(null);
@@ -32,6 +36,8 @@ const NOTICE_MS = 8000;
 export function useIntentSplit(): SplitStore | null {
   const [state, setState] = useState<IntentSplitState>({ enabled: false });
   const [notice, setNotice] = useState<SplitStore['notice']>(null);
+  const [focus, setFocus] = useState<SplitStore['focus']>(null);
+  const seen = useCallback(() => setFocus(null), []);
   useEffect(() => {
     let alive = true;
     const read = (): void => { void window.ycal.intentSplitGet?.().then((v) => { if (alive && v) setState((p) => (!p.enabled && !v.enabled ? p : v)); }); };
@@ -71,7 +77,8 @@ export function useIntentSplit(): SplitStore | null {
     notice,
     undo: () => { if (notice?.undo) void send(notice.undo, null); },
     dismiss: () => setNotice(null),
-  } : null), [state, index, notice, send]);
+    focus, show: (p) => setFocus({ eventId: p.eventId, part: p.id }), seen,
+  } : null), [state, index, notice, send, focus, seen]);
 }
 
 // ── one meeting's split, with its text ────────────────────────────────────
