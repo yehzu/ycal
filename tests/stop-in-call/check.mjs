@@ -49,6 +49,18 @@ const SCENARIOS = {
     name: 'the mic can\'t be asked and it is silent: stops as before',
     event: true, reason: GONE, steps: [[3, null, -70, false]],
   },
+  missing: {
+    name: 'the mic can\'t be asked and system audio is missing: its silence is not the call\'s — goes on, for half an hour at most',
+    event: true, reason: GONE, missing: true, steps: [[3, null, -91, true], [20, null, -91, true], [31, null, -91, false]],
+  },
+  missingAdhoc: {
+    name: 'the same without a calendar event; it stops once the mic says the call was left',
+    event: false, reason: NO_WINDOW, missing: true, steps: [[3, null, -91, true], [6, false, -91, false]],
+  },
+  regained: {
+    name: 'system audio back for over a minute and silent: that is the call\'s silence, stops',
+    event: true, reason: GONE, missing: 'back', steps: [[3, null, -91, false]],
+  },
   unmeasured: {
     name: 'neither can be asked: stops as before',
     event: false, reason: NO_WINDOW, steps: [[3, null, null, false]],
@@ -100,7 +112,7 @@ async function child(sc) {
     console.error(`STOP: HOME not switched (${HOME})`);
     process.exit(2);
   }
-  const { event, steps } = SCENARIOS[sc];
+  const { event, steps, missing } = SCENARIOS[sc];
   const USERDATA = path.join(HOME, 'userData'), STATE = path.join(HOME, '.ycal', 'recordings');
   const BIN = path.join(HOME, 'bin'), STUB = path.join(HOME, 'stub'), PID = path.join(HOME, 'capture.pid');
   for (const d of [USERDATA, REC, STATE, path.join(HOME, '.ycal', 'bin'), BIN, STUB]) fs.mkdirSync(d, { recursive: true });
@@ -216,6 +228,10 @@ export function findEventAccount() { return 'acc-1'; }
   });
   const lose = () => globalThis.__fire({ inMeet: false, title: null, source: null, micInCall: null, tabProbe: 'ok' });
   lose();
+  if (missing) {   // as record-meet.sh's watcher writes it
+    const at = Math.floor(clock() / 1000);
+    fs.writeFileSync(path.join(STATE, `${id}.system-audio.log`), `lost ${at}\n${missing === 'back' ? `gap ${at} ${at + 60}\n` : ''}`);
+  }
   const entered = await until(() => log().some((l) => l.includes(`grace(${id}) enter`)));
   const recording = [];
   for (const [min, mic, db] of steps) {

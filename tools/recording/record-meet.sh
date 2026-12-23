@@ -516,13 +516,42 @@ feeder_backoff_secs() {
   esac
 }
 
+# What new lines of coreaudio-tap's log (stdin) say about system audio.
+# Args: now (epoch s), since (epoch s it has been missing; 0 = it is not), and
+# for how many seconds the tap last said it was missing. Prints
+#   lost <since>        it went missing
+#   gap <since> <to>    it was missing and is back
+#   state <since> <n>   what to pass in next time (always the last line)
+# The tap's lines carry no time of day, only "no system samples for Ns", one
+# every 3 s: it can have been back for that long after the last of them.
+sys_audio_scan() {
+  awk -v now="$1" -v since="$2" -v n="$3" '
+    /dead audio .* for [0-9]+s/ {
+      match($0, /for [0-9]+s/); n = substr($0, RSTART + 4, RLENGTH - 5) + 0; missing = 1
+    }
+    /audio flowing/ {
+      if (since == 0 && missing) since = now - n
+      if (since > 0) { to = since + n + 3; if (to > now) to = now; print "gap", since, to }
+      since = 0; n = 0; missing = 0
+    }
+    END {
+      if (since == 0 && missing) { since = now - n; print "lost", since }
+      print "state", since, n
+    }'
+}
+
 # Background watcher with three independent triggers:
 #
-#   1. Tap-log trigger: if coreaudio-tap's log shows the restart counter
-#      exhaust (10/10) AND subsequent dead-audio events (the tap is
-#      permanently gone, not just transiently dying), SIGINT ffmpeg and
-#      write the `tap-exhausted` marker so the post-stop silence gate in
-#      meetRecorder.ts attributes the failure to the tap.
+#   1. System audio lost: coreaudio-tap's log says it has no system samples
+#      (the display is asleep, ScreenCaptureKit failed). This NEVER ends the
+#      recording: the tap pads silence and keeps retrying, so the mic channel
+#      is fine and system audio comes back by itself when it can. It is
+#      written down in <id>.system-audio.log (sys_audio_scan's lost / gap
+#      lines), which meetRecorder.ts reads to tell the user and to mark the
+#      transcript and the note. Up to 0.8.79 it ended the recording on
+#      `restart 10/10` + three `dead audio` lines, without looking at the
+#      `audio flowing` between them: a loss of a few seconds after an earlier,
+#      recovered one cost the rest of the meeting (tests/system-audio).
 #
 #   2. Output-freeze watchdog: catches the case the tap-log trigger CANNOT
 #      see — the tap process stays ALIVE and logs nothing, but its
@@ -539,8 +568,7 @@ feeder_backoff_secs() {
 #      growth for minutes is definitive), and we end the recording. The
 #      fragmented-mp4 container (see the ffmpeg invocation) means
 #      everything captured up to the freeze is already a valid, playable
-#      file — NO `tap-exhausted` marker here, so the gate transcribes it
-#      normally.
+#      file, transcribed normally.
 #
 #   3. Mic supervision — ONLY in the opt-in feeder layout (it is keyed on
 #      <id>.mic.pump.pid, which the default layout never writes): replace
@@ -560,7 +588,7 @@ watch_recording() {
   local ffmpeg_pid="$2"
   local out_file="$3"
   local tap_log="${STATE_DIR}/${event_id}.tap.log"
-  local marker_file="${STATE_DIR}/${event_id}.tap-exhausted"
+  local sys_log="${STATE_DIR}/${event_id}.system-audio.log"
   local mic_pid_file="${STATE_DIR}/${event_id}.mic.pid"
   local pump_pid_file="${STATE_DIR}/${event_id}.mic.pump.pid"
   local nap_pid=""
@@ -576,6 +604,8 @@ watch_recording() {
   # the sleep.
   trap '[[ -n "$nap_pid" ]] && kill "$nap_pid" 2>/dev/null; exit 0' TERM INT
   local last_size=-1 last_grow=$SECONDS
+  # Trigger 1 state: tap-log lines already read, and sys_audio_scan's own.
+  local tap_seen=0 tap_lines sys_since=0 sys_missing=0 ev a b
   # Trigger 3 state. feed_pid is "" while there is no feeder to supervise.
   local feed_pid="" feed_started=0 mic_restarts=0 mic_streak=0 mic_next_try=0
   local mic_gave_up=0 mic_absent_logged=0 now last_real delivered quiet_for alive verdict wait_s
@@ -660,24 +690,24 @@ watch_recording() {
       fi
     fi
 
-    # ── Trigger 1: tap-log exhaustion ──────────────────────────────────
+    # ── Trigger 1: system audio lost / back ────────────────────────────
     [[ -f "$tap_log" ]] || continue
-    # Has the restart counter exhausted? `restart 10/10` is the LAST
-    # retry attempt in coreaudio-tap's loop.
-    grep -q "restart 10/10" "$tap_log" 2>/dev/null || continue
-    # After that, count dead-audio events occurring AFTER the 10/10
-    # restart line. A single one could be transient (the tap recovered
-    # below the threshold); three across our 30s+ window means it's
-    # genuinely gone.
-    local exhausted_line dead_count
-    exhausted_line=$(grep -n "restart 10/10" "$tap_log" | tail -1 | cut -d: -f1)
-    dead_count=$(awk -v start="$exhausted_line" 'NR > start && /dead audio/' "$tap_log" | wc -l | tr -d ' ')
-    if [[ "${dead_count:-0}" -ge 3 ]]; then
-      rec_log "$event_id" "tap permanently dead (restart 10/10 exhausted + ${dead_count} subsequent dead-audio events) — SIGINT ffmpeg"
-      printf 'tap-exhausted\n' > "$marker_file" 2>/dev/null || true
-      kill -INT "$ffmpeg_pid" 2>/dev/null || true
-      break
-    fi
+    tap_lines=$(wc -l < "$tap_log" | tr -d ' ')
+    (( tap_lines > tap_seen )) || continue
+    while read -r ev a b; do
+      case "$ev" in
+        lost)
+          echo "lost $a" >> "$sys_log"
+          rec_log "$event_id" "system audio lost — the microphone keeps recording"
+          ;;
+        gap)
+          echo "gap $a $b" >> "$sys_log"
+          rec_log "$event_id" "system audio is back after $(( b - a ))s"
+          ;;
+        state) sys_since="$a"; sys_missing="$b" ;;
+      esac
+    done < <(sed -n "$((tap_seen + 1)),${tap_lines}p" "$tap_log" | sys_audio_scan "$(date +%s)" "$sys_since" "$sys_missing")
+    tap_seen=$tap_lines
   done
 
   # ffmpeg is gone (or going). Nothing reads the mic FIFO any more.
@@ -996,15 +1026,11 @@ start_once() {
   [[ -n "$pump_pid" ]] && echo "$pump_pid" > "${STATE_DIR}/${event_id}.mic.pump.pid"
   echo "$file"     > "$audio_marker"
 
-  # Spawn the watcher AFTER the group is confirmed alive — it SIGINTs
-  # ffmpeg if it sees the tap exhaust its 10-retry budget AND keep dying,
-  # and ends a recording whose output froze. The marker file lets
-  # meetRecorder distinguish "tap permanently died" failures from generic
-  # silent-recording failures when it surfaces the error in the popover.
+  # Spawn the watcher AFTER the group is confirmed alive — it writes down
+  # when system audio goes missing and ends a recording whose output froze.
   # It is this script again (`_watch`) so that, in the feeder layout, it
   # has the functions and environment it needs to start a new feeder.
-  local tap_marker="${STATE_DIR}/${event_id}.tap-exhausted"
-  rm -f "$tap_marker"
+  rm -f "${STATE_DIR}/${event_id}.system-audio.log"   # an earlier take of this event
   nohup bash "$SELF" _watch "$event_id" "$pid" "$file" > /dev/null 2>&1 &
   local watch_pid=$!
   echo "$watch_pid" > "${STATE_DIR}/${event_id}.watch.pid"

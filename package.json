@@ -46,6 +46,7 @@
     "test:intent-split": "node tests/intent-split/check.mjs && node tests/intent-split/sync.mjs && node tests/intent-split/pipeline.mjs",
     "test:intent-split-ui": "node tests/intent-split/ui.mjs",
     "test:connectors-ui": "node tests/connectors/ui.mjs",
+    "test:system-audio": "node tests/system-audio/check.mjs",
     "test:launch": "node tests/launch/check.mjs",
     "test:voiceprint": "node tests/voiceprint/check.mjs",
     "test:notes-list": "node tests/notes-list/check.mjs",

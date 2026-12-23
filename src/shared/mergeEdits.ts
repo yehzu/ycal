@@ -27,6 +27,7 @@
 // added: a later recording of the same event, at the end — no line before it
 // moves, and it has no edits of its own (its event's entry is the merged note's).
 
+import { isSystemAudioMark } from './systemAudioGap';
 import type { NoteAction, NoteOverlay } from './types';
 import { GAP_LINE_RE } from './continuousRecording';
 import { applyActionDone } from './noteActionDone';
@@ -79,13 +80,13 @@ export function mergedLabel(label: string, k: number, split: ReadonlySet<string>
 const labelOf = (label: string, part: PartShape, k: number, split: ReadonlySet<string>): string =>
   (part.added ? `S${k}·${label}` : mergedLabel(label, k, split));
 
-/** A merged transcript up to (and with) its first `n` spoken lines. */
+/** A merged transcript up to (and with) its first `n` spoken lines, and what is said about system audio after them. */
 export function firstLines(merged: string, n: number): string {
   const out: string[] = [];
   let seen = 0;
   for (const line of merged.split(/\r?\n/)) {
     const spoken = /^\[\d+:\d+(?::\d+)?\]\s*[^:]+?:/.test(line);
-    if (seen === n && (spoken || GAP_LINE_RE.test(line))) break;
+    if (seen === n && (spoken || (GAP_LINE_RE.test(line) && !isSystemAudioMark(line)))) break;
     if (spoken) seen++;
     out.push(line);
   }

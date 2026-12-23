@@ -1,0 +1,262 @@
+coreaudio-tap: starting (ScreenCaptureKit, resilient; out=16000Hz/1ch f32le, maxS=14400 wedgeS=120 stdinWatch=true)
+coreaudio-tap: capture started
+coreaudio-tap: stats: real=210810 silencePad=2430 ring=12792 sinceRealAudio=0s maxWriteMs=829 restartCount=0 emitted=213240
+coreaudio-tap: stats: real=217399 silencePad=0 ring=33545 sinceRealAudio=0s maxWriteMs=1102 restartCount=0 emitted=430639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=49865 sinceRealAudio=0s maxWriteMs=1123 restartCount=0 emitted=654639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=72000 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=862639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78720 sinceRealAudio=0s maxWriteMs=1105 restartCount=0 emitted=1070639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67840 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=1294639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74240 sinceRealAudio=0s maxWriteMs=1116 restartCount=0 emitted=1502639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1143 restartCount=0 emitted=1726639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=69440 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=1934639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74880 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=2142639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65920 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=2366639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=70720 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=2574639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75520 sinceRealAudio=0s maxWriteMs=1116 restartCount=0 emitted=2782639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=2990639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=72000 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=3214639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=3422639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=69440 sinceRealAudio=0s maxWriteMs=1362 restartCount=0 emitted=3646639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75840 sinceRealAudio=0s maxWriteMs=1108 restartCount=0 emitted=3854639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=68160 sinceRealAudio=0s maxWriteMs=1136 restartCount=0 emitted=4078639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74880 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=4286639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1123 restartCount=0 emitted=4494639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67520 sinceRealAudio=0s maxWriteMs=1128 restartCount=0 emitted=4718639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=77120 sinceRealAudio=0s maxWriteMs=1135 restartCount=0 emitted=4926639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1140 restartCount=0 emitted=5134639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=71360 sinceRealAudio=0s maxWriteMs=1106 restartCount=0 emitted=5358639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76800 sinceRealAudio=0s maxWriteMs=1139 restartCount=0 emitted=5566639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64640 sinceRealAudio=0s maxWriteMs=1116 restartCount=0 emitted=5790639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73600 sinceRealAudio=0s maxWriteMs=1125 restartCount=0 emitted=5998639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1121 restartCount=0 emitted=6206639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=68160 sinceRealAudio=0s maxWriteMs=1127 restartCount=0 emitted=6430639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73600 sinceRealAudio=0s maxWriteMs=1127 restartCount=0 emitted=6638639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66560 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=6862639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73600 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=7070639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78720 sinceRealAudio=0s maxWriteMs=1137 restartCount=0 emitted=7278639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66240 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=7502639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75840 sinceRealAudio=0s maxWriteMs=1123 restartCount=0 emitted=7710639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1107 restartCount=0 emitted=7934639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=70720 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=8142639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75520 sinceRealAudio=0s maxWriteMs=1134 restartCount=0 emitted=8350639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67200 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=8574639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73280 sinceRealAudio=0s maxWriteMs=1109 restartCount=0 emitted=8782639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1109 restartCount=0 emitted=8990639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67520 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=9214639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=72640 sinceRealAudio=0s maxWriteMs=1398 restartCount=0 emitted=9422639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=9646639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=68800 sinceRealAudio=0s maxWriteMs=1132 restartCount=0 emitted=9854639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=72000 sinceRealAudio=0s maxWriteMs=1135 restartCount=0 emitted=10062639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=10270639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=68480 sinceRealAudio=0s maxWriteMs=1113 restartCount=0 emitted=10494639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74240 sinceRealAudio=0s maxWriteMs=1111 restartCount=0 emitted=10702639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64000 sinceRealAudio=0s maxWriteMs=1106 restartCount=0 emitted=10926639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71360 sinceRealAudio=0s maxWriteMs=1126 restartCount=0 emitted=11134639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76480 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=11342639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1131 restartCount=0 emitted=11550639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66560 sinceRealAudio=0s maxWriteMs=1131 restartCount=0 emitted=11774639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76800 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=11982639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65280 sinceRealAudio=0s maxWriteMs=1105 restartCount=0 emitted=12206639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=70720 sinceRealAudio=0s maxWriteMs=1109 restartCount=0 emitted=12414639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=77440 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=12638639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=67520 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=12846639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73280 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=13054639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=79040 sinceRealAudio=0s maxWriteMs=1126 restartCount=0 emitted=13262639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=68800 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=13486639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76160 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=13694639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1121 restartCount=0 emitted=13918639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=69760 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=14126639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74240 sinceRealAudio=0s maxWriteMs=1128 restartCount=0 emitted=14334639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65920 sinceRealAudio=0s maxWriteMs=1122 restartCount=0 emitted=14558639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71040 sinceRealAudio=0s maxWriteMs=1122 restartCount=0 emitted=14766639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75200 sinceRealAudio=0s maxWriteMs=1123 restartCount=0 emitted=14974639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64320 sinceRealAudio=0s maxWriteMs=1114 restartCount=0 emitted=15198639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71680 sinceRealAudio=0s maxWriteMs=1114 restartCount=0 emitted=15406639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75520 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=15614639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=15822639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=70080 sinceRealAudio=0s maxWriteMs=1108 restartCount=0 emitted=16046639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75840 sinceRealAudio=0s maxWriteMs=1153 restartCount=0 emitted=16254639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=79360 sinceRealAudio=0s maxWriteMs=1116 restartCount=0 emitted=16462639
+coreaudio-tap: stream stopped by the system: Failed to find any displays or windows to capture — restarting
+coreaudio-tap: restart 1/10 (retry in 1s)
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64320 sinceRealAudio=0s maxWriteMs=1113 restartCount=1 emitted=16686639
+coreaudio-tap: no display available
+coreaudio-tap: restart 2/10 (retry in 2s)
+coreaudio-tap: capture started
+coreaudio-tap: audio flowing — restart counter reset
+coreaudio-tap: stats: real=208000 silencePad=0 ring=44160 sinceRealAudio=0s maxWriteMs=1215 restartCount=0 emitted=16894639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76160 sinceRealAudio=0s maxWriteMs=1105 restartCount=0 emitted=17102639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67520 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=17326639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76480 sinceRealAudio=0s maxWriteMs=1122 restartCount=0 emitted=17534639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64960 sinceRealAudio=0s maxWriteMs=1122 restartCount=0 emitted=17758639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=70080 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=17966639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75840 sinceRealAudio=0s maxWriteMs=1108 restartCount=0 emitted=18174639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67520 sinceRealAudio=0s maxWriteMs=1124 restartCount=0 emitted=18398639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73600 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=18606639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1110 restartCount=0 emitted=18814639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=69760 sinceRealAudio=0s maxWriteMs=1113 restartCount=0 emitted=19038639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75840 sinceRealAudio=0s maxWriteMs=1137 restartCount=0 emitted=19246639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65600 sinceRealAudio=0s maxWriteMs=1124 restartCount=0 emitted=19470639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75200 sinceRealAudio=0s maxWriteMs=1105 restartCount=0 emitted=19678639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65920 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=19902639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71040 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=20110639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=77440 sinceRealAudio=0s maxWriteMs=1330 restartCount=0 emitted=20318639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64960 sinceRealAudio=0s maxWriteMs=1111 restartCount=0 emitted=20542639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=72960 sinceRealAudio=0s maxWriteMs=1113 restartCount=0 emitted=20750639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=20958639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=69760 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=21182639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=77440 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=21390639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66880 sinceRealAudio=0s maxWriteMs=1106 restartCount=0 emitted=21614639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71680 sinceRealAudio=0s maxWriteMs=1124 restartCount=0 emitted=21822639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=77120 sinceRealAudio=0s maxWriteMs=1106 restartCount=0 emitted=22030639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=68800 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=22254639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75520 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=22462639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=79360 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=22670639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=68160 sinceRealAudio=0s maxWriteMs=1108 restartCount=0 emitted=22894639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78720 sinceRealAudio=0s maxWriteMs=1127 restartCount=0 emitted=23102639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64960 sinceRealAudio=0s maxWriteMs=1113 restartCount=0 emitted=23326639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71680 sinceRealAudio=0s maxWriteMs=1103 restartCount=0 emitted=23534639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76800 sinceRealAudio=0s maxWriteMs=1113 restartCount=0 emitted=23742639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=68480 sinceRealAudio=0s maxWriteMs=1114 restartCount=0 emitted=23966639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74240 sinceRealAudio=0s maxWriteMs=1130 restartCount=0 emitted=24174639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1109 restartCount=0 emitted=24382639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=69760 sinceRealAudio=0s maxWriteMs=1109 restartCount=0 emitted=24606639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78400 sinceRealAudio=0s maxWriteMs=1125 restartCount=0 emitted=24814639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65280 sinceRealAudio=0s maxWriteMs=1376 restartCount=0 emitted=25038639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71360 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=25246639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=77760 sinceRealAudio=0s maxWriteMs=1108 restartCount=0 emitted=25454639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65600 sinceRealAudio=0s maxWriteMs=1129 restartCount=0 emitted=25678639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75840 sinceRealAudio=0s maxWriteMs=1110 restartCount=0 emitted=25886639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1128 restartCount=0 emitted=26094639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67200 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=26318639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73920 sinceRealAudio=0s maxWriteMs=1121 restartCount=0 emitted=26526639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64320 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=26750639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=68800 sinceRealAudio=0s maxWriteMs=1125 restartCount=0 emitted=26958639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73920 sinceRealAudio=0s maxWriteMs=1125 restartCount=0 emitted=27166639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78720 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=27374639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=69760 sinceRealAudio=0s maxWriteMs=1130 restartCount=0 emitted=27598639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74880 sinceRealAudio=0s maxWriteMs=1127 restartCount=0 emitted=27806639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=79040 sinceRealAudio=0s maxWriteMs=1137 restartCount=0 emitted=28014639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65920 sinceRealAudio=0s maxWriteMs=1108 restartCount=0 emitted=28238639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76480 sinceRealAudio=0s maxWriteMs=1113 restartCount=0 emitted=28446639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1130 restartCount=0 emitted=28654639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=69440 sinceRealAudio=0s maxWriteMs=1376 restartCount=0 emitted=28878639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75520 sinceRealAudio=0s maxWriteMs=1106 restartCount=0 emitted=29086639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1116 restartCount=0 emitted=29294639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=71680 sinceRealAudio=0s maxWriteMs=1391 restartCount=0 emitted=29518639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=77440 sinceRealAudio=0s maxWriteMs=1109 restartCount=0 emitted=29726639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65280 sinceRealAudio=0s maxWriteMs=1113 restartCount=0 emitted=29950639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76160 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=30158639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=30382639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=69120 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=30590639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73920 sinceRealAudio=0s maxWriteMs=1126 restartCount=0 emitted=30798639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66880 sinceRealAudio=0s maxWriteMs=1106 restartCount=0 emitted=31022639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=72960 sinceRealAudio=0s maxWriteMs=1113 restartCount=0 emitted=31230639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=77760 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=31438639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67200 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=31662639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=75840 sinceRealAudio=0s maxWriteMs=1116 restartCount=0 emitted=31870639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1132 restartCount=0 emitted=32078639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67520 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=32302639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73280 sinceRealAudio=0s maxWriteMs=1129 restartCount=0 emitted=32510639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65600 sinceRealAudio=0s maxWriteMs=1107 restartCount=0 emitted=32734639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71360 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=32942639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76480 sinceRealAudio=0s maxWriteMs=1364 restartCount=0 emitted=33150639
+coreaudio-tap: stream stopped by the system: Failed to find any displays or windows to capture — restarting
+coreaudio-tap: restart 1/10 (retry in 1s)
+coreaudio-tap: no display available
+coreaudio-tap: restart 2/10 (retry in 2s)
+coreaudio-tap: stats: real=224000 silencePad=0 ring=50240 sinceRealAudio=2s maxWriteMs=1225 restartCount=2 emitted=33374639
+coreaudio-tap: no display available
+coreaudio-tap: restart 3/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 3s
+coreaudio-tap: dead audio — no system samples for 7s
+coreaudio-tap: no display available
+coreaudio-tap: restart 4/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 11s
+coreaudio-tap: no display available
+coreaudio-tap: restart 5/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 15s
+coreaudio-tap: no display available
+coreaudio-tap: restart 6/10 (retry in 4s)
+coreaudio-tap: stats: real=50240 silencePad=125760 ring=0 sinceRealAudio=17s maxWriteMs=1269 restartCount=6 emitted=33550639
+coreaudio-tap: dead audio — no system samples for 18s
+coreaudio-tap: restart 10/10 (no system audio for 20s — giving up)
+coreaudio-tap: no display available
+coreaudio-tap: restart 7/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 22s
+coreaudio-tap: no display available
+coreaudio-tap: restart 8/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 26s
+coreaudio-tap: no display available
+coreaudio-tap: restart 9/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 30s
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=32s maxWriteMs=1274 restartCount=9 emitted=33742639
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 33s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 37s
+coreaudio-tap: dead audio — no system samples for 41s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 44s
+coreaudio-tap: no display available
+coreaudio-tap: restart 10/10 (retry in 4s)
+coreaudio-tap: stats: real=0 silencePad=192000 ring=0 sinceRealAudio=47s maxWriteMs=1266 restartCount=13 emitted=33934639
+coreaudio-tap: dead audio — no system samples for 48s
+coreaudio-tap: capture started
+coreaudio-tap: audio flowing — restart counter reset
+coreaudio-tap: stats: real=141760 silencePad=66240 ring=31360 sinceRealAudio=0s maxWriteMs=1235 restartCount=0 emitted=34142639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=47360 sinceRealAudio=0s maxWriteMs=1123 restartCount=0 emitted=34366639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=70720 sinceRealAudio=0s maxWriteMs=1362 restartCount=0 emitted=34574639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=79040 sinceRealAudio=0s maxWriteMs=1122 restartCount=0 emitted=34782639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65600 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=35006639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71360 sinceRealAudio=0s maxWriteMs=1117 restartCount=0 emitted=35214639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76480 sinceRealAudio=0s maxWriteMs=1123 restartCount=0 emitted=35422639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=67520 sinceRealAudio=0s maxWriteMs=1129 restartCount=0 emitted=35646639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=70720 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=35854639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78400 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=36062639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64960 sinceRealAudio=0s maxWriteMs=1323 restartCount=0 emitted=36286639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71360 sinceRealAudio=0s maxWriteMs=1107 restartCount=0 emitted=36494639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76160 sinceRealAudio=0s maxWriteMs=1131 restartCount=0 emitted=36702639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66240 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=36926639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=72640 sinceRealAudio=0s maxWriteMs=1106 restartCount=0 emitted=37134639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78400 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=37342639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65920 sinceRealAudio=0s maxWriteMs=1105 restartCount=0 emitted=37566639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74560 sinceRealAudio=0s maxWriteMs=1107 restartCount=0 emitted=37774639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65280 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=37998639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71360 sinceRealAudio=0s maxWriteMs=1118 restartCount=0 emitted=38206639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76480 sinceRealAudio=0s maxWriteMs=1130 restartCount=0 emitted=38414639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=68160 sinceRealAudio=0s maxWriteMs=1113 restartCount=0 emitted=38638639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73920 sinceRealAudio=0s maxWriteMs=1115 restartCount=0 emitted=38846639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78720 sinceRealAudio=0s maxWriteMs=1112 restartCount=0 emitted=39054639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1123 restartCount=0 emitted=39278639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74240 sinceRealAudio=0s maxWriteMs=1106 restartCount=0 emitted=39486639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78720 sinceRealAudio=0s maxWriteMs=1122 restartCount=0 emitted=39694639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=66560 sinceRealAudio=0s maxWriteMs=1407 restartCount=0 emitted=39918639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=71040 sinceRealAudio=0s maxWriteMs=1129 restartCount=0 emitted=40126639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1119 restartCount=0 emitted=40350639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=69120 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=40558639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=74560 sinceRealAudio=0s maxWriteMs=1388 restartCount=0 emitted=40766639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=79040 sinceRealAudio=0s maxWriteMs=1110 restartCount=0 emitted=40974639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=70400 sinceRealAudio=0s maxWriteMs=1114 restartCount=0 emitted=41198639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=76800 sinceRealAudio=0s maxWriteMs=1107 restartCount=0 emitted=41406639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=80000 sinceRealAudio=0s maxWriteMs=1128 restartCount=0 emitted=41614639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=68480 sinceRealAudio=0s maxWriteMs=1370 restartCount=0 emitted=41838639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78720 sinceRealAudio=0s maxWriteMs=1126 restartCount=0 emitted=42046639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=64960 sinceRealAudio=0s maxWriteMs=1110 restartCount=0 emitted=42270639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=69440 sinceRealAudio=0s maxWriteMs=1124 restartCount=0 emitted=42478639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73600 sinceRealAudio=0s maxWriteMs=1125 restartCount=0 emitted=42686639
+coreaudio-tap: stats: real=224000 silencePad=0 ring=65920 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=42910639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=73280 sinceRealAudio=0s maxWriteMs=1120 restartCount=0 emitted=43118639
+coreaudio-tap: stats: real=208000 silencePad=0 ring=78400 sinceRealAudio=0s maxWriteMs=1131 restartCount=0 emitted=43326639
+coreaudio-tap: stream stopped by the system: Failed to find any displays or windows to capture — restarting
+coreaudio-tap: restart 1/10 (retry in 1s)
+coreaudio-tap: stats: real=224000 silencePad=0 ring=56640 sinceRealAudio=0s maxWriteMs=1154 restartCount=1 emitted=43550639
+coreaudio-tap: no display available
+coreaudio-tap: restart 2/10 (retry in 2s)
+coreaudio-tap: dead audio — no system samples for 3s
+coreaudio-tap: no display available
+coreaudio-tap: restart 3/10 (retry in 4s)
+coreaudio-tap: dead audio — no system samples for 7s

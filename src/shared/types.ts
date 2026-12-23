@@ -322,6 +322,13 @@ export interface UiSettings {
   recorderRelabelPlayback?: {
     enabled: boolean;
   };
+  // Keep the display on while recording: macOS gives no system audio while it
+  // sleeps. On unless switched off (`ycal config set
+  // recorderKeepDisplayOn.enabled false`): it costs battery, and the Mac does
+  // not lock itself during a meeting.
+  recorderKeepDisplayOn?: {
+    enabled: boolean;
+  };
   // Continuous recording of auto-detected Meets (@shared/continuousRecording).
   // Every field optional; missing = CONTINUOUS_DEFAULTS. No Settings UI yet —
   // reached through `ycal config set recorderContinuous.<field> <n>`.
@@ -550,6 +557,13 @@ export interface RecordingStatus {
   // popover so the user sees ⚠ in real time instead of finding a silent
   // 44-min file post-meeting. Set only while state === 'recording'.
   silentSeconds?: number;
+  // Since when (epoch ms) system audio has been missing from this live
+  // recording; the microphone keeps recording (@shared/systemAudioGap).
+  // Absent = it is fine, or gone for under 20 s. Set only while state === 'recording'.
+  systemAudioLostSince?: number;
+  // When a recording ended although nobody asked it to (ffmpeg exited):
+  // the menu bar says so for a while instead of just dropping the dot.
+  stoppedItselfAt?: number;
   error?: string;
   // True when the user started this recording themselves (popover/tray)
   // rather than the auto-recorder. Manual recordings are the user's to
