@@ -20,6 +20,10 @@ for (const d of [USERDATA, REC, path.join(YCAL, 'bin'), BIN]) fs.mkdirSync(d, { 
 process.env.HOME = HOME; process.env.CFFIXED_USER_HOME = HOME; process.env.YCAL_RECORDING_DIR = REC;
 fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
 fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: {} }));
+// The daily belongs to a series changed with "this and following events": only the event says so.
+const DAILY = 'daily_20261207T023000Z', SERIES = 'daily_R20261112T023000';
+fs.writeFileSync(path.join(USERDATA, 'events-cache.json'), JSON.stringify({ version: 2, lists: {}, colors: null, cals: { 'acct|work': { accountId: 'acct', calendarId: 'work', spans: [], events: [
+  { id: DAILY, recurringEventId: SERIES, calendarId: 'work', accountId: 'acct', title: 'Daily', start: new Date(Date.now() - 864e5).toISOString(), end: new Date(Date.now() - 86e6).toISOString() }] } } }));
 fs.writeFileSync(path.join(YCAL, 'record-meet.sh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
 base="\${1%.m4a}"
@@ -81,41 +85,41 @@ if (which !== path.join(BIN, 'claude')) { console.log(`skip a real claude (${whi
 let pass = 0, fail = 0;
 const check = (name, ok, d) => { if (ok) { pass++; console.log(`ok       ${name}`); } else { fail++; console.error(`FAIL     ${name}${d === undefined ? '' : `\n  ${JSON.stringify(d)}`}`); } };
 const FILE = path.join(USERDATA, 'intent-segments.json');
-for (const c of [{ type: 'create', id: 'fmt', name: 'Standup', parent: null }, { type: 'create', id: 'ai', name: 'AI', parent: null }, { type: 'assign', eventId: 'daily', ids: ['fmt'] }, { type: 'assign', eventId: 'other', ids: ['ai'] }]) M.runIntentCommand(c);
+for (const c of [{ type: 'create', id: 'fmt', name: 'Standup', parent: null }, { type: 'create', id: 'ai', name: 'AI', parent: null }, { type: 'assign', eventId: 'daily_20261201T023000Z', seriesId: SERIES, ids: ['fmt'] }, { type: 'assign', eventId: 'other', ids: ['ai'] }]) M.runIntentCommand(c);
 const history = M.getIntentHistory().entries.length;
 M.runIntentCommand({ type: 'format', id: 'fmt', format: true });
 check('the format switch is no history entry and takes no undo', M.getIntentHistory().entries.length === history);
 M.registerIntentSplit();
 const take = (id, hhmm) => { const f = path.join(REC, `2026-12-07_${hhmm}__Daily__${id}.m4a`); spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=d=1', '-c:a', 'aac', f]); return f; };
-const daily = take('daily', '1030'), other = take('other', '1130');
+const daily = take(DAILY, '1030'), other = take('other', '1130');
 const finish = async (id, f) => { await M.reprocessRecording(id, f, 'Daily', 'acct'); const t = Date.now(); while (M.splitter.running().length && Date.now() - t < 20_000) await new Promise((r) => setTimeout(r, 30)); };
 const noteOf = (f) => fs.existsSync(f.replace(/\.m4a$/, '.note.json'));
-const at = () => M.indexSplits(M.getIntentSegments()).get('daily');
+const at = () => M.indexSplits(M.getIntentSegments()).get(DAILY);
 
-await finish('daily', daily);
+await finish(DAILY, daily);
 check('OFF: the note was made by the whole pipeline…', noteOf(daily));
 check('OFF: …claude was not asked to split it…', asked() === 0);
 check('OFF: …and there is no intent-segments.json', !fs.existsSync(FILE));
 check('OFF: the window is told nothing but "off"', JSON.stringify(globalThis.__ipc['ycal:intentSplitGet']()) === '{"enabled":false}');
-await globalThis.__ipc['ycal:intentSplitRun'](null, 'daily');
+await globalThis.__ipc['ycal:intentSplitRun'](null, DAILY);
 check('OFF: asking for it by hand does nothing either', asked() === 0 && !fs.existsSync(FILE));
 
 M.setUiSettings({ intentSplit: { enabled: true } });
 await finish('other', other);
 check('ON: a meeting under an ordinary intent is not split', noteOf(other) && asked() === 0 && !fs.existsSync(FILE));
-await finish('daily', daily);
+await finish(DAILY, daily);
 check('ON: a format meeting’s note is split once it is finished', asked() === 1 && at()?.record.segs[0].to === 'ai' && fs.existsSync(FILE));
 check('the note went in on stdin, not on the command line; no tools, no settings', fs.readFileSync(path.join(HOME, 'prompt'), 'utf8').includes('The wireframe is done') && !fs.readFileSync(ARGS, 'utf8').includes('wireframe') && /--tools\s+--setting-sources/.test(fs.readFileSync(ARGS, 'utf8')));
-check('tokens are counted, cached ones too', /split\(daily\) parts=1 filed=1 tokens in=110 out=20/.test(fs.readFileSync(path.join(HOME, 'Library/Logs/yCal/recorder.log'), 'utf8')));
+check('tokens are counted, cached ones too', /split\(daily_20261207T023000Z\) parts=1 filed=1 tokens in=110 out=20/.test(fs.readFileSync(path.join(HOME, 'Library/Logs/yCal/recorder.log'), 'utf8')));
 fs.writeFileSync(path.join(HOME, 'broken'), '');
-await finish('daily', daily);
+await finish(DAILY, daily);
 check('claude fails: the note is there, the split says failed, the last split stays', noteOf(daily) && at().failed?.why === 'model' && at().record.segs.length === 1);
 fs.rmSync(path.join(HOME, 'broken')); fs.writeFileSync(path.join(HOME, 'old'), '');
-await finish('daily', daily);
+await finish(DAILY, daily);
 check('an older claude without the flags is asked the plain way', !at().failed && asked() === 3);
 M.setUiSettings({ intentSplit: { enabled: false } });
 const kept = fs.readFileSync(FILE, 'utf8');
-await finish('daily', daily);
+await finish(DAILY, daily);
 check('switched off again: not asked, the file is left as it is', asked() === 3 && fs.readFileSync(FILE, 'utf8') === kept);
 fs.rmSync(HOME, { recursive: true, force: true }); fs.rmSync(stub, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);

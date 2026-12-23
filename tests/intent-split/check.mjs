@@ -122,11 +122,11 @@ check('moved: under the new intent, and it says where the split had it', part('R
 check('garbage in the file is left out, not thrown on', M.indexSplits({ entries: { 'r|x': { c: 1, v: { at: 1, lines: ['a'], segs: [{ p: [[5, 0, 1], [0, 3, 1], 'x'] }] } }, 'r|y': { c: 1, v: 3 }, 'u|z': { c: 1, v: {} }, 'u|z|k|5-2': { c: 1, v: {} } } }).get('x').record.segs.length === 0);
 
 // ── the splitter ──────────────────────────────────────────────────────────
-const filed = { ...st, assign: M.applyLwwOps(M.emptyLww(), [{ key: 's|series', value: { ids: ['fmt'] } }, { key: 'e|goal-1', value: { ids: ['ai'] } }, { key: 'e|series_20261210T023000Z', value: { ids: ['ops'] } }], 1) };
+const filed = { ...st, assign: M.applyLwwOps(M.emptyLww(), [{ key: 's|series_R20261112T023000', value: { ids: ['fmt'] } }, { key: 'e|goal-1', value: { ids: ['ai'] } }, { key: 'e|series_20261210T023000Z', value: { ids: ['ops'] } }], 1) };
 function rig(o = {}) {
   const r = { on: true, asked: 0, file: M.emptyLww(), log: [], now: 10_000, saves: true, note: NOTE, answer: () => ({ ok: true, text: good, usage: { inputTokens: 10, outputTokens: 2, costUsd: null } }), ...o };
   r.s = new M.IntentSplitter({
-    enabled: () => r.on, state: () => filed, loadNote: async () => (r.note ? { title: 'Daily', lists: r.note } : null),
+    enabled: () => r.on, state: () => filed, series: (id) => (id.startsWith('series_') ? 'series_R20261112T023000' : null), loadNote: async () => (r.note ? { title: 'Daily', lists: r.note } : null),
     ask: async (p) => { r.asked++; r.prompt = p; return r.answer(p); }, file: () => r.file,
     commit: (ops) => { if (!r.saves) return false; r.file = M.applySplitOps(r.file, ops, r.now); return true; },
     now: () => ++r.now, changed: () => {}, log: (l) => r.log.push(l),
@@ -143,7 +143,7 @@ function rig(o = {}) {
   const r = rig();
   check('not under a format: not asked (another intent; this one instance filed elsewhere)', (await r.s.split('goal-1', true)).why === 'not-a-format' && (await r.s.split('series_20261210T023000Z', true)).why === 'not-a-format' && (await r.s.split('nobody', true)).why === 'not-a-format' && r.asked === 0);
   const [a, b] = await Promise.all([r.s.split(EV, true), r.s.split(EV, true)]);
-  check('under a format by its series: split once, asked twice at the same time or not', a.result === 'split' && a === b && r.asked === 1 && r.status() === 'done' && a.usage.inputTokens === 10);
+  check('under a format by its series, whose id the event’s own id does not show (Google’s _R…): split once, asked twice at the same time or not', a.result === 'split' && a === b && r.asked === 1 && r.status() === 'done' && a.usage.inputTokens === 10);
   check('already split: skipped unless asked again', (await r.s.split(EV, false)).why === 'already-split' && r.asked === 1 && (await r.s.split(EV, true)).result === 'split' && r.asked === 2);
 }
 {

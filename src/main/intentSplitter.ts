@@ -4,7 +4,7 @@
 // intentSplitRunner.ts supplies the app's parts.
 
 import { createSerialQueue } from '@shared/backToBack';
-import { intentsFromFile, resolveAssignment, seriesIdFromEventId, type IntentState, type LwwFile, type LwwOp } from '@shared/intents';
+import { intentsFromFile, resolveAssignment, type IntentState, type LwwFile, type LwwOp } from '@shared/intents';
 import {
   buildSplitPrompt, correctionOps, indexSplits, noteLines, readSplitAnswer, splitDoneOps, splitFailedOps, splitTargets,
   type NoteLists, type SplitCommand, type SplitFailure, type TargetContext,
@@ -18,6 +18,8 @@ export type AskResult =
 export interface SplitterDeps {
   enabled(): boolean;
   state(): IntentState;
+  /** The event's own recurringEventId, or null. */
+  series(eventId: string): string | null;
   /** The note as the user sees it (their edits included), or null when there is none to split. */
   loadNote(eventId: string): Promise<{ title: string; lists: NoteLists } | null>;
   ask(prompt: string): Promise<AskResult>;
@@ -34,8 +36,8 @@ export type SplitOutcome =
   | { eventId: string; result: 'skipped'; why: 'off' | 'not-a-format' | 'no-note' | 'already-split' };
 
 /** The meeting is filed (itself or by its series) under a live format intent. */
-export function isFormatMeeting(state: IntentState, eventId: string): boolean {
-  const a = resolveAssignment(state.assign, eventId, seriesIdFromEventId(eventId), state.alias);
+export function isFormatMeeting(state: IntentState, eventId: string, seriesId: string | null): boolean {
+  const a = resolveAssignment(state.assign, eventId, seriesId, state.alias);
   if (a.state !== 'filed') return false;
   const formats = new Set(intentsFromFile(state.intents).filter((i) => i.format && !i.archived).map((i) => i.id));
   return a.ids.some((id) => formats.has(id));
@@ -52,7 +54,7 @@ export class IntentSplitter {
   /** Why this meeting would not be split; null = it would. */
   refusal(eventId: string, again: boolean): 'off' | 'not-a-format' | 'already-split' | null {
     if (!this.deps.enabled()) return 'off';
-    if (!isFormatMeeting(this.deps.state(), eventId)) return 'not-a-format';
+    if (!isFormatMeeting(this.deps.state(), eventId, this.deps.series(eventId))) return 'not-a-format';
     if (!again) {
       const m = indexSplits(this.deps.file()).get(eventId);
       if (m?.record && (!m.failed || m.failed.at < m.record.at)) return 'already-split';

@@ -2,9 +2,11 @@
 // window. The behaviour is in intentSplitter.ts.
 
 import { BrowserWindow, ipcMain } from 'electron';
+import { seriesIdFromEventId } from '@shared/intents';
 import { ownActionList, ownList } from '@shared/noteActions';
 import type { SplitCommand } from '@shared/intentSegments';
 import { IPC, type IntentSplitState } from '@shared/types';
+import { knownEventSeries } from './calendar';
 import { askClaude } from './claudeAsk';
 import { commitIntentSegments, getIntentSegments, intentSplitOn, onRemoteIntentSegments } from './intentSegmentsStore';
 import { IntentSplitter } from './intentSplitter';
@@ -26,6 +28,10 @@ export function intentSplitChanged(): void {
 export const splitter: IntentSplitter = new IntentSplitter({
   enabled: intentSplitOn,
   state: peekIntentState,
+  // From the calendar, not from the event's id: a series changed with "this and
+  // following events" is <id>_R<date> in Google, and its instances' ids don't
+  // say so. The id is the last resort, for an event this Mac has never read.
+  series: (eventId) => { const s = knownEventSeries(eventId); return s === undefined ? seriesIdFromEventId(eventId) : s; },
   loadNote: async (eventId) => {
     const base = await getNote(eventId);
     if (!base.hasSummary) return null;
