@@ -1402,6 +1402,12 @@ export interface NoteOverlay {
   // scalar field (whole list, LWW), like `actionDone`: older builds merge and
   // keep it as an unknown scalar, and ignore it on read.
   textFixes?: Array<{ heard: string; correct: string }>;
+  // The user wrote the list of that name (set with every edit). Without it a
+  // list equal to the summary's own is taken for the copy older builds stored
+  // on a term fix (@shared/noteActions).
+  summaryOwn?: boolean;
+  decisionsOwn?: boolean;
+  actionsOwn?: boolean;
   correctedBy?: string | null;
   noteAt?: number;                          // baseline note generation time
   transcriptTouchedAt?: number;             // last manual transcript/term edit

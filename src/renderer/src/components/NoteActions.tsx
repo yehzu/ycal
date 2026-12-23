@@ -30,12 +30,13 @@ function MdField({ text, className, placeholder, label, onCommit }: {
   const commit = (): void => {
     const v = draft.replace(/\s+/g, ' ').trim();
     setDraft(null);
-    if (v !== text) onCommit(v);
+    if (v !== text.replace(/\s+/g, ' ').trim()) onCommit(v);
   };
   return (
     <textarea ref={ref} className={className + ' nt-field-in'} rows={1} autoFocus aria-label={label} placeholder={placeholder}
       value={draft} onChange={(e) => { setDraft(e.target.value); fit(); }} onBlur={commit}
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;   // the input method's own Enter / Esc
         if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(null); }
       }} />

@@ -94,7 +94,7 @@ export function unfreezeLegacyActions(eventId: string, baseActions: readonly Not
   if (!unfreezeBackupFile) return null;
   const file = reconcileDisk();
   const ov = file.notes[eventId];
-  if (!ov?.actions?.length) return null;
+  if (!ov?.actions?.length || ov.actionsOwn) return null;
   const done = legacyActionDone(ov.actions, baseActions);
   if (!done) return null;
   try {

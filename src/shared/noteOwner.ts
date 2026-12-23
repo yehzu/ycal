@@ -54,6 +54,8 @@ export function ownerParts(owner: string): string[] {
 const LABEL = /^(?:S\d+·)?(?:SPK\s*\d+|Room·\d+|Other|Me|Unsure)$/i;
 const sameLabel = (a: string, b: string): boolean => a.replace(/\s+/g, '').toLowerCase() === b.replace(/\s+/g, '').toLowerCase();
 
+/** Notes names a merged note's speakers "Robin Vale (part 2)". */
+const unpart = (s: string): string => s.replace(/ \(part \d+\)$/, '');
 const isSelfWord = (s: string): boolean => /^(me|我)$/i.test(s);
 const givenOf = (full: string): string | null => {
   const w = full.trim().split(/\s+/);
@@ -69,13 +71,16 @@ export function ownerRules(ctx: OwnerContext): { isMine: (owner: string | null) 
       const g = givenOf(a.name);
       if (g) given.add(norm(g));
     }
-    const local = a.email.split('@')[0];
-    if (local) full.add(norm(local));
+  }
+  // An address that is only the given name says no more than the given name.
+  for (const a of ctx.me.accounts) {
+    const local = norm(a.email.split('@')[0]);
+    if (local && !given.has(local)) full.add(local);
   }
   for (const x of ctx.me.aliases) if (x.trim()) full.add(norm(x));
 
   // Somebody else in this note who shares the user's given name.
-  const names = [...ctx.speakers.map((s) => s.name), ...ctx.owners.flatMap((o) => (o ? ownerParts(o) : []))].map(norm);
+  const names = [...ctx.speakers.map((s) => unpart(s.name)), ...ctx.owners.flatMap((o) => (o ? ownerParts(o) : []))].map(norm);
   const shared = new Set([...given].filter((g) => names.some((n) => n.startsWith(g + ' ') && !full.has(n))));
   const isMyName = (s: string): boolean => {
     const n = norm(s);
@@ -85,13 +90,13 @@ export function ownerRules(ctx: OwnerContext): { isMine: (owner: string | null) 
   const speakerOf = (part: string): Speaker | undefined =>
     (LABEL.test(part) ? ctx.speakers.find((s) => sameLabel(s.label, part)) : undefined);
   const isMe = (part: string): boolean => {
-    if (isMyName(part)) return true;
     const sp = speakerOf(part);
+    const manual = sp && ctx.manualNames?.[sp.id];
+    if (manual) return isMyName(manual);   // also of "Me": somebody else at the user's mic
+    if (isMyName(part) || /^S\d+·Me$/i.test(part)) return true;
     if (!sp) return false;
-    const manual = ctx.manualNames?.[sp.id];
-    if (manual) return isMyName(manual);
     if (sp.voice?.status === 'auto') return sp.voice.owner === true;
-    return isMyName(sp.name);
+    return isMyName(unpart(sp.name));
   };
   /** A label whose speaker has a real name reads as that name. */
   const named = (part: string): string => {

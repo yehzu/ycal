@@ -19,11 +19,10 @@ import type { NotesStore } from '../notes';
 import { DOW_SHORT, MONTH_SHORT, formatTime, sameYMD } from '../dates';
 import { actionGroups, effectiveNote } from './NotesView';
 import { NoteInline, NoteMarkdown } from './NoteMarkdown';
-import { toggleShown, type ShownAction } from '@shared/noteActions';
+import { dropCopies, ownActionList, ownList, toggleShown, type ShownAction } from '@shared/noteActions';
 import type { MeIdentity } from '@shared/noteOwner';
 import { planIntentResummarize, type ResumPlan } from '../intentResummarize';
 import type { ResummarizeBatchStatus } from '@shared/resummarizeBatch';
-import { legacyActionDone } from '@shared/noteActionDone';
 import { isAdhocRecordingId, noteAsEvent } from '@shared/noteEvent';
 import { OutsideBadge } from './OutsideBadge';
 
@@ -899,13 +898,17 @@ function ResummarizeIntent({ past, notesById, notes, isChild, olderIds }: {
       const eff = effectiveNote(base, ov);
       return {
         audioFile: base.audioFile, title: eff.title, extraContext: eff.reprocessContext,
-        // A legacy list frozen by ticks alone is unfrozen on load, so it isn't "hand-edited".
-        handEdited: !!(ov?.decisions?.length || (ov?.actions?.length && !legacyActionDone(ov.actions, base.actions))),
+        // A list older builds only copied isn't "hand-edited" (dropped in `go`).
+        handEdited: !!(ownList(base, ov, 'decisions') || ownActionList(base, ov)),
       };
     }, { isChild, isOlder: (id) => olderIds.has(id) }));
   };
   const go = async (p: ResumPlan): Promise<void> => {
     setPlan(null);
+    for (const m of p.run) {
+      const base = notes.bases[m.eventId];
+      if (base) notes.patchOverlay(m.eventId, (c) => dropCopies(base, c));
+    }
     const r = await window.ycal.recorderResummarizeBatch(p.run);
     if (!r.ok) setErr(r.error);
   };

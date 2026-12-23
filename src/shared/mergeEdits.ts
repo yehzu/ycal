@@ -270,7 +270,7 @@ export function effectiveLists(base: BaseNote | null, overlay: NoteOverlay | und
   return {
     summary: pick(overlay?.summary, base?.summary),
     decisions: pick(overlay?.decisions, base?.decisions),
-    actions: actions.map((a) => ({ text: a.text, owner: a.owner ?? null, done: a.done === true })),
+    actions: actions.map((a) => ({ text: a.due ? `${a.text} (due ${a.due})` : a.text, owner: a.owner ?? null, done: a.done === true })),
   };
 }
 

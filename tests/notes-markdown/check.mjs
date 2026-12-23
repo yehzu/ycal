@@ -66,6 +66,9 @@ const odd = '開場白\n\n# Daily — 12/14\n日期\n## Decisions\n- a\n### Summ
 eq('preamble, title, sub-heading, code fence, a repeated and an unknown section', M.splitSections(odd).map((s) => [s.key, s.level, s.head]), [['other', 0, ''], ['other', 1, 'Daily — 12/14'], ['decisions', 2, 'Decisions'], ['other', 2, 'Decisions'], ['other', 2, '參考數據']]);
 eq('…and still no line lost', lines(joined(M.splitSections(odd))), lines(odd));
 
+eq('a title that reads like a section swallows nothing', M.splitSections('# Meeting summary: Weekly\nx\n## TL;DR\na\n## Decisions\n### Decision 1\nb\n### Decision 2\nc\n## Action items\nd').map((s) => s.key), ['other', 'summary', 'decisions', 'actions']);
+eq('sections one level down', M.splitSections('## Weekly\n### TL;DR\na\n### Decisions\nb').map((s) => s.key), ['other', 'summary', 'decisions']);
+
 // ── html ──
 const plainMd = new Marked({ gfm: true });
 const squash = (s) => s.replace(/\s+/g, ' ').replace(/> </g, '><').trim();
@@ -98,6 +101,12 @@ eq('no alias set → the nickname is somebody else', O.ownerRules({ me: { ...me,
 eq('two Robins in the note → the given name alone is nobody\'s, the full name still is', rules(['Robin', 'Robin Vale', 'Robin Ostrom']), [false, true, false]);
 eq('a name given by hand beats the voice', [rules(['[SPK4]'], { manualNames: { 'sp-spk4': 'Robin Vale' } }), rules(['[SPK2]'], { manualNames: { 'sp-spk2': 'Dana' } })], [[true], [false]]);
 
+eq('…also of the user\'s own mic', O.ownerRules({ me, speakers: [{ id: 'sp-me', label: 'Me', name: 'Dana' }], owners: ['Me'], manualNames: { 'sp-me': 'Dana' } }).isMine('Me'), false);
+const solo = { accounts: [{ name: 'Robin Vale', email: 'robin@example.com' }], aliases: [] };
+eq('an address that is just the given name is no more certain than it', [['Robin', 'Robin Ostrom'], ['Robin', 'Ann']].map((owners) => O.ownerRules({ me: solo, speakers: [], owners }).isMine('Robin')), [false, true]);
+const parts = [1, 2].map((k) => ({ id: `sp-s${k}-me`, label: `S${k}·Me`, name: `Robin Vale (part ${k})` }));
+eq('a merged note: Me of either part, and the given name still counts', ['S2·Me', '[S1·Me]', 'Robin'].map((o) => O.ownerRules({ me, speakers: parts, owners: [o] }).isMine(o)), [true, true, true]);
+
 const rows = table.rows.map((r, i) => ({ ...r, i }));
 const G = O.groupByOwner(rows, { me, speakers });
 eq('one group a person: mine first, then by first appearance; order kept inside', G.map((g) => [g.title, g.mine, g.items.map((x) => x.i)]), [['Me', true, [2, 6]], ['[SPK4]', false, [0, 5]], ['Ann', false, [1, 3]], ['carl', false, [4]]]);
@@ -118,8 +127,13 @@ eq('a tick made on 0.8.76 shows here, and unticks here', [shown(oldTick)[6].done
 const lone = { ...base, actions: structured.filter((_, i) => i !== 2) };
 const loneOv = A.toggleShown({}, shown({}, lone)[2]);
 eq('a row the structured list lacks ticks by its own words', [Object.keys(loneOv.actionDone), shown(loneOv, lone).map((a) => a.done).indexOf(true)], [['send the *summary* (due 今天)#0'], 2]);
+const twin = { ...base, markdown: '## Action items\n| Owner | What | Due |\n|---|---|---|\n| Me | Send report | — |\n| Ann | Send report | — |\n', actions: [act('Send report', 'Ann', 0)] };
+eq('my item with the same words as a paired one of Ann\'s has a key of its own', shown({}, twin).map((a) => a.doneKey), ['send report#1', 'send report#0']);
+eq('…so ticking it is not ticking hers, on 0.8.76 either', [shown(A.toggleShown({}, shown({}, twin)[0]), twin).map((a) => a.done), D.applyActionDone(twin.actions, A.toggleShown({}, shown({}, twin)[0]).actionDone)[0].done], [[true, false], false]);
 eq('items in another order still find their own', A.pairRows(table.rows, [...structured].reverse()), [6, 5, 4, 3, 2, 1, 0]);
-eq('nothing alike → no tick is moved over', A.pairRows([{ owner: 'Me', text: 'Order lunch', due: null }], [act('完全不同的事', 'Me', 0)]), [-1]);
+eq('nothing alike → no tick is moved over', A.pairRows([{ owner: 'Me', text: 'Order lunch', due: null }], [act('完全不同的事', 'Me', 0), act('x', 'Ann', 1)]), [-1]);
+eq('the same words under another name for the same person', A.pairRows([{ owner: 'Me', text: 'Send the deck to legal', due: null }], [act('Lunch', 'Ann', 0), act('Send the deck to legal', 'Robin Vale', 1)]), [1]);
+eq('other words, but the same place and owner in lists of one length', A.pairRows([{ owner: 'Ann', text: 'Lunch', due: null }, { owner: 'Me', text: '寄簡報給客戶', due: null }], [act('Lunch', 'Ann', 0), act('把 deck 傳給對方', 'Me', 1)]), [0, 1]);
 eq('no table → the structured list', shown({ actionDone: { 'tell the team#0': true } }, { ...base, markdown: undefined }).map((a) => a.done), [false, false, false, true, false, false, false]);
 
 // ── the user's own versions, and copies older builds left ──
@@ -130,6 +144,17 @@ eq('nor is a copy with a term fixed; the fix goes on to the full text', [A.ownLi
 eq('…its ticks are kept, and a new one goes where 0.8.76 looks', [shown(frozen)[2].done, A.toggleShown(frozen, shown(frozen)[6]).actions.map((a) => a.done)], [true, [false, false, true, false, false, false, true]]);
 eq('a real edit is one', A.ownList(base, { summary: ['mine'] }, 'summary'), ['mine']);
 eq('…also of the actions, shown as the user left them', shown({ actions: [act('mine', 'Me', 0, true)] }), [act('mine', 'Me', 0, true)]);
+// An edit that happens to equal the short list, or undoes a fix, is still the user's.
+eq('an edit equal to the summary\'s own list is kept', [A.ownList(base, { decisions: base.decisions, decisionsOwn: true }, 'decisions'), A.ownActionList(base, { actions: structured, actionsOwn: true })?.length], [base.decisions, 7]);
+eq('…a word put back after a fix too', shown({ actions: [act('ask Akme', 'Me', 0)], actionsOwn: true, textFixes: [{ heard: 'Akme', correct: 'Acme' }] })[0].text, 'ask Akme');
+eq('…and a section emptied on purpose', [A.ownList(base, { summary: [], summaryOwn: true }, 'summary'), A.ownList(base, { summary: [] }, 'summary')], [[], null]);
+// Before a re-summary the copies go, what they carried stays.
+const dropped = A.dropCopies(base, frozen);
+eq('a copy leaves its fixes and ticks behind', [Object.keys(dropped).sort(), dropped.textFixes, dropped.actionDone], [['actionDone', 'resolvedTermIds', 'textFixes'], [{ heard: 'Akme', correct: 'Acme' }], { 'send the summary today#0': true }]);
+const nextBase = { ...base, summary: ['new'], decisions: ['new d'], terms: [], actions: [act('Send the summary today', 'Me', 0), act('New one', 'Me', 1)], markdown: undefined };
+eq('…so the next summary shows, the tick still on its item', [A.ownList(nextBase, dropped, 'summary'), shown(dropped, nextBase).map((a) => a.done)], [null, [true, false]]);
+eq('a real edit is not dropped', A.dropCopies(base, { summary: ['mine'], decisions: base.decisions, decisionsOwn: true }), { summary: ['mine'], decisions: base.decisions, decisionsOwn: true });
+eq('a fixed name is fixed in the Owner too', shown({ textFixes: [{ heard: 'Ann', correct: 'Anne' }] }).filter((a) => a.owner === 'Anne').length, 1);
 for (const [name, md, n] of [['nested list', '- a\n  - b\n    - c\n- d **e**', 2], ['paragraph', 'One.\n\nTwo.', 1], ['one bullet', '- only', 1], ['numbered', '1. a\n2. b', 1], ['empty', ' ', 0], ['table', '| a |\n|---|\n| b |', 1]]) {
   const l = M.sectionToList(md);
   eq(`editing a section round-trips: ${name}`, [l.length, M.listToSection(l)], [n, md.trim()]);
@@ -163,6 +188,8 @@ const through = oldV.applyNoteOverlayOps(JSON.parse(JSON.stringify(newEdit)), 'e
 eq('an edit on 0.8.76 carries the new field through its write', content(through.notes.ev).textFixes, fx);
 const newer = V.applyNoteOverlayOps(newEdit, 'ev', [{ field: 'textFixes', value: [{ heard: 'Lin', correct: 'Lina' }] }], 4000);
 eq('…and its older copy cannot bring an older fix back', oldV.mergeNotesOverlay(newer, through).notes.ev.textFixes, [{ heard: 'Lin', correct: 'Lina' }]);
+const flagged = V.applyNoteOverlayOps(legacy, 'ev', [{ field: 'summary', value: ['mine'] }, { field: 'summaryOwn', value: true }], 1500);
+eq('the mark of an edit goes through 0.8.76 as well', [oldV.mergeNotesOverlay(flagged, oldEdit), oldV.mergeNotesOverlay(oldEdit, flagged)].map((f) => [f.notes.ev.summary, f.notes.ev.summaryOwn, f.notes.ev.decisions]), Array(2).fill([['mine'], true, ['from the old Mac']]));
 eq('this build reads a note without the new field', [A.noteFixes(base, legacy.notes.ev), A.ownList(base, legacy.notes.ev, 'summary')], [[], ['old edit']]);
 eq('an actions list written here (with Due) reads on 0.8.76: text, owner and tick are where it looks', A.asOwnList(shown(ov)).map((a) => [typeof a.id, typeof a.text, a.done, 'doneKey' in a])[2], ['string', 'string', true, false]);
 

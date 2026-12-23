@@ -29,8 +29,24 @@ export function sectionKeyOf(head: string): SectionKey {
   return 'other';
 }
 
+/** Every line, with the heading it is (none inside a code fence). */
+function withHeadings(md: string): Array<{ line: string; h: { level: number; head: string } | null }> {
+  let fence: string | null = null;
+  return md.split(/\r?\n/).map((line) => {
+    const f = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (f) {
+      if (!fence) fence = f[1];
+      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+    }
+    const h = !fence && !f ? line.match(/^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/) : null;
+    return { line, h: h && { level: h[1].length, head: h[2] } };
+  });
+}
+
 /**
- * The note's sections, in order. A deeper heading inside a known section
+ * The note's sections, in order. Sections are the headings of one level, the
+ * one with the most kinds of known ones: a heading above it is a title, even
+ * "# Meeting summary: Weekly". A deeper heading inside a known section
  * (`### Q1` under `## Decisions`) stays in that section's body. A second
  * section of a kind already seen is 'other': it is shown as written.
  */
@@ -39,26 +55,22 @@ export function splitSections(md: string): NoteSection[] {
   const seen = new Set<SectionKey>();
   let cur: NoteSection | null = null;
   let lines: string[] = [];
-  let fence: string | null = null;
   const flush = (): void => {
     if (cur) cur.body = lines.join('\n').replace(/^\s*\n/, '').trimEnd();
     if (cur && (cur.level > 0 || cur.body.trim())) out.push(cur);
     lines = [];
   };
   cur = { key: 'other', level: 0, head: '', body: '' };
-  for (const line of md.split(/\r?\n/)) {
-    const f = line.match(/^ {0,3}(`{3,}|~{3,})/);
-    if (f) {
-      if (!fence) fence = f[1];
-      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
-    }
-    const h = !fence && !f ? line.match(/^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/) : null;
-    if (h && !(cur.key !== 'other' && h[1].length > cur.level)) {
+  const all = withHeadings(md);
+  const kinds = [1, 2, 3, 4, 5, 6].map((n) => new Set(all.flatMap(({ h }) => (h?.level === n && sectionKeyOf(h.head) !== 'other' ? [sectionKeyOf(h.head)] : []))).size);
+  const level = kinds.indexOf(Math.max(...kinds)) + 1;
+  for (const { line, h } of all) {
+    if (h && !(cur.key !== 'other' && h.level > cur.level)) {
       flush();
-      let key = sectionKeyOf(h[2]);
+      let key = h.level < level ? 'other' : sectionKeyOf(h.head);
       if (key !== 'other' && seen.has(key)) key = 'other';
       seen.add(key);
-      cur = { key, level: h[1].length, head: h[2], body: '' };
+      cur = { key, level: h.level, head: h.head, body: '' };
     } else {
       lines.push(line);
     }

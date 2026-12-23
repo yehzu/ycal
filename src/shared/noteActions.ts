@@ -38,22 +38,27 @@ export function likeness(a: string, b: string): number {
 
 /**
  * For each row, the index of the structured item that is the same to-do, or
- * -1. Same owner and clearly alike; the best matches are taken first.
+ * -1. In turn: same owner and clearly alike, the best matches first; nearly
+ * the same words under another owner ("Me" / "Robin Vale"); and, when both
+ * lists are equally long, the same place and owner in other words.
  */
 export function pairRows(rows: readonly ActionRow[], items: ReadonlyArray<Pick<NoteAction, 'text' | 'owner'>>): number[] {
   const out = rows.map(() => -1);
   const used = new Set<number>();
   const pairs: Array<{ r: number; i: number; s: number }> = [];
   rows.forEach((row, r) => items.forEach((it, i) => {
-    if (norm(row.owner) !== norm(it.owner)) return;
+    const same = norm(row.owner) === norm(it.owner);
     const s = Math.max(likeness(row.text, it.text), row.due ? likeness(`${row.text} (due ${row.due})`, it.text) : 0);
-    if (s >= 0.4) pairs.push({ r, i, s: s + (r === i ? 0.05 : 0) });
+    if (s >= (same ? 0.4 : 0.8)) pairs.push({ r, i, s: s + (same ? 2 : 0) + (r === i ? 0.05 : 0) });
   }));
   pairs.sort((a, b) => b.s - a.s || a.r - b.r || a.i - b.i);
   for (const p of pairs) {
     if (out[p.r] >= 0 || used.has(p.i)) continue;
     out[p.r] = p.i; used.add(p.i);
   }
+  if (rows.length === items.length) rows.forEach((row, r) => {
+    if (out[r] < 0 && !used.has(r) && norm(row.owner) === norm(items[r].owner)) out[r] = r;
+  });
   return out;
 }
 
@@ -64,14 +69,17 @@ export function ownActions(base: Pick<MeetingNote, 'actions' | 'markdown'>): { i
   const table = section ? readActionTable(section.body) : null;
   if (!table) return { items: base.actions.map((a, i) => ({ ...a, doneKey: baseKeys[i], baseIdx: i })), fromTable: false };
   const pair = pairRows(table.rows, base.actions);
-  // A key of a row on its own must not be one a paired row already uses.
-  const own = actionKeys(table.rows.map((r) => ({ text: r.due ? `${r.text} (due ${r.due})` : r.text })));
+  // A row on its own must not take a key of the structured list: the tick
+  // would be somebody else's item. actionKeys numbers equal texts in order, so
+  // listing those items first leaves the rows the numbers after them.
+  const lone = table.rows.filter((_, i) => pair[i] < 0).map((r) => ({ text: r.due ? `${r.text} (due ${r.due})` : r.text }));
+  const loneKeys = actionKeys([...base.actions, ...lone]).slice(base.actions.length);
   return {
     fromTable: true,
     items: table.rows.map((r, i) => ({
       id: `r-${i}`, text: r.text, owner: r.owner, done: false,
       ...(r.due ? { due: r.due } : {}),
-      doneKey: pair[i] >= 0 ? baseKeys[pair[i]] : own[i],
+      doneKey: pair[i] >= 0 ? baseKeys[pair[i]] : loneKeys.shift()!,
       ...(pair[i] >= 0 ? { baseIdx: pair[i] } : {}),
     })),
   };
@@ -95,8 +103,8 @@ const actionsCopied = (base: Lists, list: readonly NoteAction[], fixes: readonly
 export function noteFixes(base: Lists, ov: NoteOverlay | undefined): TextFix[] {
   const old = resolvedFixes(base, ov);
   const viaCopy = old.length > 0 && !!ov && (
-    (['summary', 'decisions'] as const).some((k) => !!ov[k]?.length && isCopyOf(ov[k]!, base[k], old) && !isCopyOf(ov[k]!, base[k], []))
-    || (!!ov.actions?.length && actionsCopied(base, ov.actions, old) && !actionsCopied(base, ov.actions, [])));
+    (['summary', 'decisions'] as const).some((k) => !!ov[k]?.length && !ov[`${k}Own`] && isCopyOf(ov[k]!, base[k], old) && !isCopyOf(ov[k]!, base[k], []))
+    || (!!ov.actions?.length && !ov.actionsOwn && actionsCopied(base, ov.actions, old) && !actionsCopied(base, ov.actions, [])));
   return addTextFixes(viaCopy ? old : [], ov?.textFixes ?? []);
 }
 
@@ -105,10 +113,12 @@ const everyFix = (base: Lists, ov: NoteOverlay | undefined): TextFix[] => addTex
 /** The user's own version of a list, or null when what is stored is only a copy of the note's. */
 export function ownList(base: Lists, ov: NoteOverlay | undefined, k: 'summary' | 'decisions'): string[] | null {
   const list = ov?.[k];
+  if (list && ov?.[`${k}Own`]) return list;   // also an emptied one
   return list?.length && !isCopyOf(list, base[k], everyFix(base, ov)) ? list : null;
 }
 export function ownActionList(base: Lists, ov: NoteOverlay | undefined): NoteAction[] | null {
   const list = ov?.actions;
+  if (list && ov?.actionsOwn) return list;
   return list?.length && !actionsCopied(base, list, everyFix(base, ov)) ? list : null;
 }
 
@@ -121,9 +131,28 @@ export function shownActions(base: Lists, ov: NoteOverlay | undefined): ShownAct
   // A stored copy keeps its ticks in the copy, where older builds put them.
   const copy = ov?.actions?.length ? ov.actions : null;
   return ownActions(base).items.map((a) => ({
-    ...a, text: applyTextFixes(a.text, fixes),
+    ...a, text: applyTextFixes(a.text, fixes), owner: a.owner && applyTextFixes(a.owner, fixes),
     done: copy && a.baseIdx !== undefined ? copy[a.baseIdx].done === true : done[a.doneKey!] === true,
   }));
+}
+
+/**
+ * The overlay without the copies older builds stored: their word fixes and
+ * ticks are kept as such. For when the note is about to be summarized again —
+ * a copy of the last summary would then pass for the user's own version.
+ */
+export function dropCopies(base: Lists, ov: NoteOverlay): NoteOverlay {
+  const next = { ...ov };
+  const fixes = noteFixes(base, ov);
+  for (const k of ['summary', 'decisions'] as const) if (ov[k] && !ownList(base, ov, k)) delete next[k];
+  if (ov.actions && !ownActionList(base, ov)) {
+    const keys = actionKeys(base.actions);
+    const done = Object.fromEntries(ov.actions.flatMap((a, i) => (a.done && keys[i] !== undefined ? [[keys[i], true]] : [])));
+    if (Object.keys(done).length) next.actionDone = { ...(ov.actionDone ?? {}), ...done };
+    delete next.actions;
+  }
+  if (fixes.length) next.textFixes = fixes;
+  return next;
 }
 
 /** The overlay after ticking / unticking a shown item. */

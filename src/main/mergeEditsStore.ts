@@ -262,7 +262,8 @@ function putOverlay(notes: NotesPort, eventId: string, want: NoteOverlay | null)
 }
 
 // Bookkeeping, not something the user wrote.
-const NOT_EDITS = new Set(['noteAt', 'transcriptTouchedAt']);
+// (`…Own` only goes with its list, which counts.)
+const NOT_EDITS = new Set(['noteAt', 'transcriptTouchedAt', 'summaryOwn', 'decisionsOwn', 'actionsOwn']);
 
 /**
  * Before an unmerge: is the record readable, and what did the user change on

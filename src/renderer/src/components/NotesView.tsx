@@ -28,7 +28,7 @@ import { MergeDialog } from './MergeDialog';
 import { OutsideBadge } from './OutsideBadge';
 import { ActionGroups } from './NoteActions';
 import { NoteMarkdown } from './NoteMarkdown';
-import { asOwnList, noteFixes, ownActionList, ownActions, ownList, shownActions, toggleShown, type ShownAction } from '@shared/noteActions';
+import { asOwnList, dropCopies, noteFixes, ownActionList, ownActions, ownList, shownActions, toggleShown, type ShownAction } from '@shared/noteActions';
 import { addTextFixes, applyTextFixes, listToSection, readActionTable, sectionToList, splitSections, type NoteSection } from '@shared/noteMarkdown';
 import { groupByOwner, type MeIdentity, type OwnerGroup } from '@shared/noteOwner';
 import { ADDED_NAME_MAX, addedSpeakers, speakerForName } from '@shared/addedSpeaker';
@@ -650,14 +650,17 @@ function NoteDoc({
   }, [patchOverlay, base.id, flash]);
   const setField = <K extends keyof NoteOverlay>(k: K, v: NoteOverlay[K]): void =>
     P((c) => ({ ...c, [k]: v }));
+  // A list the user changed, marked as theirs.
+  const setOwn = (k: 'summary' | 'decisions' | 'actions', v: string[] | NoteAction[]): void =>
+    P((c) => ({ ...c, [k]: v, [`${k}Own`]: true }));
   const setListItem = (k: 'summary' | 'decisions', i: number, v: string): void => {
-    const a = [...note[k]]; a[i] = v; setField(k, a);
+    const a = [...note[k]]; a[i] = v; setOwn(k, a);
   };
   const addListItem = (k: 'summary' | 'decisions', v: string): void =>
-    setField(k, [...note[k], v]);
+    setOwn(k, [...note[k], v]);
   const removeListItem = (k: 'summary' | 'decisions', i: number): void =>
-    setField(k, note[k].filter((_, j) => j !== i));
-  const setActions = (arr: ShownAction[]): void => setField('actions', asOwnList(arr));
+    setOwn(k, note[k].filter((_, j) => j !== i));
+  const setActions = (arr: ShownAction[]): void => setOwn('actions', asOwnList(arr));
   // A tick records only the done state (@shared/noteActions).
   const toggleDone = (a: ShownAction): void => P((c) => toggleShown(c, a));
   const groups = useMemo(() => actionGroups(note, overlay, me), [note, overlay, me]);
@@ -670,11 +673,10 @@ function NoteDoc({
   const [asWritten, setAsWritten] = useState<Partial<Record<SectionId, boolean>>>({});
   const [editingSec, setEditingSec] = useState<'summary' | 'decisions' | null>(null);
   // undefined = drop the user's version, back to the note's own.
-  const setSection = (k: 'summary' | 'decisions', md: string | undefined): void => P((c) => {
-    const next = { ...c }, list = sectionToList(md ?? '');
-    if (list.length) next[k] = list; else delete next[k];
-    return next;
-  });
+  const setSection = (k: 'summary' | 'decisions', md: string | undefined): void => {
+    if (md !== undefined) { setOwn(k, sectionToList(md)); return; }
+    P((c) => { const next = { ...c }; delete next[k]; delete next[`${k}Own`]; return next; });
+  };
 
   const setSegHtml = (segId: string, html: string): void =>
     P((c) => ({
@@ -860,6 +862,8 @@ function NoteDoc({
   const kickReprocess = async (
     kind: 'note' | 'transcript' | 'all', contextOverride?: string,
   ): Promise<void> => {
+    // Every kind ends in a new summary.
+    if (fromMeet || base.audioFile) patchOverlay(base.id, (c) => dropCopies(base, c));
     if (fromMeet) {
       setReproc({ kind });
       const extraContext = (contextOverride ?? note.reprocessContext).trim() || undefined;
@@ -1518,6 +1522,7 @@ function SectionEditor({ text, edited, onSave, onCancel, onRestore }: {
         rows={Math.min(24, Math.max(5, draft.split('\n').length + 2))}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;   // the input method's own Enter / Esc
           if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); }
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSave(draft); }
         }} />

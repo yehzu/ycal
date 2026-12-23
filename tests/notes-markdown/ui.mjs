@@ -75,8 +75,20 @@ try {
   await press('Edit', '[data-section=decisions]'); await press('Restore original', '[data-section=decisions]');
   eq('Restore original drops my version', [await decText(), (await overlay()).decisions ?? null], [[2, false], null]);
 
+  // An edit that leaves just what the short list has must not come undone.
+  await press('Edit', '[data-section=decisions]');
+  await p.$eval(area, (e) => { const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(e, 'Roll out to Payments and Ops in sprint 52'); e.dispatchEvent(new Event('input', { bubbles: true })); });
+  // Esc / Enter while an input method is composing belong to it.
+  const composing = (sel, key) => p.$eval(sel, (e, k) => e.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, isComposing: true })), key).then(() => sleep(80));
+  await composing(area, 'Escape'); T.check('Esc of an input method keeps the draft', !!(await p.$(area)));
+  await press('Save', '[data-section=decisions]');
+  eq('an edit equal to the short list stays', await p.$eval('[data-section=decisions] .nt-md', (e) => e.textContent.trim()), 'Roll out to Payments and Ops in sprint 52');
+  await press('Edit', '[data-section=decisions]'); await press('Restore original', '[data-section=decisions]');
+  T.check('Restore original leaves nothing of it', !Object.keys(await overlay()).some((k) => k.startsWith('decisions')), await overlay());
+
   // Edit an action, its owner; add one.
   await p.evaluate(() => [...document.querySelectorAll('.nt-doc .nt-ag-i .tx')].find((e) => e.textContent.startsWith('Tell Payments')).click()); await sleep(80);
+  await composing('.nt-ag-i textarea', 'Enter'); T.check('Enter of an input method doesn\'t end the edit', !!(await p.$('.nt-ag-i textarea')));
   await p.keyboard.type('Tell *both* teams'); await p.keyboard.press('Enter'); await sleep(120);
   const acts = (await overlay()).actions;
   eq('an edited action keeps its place, the others their Due and ticks', acts.map((a) => [a.text, a.owner, a.due ?? null, a.done]), [['Book the two onboarding slots', 'Person 1', '12/22', false], ['Write the rollback runbook', 'Me', '12/23', true], ['Tell *both* teams', '[SPK2]', null, false], ['Check the [quota page](https://example.com/quota)', 'Person 1', null, false], ['Share the rollout plan', 'Me', 'today', false]]);

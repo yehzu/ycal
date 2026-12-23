@@ -3638,7 +3638,7 @@ function MyNamesPrefs({ value, setValue }: { value: string[]; setValue: (v: stri
           placeholder="Nickname, 中文名"
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); commit(); } }}
         />
       </PrefRow>
     </>
