@@ -79,6 +79,39 @@ export function splitSections(md: string): NoteSection[] {
   return out;
 }
 
+/**
+ * How a note opens: `open` is read at once — what the file says before its
+ * first known section, and the summary — and `folded` is one line each until
+ * clicked, in the file's order. The action section stays among those, to mark
+ * the place of everybody else's items. The speaker mapping is not shown: the
+ * names are on the transcript.
+ */
+export function arrangeNote(sections: readonly NoteSection[]): { open: NoteSection[]; folded: NoteSection[] } {
+  const known = sections.findIndex((s) => s.key !== 'other');
+  const isOpen = (s: NoteSection, i: number): boolean => s.key === 'summary' || (s.key === 'other' && (known < 0 || i < known));
+  return {
+    open: sections.filter(isOpen),
+    folded: sections.filter((s, i) => !isOpen(s, i) && s.key !== 'speakers'),
+  };
+}
+
+/** How many things a section lists: its top-level list items, else its table's rows; null for prose. */
+export function itemCount(md: string): number | null {
+  let fence = false;
+  const lines = md.split(/\r?\n/).filter((l) => {
+    const f = /^ {0,3}(`{3,}|~{3,})/.test(l);
+    if (f) fence = !fence;
+    return !f && !fence;
+  });
+  const items = lines.filter((l) => /^ ?(?:[-*+]|\d+[.)])\s+\S/.test(l) && !/^ ?(?:[-*] *){3,}$/.test(l)).length;
+  if (items) return items;
+  const sep = lines.findIndex((l, i) => i > 0 && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l) && !!cells(l) && !!cells(lines[i - 1]));
+  if (sep < 0) return null;
+  let end = sep + 1;
+  while (end < lines.length && cells(lines[end])) end++;
+  return end - sep - 1;
+}
+
 // ── the action table ──────────────────────────────────────────────────────
 
 export interface ActionRow { owner: string | null; text: string; due: string | null }

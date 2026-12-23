@@ -58,6 +58,11 @@ The team ([SPK4]) runs two tracks. See [the plan](https://example.com/a_(b)?q=1)
 
 // ── sections ──
 const S = M.splitSections(NOTE);
+const arranged = (md) => { const a = M.arrangeNote(M.splitSections(md)); return [a.open.map((s) => s.head || s.body), a.folded.map((s) => s.head)]; };
+eq('opens with the summary; the rest folded in its order, no speaker mapping', arranged(NOTE), [['TL;DR'], ['Decisions', 'Action items', 'Open questions', 'Follow-ups for me']]);
+eq('text and title before the first section are read at once, later ones folded', arranged('# Weekly\nRoom 3\n\n## TL;DR\nx\n\n## Numbers\ny\n\n## Decisions\n- z'), [['Weekly', 'TL;DR'], ['Numbers', 'Decisions']]);
+eq('a note with no known section is not folded', arranged('Just text.\n\n## Numbers\ny'), [['Just text.', 'Numbers'], []]);
+eq('counts: top-level bullets, numbers, table rows, prose', ['- a\n  - b\n- c', '1. a\n   - b\n2. c\n\n3) d', 'Two things:\n\n- a\n- b', '| Q | By |\n|---|---|\n| a | b |\n| c | d |', 'Only prose. 1. no', '---', '```\n- a\n```', '- a\n\n---\n\n- b'].map(M.itemCount), [2, 3, 2, 2, null, null, null, 2]);
 eq('every section, in the order written', S.map((s) => [s.key, s.head]), [['summary', 'TL;DR'], ['decisions', 'Decisions'], ['speakers', 'Speaker mapping'], ['actions', 'Action items'], ['questions', 'Open questions'], ['followups', 'Follow-ups for me']]);
 const lines = (s) => s.split('\n').map((l) => l.trim()).filter(Boolean);
 const joined = (secs) => secs.flatMap((s) => [...(s.level ? ['#'.repeat(s.level) + ' ' + s.head] : []), s.body]).join('\n');
