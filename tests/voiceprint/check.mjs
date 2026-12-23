@@ -254,7 +254,7 @@ print(json.dumps(V.owner_spans(me, sys_raw, 0.0, 5.0)))
   check('AC2: only lines labelled exactly Me (never [Me?]) feed the owner print',
     /if d\.get\("label"\) == "Me" and d\.get\("dur"\):/.test(dz));
   check('AC2: post-meet.sh passes the bleed lag from speakers.json merge.bleed.lagMs',
-    /get\("bleed"\) or \{\}\)\.get\("lagMs"\)/.test(read(POST_SH)) && /--bleed-lag-ms/.test(read(POST_SH)));
+    /get\("bleed"\) or \{\}\n\s*print\(int\(b\.get\("lagMs"\) if b\.get\("lagMs"\) is not None/.test(read(POST_SH)) && /--bleed-lag-ms/.test(read(POST_SH)));
   check('AC2: short owner pieces are not used (min piece 1 s, total ≥ minSpeechS)',
     /MIN_PIECE_S = 1\.0/.test(read(VOICEPRINT_PY)) && /if total >= min_speech:/.test(read(VOICEPRINT_PY)));
   const store = src('src/main/voiceprintStore.ts');

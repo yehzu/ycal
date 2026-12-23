@@ -287,6 +287,7 @@ LAG_MIN_SHARE = 0.6                     # of the voting minutes
 LAG_CHUNK_MIN_CORR = 0.10               # median correlation of the agreeing minutes
 LAG_MIN_CORR = 0.30                     # short recording: one correlation over the file
 LAG_MIN_PROMINENCE = 0.12               # … this far above any lag ≥ 0.5 s away
+LAG_AGREE_MS = 250                      # text vote and a weak audio lag this close confirm each other
 LAG_LOCAL_SLACK = 3                     # ±60 ms per-segment search beyond the vote's spread
 SMOOTH_FRAMES = 5                       # 100 ms levels for the level comparison
 BLEED_MIN_ACTIVE_FRAMES = 25            # 0.5 s; shorter segments go to the text check
@@ -631,9 +632,11 @@ def estimate_lag(cor, mic_active, sys_active, log):
     log(f"audio lag: best single lag {lag * FRAME_MS} ms (correlation {c:.2f}, {prominence:.2f} above "
         f"any lag ≥ 0.5 s away) — "
         + ("trusted" if ok else f"NOT trusted (needs ≥ {LAG_MIN_CORR} and ≥ {LAG_MIN_PROMINENCE})"), echo=True)
+    est = {"lag": lag, "spread": 0, "how": "whole-file", "corr": round(c, 3), "prominence": round(prominence, 3)}
     if not ok:
-        return None
-    return {"lag": lag, "spread": 0, "how": "whole-file", "corr": round(c, 3), "prominence": round(prominence, 3)}
+        # One clear peak, only a weak one: a hint, for whoever can check it.
+        return {**est, "hint": True} if prominence >= LAG_MIN_PROMINENCE else None
+    return est
 
 
 class BleedJudge:
@@ -905,6 +908,14 @@ def merge(argv, text_only):
                          modulation(sys_db, max(stats["system"]["floorDb"], -70.0)))
         est = estimate_lag(cor, active_prefix(mic_db, mic_thr), active_prefix(sys_db, sys_thr), log)
         judge = None
+        if est and est.get("hint"):
+            # A quiet mic: the levels alone do not prove the lag. The text vote
+            # measured it independently, so the same answer twice is one.
+            # Only relabelling uses it (diarize.py); nothing is marked by it.
+            lag_ms, est = est["lag"] * FRAME_MS, None
+            if offset_source == "text" and abs(offset_ms - lag_ms) <= LAG_AGREE_MS:
+                bleed["confirmedLagMs"] = lag_ms
+                log(f"audio lag: the text vote ({offset_ms} ms) says the same — good enough to relabel by", echo=True)
         if est is None:
             log("audio bleed: no lag to trust — nothing marked from the audio", echo=True)
         else:
@@ -1163,7 +1174,9 @@ SPEAKERS_PY
           fi
         fi
         bleed_lag_ms="$(python3 -c 'import json,sys
-try: print(int(((json.load(open(sys.argv[1])).get("merge") or {}).get("bleed") or {}).get("lagMs")))
+try:
+    b = (json.load(open(sys.argv[1])).get("merge") or {}).get("bleed") or {}
+    print(int(b.get("lagMs") if b.get("lagMs") is not None else b.get("confirmedLagMs")))
 except Exception: pass' "$speakers_json" 2>/dev/null || true)"
         if [[ "$bleed_lag_ms" =~ ^-?[0-9]+$ ]]; then voice_args+=(--bleed-lag-ms "$bleed_lag_ms"); fi
       fi

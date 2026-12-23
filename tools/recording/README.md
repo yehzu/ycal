@@ -135,7 +135,9 @@ a playback voice then goes to the remote speaker who said it. **What can't be
 told stays `Me`**: a line that itself sounds like you; one under 1.5 s, too
 short to ask; one with no remote speaker within 2 s; a voice with under 8 s
 clear of the other voices on the mic, which can't be compared with yours; and
-every line when the lag between the channels was not measured. `speakers.log`
+every line when the lag between the channels was not measured. On a quiet mic
+the audio alone may only hint at that lag; it counts when matching the text of
+the two channels gives the same one (within 250 ms). `speakers.log`
 has the counts. It is off by default because it changes the labels of nearly
 every meeting taken without headphones.
 `ycal recordings check-playback <event-id> --format markdown` shows what it
