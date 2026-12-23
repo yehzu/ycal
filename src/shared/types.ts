@@ -342,6 +342,12 @@ export interface UiSettings {
   recorderMeetImport?: {
     enabled?: boolean;
   };
+  // Send messages from an intent and take the replies in (@shared/connectors).
+  // Default OFF; absent = off. No Settings UI turns it on:
+  // `ycal config set connectors.enabled true`.
+  connectors?: {
+    enabled?: boolean;
+  };
 }
 
 // Recording-pipeline dependency status. Surfaced to the Settings →
@@ -1112,6 +1118,17 @@ export const IPC = {
   IntentsUndo: 'ycal:intentsUndo',
   IntentsRedo: 'ycal:intentsRedo',
   IntentsHistory: 'ycal:intentsHistory',
+  // Connectors (src/main/connectorService.ts): messages sent from an intent.
+  ConnectorsGet: 'ycal:connectorsGet',
+  ConnectorsChanged: 'ycal:connectorsChanged',   // main → renderer push
+  ConnectorsTargets: 'ycal:connectorsTargets',
+  ConnectorsSaveDraft: 'ycal:connectorsSaveDraft',
+  ConnectorsDiscardDraft: 'ycal:connectorsDiscardDraft',
+  ConnectorsSend: 'ycal:connectorsSend',
+  ConnectorsCommand: 'ycal:connectorsCommand',
+  ConnectorsFocus: 'ycal:connectorsFocus',
+  ConnectorsConnect: 'ycal:connectorsConnect',
+  ConnectorsDisconnect: 'ycal:connectorsDisconnect',
 } as const;
 
 // Lightweight wire shape for the renderer / CLI to know which artifacts

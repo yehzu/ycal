@@ -54,6 +54,9 @@ import type {
 } from '@shared/types';
 import type { IntentCommand, IntentState } from '@shared/intents';
 import type { CarryRequest, IntentOpBody, IntentHistory } from '@shared/intentOps';
+import type {
+  ConnectorCommand, ConnectorDraftInput, ConnectorDraftView, ConnectorTarget, ConnectorsView,
+} from '@shared/connectors';
 type IntentResult = { ok: true; state: IntentState; id?: string; notice?: string; unrecorded?: true } | { ok: false; error: string };
 
 type Result<T> = { ok: true } & T | { ok: false; error: string };
@@ -416,6 +419,25 @@ const api = {
     ipcRenderer.on(IPC.IntentsChanged, listener);
     return () => ipcRenderer.removeListener(IPC.IntentsChanged, listener);
   },
+  // Connectors: messages sent from an intent page, and their replies. The key
+  // goes in through connectorsConnect and never comes back out.
+  connectorsGet: (): Promise<ConnectorsView> => ipcRenderer.invoke(IPC.ConnectorsGet),
+  onConnectorsChanged: (handler: (next: ConnectorsView) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: ConnectorsView): void => handler(payload);
+    ipcRenderer.on(IPC.ConnectorsChanged, listener);
+    return () => ipcRenderer.removeListener(IPC.ConnectorsChanged, listener);
+  },
+  connectorsTargets: (): Promise<Result<{ targets: ConnectorTarget[] }>> => ipcRenderer.invoke(IPC.ConnectorsTargets),
+  connectorsSaveDraft: (d: ConnectorDraftInput): Promise<Result<object>> => ipcRenderer.invoke(IPC.ConnectorsSaveDraft, d),
+  connectorsDiscardDraft: (id: string): Promise<Result<object>> => ipcRenderer.invoke(IPC.ConnectorsDiscardDraft, id),
+  /** `reviewed`: what the user was shown. Main refuses anything else. */
+  connectorsSend: (id: string, reviewed: Pick<ConnectorDraftInput, 'text' | 'target' | 'row'>): Promise<
+    { ok: true; row: string } | { ok: false; draft: ConnectorDraftView | null; error: string }
+  > => ipcRenderer.invoke(IPC.ConnectorsSend, id, reviewed),
+  connectorsCommand: (cmd: ConnectorCommand): Promise<Result<object>> => ipcRenderer.invoke(IPC.ConnectorsCommand, cmd),
+  connectorsFocus: (rows: string[]): Promise<void> => ipcRenderer.invoke(IPC.ConnectorsFocus, rows),
+  connectorsConnect: (source: string, key: string): Promise<Result<object>> => ipcRenderer.invoke(IPC.ConnectorsConnect, source, key),
+  connectorsDisconnect: (source: string): Promise<Result<object>> => ipcRenderer.invoke(IPC.ConnectorsDisconnect, source),
   onNotesOverlayChanged: (handler: (next: NotesOverlayFile) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: NotesOverlayFile): void =>
       handler(payload);

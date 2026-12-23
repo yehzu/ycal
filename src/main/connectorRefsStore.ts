@@ -1,0 +1,34 @@
+// connector-refs.json: which messages belong to which intent (@shared/connectors
+// says what is in it, and that no message text ever is). cloudStore-routed and
+// Drive-synced, merged per entry with clocks (lwwStore); main is the only
+// stamper. The file does not exist until the first message is sent.
+
+import { CONNECTOR_REFS_FILE, applyRefOps } from '@shared/connectors';
+import type { LwwFile, LwwOp } from '@shared/intents';
+import { LwwStore } from './lwwStore';
+
+export { CONNECTOR_REFS_FILE };
+
+const store = new LwwStore(CONNECTOR_REFS_FILE);
+const listeners = new Set<() => void>();
+
+export const getConnectorRefs = (): LwwFile => store.get();
+
+/** False when the file is there but can't be read yet (iCloud): nothing was written. */
+export function commitConnectorRefs(ops: readonly LwwOp[], now = Date.now()): boolean {
+  if (store.isBlocked()) return false;
+  if (ops.length) store.commit(applyRefOps(store.get(), ops, now));
+  return true;
+}
+
+/** A remote copy (Drive pull, or the iCloud watcher's re-read). `changed`: push the union back. */
+export function ingestRemoteConnectorRefs(body: string): { file: LwwFile; changed: boolean } {
+  const r = store.ingestRemote(body);
+  if (r.movedLocal) for (const fn of listeners) { try { fn(); } catch (e) { console.error('[yCal connectors] listener failed', e); } }
+  return { file: r.file, changed: r.changed };
+}
+
+export function onRemoteConnectorRefs(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}

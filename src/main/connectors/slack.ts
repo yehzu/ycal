@@ -1,0 +1,296 @@
+// yCal — Slack connector: sends as the user, with the user's own token.
+//
+// Electron-free: the key store and fetch come in as ports, so the suite runs
+// this file against a fake Slack. Neither the token nor a message's text is
+// ever put in an error or a log line.
+//
+// Reading: a channel row is one thread (conversations.replies); a direct chat
+// is its history for a day after each message sent, plus the threads under
+// those messages (conversations.history does not return thread replies).
+
+import { REPLY_WINDOW_MS, sameText, type ConnectorTarget, type FoundMessage, type ReplyWatch } from '@shared/connectors';
+import { ConnectorError, type Connector, type ConnectorAccount, type ConnectorChat, type ReadMessage } from './types';
+
+export interface SlackPorts {
+  key: { get(): string | null; set(key: string | null): void };
+  fetch: typeof fetch;
+  now?: () => number;
+}
+
+/** What each part needs. Checked against what Slack says the token has. */
+export const SLACK_SCOPES = [
+  'chat:write', 'im:write', 'channels:read', 'groups:read', 'im:read',
+  'channels:history', 'groups:history', 'im:history', 'users:read',
+];
+
+const API = 'https://slack.com/api/';
+const TIMEOUT_MS = 15_000;
+const PAGE = 200;
+const MAX_PAGES = 10;
+const LIST_TTL_MS = 60 * 60_000;
+
+interface SlackMessage {
+  ts: string; thread_ts?: string; user?: string; bot_id?: string; username?: string;
+  text?: string; subtype?: string; reply_count?: number; files?: Array<{ name?: string; title?: string }>;
+  bot_profile?: { name?: string };
+}
+interface SlackUser { id: string; name?: string; deleted?: boolean; is_bot?: boolean; real_name?: string; profile?: { display_name?: string; real_name?: string; title?: string } }
+interface SlackChannel { id: string; name?: string; user?: string; is_im?: boolean }
+type Answer = Record<string, unknown> & { ok?: boolean; error?: string; needed?: string; response_metadata?: { next_cursor?: string } };
+
+// Real messages. Joins, topic changes and the like are not replies.
+const SAID = new Set(['', 'file_share', 'thread_broadcast', 'me_message', 'bot_message', 'tombstone']);
+// The request never reached Slack.
+const NOT_REACHED = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN', 'UND_ERR_CONNECT_TIMEOUT']);
+const AUTH = new Set(['invalid_auth', 'not_authed', 'token_expired', 'token_revoked', 'account_inactive', 'org_login_required', 'two_factor_setup_required']);
+// Slack failed half-way: a send may still have gone out.
+const UNSURE = new Set(['internal_error', 'fatal_error', 'request_timeout', 'service_unavailable', 'team_added_to_org']);
+
+export const slackTime = (ts: string): number => Number(ts) * 1000;
+const slackTs = (ms: number): string => (ms / 1000).toFixed(6);
+
+const unescape = (s: string): string => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+export const slackEscape = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// Slack hands 😀 back as `:grinning:`, so emoji can't be part of the comparison.
+const noEmoji = (s: string): string =>
+  s.replace(/:[a-z0-9_+'-]+:/gi, ' ').replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f\u20e3]/gu, ' ');
+
+/** Slack's markup → the words a person sees. */
+export function slackText(raw: string, nameOf: (id: string) => string | null): string {
+  return unescape(raw.replace(/<([^<>]*)>/g, (_all, body: string) => {
+    const bar = body.indexOf('|');
+    const target = bar < 0 ? body : body.slice(0, bar);
+    const label = bar < 0 ? '' : body.slice(bar + 1);
+    if (target.startsWith('@')) return `@${label || nameOf(target.slice(1)) || 'someone'}`;
+    if (target.startsWith('#')) return `#${label || 'channel'}`;
+    if (target.startsWith('!')) {
+      if (label) return label.startsWith('@') || target.startsWith('!date') ? label : `@${label}`;
+      return `@${target.slice(1).split('^')[0]}`;
+    }
+    return label || target.replace(/^mailto:|^tel:/, '');
+  }));
+}
+
+export function createSlackConnector(ports: SlackPorts): Connector {
+  const now = ports.now ?? Date.now;
+  let me: { user: string; url: string } | null = null;
+  let users: { at: number; byId: Map<string, SlackUser> } | null = null;
+  let channels: { at: number; list: SlackChannel[] } | null = null;
+  const chatNames = new Map<string, string>();
+  const forget = (): void => { me = null; users = null; channels = null; chatNames.clear(); };
+
+  async function call(method: string, params: Record<string, string>, sending = false): Promise<{ body: Answer; scopes: string | null }> {
+    const key = ports.key.get();
+    if (!key) throw new ConnectorError('not-connected', 'no Slack key on this Mac');
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
+    const sent = sending ? 'unknown' as const : 'no' as const;
+    try {
+      let res: Response;
+      try {
+        res = await ports.fetch(API + method, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' },
+          body: new URLSearchParams(params).toString(),
+          signal: ac.signal,
+        });
+      } catch (e) {
+        const code = (e as { cause?: { code?: string } })?.cause?.code ?? (e as { code?: string })?.code ?? '';
+        throw new ConnectorError('offline', `${method}: can't reach Slack`, { sent: NOT_REACHED.has(code) ? 'no' : sent });
+      }
+      if (res.status === 429) {
+        const s = Number(res.headers.get('retry-after'));
+        throw new ConnectorError('rate', `${method}: Slack asked to wait`, { retryAfterMs: (Number.isFinite(s) && s > 0 ? s : 60) * 1000 });
+      }
+      let body: Answer;
+      try { body = await res.json() as Answer; } catch { throw new ConnectorError('error', `${method}: HTTP ${res.status}`, { sent }); }
+      if (body?.ok === true) return { body, scopes: res.headers.get('x-oauth-scopes') };
+      const code = typeof body?.error === 'string' ? body.error.replace(/[^a-z0-9_]/gi, '').slice(0, 60) : `http_${res.status}`;
+      if (AUTH.has(code)) { me = null; throw new ConnectorError('auth', code); }
+      if (code === 'missing_scope') {
+        throw new ConnectorError('scope', code, { needed: String(body.needed ?? '').split(',').map((x) => x.trim()).filter(Boolean) });
+      }
+      if (code === 'ratelimited' || code === 'rate_limited') throw new ConnectorError('rate', code, { retryAfterMs: 60_000 });
+      if (UNSURE.has(code) || res.status >= 500) throw new ConnectorError('error', code, { sent });
+      throw new ConnectorError('rejected', code);
+    } finally { clearTimeout(timer); }
+  }
+
+  async function pages<T>(method: string, params: Record<string, string>, field: string): Promise<T[]> {
+    const out: T[] = [];
+    let cursor = '';
+    for (let n = 0; n < MAX_PAGES; n++) {
+      const { body } = await call(method, { ...params, limit: String(PAGE), ...(cursor ? { cursor } : {}) });
+      if (Array.isArray(body[field])) out.push(...body[field] as T[]);
+      cursor = body.response_metadata?.next_cursor ?? '';
+      if (!cursor) return out;
+    }
+    // Part of an answer would read as "the rest was deleted".
+    throw new ConnectorError('error', `${method}: too long to read`);
+  }
+
+  async function check(): Promise<ConnectorAccount> {
+    const { body, scopes } = await call('auth.test', {});
+    const url = String(body.url ?? '');
+    if (!/^https:\/\/[a-z0-9.-]+\.slack\.com\/$/i.test(url) || !body.user_id || !body.team_id) throw new ConnectorError('error', 'auth.test: unexpected answer');
+    me = { user: String(body.user_id), url };
+    const has = scopes === null ? null : new Set(scopes.split(',').map((s) => s.trim()));
+    return {
+      workspace: String(body.team_id), workspaceName: String(body.team ?? ''), userName: String(body.user ?? ''),
+      missing: has ? SLACK_SCOPES.filter((s) => !has.has(s)) : [],
+    };
+  }
+  async function self(): Promise<{ user: string; url: string }> {
+    if (!me) await check();
+    return me!;
+  }
+
+  async function userList(): Promise<Map<string, SlackUser>> {
+    if (users && now() - users.at < LIST_TTL_MS) return users.byId;
+    const list = await pages<SlackUser>('users.list', {}, 'members');
+    users = { at: now(), byId: new Map(list.map((u) => [u.id, u])) };
+    return users.byId;
+  }
+  const nameOf = (u: SlackUser | undefined): string | null =>
+    (u && (u.profile?.display_name || u.profile?.real_name || u.real_name || u.name)) || null;
+
+  /** Names for these ids, as far as they can be had: a missing name never fails a read. */
+  async function names(ids: Iterable<string>): Promise<(id: string) => string | null> {
+    const want = [...new Set(ids)];
+    let byId = users?.byId ?? new Map<string, SlackUser>();
+    if (want.some((id) => !byId.has(id))) {
+      try { byId = await userList(); } catch (e) { if (e instanceof ConnectorError && (e.kind === 'auth' || e.kind === 'rate')) throw e; }
+    }
+    // Someone from another company in a shared channel isn't in users.list.
+    for (const id of want.filter((x) => !byId.has(x)).slice(0, 10)) {
+      try {
+        const { body } = await call('users.info', { user: id });
+        byId.set(id, body.user as SlackUser);
+      } catch { byId.set(id, { id }); }
+    }
+    return (id) => nameOf(byId.get(id));
+  }
+
+  const link = (chat: string, id: string, thread: string | null): string => {
+    if (!me) return '';
+    const base = `${me.url}archives/${encodeURIComponent(chat)}/p${id.replace('.', '')}`;
+    return thread && thread !== id ? `${base}?thread_ts=${encodeURIComponent(thread)}&cid=${encodeURIComponent(chat)}` : base;
+  };
+
+  const threadOf = (m: SlackMessage): string | null => (m.thread_ts && m.thread_ts !== m.ts ? m.thread_ts : null);
+  const found = (chat: string, m: SlackMessage): FoundMessage => ({
+    id: m.ts, at: slackTime(m.ts), thread: threadOf(m), by: m.user ?? m.bot_id ?? null, link: link(chat, m.ts, threadOf(m)),
+  });
+
+  async function readable(chat: string, raw: SlackMessage[]): Promise<ReadMessage[]> {
+    const { user } = await self();
+    const seen = new Map<string, SlackMessage>();
+    for (const m of raw) if (m.ts && SAID.has(m.subtype ?? '')) seen.set(m.ts, m);
+    const list = [...seen.values()].sort((a, b) => slackTime(a.ts) - slackTime(b.ts));
+    const ids = list.flatMap((m) => [...(m.user ? [m.user] : []), ...[...(m.text ?? '').matchAll(/<@([A-Z0-9]+)/g)].map((x) => x[1])]);
+    const name = await names(ids);
+    return list.map((m) => {
+      const deleted = m.subtype === 'tombstone';
+      const files = (m.files ?? []).map((f) => `[${f.title || f.name || 'file'}]`);
+      return {
+        ...found(chat, m), mine: m.user === user, deleted,
+        author: (m.user && name(m.user)) || m.username || m.bot_profile?.name || null,
+        text: deleted ? '' : [slackText(m.text ?? '', name), ...files].filter(Boolean).join(' '),
+      };
+    });
+  }
+
+  async function thread(chat: string, ts: string): Promise<SlackMessage[]> {
+    try {
+      return await pages<SlackMessage>('conversations.replies', { channel: chat, ts }, 'messages');
+    } catch (e) {
+      if (e instanceof ConnectorError && e.message === 'thread_not_found') return []; // the first message is gone
+      throw e;
+    }
+  }
+
+  return {
+    id: 'slack',
+    name: 'Slack',
+    // A locked Keychain throws: not connected for now, and nothing is lost.
+    hasKey() { try { return !!ports.key.get(); } catch { return false; } },
+    setKey(key) { forget(); ports.key.set(key); },
+    check,
+    link,
+
+    async send(chat, text, { thread: ts }) {
+      const { user } = await self();
+      const { body } = await call('chat.postMessage', {
+        channel: chat.chat, text: slackEscape(text), ...(ts ? { thread_ts: ts } : {}),
+      }, true);
+      if (typeof body.ts !== 'string') throw new ConnectorError('error', 'chat.postMessage: no message id', { sent: 'unknown' });
+      return found(chat.chat, { ts: body.ts, user, ...(ts ? { thread_ts: ts } : {}) });
+    },
+
+    async fetchReplies(w: ReplyWatch) {
+      await self();
+      if (!w.sent.length) return [];
+      if (w.scope === 'thread') return readable(w.chat, await thread(w.chat, w.sent[0].id));
+      // A day after each message sent; days that touch are read as one.
+      const spans: Array<{ from: string; to: number }> = [];
+      for (const s of w.sent) {
+        const last = spans.at(-1);
+        if (last && s.at <= last.to) last.to = Math.max(last.to, s.at + REPLY_WINDOW_MS);
+        else spans.push({ from: s.id, to: s.at + REPLY_WINDOW_MS });
+      }
+      const raw: SlackMessage[] = [];
+      for (const s of spans) {
+        raw.push(...await pages<SlackMessage>('conversations.history', { channel: w.chat, oldest: s.from, latest: slackTs(s.to), inclusive: 'true' }, 'messages'));
+      }
+      const ours = new Set(w.sent.map((s) => s.id));
+      for (const m of raw.filter((x) => ours.has(x.ts) && (x.reply_count ?? 0) > 0)) raw.push(...await thread(w.chat, m.ts));
+      return readable(w.chat, raw);
+    },
+
+    async targets() {
+      const { user } = await self();
+      const byId = await userList();
+      if (!channels || now() - channels.at >= LIST_TTL_MS) {
+        const list = await pages<SlackChannel>('users.conversations', { types: 'public_channel,private_channel', exclude_archived: 'true' }, 'channels');
+        channels = { at: now(), list };
+        for (const c of list) if (c.name) chatNames.set(c.id, `#${c.name}`);
+      }
+      const people: ConnectorTarget[] = [...byId.values()]
+        .filter((u) => u.id !== user && !u.deleted && !u.is_bot && u.id !== 'USLACKBOT' && nameOf(u))
+        .map((u) => ({ source: 'slack', id: u.id, kind: 'person', name: nameOf(u)!, ...(u.real_name && u.real_name !== nameOf(u) ? { detail: u.real_name } : {}) }));
+      const rooms: ConnectorTarget[] = channels.list.filter((c) => c.name).map((c) => ({ source: 'slack', id: c.id, kind: 'channel', name: `#${c.name}` }));
+      return [...people, ...rooms].sort((a, b) => a.name.localeCompare(b.name));
+    },
+
+    async open(target): Promise<ConnectorChat> {
+      if (target.kind === 'channel') return { chat: target.id, scope: 'thread' };
+      const { body } = await call('conversations.open', { users: target.id });
+      const id = (body.channel as { id?: string } | undefined)?.id;
+      if (!id) throw new ConnectorError('error', 'conversations.open: unexpected answer');
+      chatNames.set(id, target.name);
+      return { chat: id, scope: 'day' };
+    },
+
+    async chatName(chat) {
+      const known = chatNames.get(chat);
+      if (known) return known;
+      const { body } = await call('conversations.info', { channel: chat });
+      const c = body.channel as SlackChannel | undefined;
+      const name = c?.is_im && c.user ? (await names([c.user]))(c.user) : c?.name ? `#${c.name}` : null;
+      if (name) chatNames.set(chat, name);
+      return name;
+    },
+
+    async findSent(chat, text, { thread: ts, since, known }) {
+      const { user } = await self();
+      const raw = ts ? await thread(chat.chat, ts)
+        : await pages<SlackMessage>('conversations.history', { channel: chat.chat, oldest: slackTs(since), inclusive: 'true' }, 'messages');
+      const words = noEmoji(text);
+      const hit = raw.filter((m) => m.user === user && SAID.has(m.subtype ?? '') && slackTime(m.ts) >= since && !known.has(m.ts))
+        .filter((m) => sameText(noEmoji(slackText(m.text ?? '', () => null)), words))
+        .sort((a, b) => slackTime(a.ts) - slackTime(b.ts))[0];
+      return hit ? found(chat.chat, hit) : null;
+    },
+  };
+}

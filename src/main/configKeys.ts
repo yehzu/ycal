@@ -249,6 +249,14 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     patch: (_s, v) => ({ ui: { recorderRelabelPlayback: { enabled: v as boolean } } }),
   },
   {
+    key: 'connectors.enabled',
+    type: 'boolean',
+    default: false,
+    description: 'Send Slack messages from an intent page and take the replies in (needs a Slack key on each Mac, Settings → Connectors). Applies to all your Macs.',
+    read: (s) => s.ui.connectors?.enabled,
+    patch: (_s, v) => ({ ui: { connectors: { enabled: v as boolean } } }),
+  },
+  {
     key: 'recorderMeetImport.enabled',
     type: 'boolean',
     default: true,
