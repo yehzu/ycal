@@ -58,7 +58,7 @@ build_slice() {
       --enable-avfoundation --enable-indev=avfoundation \
       --enable-protocol=file,pipe \
       --enable-demuxer=pcm_f32le \
-      --enable-decoder=pcm_f32le,pcm_s16le,pcm_s24le,pcm_s32le \
+      --enable-decoder=pcm_f32le,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32be,pcm_s16be,pcm_s24be,pcm_s32be \
       --enable-encoder=aac,pcm_f32le \
       --enable-muxer=ipod,mp4,pcm_f32le,framecrc \
       --enable-filter=aresample,aformat,join,anull,atrim \

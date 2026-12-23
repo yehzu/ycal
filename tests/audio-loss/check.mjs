@@ -13,6 +13,7 @@ import { spawnSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -38,11 +39,11 @@ if (sh('/bin/bash', ['-c', 'command -v ffmpeg && command -v ffprobe']).status !=
   process.exit(2);
 }
 if (args.includes('--live')) await live(Number(opt('--live')) || 45, opt('--ffmpeg') || BUNDLED);
-else offline();
+else await offline();
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);
 
-function offline() {
+async function offline() {
   // ── The measuring script ─────────────────────────────────────────────
   const make = (name, filter) => {
     const file = path.join(SCRATCH, name);
@@ -75,7 +76,7 @@ function offline() {
   check('…for both kinds of Mac', archs === 'arm64 x86_64', archs);
   const libs = sh('otool', ['-L', BUNDLED]).stdout.split('\n').filter((l) => /^\s+\//.test(l) && !/^\s+\/(usr\/lib|System\/Library)\//.test(l));
   check('…and needs nothing from Homebrew', libs.length === 0, libs.join('\n'));
-  const parts = [['-demuxers', 'f32le'], ['-devices', 'avfoundation'], ['-encoders', 'aac'], ['-encoders', 'pcm_f32le'], ['-muxers', 'ipod'], ['-muxers', 'f32le'],
+  const parts = [['-demuxers', 'f32le'], ['-devices', 'avfoundation'], ['-encoders', 'aac'], ...['f32', 's16', 's24', 's32'].flatMap((d) => [['-decoders', `pcm_${d}le`], ['-decoders', `pcm_${d}be`]]), ['-encoders', 'pcm_f32le'], ['-muxers', 'ipod'], ['-muxers', 'f32le'],
     ['-filters', 'aresample'], ['-filters', 'aformat'], ['-filters', 'join']];
   const missing = parts.filter(([list, name]) => !new RegExp(`\\s${name}\\s`).test(sh(BUNDLED, ['-hide_banner', list]).stdout)).map((p) => p.join(' '));
   check('…with everything record-meet.sh asks of it', missing.length === 0, missing.join(', '));
@@ -101,14 +102,70 @@ function offline() {
   fake(path.join(onPath, 'ffmpeg'), '8.1.1');
   const PATH = `${onPath}:${process.env.PATH}`;
   const own = path.join(home, '.ycal/bin/ycal-ffmpeg');
-  const which = (env) => lib('echo "$REC_FFMPEG"; recorder_ffmpeg_line', { PATH, ...env });
+  const which = (env) => lib('pick_recorder_ffmpeg; echo "$REC_FFMPEG"; recorder_ffmpeg_line', { PATH, ...env });
   let r = which();
-  check('no bundled ffmpeg: the one on PATH records, with a warning when it is old', /^ffmpeg\nWARNING .*8\.1\.1/.test(r.stdout), r.stdout + r.stderr);
+  check('no bundled ffmpeg: the one on PATH records, with a warning when it is old', /^ffmpeg\nWARNING recording with ffmpeg 8\.1\.1, which drops 10-20% of the sound .*: .*ycal-ffmpeg is missing\n$/.test(r.stdout), r.stdout + r.stderr);
   fake(own, '9.1-ycal1');
   r = which();
   check('the bundled one is used, and said so', r.stdout === `${own}\nrecording with ${own} 9.1-ycal1\n`, r.stdout + r.stderr);
   fs.writeFileSync(own, '#!/bin/bash\nexit 1\n');
-  check('a bundled one that does not run is not used', which().stdout.startsWith('ffmpeg\n'));
+  check('a bundled one that does not run is not used', /^ffmpeg\nWARNING .*ycal-ffmpeg does not run \(exit 1\)\n$/.test(which().stdout));
+
+  // ── One that hangs as it starts ──────────────────────────────────────
+  // Nobody may wait for it; stop and status must not even ask.
+  fs.writeFileSync(own, '#!/bin/bash\ntrap "" TERM INT\nexec sleep 40\n');
+  const run = (a, env = {}) => { const t = Date.now(); const p = sh('/bin/bash', [SCRIPT, ...a], { env: { PATH, HOME: home, YCAL_RECORDER_LOG: path.join(home, 'rec.log'), YCAL_FFMPEG_PROBE_SECS: '2', ...env }, timeout: 30_000 }); return { ...p, ms: Date.now() - t }; };
+  r = run(['which-ffmpeg']);
+  check('a bundled one that hangs is given up on, in time', /^WARNING recording with ffmpeg 8\.1\.1.*did not answer in 2s\n$/.test(r.stdout) && r.ms < 5000, `${r.ms} ms ${r.stdout}${r.stderr}`);
+  r = run(['status', 'nobody']);
+  check('status does not touch it', r.stdout === 'stopped\n' && r.ms < 1500, `${r.ms} ms ${r.stdout}`);
+  const state = path.join(home, '.ycal/recordings');
+  // An ffmpeg that ignores INT and TERM, as one does whose microphone is gone.
+  const deaf = spawn('/usr/bin/perl', ['-e', '$SIG{INT} = $SIG{TERM} = "IGNORE"; $| = 1; print "x"; sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  sh('/bin/sleep', ['0.5']);
+  fs.writeFileSync(path.join(state, 'deaf.pid'), `${deaf.pid}\n`);
+  const t0 = Date.now(); let goneAt = 0;
+  const stopping = spawn('/bin/bash', [SCRIPT, 'stop', 'deaf'], { env: { PATH, HOME: home, YCAL_RECORDER_LOG: path.join(home, 'rec.log') }, stdio: 'ignore' });
+  await new Promise((done) => {
+    let left = 2; const one = () => { if (--left === 0) done(); };
+    deaf.on('exit', () => { goneAt = Date.now() - t0; one(); }); stopping.on('exit', one);
+  });
+  check('stop ends an ffmpeg that ignores it, within the 8 s yCal has when it quits', goneAt > 3000 && goneAt < 7800, `${goneAt} ms`);
+
+  // ── What the user is told ────────────────────────────────────────────
+  const built = path.join(SCRATCH, 'recorderFfmpeg.mjs');
+  const esbuild = await import('esbuild'); // not at the top: --live runs without node_modules
+  await esbuild.build({ entryPoints: [path.join(ROOT, 'src/shared/recorderFfmpeg.ts')], bundle: true, format: 'esm', outfile: built, logLevel: 'silent' });
+  const { readRecorderFfmpegLine: read, recorderFfmpegNotice: notice } = await import(built);
+  const ownLine = read('recording with /x/ycal-ffmpeg 9.1-ycal1\n');
+  check('our own: ✓ in Settings, no notification', ownLine.installed && ownLine.detail === '/x/ycal-ffmpeg 9.1-ycal1' && notice(ownLine) === null);
+  const lossy = read(which().stdout.split('\n')[1]);
+  check('the installed 8.1: ✗, and a notification that says words will be missing', !lossy.installed && /miss some words/.test(notice(lossy)?.title) && /10-20%/.test(notice(lossy)?.body), JSON.stringify(lossy));
+  const newer = read('WARNING recording with ffmpeg 9.1: /x/ycal-ffmpeg is missing');
+  check('the installed 9.1: ✗ and a notification, without that claim', !newer.installed && notice(newer) !== null && !/miss|10-20%/.test(notice(newer).title + notice(newer).body));
+  check('no usable answer: ✗', !read('which-ffmpeg failed: script timed out').installed && !read('').installed);
+  const recorder = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');
+  const started = recorder.slice(recorder.indexOf("[RECORD_SH, 'start', ev.id"), recorder.indexOf("console.error('[yCal recorder] start failed'"));
+  check('every start looks at it', started.includes('noteStartedFfmpeg(startStderr);') && started.includes('onStderr:'));
+  const pattern = /const line = (\/.+\/m)\.exec\(stderr\)/.exec(recorder)?.[1];
+  const said = `[record-meet] mic: x\n${lib('rec_log ev "$(recorder_ffmpeg_line)"', { PATH }).stderr}[record-meet] started`;
+  const heard = pattern && new RegExp(pattern.slice(1, -2), 'm').exec(said)?.[1];
+  check('…and finds the line among what the script prints', /^WARNING recording with ffmpeg 8\.1\.1/.test(heard ?? ''), said);
+
+  // ── Packing ──────────────────────────────────────────────────────────
+  const afterPack = createRequire(import.meta.url)(path.join(ROOT, 'scripts/after-pack.cjs')).default;
+  const packInto = async (put) => {
+    const dir = fs.mkdtempSync(path.join(SCRATCH, 'pack-'));
+    const native = path.join(dir, 'yCal.app/Contents/Resources/native');
+    fs.mkdirSync(native, { recursive: true });
+    put(path.join(native, 'ycal-ffmpeg'));
+    try { await afterPack({ appOutDir: dir, packager: { appInfo: { productFilename: 'yCal' } } }); return 'packed'; } catch (e) { return e.message; }
+  };
+  check('an app without it is not packed', /is missing/.test(await packInto(() => {})));
+  check('nor one with an empty file', /is missing/.test(await packInto((f) => fs.writeFileSync(f, ''))));
+  check('one with it is', await packInto((f) => fs.copyFileSync(BUNDLED, f)) === 'packed');
+  check('and electron-builder asks', JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).build.afterPack === 'scripts/after-pack.cjs');
+
 
   // ── Device names: 9.1 adds ids to its listing ────────────────────────
   const P = '[AVFoundation indev @ 0x1] ';

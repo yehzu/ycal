@@ -2142,12 +2142,10 @@ function PrefsRecording({
       {
         label: 'ycal-ffmpeg',
         ok: status.recorderFfmpeg.installed,
-        detail: status.recorderFfmpeg.installed
-          ? status.recorderFfmpeg.path
-          : 'auto-synced from app bundle on next launch',
+        detail: status.recorderFfmpeg.detail,
         note: status.recorderFfmpeg.installed
           ? undefined
-          : 'Until then the ffmpeg above records; before 9.1 it loses 10-20% of the sound.',
+          : 'yCal’s own ffmpeg does not record on this Mac. Install yCal again; until then recordings may lose sound.',
       },
       {
         label: 'helper scripts',

@@ -387,7 +387,8 @@ export interface RecorderSetupStatus {
   scripts: { installed: boolean };
   coreaudioTap: { installed: boolean; path: string };
   // yCal's own ffmpeg, the one that records (native/recorder-ffmpeg).
-  recorderFfmpeg: { installed: boolean; path: string };
+  // `installed` = it is the one that records; `detail` says which one does.
+  recorderFfmpeg: { installed: boolean; detail: string };
   // Speaker-diarization Python venv at ~/.ycal/diarize-venv/. Optional —
   // recordings work without it, just with [Me]/[Other] labels only.
   // `pythonPath` reports the system Python the venv was built from, so

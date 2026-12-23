@@ -77,7 +77,7 @@ import {
   addToMergedNote, mergeCandidatesFor, mergeRecordingsCli, unmergeRecordingCli,
   recordingsDir, reprocessRecording, resummarizeRecording, safeRecordingPath, startMeetRecorder,
   enqueueResummarizeBatch, cancelResummarizeBatch, resummarizeBatchStatus,
-  startRecordingManual, stopMeetRecorder, stopRecordingManual,
+  startRecordingManual, stopMeetRecorder, stopRecordingManual, checkRecorderFfmpeg,
 } from './meetRecorder';
 import {
   bindRecorderSetup, getRecorderSetupStatus, runDiarizeSetup, runRecorderSetup,
@@ -700,7 +700,10 @@ function registerIpc() {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
   });
-  ipcMain.handle(IPC.RecorderGetSetupStatus, () => getRecorderSetupStatus());
+  ipcMain.handle(IPC.RecorderGetSetupStatus, async () => {
+    await checkRecorderFfmpeg();
+    return getRecorderSetupStatus();
+  });
   ipcMain.handle(IPC.RecorderRunSetup, () => {
     // Fire-and-forget: progress comes back over the RecorderSetupProgress
     // push channel. We don't await — the renderer wires its own listener

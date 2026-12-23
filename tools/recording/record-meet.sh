@@ -61,6 +61,8 @@
 #   YCAL_RECORDER_FFMPEG   the ffmpeg that records (default
 #                          ~/.ycal/bin/ycal-ffmpeg, else `ffmpeg` on PATH;
 #                          one older than 9.1 loses 10-20% of the sound)
+#   YCAL_FFMPEG_PROBE_SECS how long that one may take to say its version
+#                          before the one on PATH is used (default 5)
 #   YCAL_RECORDER_LOG      where the capture lines go
 #                          (default ~/Library/Logs/yCal/recorder.log)
 #   YCAL_SYSTEM_PROFILER   system_profiler binary used to find the default
@@ -81,11 +83,6 @@ TAP_BIN="${YCAL_COREAUDIO_TAP:-${YCAL_DIR}/bin/coreaudio-tap}"
 # cancels speaker bleed so an open mic (no headphones) doesn't pollute the
 # "you" channel. Falls back to raw avfoundation otherwise.
 VPIO_BIN="${YCAL_VPIO_BIN:-${YCAL_DIR}/bin/voiceproc-mic}"
-# The ffmpeg that opens the mic and writes the recording: yCal's own build
-# (native/recorder-ffmpeg/build.sh says why), not whatever Homebrew has.
-# Falls back to PATH when that one is missing or does not run on this Mac.
-REC_FFMPEG="${YCAL_RECORDER_FFMPEG:-${YCAL_DIR}/bin/ycal-ffmpeg}"
-"$REC_FFMPEG" -version >/dev/null 2>&1 || REC_FFMPEG="ffmpeg"
 RECORDER_LOG="${YCAL_RECORDER_LOG:-${HOME}/Library/Logs/yCal/recorder.log}"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 [[ "${YCAL_RECORD_MEET_LIB:-}" == "1" ]] || mkdir -p "$STATE_DIR" "$OUT_DIR"
@@ -112,19 +109,68 @@ ffmpeg_drops_mic_audio() {
   (( BASH_REMATCH[1] < 9 || (BASH_REMATCH[1] == 9 && BASH_REMATCH[2] < 1) ))
 }
 
-# Which ffmpeg records, with a warning when it is one that loses sound:
-# nothing else shows it, the file is as long as the meeting.
-recorder_ffmpeg_line() {
-  local version
-  version="$("$REC_FFMPEG" -version 2>/dev/null | awk 'NR == 1 { print $3 }')" || true
-  if ffmpeg_drops_mic_audio "$version"; then
-    echo "WARNING recording with ${REC_FFMPEG} ${version}: before 9.1 ffmpeg drops 10-20% of the sound — yCal's own ycal-ffmpeg is missing or does not run"
+# The version of the ffmpeg $1, on stdout. Fails when it does not run, with 124
+# when it has not answered in time: a program can hang as it starts (seen with
+# the Intel half under a broken Rosetta, where not even SIGKILL ended it), so
+# past the limit it is left behind, never waited for.
+FFMPEG_PROBE_SECS="${YCAL_FFMPEG_PROBE_SECS:-5}"
+ffmpeg_version() {
+  local out pid began=$SECONDS rc=0
+  out="$(mktemp "${TMPDIR:-/tmp}/ycal-ffmpeg.XXXXXX" 2>/dev/null)" || return 1
+  "$1" -version > "$out" 2>/dev/null < /dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( SECONDS - began >= FFMPEG_PROBE_SECS )); then
+      disown "$pid" 2>/dev/null || true
+      kill -KILL "$pid" 2>/dev/null || true
+      rm -f "$out"
+      return 124
+    fi
+    sleep 0.02
+  done
+  wait "$pid" 2>/dev/null || rc=$?
+  if [[ $rc -eq 0 ]]; then awk 'NR == 1 { print $3 }' "$out"; fi
+  rm -f "$out"
+  return "$rc"
+}
+
+# Choose the ffmpeg that opens the mic and writes the recording: yCal's own
+# build (native/recorder-ffmpeg/build.sh says why), and the one on PATH only
+# when that is missing or does not run on this Mac. Sets REC_FFMPEG, once.
+# Only what records or lists devices asks: `stop` and `status` must work
+# whatever state an ffmpeg is in.
+REC_FFMPEG="" REC_FFMPEG_VERSION="" REC_FFMPEG_NOT_OWN=""
+pick_recorder_ffmpeg() {
+  [[ -z "$REC_FFMPEG" ]] || return 0
+  local own="${YCAL_RECORDER_FFMPEG:-${YCAL_DIR}/bin/ycal-ffmpeg}" rc=0
+  if [[ -x "$own" ]]; then
+    REC_FFMPEG_VERSION="$(ffmpeg_version "$own")" || rc=$?
+    if [[ $rc -eq 0 ]]; then REC_FFMPEG="$own"; return 0; fi
+    REC_FFMPEG_NOT_OWN="$own does not run (exit $rc)"
+    if [[ $rc -eq 124 ]]; then REC_FFMPEG_NOT_OWN="$own did not answer in ${FFMPEG_PROBE_SECS}s"; fi
   else
-    echo "recording with ${REC_FFMPEG} ${version:-(version unknown)}"
+    REC_FFMPEG_NOT_OWN="$own is missing"
   fi
+  REC_FFMPEG="ffmpeg"
+  REC_FFMPEG_VERSION="$(ffmpeg_version ffmpeg)" || REC_FFMPEG_VERSION=""
+  return 0
+}
+
+# Which ffmpeg records, as one line: `recording with …`, or `WARNING recording
+# with …` when it is not our own. yCal reads it (@shared/recorderFfmpeg):
+# nothing else shows a loss, the file is as long as the meeting.
+recorder_ffmpeg_line() {
+  pick_recorder_ffmpeg
+  local what="recording with ${REC_FFMPEG} ${REC_FFMPEG_VERSION:-(version unknown)}" loses=""
+  if [[ -z "$REC_FFMPEG_NOT_OWN" ]]; then echo "$what"; return 0; fi
+  if ffmpeg_drops_mic_audio "$REC_FFMPEG_VERSION"; then
+    loses=", which drops 10-20% of the sound (fixed in ffmpeg 9.1)"
+  fi
+  echo "WARNING ${what}${loses}: ${REC_FFMPEG_NOT_OWN}"
 }
 
 list_devices() {
+  pick_recorder_ffmpeg
   # ffmpeg exits non-zero when given an empty input — expected. We strip
   # to just the audio-device lines so callers can grep. From 9.1 on a line
   # ends in `  [uid:…]` (and `[serial:…]` for some devices), which is not
@@ -279,6 +325,7 @@ default_input_name() {
 # recording on the default mic beats no recording.
 MIC_IDX=""; MIC_LABEL=""; MIC_HOW=""; MIC_NOTE=""
 resolve_mic() {
+  pick_recorder_ffmpeg   # here, so the lookups below (subshells) don't each ask again
   local devices def def_rc=0
   devices="$(list_devices)"
   MIC_IDX=""; MIC_LABEL=""; MIC_HOW=""; MIC_NOTE=""
@@ -467,6 +514,7 @@ start_mic_feeder() {
   # Only ever write into the FIFO. If it is gone the recording is being
   # torn down, and `>` would create a plain file and fill it with PCM.
   [[ -p "$src_fifo" ]] || return 3
+  pick_recorder_ffmpeg
   if [[ "${YCAL_MIC_VPIO:-}" == "1" && -x "$VPIO_BIN" ]]; then
     # YCAL_MIC_NAME (if set) is read by the helper to pin the device;
     # otherwise it opens the system default input itself.
@@ -798,7 +846,8 @@ start_once() {
     return 2
   fi
 
-  rec_log "$event_id" "$(recorder_ffmpeg_line)"
+  pick_recorder_ffmpeg
+  rec_log "$event_id" "$(recorder_ffmpeg_line)"   # yCal reads this line off our stderr
   # Decide the mic capture path. VPIO (Apple Voice Processing) routes the
   # mic through a helper that echo-cancels speaker bleed; raw avfoundation
   # opens the hardware device directly. We resolve the raw device index up
@@ -1073,6 +1122,14 @@ start_once() {
   printf '%s\n' "$file"
 }
 
+# Until process $1 is gone, at most $2 seconds by the clock ($SECONDS counts
+# whole ones, so up to one less). Counting naps instead takes far longer than
+# it says: fifty `sleep 0.1` were measured at up to 9 s.
+wait_gone() {
+  local began=$SECONDS
+  while kill -0 "$1" 2>/dev/null && (( SECONDS - began < $2 )); do sleep 0.1; done
+}
+
 stop() {
   local event_id="${1:?event_id required}"
   local pid_file="${STATE_DIR}/${event_id}.pid"
@@ -1120,16 +1177,13 @@ stop() {
   if [[ -f "$pid_file" ]]; then
     local pid; pid="$(cat "$pid_file")"
     if kill -0 "$pid" 2>/dev/null; then
+      # An ffmpeg blocked on a mic that is gone may ignore INT and TERM, and
+      # would hold the device for good if we did not get as far as KILL —
+      # which has to be within the 8s yCal's quit path gives this script.
       kill -INT "$pid" 2>/dev/null || true
-      for _ in $(seq 1 50); do
-        sleep 0.1; kill -0 "$pid" 2>/dev/null || break
-      done
+      wait_gone "$pid" 5
       if kill -TERM "$pid" 2>/dev/null; then
-        # An ffmpeg blocked on a mic that is gone may ignore both, and
-        # would then hold the device for good.
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-          sleep 0.1; kill -0 "$pid" 2>/dev/null || break
-        done
+        wait_gone "$pid" 2
         kill -KILL "$pid" 2>/dev/null || true
       fi
     fi
