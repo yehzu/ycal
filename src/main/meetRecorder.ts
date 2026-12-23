@@ -1313,7 +1313,7 @@ function recoverInFlightRecordings(): void {
       // isn't confused by it.
       for (const ext of ['pid', 'tap.pid', 'keep.pid', 'vpio.pid', 'file', 'fifo', 'stdin', 'mic.fifo', 'meta.json',
         // record-meet.sh's watcher, and its opt-in feeder layout.
-        'watch.pid', 'mic.pid', 'mic.pump.pid', 'mic.state', 'micsrc.fifo', 'starting']) {
+        'watch.pid', 'mic.pid', 'mic.pump.pid', 'mic.state', 'tap.began', 'micsrc.fifo', 'starting']) {
         try { fs.unlinkSync(path.join(STATE_DIR, `${eventId}.${ext}`)); } catch { /* */ }
       }
       continue;

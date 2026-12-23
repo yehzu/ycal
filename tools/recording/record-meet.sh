@@ -469,24 +469,60 @@ resolve_mic() {
 # returns it to that distance after every gap, so a swap moves the mic
 # channel by tens of milliseconds at most.
 
+# When system audio began, noted by a process that does nothing else and is
+# looking before the tap runs. The pump cannot be the one to look: on a busy Mac
+# it may be held up just then, and what it finds afterwards does not say when.
+#   argv: <the tap's log> <the note> <a file that is there while recording>
+# The note is empty once this is looking (`start` waits for that), then
+#   <epoch, with fractions> <by how many seconds at most that is too early>
+# The tap's clock starts as it writes the first line of its log. The time of the
+# log is that of the line as long as there is no other; when there is (this
+# process was held up too), the first came after the last look at an empty log.
+tap_clock_program() {
+  cat <<'PERL'
+use strict; use warnings; use Time::HiRes qw(time stat);
+my ($log, $note, $while) = @ARGV;
+my $looked = my $began = time;
+open(my $ready, '>', $note) or die "tap clock: $note: $!\n"; close $ready;
+while (-e $while && time - $began < 86400) {
+  my ($now, $lines) = (time, 0);
+  my @log = stat($log);
+  if (@log && $log[7] > 0 && open(my $l, '<', $log)) { $lines++ while (<$l>); }
+  if ($lines) {
+    my ($t, $by) = $lines == 1 ? ($log[9], 0) : ($looked, $log[9] - $looked);
+    open(my $n, '>', "$note.tmp") or die "tap clock: $note: $!\n";
+    printf $n "%.4f %.2f\n", $t, $by; close $n;
+    rename "$note.tmp", $note; exit 0;
+  }
+  $looked = $now;
+  select(undef, undef, undef, $now - $began < 60 ? 0.005 : 0.05);
+}
+PERL
+}
+
 # The pump, as a perl program (perl ships with macOS; start() falls back to
 # the direct layout without it). Kept inside this file so that the three
 # files yCal syncs into ~/.ycal stay three.
-#   argv: <source fifo> <mux fifo> <state file> <the tap's log>
+#   argv: <source fifo> <mux fifo> <state file> <the note of tap_clock_program>
+#         <the tap's log> <the tap's fifo>
 #   env:  PUMP_LATE_MS (default 150), PUMP_KEEP_MS (default 60),
 #         PUMP_EARLY_MS (default 20), PUMP_QUEUE_SECS (default 30),
 #         PUMP_TAP_WAIT_SECS (default 20)
 # The state file is one line, rewritten about once a second:
 #   <epoch of last real mic data, 0 = none yet> <real bytes> <silence bytes> <dropped bytes> <held up>
-# <waiting for system audio>
+# <recording without system audio> <not on its clock>
 # held up = 1 while the mux takes nothing and the queue is full: the feeder is
 # not read then, so the first number says nothing about the microphone.
-# waiting = 1 when system audio had not begun after PUMP_TAP_WAIT_SECS.
+# without = 1 from PUMP_TAP_WAIT_SECS on when system audio had not begun by then,
+# until it does. The mux needs both channels to write anything, so meanwhile the
+# pump puts silence into the tap's fifo; it opens that at no other time.
+# not on its clock = 1 when nothing noted when system audio began: the mic then
+# starts as the mux opens the pipe, as up to 0.8.81.
 mic_pump_program() {
   cat <<'PERL'
 use strict; use warnings;
-use Fcntl; use Time::HiRes qw(time stat);
-my ($src, $out, $state, $taplog) = @ARGV;
+use Fcntl; use Time::HiRes qw(time);
+my ($src, $out, $state, $note, $taplog, $tapfifo) = @ARGV;
 my $RATE = 48000; my $BPS = 4;                       # 48 kHz mono float32
 # The stream runs KEEP behind the wall clock. It is put there at the start
 # and again by every fill, so a feeder that takes over after a gap lands
@@ -495,7 +531,7 @@ my $RATE = 48000; my $BPS = 4;                       # 48 kHz mono float32
 my $LATE  = int($RATE * ($ENV{PUMP_LATE_MS}  // 150) / 1000) * $BPS;
 my $KEEP  = int($RATE * ($ENV{PUMP_KEEP_MS}  // 60)  / 1000) * $BPS;
 my $EARLY = int($RATE * ($ENV{PUMP_EARLY_MS} // 20)  / 1000) * $BPS;
-my $WARMUP = 0.25;                                   # seconds of feeder output ignored at the start
+my $WARMUP = 0.25;                                   # seconds of feeder output ignored once it writes
 my $starved = 1;                                     # no mic data since the last fill (or the start)
 my $MAXPEND = int($RATE * ($ENV{PUMP_QUEUE_SECS} // 30)) * $BPS;   # queued for a mux that is not reading
 $SIG{PIPE} = 'IGNORE';
@@ -504,27 +540,14 @@ my $run = 1; $SIG{TERM} = $SIG{INT} = sub { $run = 0 };
 sysopen(my $in, $src, O_RDWR | O_NONBLOCK) or die "pump: open $src: $!\n";
 # Both channels have to begin at the same moment, and the tap may start seconds
 # after the mux has opened this pipe: whatever went in before would push the mic
-# back by as much for the whole recording. The tap's clock starts as it writes
-# the first line of its log. Nothing is written until that is there, and then
-# this clock starts at that time. Never worked out from how the mux reads: a tap
-# that is late and a mux that is stuck look the same from here.
-# The time of the log is that of its first line as long as there is no other.
-# When there is (this process was held up, and the second comes soon), the first
-# was written after the last look that found none, and after the log was made.
-my ($t0, $looked) = (undef, time);
+# back by as much for the whole recording. Nothing is written until the time the
+# tap began is on record, and then this clock starts at that time, however long
+# ago it was. Never worked out from how the mux reads: a tap that is late and a
+# mux that is stuck look the same from here.
+my ($t0, $unnoted);
 sub tap_began {
-  my $now = time;
-  my @log = stat($taplog);
-  my $lines = 0;
-  if (@log && $log[7] > 0 && open(my $l, '<', $taplog)) { $lines++ while (<$l>); }
-  if (!$lines) { $looked = $now; return undef; }
-  return $log[9] < $now ? $log[9] : $now if $lines == 1;
-  my $made = 0;
-  if (open(my $b, '-|', '/usr/bin/stat', '-f', '%FB', $taplog)) { $made = (<$b> // 0) + 0; }
-  my $t = $made > $looked ? $made : $looked;
-  $t = $log[9] if $t > $log[9];
-  printf STDERR "pump: saw the start of system audio late, taking it as %.2f s ago\n", $now - $t;
-  return $t;
+  open(my $n, '<', $note) or return undef;
+  return (<$n> // '') =~ /^([\d.]+) / ? $1 + 0 : undef;
 }
 # The mux opens its end when the recording begins. Looked for rather than waited
 # for, so that the log is watched meanwhile.
@@ -539,40 +562,73 @@ while (!sysopen($o, $out, O_WRONLY | O_NONBLOCK)) {
 { my $junk; 1 while (sysread($in, $junk, 65536)); }
 my ($pending, $carry) = ('', '');
 my ($real, $sil, $drop, $last_real, $last_state) = (0, 0, 0, 0, 0);
-my ($full, $waiting, $written) = (0, 0, 0);
+my ($full, $without, $written, $unsynced) = (0, 0, 0, 0);
 sub write_state {
   if (open(my $s, '>', "$state.tmp")) {
-    printf $s "%d %d %d %d %d %d\n", $last_real, $real, $sil, $drop, $full, $waiting;
+    printf $s "%d %d %d %d %d %d %d\n", $last_real, $real, $sil, $drop, $full, $without, $unsynced;
     close $s; rename "$state.tmp", $state;
   }
 }
 write_state();
 my ($sent, $opened) = (0, time);
+my $TRATE = 16000;                                   # the tap's
+my ($held, $heard_at, $pad, $padded, $settle) = ('', 0, undef, 0, 0);
 while ($run && !defined($t0 //= tap_began())) {
   my $now = time;
-  # No word for that long: record the mic all the same, and say so.
-  if ($now - $opened > ($ENV{PUMP_TAP_WAIT_SECS} // 20)) {
-    print STDERR "pump: no word from system audio, going on without it\n";
-    ($t0, $waiting) = ($now, 1); write_state(); last;
-  }
-  # The mic is there all the same: `start` is waiting to hear that.
+  # The mic is there all the same: `start` is waiting to hear that. Kept, in
+  # case it has to go without system audio.
   my $heard = 0;
-  while (sysread($in, my $junk, 65536)) { $heard = 1; }
+  while (sysread($in, my $buf, 65536)) { $heard = 1; $held .= $buf if length($held) < $MAXPEND; }
   if ($heard) {
+    $heard_at ||= $now;
     my $new = !$last_real; $last_real = int($now);
     if ($new || $now - $last_state >= 1) { $last_state = $now; write_state(); }
   }
-  select(undef, undef, undef, 0.01);
+  # The tap has begun and nothing says when: whatever should note it is gone.
+  $unnoted //= $now if $note eq '' || -s $taplog;
+  if (defined $unnoted && ($note eq '' || $now - $unnoted > 3)) {
+    print STDERR "pump: nothing noted when system audio began\n";
+    ($t0, $unsynced) = ($opened, 1); last;
+  }
+  # No word for that long: record the mic all the same, from the beginning, with
+  # silence for system audio.
+  if ($now - $opened > ($ENV{PUMP_TAP_WAIT_SECS} // 20) && sysopen($pad, $tapfifo, O_WRONLY | O_NONBLOCK)) {
+    print STDERR "pump: no word from system audio, going on without it\n";
+    ($t0, $without, $starved) = ($opened, 1, 0);
+    my $before = $heard_at ? int(($heard_at - $opened) * $RATE) * $BPS : 0;
+    substr($held, length($held) - length($held) % $BPS) = '';
+    $pending = ("\0" x $before) . $held;
+    ($sent, $sil, $real) = (length $pending, $before, length $held);
+    write_state(); last;
+  }
+  # Awake as soon as there is more: a nap here takes longer than the pipe lasts.
+  my $rin = ''; vec($rin, fileno($in), 1) = 1;
+  select($rin, undef, undef, 0.01);
 }
+$held = '';
+my $from = time;                                     # may be long after $t0
 while ($run) {
-  if ($waiting && defined(my $t = tap_began())) {
-    # There it is after all. What has gone out stays where it is (little: without
-    # system audio the mux takes next to nothing), the rest goes on its clock.
+  # Begun, and nothing noted it (see above): when this saw it has to do.
+  $unnoted //= time if $without && -s $taplog;
+  if ($without && defined(my $t = tap_began() // (defined $unnoted && time - $unnoted > 3 ? $unnoted : undef))) {
+    $unsynced = 1 unless defined tap_began();
+    # There it is after all. Its first sample lands behind the silence, so that is
+    # where the mic of that moment has to be: what is queued beyond goes.
+    close $pad;
+    my $keep = $padded * $RATE / $TRATE - $written;
     my $half = -$written % $BPS;                     # a sample may be half written
-    $pending = substr($pending, 0, $half); $carry = '';
-    ($t0, $sent, $starved, $waiting) = ($t, $written + $half, 1, 0);
+    $keep = $half if $keep < $half;
+    $pending = substr($pending, 0, $keep) if $keep < length $pending;
+    $carry = '';
+    $sent = $written + length $pending;
+    ($t0, $without, $settle) = ($t - $padded / $BPS / $TRATE, 0, 1);
     print STDERR "pump: system audio has begun, on its clock now\n";
     write_state();
+  }
+  if ($without && !defined $unnoted) {
+    # In pieces a pipe takes whole or not at all: the tap may begin any moment.
+    my $due = int((time - $t0) * $TRATE) * $BPS - 512;
+    while ($padded <= $due) { syswrite($pad, "\0" x 512) or last; $padded += 512; }
   }
   my $now = time;
   my $target = int(($now - $t0) * $RATE) * $BPS;     # bytes that should exist by now
@@ -592,7 +648,11 @@ while ($run) {
   # stream at the EARLY edge instead of KEEP behind, and the first swap
   # would then move it. Ignore the feeder until that has passed; the fill
   # below puts the stream at KEEP meanwhile.
-  if ($now - $t0 < $WARMUP && length $carry) { $carry = ''; $last_real = int($now); }
+  if (!$without && $now - $from < $WARMUP && length $carry) { $carry = ''; $last_real = int($now); }
+  # Likewise when system audio begins late: ahead of KEEP, it waits there.
+  if ($settle) {
+    if ($sent > $target - $KEEP) { $carry = ''; } else { ($settle, $starved) = (0, 1); }
+  }
   my $usable = length($carry) - (length($carry) % $BPS);
   if ($usable) {
     my $chunk = substr($carry, 0, $usable, '');
@@ -713,7 +773,8 @@ pump_last_real() {
   echo "$v"
 }
 
-# Field $2 of the pump's state (5 = held up, 6 = waiting for system audio): 1 or 0.
+# Field $2 of the pump's state (5 = held up, 6 = without system audio, 7 = not on
+# its clock): 1 or 0.
 pump_flag() {
   local line=() f="${STATE_DIR}/${1}.mic.state"
   if [[ -f "$f" ]]; then read -r -a line < "$f" || true; fi
@@ -854,7 +915,7 @@ watch_recording() {
   local tap_seen=0 tap_lines sys_since=0 sys_missing=0 ev a b
   # Trigger 3 state. feed_pid is "" while there is no feeder to supervise.
   local feed_pid="" feed_started=0 mic_restarts=0 mic_streak=0 mic_next_try=0
-  local mic_gave_up=0 mic_absent_logged=0 now last_real delivered quiet_for alive verdict wait_s patience waiting sys_late=0 began
+  local mic_gave_up=0 mic_absent_logged=0 now last_real delivered quiet_for alive verdict wait_s patience without sys_late=0 began clock_told=0 early
   local gap_log="${STATE_DIR}/${event_id}.mic-gap.log" mic_lost=0 mic_what
   if [[ -f "$pump_pid_file" ]]; then
     LIST_LIMIT=5
@@ -898,13 +959,22 @@ watch_recording() {
     if [[ -f "$pump_pid_file" ]]; then
       now="$(date +%s)"
       # System audio that has not begun is system audio that is missing.
-      waiting="$(pump_flag "$event_id" 6)"
-      if (( waiting == 1 && sys_late == 0 )); then
-        sys_late=1; echo "lost $began" >> "$sys_log"
-        rec_log "$event_id" "system audio has not started — the microphone is recorded"
-      elif (( waiting == 0 && sys_late == 1 )); then
+      without="$(pump_flag "$event_id" 6)"
+      if (( without == 1 && sys_late == 0 )); then
+        sys_late=1
+        rec_log "$event_id" "system audio has not started — the microphone is recorded, with silence for the others"
+        echo "lost $began" >> "$sys_log"
+      elif (( without == 0 && sys_late == 1 )); then
         sys_late=0; echo "gap $began $now" >> "$sys_log"
         rec_log "$event_id" "system audio has started after $(( now - began ))s"
+      fi
+      if (( clock_told == 0 )); then
+        if (( $(pump_flag "$event_id" 7) == 1 )); then
+          clock_told=1; rec_log "$event_id" "nothing noted when system audio began — the two channels may be apart"
+        elif [[ -s "${STATE_DIR}/${event_id}.tap.began" ]]; then
+          clock_told=1; early="$(awk '$2 > 0.1 { print $2 }' "${STATE_DIR}/${event_id}.tap.began")" || true
+          [[ -n "$early" ]] && rec_log "$event_id" "the start of system audio was noted late — the two channels may be up to ${early}s apart"
+        fi
       fi
       # Held up: nobody is listening to the feeder, so its silence means nothing.
       if [[ -n "$feed_pid" ]] && (( $(pump_flag "$event_id" 5) == 0 )); then
@@ -1037,7 +1107,7 @@ start() {
   if [[ "$(cat "${base}.starting" 2>/dev/null)" == "$$" ]]; then
     if [[ $rc -ne 0 ]]; then
       rm -f "${base}.pid" "${base}.tap.pid" "${base}.keep.pid" "${base}.mic.pump.pid" "${base}.mic.pid" \
-        "${base}.vpio.pid" "${base}.file" "${base}.mic.state"
+        "${base}.vpio.pid" "${base}.file" "${base}.mic.state" "${base}.tap.began"
     fi
     rm -f "${base}.starting"
   fi
@@ -1147,8 +1217,25 @@ start_once() {
   # stdin with anything that can't signal EOF.
   local stdin_fifo="${STATE_DIR}/${event_id}.stdin"
   rm -f "$stdin_fifo"; mkfifo "$stdin_fifo"
-  # The pump goes by when this log begins; one from an earlier take must not count.
-  if [[ $use_feeder -eq 1 ]]; then rm -f "${STATE_DIR}/${event_id}.tap.log"; fi
+  local began_note="${STATE_DIR}/${event_id}.tap.began"
+  if [[ $use_feeder -eq 1 ]]; then
+    # The pump goes by when this log begins (one from an earlier take must not
+    # count), and what looks for that has to be looking before the tap runs.
+    rm -f "${STATE_DIR}/${event_id}.tap.log" "$began_note"
+    nohup perl -e "$(tap_clock_program)" "${STATE_DIR}/${event_id}.tap.log" "$began_note" "$stdin_fifo" \
+      >/dev/null 2>> "${STATE_DIR}/${event_id}.mic.log" &
+    local clock_pid=$!
+    for _ in $(seq 1 200); do
+      [[ -e "$began_note" ]] && break
+      kill -0 "$clock_pid" 2>/dev/null || break
+      sleep 0.01
+    done
+    if [[ ! -e "$began_note" ]]; then
+      # Without it nothing is worked out: the mic starts as it did up to 0.8.81.
+      kill -KILL "$clock_pid" 2>/dev/null || true
+      began_note=""
+    fi
+  fi
   nohup bash -c "exec sleep 86400 > '$stdin_fifo'" >/dev/null 2>&1 &
   local keep_pid=$!
 
@@ -1183,7 +1270,7 @@ start_once() {
     mic_fifo="${STATE_DIR}/${event_id}.mic.fifo"
     rm -f "$mic_fifo"; mkfifo "$mic_fifo" "$src_fifo"
     nohup perl -e "$(mic_pump_program)" "$src_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.mic.state" \
-      "${STATE_DIR}/${event_id}.tap.log" >/dev/null 2>> "${STATE_DIR}/${event_id}.mic.log" &
+      "$began_note" "${STATE_DIR}/${event_id}.tap.log" "$fifo" >/dev/null 2>> "${STATE_DIR}/${event_id}.mic.log" &
     pump_pid=$!
     echo "$pump_pid" > "${STATE_DIR}/${event_id}.mic.pump.pid"
     local feeder_rc=0
@@ -1192,7 +1279,7 @@ start_once() {
       kill -TERM "$tap_pid"  2>/dev/null || true
       kill -TERM "$keep_pid" 2>/dev/null || true
       kill -TERM "$pump_pid" 2>/dev/null || true
-      rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "$src_fifo"
+      rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "$src_fifo" "${STATE_DIR}/${event_id}.tap.began"
       rec_log "$event_id" "mic: no input device found${MIC_NOTE:+ ($MIC_NOTE)}"
       echo "[record-meet] no microphone device found" >&2
       return 2
@@ -1284,7 +1371,7 @@ start_once() {
     [[ -n "$vpio_pid" ]] && kill -TERM "$vpio_pid" 2>/dev/null || true
     [[ -n "$feed_pid" ]] && kill_feeder "$feed_pid"
     [[ -n "$pump_pid" ]] && kill -TERM "$pump_pid" 2>/dev/null || true
-    rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.micsrc.fifo" "${STATE_DIR}/${event_id}.mic.pid"
+    rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.micsrc.fifo" "${STATE_DIR}/${event_id}.mic.pid" "${STATE_DIR}/${event_id}.tap.began"
     echo "[record-meet] ffmpeg died on startup — see ${STATE_DIR}/${event_id}.ffmpeg.log" >&2
     # Only the default layout's raw mic leg can be retried on another device.
     [[ $use_vpio -eq 0 && $use_feeder -eq 0 ]] && START_FAILED_AT="mux"
@@ -1296,7 +1383,7 @@ start_once() {
     [[ -n "$vpio_pid" ]] && kill -TERM "$vpio_pid" 2>/dev/null || true
     [[ -n "$feed_pid" ]] && kill_feeder "$feed_pid"
     [[ -n "$pump_pid" ]] && kill -TERM "$pump_pid" 2>/dev/null || true
-    rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.micsrc.fifo" "${STATE_DIR}/${event_id}.mic.pid"
+    rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.micsrc.fifo" "${STATE_DIR}/${event_id}.mic.pid" "${STATE_DIR}/${event_id}.tap.began"
     echo "[record-meet] coreaudio-tap died on startup — see ${STATE_DIR}/${event_id}.tap.log" >&2
     echo "                Likely: Screen Recording permission not granted." >&2
     return 3
@@ -1351,7 +1438,7 @@ start_once() {
       kill_feeder "$feed_pid"
       kill -TERM "$pump_pid" 2>/dev/null || true
       rm -f "$fifo" "$stdin_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.micsrc.fifo" \
-        "${STATE_DIR}/${event_id}.mic.pid" "${STATE_DIR}/${event_id}.vpio.pid" "${STATE_DIR}/${event_id}.mic.state"
+        "${STATE_DIR}/${event_id}.mic.pid" "${STATE_DIR}/${event_id}.vpio.pid" "${STATE_DIR}/${event_id}.mic.state" "${STATE_DIR}/${event_id}.tap.began"
       rec_log "$event_id" "mic: the feeder delivered no audio at start — not recording"
       echo "[record-meet] microphone delivered no audio on startup — see ${STATE_DIR}/${event_id}.mic.log" >&2
       echo "                Likely: Microphone permission not granted, or the input device went away." >&2
@@ -1530,7 +1617,7 @@ stop() {
   fi
   for kid in $start_kids; do kill -TERM "$kid" 2>/dev/null || true; done
   rm -f "$pid_file" "$tap_pid_file" "$keep_pid_file" "$watch_pid_file" "$vpio_pid_file" "$audio_marker" "$fifo" "$stdin_fifo" "$mic_fifo" \
-    "$mic_pid_file" "$pump_pid_file" "$src_fifo" "${STATE_DIR}/${event_id}.mic.state"
+    "$mic_pid_file" "$pump_pid_file" "$src_fifo" "${STATE_DIR}/${event_id}.mic.state" "${STATE_DIR}/${event_id}.tap.began"
   echo "[record-meet] stopped $event_id" >&2
   [[ -z "$file" && -n "$start_pid" ]] && return 0   # ended before there was one
   [[ -n "$file" ]] && printf '%s\n' "$file"
