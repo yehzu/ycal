@@ -472,9 +472,10 @@ resolve_mic() {
 # The pump, as a perl program (perl ships with macOS; start() falls back to
 # the direct layout without it). Kept inside this file so that the three
 # files yCal syncs into ~/.ycal stay three.
-#   argv: <source fifo> <mux fifo> <state file>
+#   argv: <source fifo> <mux fifo> <state file> <the tap's log>
 #   env:  PUMP_LATE_MS (default 150), PUMP_KEEP_MS (default 60),
-#         PUMP_EARLY_MS (default 20), PUMP_QUEUE_SECS (default 30)
+#         PUMP_EARLY_MS (default 20), PUMP_QUEUE_SECS (default 30),
+#         PUMP_TAP_WAIT_SECS (default 20)
 # The state file is one line, rewritten about once a second:
 #   <epoch of last real mic data, 0 = none yet> <real bytes> <silence bytes> <dropped bytes> <held up>
 # held up = 1 while the mux takes nothing and the queue is full: the feeder is
@@ -482,8 +483,8 @@ resolve_mic() {
 mic_pump_program() {
   cat <<'PERL'
 use strict; use warnings;
-use Fcntl; use Time::HiRes qw(time);
-my ($src, $out, $state) = @ARGV;
+use Fcntl; use Time::HiRes qw(time stat);
+my ($src, $out, $state, $taplog) = @ARGV;
 my $RATE = 48000; my $BPS = 4;                       # 48 kHz mono float32
 # The stream runs KEEP behind the wall clock. It is put there at the start
 # and again by every fill, so a feeder that takes over after a gap lands
@@ -504,25 +505,8 @@ sysopen(my $o, $out, O_WRONLY) or die "pump: open $out: $!\n";
 fcntl($o, F_SETFL, fcntl($o, F_GETFL, 0) | O_NONBLOCK);
 # Whatever the feeder queued before the mux was ready is stale: drop it.
 { my $junk; 1 while (sysread($in, $junk, 65536)); }
-my $t0 = time; my $sent = 0;
 my ($pending, $carry) = ('', '');
 my ($real, $sil, $drop, $last_real, $last_state) = (0, 0, 0, 0, 0);
-# What waits here is heard late by as much. A mux that was held up works it
-# off, for the tap back-fills what was missed. A tap that only STARTED late
-# does not: then the queue stays, and once it is full nearly every sample is
-# replaced by silence, for good (seen on an overloaded Mac, tap 9 s late, the
-# file as long as the meeting). So: a queue that never got under LAG, and is as
-# long as 3 s before although the mux read at normal speed, is there to stay.
-# One that grows or shrinks is a mux on a busy Mac. Drop it, and count the
-# time from here — less what the full FIFO holds, which can only be let run out.
-# Only until the queue has been short for a whole 3 s (for a moment it can be
-# at any time): from then on the tap is known to be running, and a queue is a
-# busy Mac, which the tap makes up for. Cutting there once left the channels
-# seconds apart for good.
-my $drained = 0;
-my $LAG = int($RATE * 0.25) * $BPS;
-my $FIFO = int($RATE * 0.3) * $BPS;
-my ($win_t, $win_out, $win_min, $win_max, $min_before) = ($t0, 0, $MAXPEND * 2, 0, 0);
 my $full = 0;
 sub write_state {
   if (open(my $s, '>', "$state.tmp")) {
@@ -531,6 +515,30 @@ sub write_state {
   }
 }
 write_state();
+# Both channels have to begin at the same moment, and the tap may start seconds
+# after the mux has opened this pipe: whatever went in before would push the mic
+# back by as much for the whole recording. The tap says when its clock starts, in
+# the first line of its log. Nothing is written until then, and then this clock
+# starts at that time. Never worked out from how the mux reads: a tap that is
+# late and a mux that is stuck look the same from here.
+my ($t0, $sent, $opened) = (undef, 0, time);
+while ($run && !defined $t0) {
+  my @log = stat($taplog);
+  my $now = time;
+  if (@log && $log[7] > 0) { $t0 = $log[9] < $now ? $log[9] : $now; last; }
+  if ($now - $opened > ($ENV{PUMP_TAP_WAIT_SECS} // 20)) {
+    print STDERR "pump: no word from system audio, starting without it\n";
+    $t0 = $now; last;
+  }
+  # The mic is there all the same: `start` is waiting to hear that.
+  my $heard = 0;
+  while (sysread($in, my $junk, 65536)) { $heard = 1; }
+  if ($heard) {
+    my $new = !$last_real; $last_real = int($now);
+    if ($new || $now - $last_state >= 1) { $last_state = $now; write_state(); }
+  }
+  select(undef, undef, undef, 0.01);
+}
 while ($run) {
   my $now = time;
   my $target = int(($now - $t0) * $RATE) * $BPS;     # bytes that should exist by now
@@ -574,27 +582,9 @@ while ($run) {
   }
   while (length $pending) {
     my $w = syswrite($o, $pending);
-    if (defined $w) { substr($pending, 0, $w, ''); $win_out += $w; next; }
+    if (defined $w) { substr($pending, 0, $w, ''); next; }
     $run = 0 if $!{EPIPE};                           # the mux is gone
     last;                                            # EAGAIN: the pipe is full
-  }
-  $win_min = length($pending) if length($pending) < $win_min;
-  $win_max = length($pending) if length($pending) > $win_max;
-  if ($now - $win_t >= 3) {
-    my $speed = $win_out / (($now - $win_t) * $RATE * $BPS);
-    my $normal = $speed > 0.8 && $speed < 1.2;
-    $drained = 1 if $normal && $win_max <= $LAG;
-    my $steady = abs($win_min - $min_before) <= 0.1 * $RATE * $BPS;
-    $min_before = $win_min;
-    if (!$drained && $normal && $steady && $win_min > $LAG) {
-      my $cut = $win_min - $win_min % $BPS;          # whole samples: the first may be half written
-      my $behind = $target - $sent - $KEEP; $behind = 0 if $behind < 0;
-      substr($pending, 0, $cut, ''); $sent -= $cut; $drop += $cut;
-      $behind += $FIFO;
-      $t0 += ($cut + $behind) / ($RATE * $BPS);
-      printf STDERR "pump: system audio runs %.1f s behind the clock, following it\n", ($cut + $behind) / ($RATE * $BPS);
-    }
-    ($win_t, $win_out, $win_min, $win_max) = ($now, 0, $MAXPEND * 2, 0);
   }
   if (($first && $last_real) || $now - $last_state >= 1) { $last_state = $now; write_state(); }
   # Sleep on the file descriptors, not on the clock alone: wake as soon as
@@ -1114,6 +1104,8 @@ start_once() {
   # stdin with anything that can't signal EOF.
   local stdin_fifo="${STATE_DIR}/${event_id}.stdin"
   rm -f "$stdin_fifo"; mkfifo "$stdin_fifo"
+  # The pump goes by when this log begins; one from an earlier take must not count.
+  if [[ $use_feeder -eq 1 ]]; then rm -f "${STATE_DIR}/${event_id}.tap.log"; fi
   nohup bash -c "exec sleep 86400 > '$stdin_fifo'" >/dev/null 2>&1 &
   local keep_pid=$!
 
@@ -1148,7 +1140,7 @@ start_once() {
     mic_fifo="${STATE_DIR}/${event_id}.mic.fifo"
     rm -f "$mic_fifo"; mkfifo "$mic_fifo" "$src_fifo"
     nohup perl -e "$(mic_pump_program)" "$src_fifo" "$mic_fifo" "${STATE_DIR}/${event_id}.mic.state" \
-      >/dev/null 2>> "${STATE_DIR}/${event_id}.mic.log" &
+      "${STATE_DIR}/${event_id}.tap.log" >/dev/null 2>> "${STATE_DIR}/${event_id}.mic.log" &
     pump_pid=$!
     echo "$pump_pid" > "${STATE_DIR}/${event_id}.mic.pump.pid"
     local feeder_rc=0

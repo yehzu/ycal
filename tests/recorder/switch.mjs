@@ -55,6 +55,7 @@ fs.writeFileSync(GEN, `
 const fs = require('node:fs');
 const [rate, freq, mute] = [+process.argv[2], +process.argv[3], process.argv[4]];
 const t0 = Date.now(); let sent = 0;
+if (rate === 16000) fs.writeSync(2, 'stand-in tap: starting\\n');   // like coreaudio-tap, as its clock starts
 setInterval(() => {
   let need = Math.floor((Date.now() - t0) * rate / 1000) - sent; if (need <= 0) return;
   if (mute && fs.existsSync(mute)) { sent += need; return; }
@@ -142,8 +143,7 @@ const SCENARIOS = {
     const m = mac('vanished', ['AirPods', 'Built-in'], 'AirPods');
     const s = await m.start();
     same('vanished: the default input records', [s.code, m.opened()], [0, ['own 0']]);
-    // Past the first seconds, in which the channels are still being laid side by side.
-    await sleep(12_000);
+    await sleep(4000);
     // From here on yCal's ffmpeg no longer says its version: asking again
     // would end on the old one on PATH.
     fs.writeFileSync(path.join(m.dir, 'no-own'), '');
@@ -186,66 +186,73 @@ const SCENARIOS = {
   // (they did, by up to 13 s and for good), and the user must stay on it.
   async busy() {
     const m = mac('busy', ['AirPods'], 'AirPods');
-    await m.start({ BEEP: '1' }); await sleep(12_000);
+    // The log of an earlier take of the same meeting is still there.
+    fs.mkdirSync(m.state, { recursive: true });
+    const tapLog = path.join(m.state, `${m.id}.tap.log`);
+    fs.writeFileSync(tapLog, 'earlier\n'); const earlier = fs.statSync(tapLog).ino;
+    await m.start({ BEEP: '1' });
+    check('busy: the log of an earlier take was gone before this one began', fs.statSync(tapLog).ino !== earlier);
+    await sleep(12_000);
     const mux = m.pid('pid'), until = Date.now() + 24_000;
     while (Date.now() < until) { process.kill(mux, 'SIGSTOP'); await sleep(350); process.kill(mux, 'SIGCONT'); await sleep(6); }
     await sleep(18_000); await m.stop();
-    // From when the channels have been laid side by side to the last whole beep.
+    // Whole beeps only: not one the recording starts or ends in.
     const { len } = m.silences(1);
-    const [mic, sys] = [0, 1].map((c) => m.beeps(c).filter((t) => t > 9 && t < len - 1.5));
+    const [mic, sys] = [0, 1].map((c) => m.beeps(c).filter((t) => t > 1 && t < len - 1.5));
     const apart = mic.map((t, i) => Math.round((t - sys[i]) * 1000));
     console.log(`     busy Mac: beeps on mic at ${mic.map((t) => t.toFixed(1)).join(' ')}, mic−system ${apart.join(' ')} ms`);
     check('busy: every beep is on both channels', mic.length >= 4 && mic.length === sys.length, `${mic}\n       ${sys}`);
-    check('busy: afterwards the channels are where they were, to 100 ms', Math.abs(apart.at(-1) - apart[0]) <= 100, apart.join());
+    check('busy: before, during and after it the channels are together, to 150 ms', apart.every((x) => Math.abs(x) <= 150), apart.join());
     check('busy: the microphone was heard throughout', m.silences(0).gaps.length === 0, JSON.stringify(m.silences(0)));
     same('busy: no loss is noted, the microphone is left alone', [m.gaps(), m.opened()], ['', ['own 0']]);
   },
-  // The pump alone, where the reader can be told what to do. `slow`: 0.85x for
-  // 12 s in the middle. `held`: 1 s behind for as long. `stall`: nothing for 3 s,
-  // then 1.05x. None of them is system audio that started late, so nothing may move. `late` is: 1 s, with a moment
-  // in which the queue runs short, as it does on a busy Mac.
+  // The pump alone, where the reader and the start of system audio can be set.
+  // However the file is written, the mic must sit on the tap's clock.
   async pump() {
     const dir = path.join(SCRATCH, 'pump'); fs.mkdirSync(dir);
     const f = path.join(dir, 'run.cjs');
     fs.writeFileSync(f, `
 const fs = require('node:fs'), { spawn, spawnSync } = require('node:child_process'), C = fs.constants;
-const [, , program, mode] = process.argv, R = 48000;
-const [src, out, state] = ['src', 'out', 'state'].map((x) => ${JSON.stringify(dir)} + '/' + mode + '.' + x);
+const [, , program, name, spec] = process.argv, R = 48000;
+const [src, out, state, log] = ['src', 'out', 'state', 'log'].map((x) => ${JSON.stringify(dir)} + '/' + name + '.' + x);
+const { tap, due: body } = JSON.parse(spec), due = new Function('t', 'return ' + body);
 spawnSync('mkfifo', [src, out]);
 const rd = fs.openSync(out, C.O_RDONLY | C.O_NONBLOCK), wr = fs.openSync(src, 'r+');
-let said = ''; const pump = spawn('perl', ['-e', program, src, out, state]); pump.stderr.on('data', (d) => { said += d; });
-// Seconds of audio the reader has taken by t.
-const due = {
-  slow: (t) => (t < 4 || t > 16 ? 1e6 : 4 + (t - 4) * 0.85),
-  held: (t) => (t > 6 && t < 18 ? t - 1 : 1e6),
-  stall: (t) => (t < 3 ? 0 : (t - 3) * 1.05),
-  late: (t) => (t < 1 ? 0 : t - 1 + (t > 2.5 ? 0.9 * Math.max(0, 1 - (t - 2.5) / 0.9) : 0)),
-}[mode];
+let said = ''; const pump = spawn('perl', ['-e', program, src, out, state, log], { env: { ...process.env, PUMP_TAP_WAIT_SECS: '8' } }); pump.stderr.on('data', (d) => { said += d; });
 const t0 = performance.now(), b = Buffer.alloc(R * 4);
-let sent = 0, pos = 0, off = 0;
+let sent = 0, pos = 0, off = 0, began = null;
 setInterval(() => {              // every sample says when it was made
   const t = (performance.now() - t0) / 1000, n = Math.min(R, Math.floor(t * R) - sent), w = Buffer.alloc(n * 4);
+  if (began === null && tap !== null && t >= tap) { fs.writeFileSync(log, 'starting'); began = t; }
   for (let i = 0; i < n; i++) w.writeFloatLE((sent + i) / R, i * 4);
   if (n > 0) { fs.writeSync(wr, w); sent += n; }
-  for (;;) {
+  for (;;) {                     // due(t): seconds of audio the reader has taken by t
     const want = Math.min(4800, Math.floor(due(t) * R) - pos); if (want < 1) break;
     let k; try { k = fs.readSync(rd, b, 0, want * 4); } catch { break; }
     if (k < 4) break;            // the pump writes whole samples, so what is read is whole too
     const v = b.readFloatLE(0); if (v > 0) off = v - pos / R; pos += k / 4;
   }
-  if (t > 21) { pump.kill(); console.log(JSON.stringify({ off: Math.round(off * 1000), said })); process.exit(0); }
+  if (t > 21) { pump.kill(); console.log(JSON.stringify({ off: Math.round((off - (began ?? 0)) * 1000), said })); process.exit(0); }
 }, 10);
 `);
-    const run = (mode) => new Promise((done) => {
-      let o = ''; const p = spawn(NODE, [f, lib('mic_pump_program'), mode]);
+    const cases = {
+      'written at 0.85x for 12 s': [0, 't < 4 || t > 16 ? 1e6 : 4 + (t - 4) * 0.85'],
+      '1 s behind for 12 s': [0, 't > 6 && t < 18 ? t - 1 : 1e6'],
+      '1 s behind from the start, for 14 s': [0, 't < 14 ? Math.max(0, t - 1) : 1e6'],
+      ...Object.fromEntries(['1.00', '1.02', '1.03', '1.05'].map((x) => [`stuck for 3 s at the start, then ${x}x`, [0, `t < 3 ? 0 : (t - 3) * ${x}`]])),
+      'system audio 1 s late': [1, 't < 1 ? 0 : t - 1'],
+      'system audio 4 s late, the file stuck for 2 s more': [4, 't < 6 ? 0 : (t - 6) * 1.02'],
+      'system audio 1 s late, the queue short for a moment': [1, 't < 1 ? 0 : t - 1 + (t > 2.5 ? 0.9 * Math.max(0, 1 - (t - 2.5) / 0.9) : 0)'],
+    };
+    const run = (name, [tap, due]) => new Promise((done) => {
+      let o = ''; const p = spawn(NODE, [f, lib('mic_pump_program'), name.replace(/\W/g, ''), JSON.stringify({ tap, due })]);
       p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { o += d; });
       p.on('exit', () => { try { done(JSON.parse(o)); } catch { done({ off: NaN, said: o }); } });
     });
-    const [slow, held, stall, late] = await Promise.all(['slow', 'held', 'stall', 'late'].map(run));
-    check('pump: a file written slowly for a while moves nothing', Math.abs(slow.off) <= 300 && slow.said === '', JSON.stringify(slow));
-    check('pump: …nor one that stays 1 s behind for a while', Math.abs(held.off) <= 300 && held.said === '', JSON.stringify(held));
-    check('pump: …nor one that is stuck at the start and catches up slowly', Math.abs(stall.off) <= 300 && stall.said === '', JSON.stringify(stall));
-    check('pump: system audio 1 s late is followed, though the queue ran short for a moment', Math.abs(late.off - 1000) <= 400, JSON.stringify(late));
+    const got = await Promise.all([...Object.entries(cases), ['silent', [null, '1e6']]].map((c) => run(...c)));
+    Object.keys(cases).forEach((name, i) => check(`pump: ${name}: the mic is on the clock of system audio, to 120 ms`, Math.abs(got[i].off) <= 120 && got[i].said === '', JSON.stringify(got[i])));
+    const none = got.at(-1);
+    check('pump: system audio that never says it started is not waited for without end', none.off > 7500 && none.off < 9500 && /no word from system audio/.test(none.said), JSON.stringify(none));
   },
   // The file not written at all for a while says nothing about the microphone.
   async muxStuck() {
@@ -283,10 +290,10 @@ setInterval(() => {              // every sample says when it was made
   },
   // ── the start: whatever the default layout records must be recorded ────
   async startDead() {
-    const m = mac('startdead', ['First', 'Second', 'Default'], 'Default');
-    m.set('dead', 2);
+    const m = mac('startdead', ['Default', 'Second', 'Third'], 'Default');
+    m.set('dead', 0);
     const s = await m.start();
-    same('start: the default input cannot be opened, the first device records', [s.code, m.opened()], [0, ['own 2', 'own 0']]);
+    same('start: the default input cannot be opened, the next device records', [s.code, m.opened()], [0, ['own 0', 'own 1']]);
     await sleep(2500); await m.stop();
     same('…nothing is noted as lost', m.gaps(), '');
   },
@@ -299,10 +306,10 @@ setInterval(() => {              // every sample says when it was made
   },
   // The one the user expects gets longer than those tried after it.
   async startSlowFirst() {
-    const m = mac('startslowfirst', ['Built-in', 'AirPods'], 'AirPods');
-    m.set('mute', 1); setTimeout(() => m.set('mute', 1, false), 3500);
+    const m = mac('startslowfirst', ['AirPods', 'Built-in'], 'AirPods');
+    m.set('mute', 0); setTimeout(() => m.set('mute', 0, false), 3500);
     const s = await m.start();
-    same('start: the default input is slow to open — it is waited for', [s.code, m.opened()], [0, ['own 1']]);
+    same('start: the default input is slow to open — it is waited for', [s.code, m.opened()], [0, ['own 0']]);
     await m.stop();
   },
   // `stop` while `start` is still trying one microphone after the other.
