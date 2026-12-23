@@ -70,6 +70,20 @@ export function timeMap(p: PacketTimes): TimeMap {
   return { real, decoded, audioSec: at.length * u, wallSec: high + u, maxShiftSec };
 }
 
+/**
+ * Decoded second (the index) → the second a line that starts there gets. Down,
+ * never up: a click should land just before the sentence, not in it. Under a
+ * second's difference is the packets' jitter: the stamp stays. Never backwards.
+ */
+function realSeconds(map: TimeMap, upTo: number): number[] {
+  const out: number[] = [];
+  for (let t = 0; t <= upTo; t++) {
+    const r = map.real(t);
+    out.push(Math.max(out[t - 1] ?? 0, Math.abs(r - t) < 1 ? t : Math.floor(r)));
+  }
+  return out;
+}
+
 const STAMP_RE = /^\[(\d+):(\d+)(?::(\d+))?\]/;
 const pad2 = (n: number): string => String(n).padStart(2, '0');
 const secondsOf = (m: RegExpExecArray): number => (m[3] ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2]);
@@ -142,8 +156,8 @@ export function judgeTranscript(text: string, map: TimeMap, opts: { record: Time
   if (decoded.some((t, i) => i > 0 && t < decoded[i - 1])) return { kind: 'skip', why: 'out-of-order' };
   // Words after the last sound: made from another recording, or moved already.
   if (decoded[decoded.length - 1] > map.audioSec + 5) return { kind: 'skip', why: 'not-this-audio' };
-  // Down, never up: a click should land just before the sentence, not in it.
-  const real = decoded.map((t) => Math.floor(map.real(t)));
+  const seconds = realSeconds(map, decoded[decoded.length - 1]), real = decoded.map((t) => seconds[t]);
+  if (real.every((r, i) => r === decoded[i])) return { kind: 'fine', why: 'no-shift' };
   const fixed = withStamps(text, real);
   if (withoutStamps(fixed) !== withoutStamps(text)) throw new Error('more than the times would change');
   const last = decoded.length - 1;
@@ -154,7 +168,5 @@ export function judgeTranscript(text: string, map: TimeMap, opts: { record: Time
 /** One line per decoded second, its real second: what post-meet.sh moves a fresh transcript's stamps with. null = nothing to move. */
 export function secondsTable(map: TimeMap): string | null {
   if (map.maxShiftSec < MIN_SHIFT_SEC) return null;
-  const out: number[] = [];
-  for (let t = 0; t <= Math.ceil(map.audioSec) + 60; t++) out.push(Math.floor(map.real(t)));
-  return out.join('\n') + '\n';
+  return realSeconds(map, Math.ceil(map.audioSec) + 60).join('\n') + '\n';
 }

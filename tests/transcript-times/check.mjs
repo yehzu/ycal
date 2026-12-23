@@ -78,6 +78,18 @@ check('A: no holes: nothing to move, and no table for the script', (() => { cons
   let back = 0; for (let t = 1; t < m.audioSec; t++) if (m.real(t) < m.real(t - 1)) back++;
   check('A: packet times that jitter never make a line start before the one above it', back === 0, back);
 }
+{
+  // As recorded on 2026-12-14: 40 s in, the file's clock runs 50 s ahead, and the sound catches up over the next minutes. Nothing is missing.
+  const n = Math.round(1800 / U), pts = Array.from({ length: n }, (_, i) => { const t = i * U; return t + (t < 40 ? 0 : Math.max(-0.3, 50 - (t - 40) / 8)); });
+  const m = T.timeMap({ rate: 48000, pts }), v = T.judgeTranscript('[00:30] Me: a\n[01:00] Me: b\n[05:00] Me: c\n[15:00] Me: d\n[29:00] Me: e\n', m, { record: null, at: AT });
+  check('A: a clock that ran ahead and was caught up with: the lines in that stretch move, those before and after keep their second',
+    Math.abs(m.audioSec - m.wallSec) < 1 && eq(v.record?.real, [30, 107, 317, 900, 1740]), v);
+}
+{
+  // A recording as it should be: every packet there, its time off by some milliseconds.
+  const p = packets(3600, () => false), m = T.timeMap({ rate: 48000, pts: p.pts.map((t, i) => t + Math.sin(i) * 0.02) });
+  check('A: a sound recording with the usual jitter: nothing to do', T.secondsTable(m) === null && T.judgeTranscript(LINES, m, { record: null, at: AT }).why === 'no-shift', m.maxShiftSec);
+}
 check('A: ffprobe\'s output', eq(T.parsePacketTimes('packet,0.000000\npacket,N/A\npacket,0.021333,\nstream,48000\n'), { rate: 48000, pts: [0, 0.021333] }) && T.parsePacketTimes('') === null);
 {
   // a cut of 600–1500 s taken out of a recording with holes
