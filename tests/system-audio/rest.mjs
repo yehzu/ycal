@@ -138,6 +138,8 @@ J
     [lines[0], '[gap 11:04–11:05] system audio missing, mic only', ...lines.slice(1), '[gap 11:19–12:30] system audio missing, mic only']);
   const NOTICE = '> ⚠ System audio missing 11:04–11:05, 11:19–12:30 — only the microphone was recorded then, so this note may be incomplete.\n\n';
   same('the note says so in its first line, the rest as it was', m.summary, NOTICE + plain.summary);
+  const M = await load('src/shared/noteMarkdown.ts');
+  same('Notes shows that line above the summary, unfolded', M.arrangeNote(M.splitSections(m.summary)).open.map((x) => x.body.split('\n')[0]).slice(0, 1), [NOTICE.trim()]);
   check('the model is told not to read it as silence', /Do not read it as silence/.test(m.prompt) && !/Do not read it as silence/.test(plain.prompt));
   const again = notes(POST, { YCAL_SUMMARY_ONLY: '1' }, m.dir);
   same('Re-summarize: said again, once; the transcript untouched', [again.summary, again.transcript], [m.summary, m.transcript]);
