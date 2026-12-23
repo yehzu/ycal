@@ -275,9 +275,14 @@ export interface FoundMessage {
   link: string;
 }
 
-/** Replies read from the source → the refs not there yet. Never rewrites one. */
+/**
+ * Replies read from the source → the refs not there yet. Never rewrites one.
+ * `live`: is anything still filed under this intent? A chat read for one row
+ * can hold a reply that belongs to another.
+ */
 export function replyOps(
   raw: unknown, where: { source: string; workspace: string; chat: string; scope: ReplyScope }, found: readonly FoundMessage[],
+  live: (intentId: string) => boolean = () => true,
 ): LwwOp[] {
   const ix = indexRefs(raw);
   const ops = new Map<string, LwwOp>();
@@ -285,7 +290,8 @@ export function replyOps(
     const key = messageKey(where.source, where.workspace, where.chat, f.id);
     if (ix.refs.has(key) || ix.removed.has(key) || !finite(f.at)) continue;
     const row = rowForReply(ix, { ...where, at: f.at, thread: f.thread });
-    if (!row || !ix.rows.get(row)!.intentId) continue;
+    const to = row && ix.rows.get(row)!.intentId;
+    if (!to || !live(to)) continue;
     ops.set(key, { key, value: refValue({ dir: 'in', scope: where.scope, at: f.at, thread: f.thread, by: f.by, link: f.link, row: null, draft: null }) });
   }
   return [...ops.values()];

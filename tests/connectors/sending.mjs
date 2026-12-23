@@ -227,6 +227,16 @@ const drafts = (m) => m.service.view().drafts;
   const h = mac(); const o = draft({ target: OFFICE, text: 'OK' }); await late(h, o); await wait(h, 75_000); h.now.t += HOUR; h.connector.say('C1', 'OK', { by: M.FAKE_ME });
   check('the same words typed in Slack an hour later are not taken for it', (await press(h, o)).ok && mine(h).length === 2);
 }
+{ // switched off while one is being looked for (automated review)
+  for (const landed of [true, false]) {
+    const m = mac(); const d = draft({ target: OFFICE, text: 'Looking' }); m.service.saveDraft(d); m.connector.failNextSend(E('error', { sent: 'unknown' }), landed);
+    const find = m.connector.findSent; m.connector.findSent = async () => { throw E('error'); }; await press(m, d); m.now.t += 2 * MIN;
+    m.connector.findSent = async (...a) => { const r = await find(...a); m.on = false; return r; }; const disk = m.disk.drafts, w = m.refWrites; await m.service.tick();
+    check(`switched off while ${landed ? 'a sent' : 'an unsent'} message is being looked for: nothing is written`, m.disk.drafts === disk && m.refWrites === w);
+    m.on = true; m.connector.findSent = find; m.now.t += 2 * MIN; await m.service.tick(); m.now.t += 2 * MIN; await m.service.tick();
+    check('…on again: it goes on from there', landed ? drafts(m).length === 0 && rows(m).length === 1 : drafts(m)[0].state === 'not-sent', drafts(m));
+  }
+}
 { // another key while a message is being prepared, or looked for (automated review)
   const other = async () => ({ workspace: 'W2', workspaceName: '', userName: 'other', missing: [] });
   const m = mac(); const d = draft({ target: PRIYA, text: 'As me' }); m.service.saveDraft(d); const open = m.connector.open;

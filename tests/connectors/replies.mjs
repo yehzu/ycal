@@ -294,6 +294,12 @@ void JONAS;
     x.service.focus([]); x.archived.clear(); x.intents.add('office'); for (let k = 0; k < 8; k++) { x.now.t += 6 * MIN; await x.service.tick(); }
     check('…back again: what was said meanwhile comes in', rows(x).flatMap(texts).includes('late') && rows(x).flatMap(texts).includes('late too'), rows(x).map(texts));
   }
+  { // one person written to from two intents, the later one archived
+    const m = mac(); await write(m, { target: PRIYA, text: 'from office' }); m.now.t += MIN; await write(m, { target: PRIYA, text: 'from hiring', intentId: 'hiring' }); m.archived.add('hiring');
+    m.now.t += MIN; m.connector.say('DU1', 'answer'); m.now.t += 6 * MIN; const w = m.refWrites; await m.service.tick();
+    check('a reply that belongs to an archived intent is not filed when the other one is read', m.connector.calls.includes('fetchReplies') && m.refWrites === w && !rows(m).flatMap(texts).includes('answer'), rows(m).map(texts));
+    m.archived.clear(); m.now.t += 6 * MIN; await m.service.tick(); check('…it is once that one is back, under its own', texts(rows(m).find((r) => r.intentId === 'hiring')).includes('answer'));
+  }
   const o = mac(); o.on = false; check('off: disconnecting is refused, the key stays', !o.service.disconnect('slack').ok && o.connector.hasKey());
 }
 { // a chat that can't be read says so, it doesn't load for ever

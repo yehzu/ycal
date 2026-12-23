@@ -191,6 +191,16 @@ const netError = (code, syscall) => Object.assign(new TypeError('fetch failed'),
   Object.assign(s.msgs[0], { subtype: 'tombstone', text: 'This message was deleted.', user: 'USLACKBOT' }); await readNow(m);
   check('your message deleted in Slack, replies left: shown as deleted, not as Slack\'s own words', rows(m)[0].messages[0].deleted && rows(m)[0].messages[0].text === null && texts(rows(m)[0])[1] === 'reply', rows(m)[0].messages);
 }
+{ // an answer to the old key that comes after the new one was checked
+  const w = world(); let release, first = true;
+  w.s.hook = async (method) => { if (method === 'auth.test' && first) { first = false; await new Promise((r) => { release = r; }); w.s.next = { on: 'auth.test', body: { ok: true, url: 'https://old.slack.com/', team: 'Old', team_id: 'TOLD', user: 'old', user_id: 'UOLD' } }; } };
+  const late = w.connector.check(); await new Promise((r) => setTimeout(r, 5)); w.connector.setKey('another'); await w.connector.check(); release(); await late;
+  const sent = await w.connector.send({ chat: 'C1', scope: 'thread' }, 'hello', { thread: null });
+  check('a late answer to the old key does not make you somebody else', sent.by === 'U0' && sent.link.startsWith('https://northwind.slack.com/'), sent);
+  const x = world(); let go; x.s.hook = async (method) => { if (method === 'auth.test' && !go) await new Promise((r) => { go = r; }); };
+  const out = x.connector.send({ chat: 'C1', scope: 'thread' }, 'hello', { thread: null }).then(() => 'sent', (e) => e.sent); await new Promise((r) => setTimeout(r, 5)); x.connector.setKey('another'); go();
+  check('another key before it left: not sent, and says so', await out === 'no' && x.s.msgs.length === 0);
+}
 { // a bot's key would send as the bot
   const { s, m, key } = world(); s.next = { on: 'auth.test', body: { ok: true, url: 'https://northwind.slack.com/', team_id: 'T1', user_id: 'U9', bot_id: 'B1' } };
   const r = await m.service.connect('slack', 'a-bot-key'); check('a bot token is refused, and the one before it stays', !r.ok && r.error === 'refused' && key() === TOKEN, r);

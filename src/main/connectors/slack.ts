@@ -93,28 +93,36 @@ export function slackText(raw: string, nameOf: (id: string) => string | null): s
 
 export function createSlackConnector(ports: SlackPorts): Connector {
   const now = ports.now ?? Date.now;
-  let me: Me | null = null;
-  let users: { at: number; list: SlackUser[] } | null = null;
-  /** Everybody whose name was needed so far. */
-  const people = new Map<string, SlackUser>();
+  /**
+   * All that is known through one key. Another key starts a new one, and a
+   * late answer to the old key is written to the old one: whoever asks takes
+   * `cur` once, before the first wait.
+   */
+  const fresh = () => ({
+    me: null as Me | null,
+    users: null as { at: number; list: SlackUser[] } | null,
+    /** Everybody whose name was needed so far. */
+    people: new Map<string, SlackUser>(),
+    channels: null as { at: number; list: SlackChannel[] } | null,
+    chatNames: new Map<string, string>(),
+    /** Slack's limits are per method: until when each one is not to be asked. */
+    rest: new Map<string, number>(),
+    /**
+     * Threads in direct chats, by chat and first message, as last read. A chat
+     * can hold dozens, each a request of its own: only those that changed are
+     * read again, and what was read before Slack asked to wait is not lost.
+     */
+    threads: new Map<string, { sig: string; at: number; list: SlackMessage[] }>(),
+  });
+  let cur = fresh();
   /** Slack's clock minus this Mac's, from the Date of its answers. */
   let ahead: number | null = null;
-  let channels: { at: number; list: SlackChannel[] } | null = null;
-  const chatNames = new Map<string, string>();
-  /** Slack's limits are per method: until when each one is not to be asked. */
-  const rest = new Map<string, number>();
-  /**
-   * Threads in direct chats, by chat and first message, as last read. A chat
-   * can hold dozens, each a request of its own: only those that changed are
-   * read again, and what was read before Slack asked to wait is not lost.
-   */
-  const threads = new Map<string, { sig: string; at: number; list: SlackMessage[] }>();
-  const forget = (): void => { rest.clear(); threads.clear(); me = null; users = null; channels = null; chatNames.clear(); people.clear(); };
 
   async function call(method: string, params: Record<string, string>, o: { sending?: boolean; key?: string } = {}): Promise<{ body: Answer; scopes: string | null }> {
+    const my = cur;
     const key = o.key ?? ports.key.get();
     if (!key) throw new ConnectorError('not-connected', 'no Slack key on this Mac');
-    const wait = o.key ? 0 : (rest.get(method) ?? 0) - now();
+    const wait = o.key ? 0 : (my.rest.get(method) ?? 0) - now();
     if (wait > 0) throw new ConnectorError('rate', `${method}: Slack asked to wait`, { retryAfterMs: wait });
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
@@ -136,14 +144,14 @@ export function createSlackConnector(ports: SlackPorts): Connector {
       if (res.status === 429) {
         const s = Number(res.headers.get('retry-after'));
         const ms = (Number.isFinite(s) && s > 0 ? s : 60) * 1000;
-        if (!o.key) rest.set(method, now() + ms);
+        if (!o.key) my.rest.set(method, now() + ms);
         throw new ConnectorError('rate', `${method}: Slack asked to wait`, { retryAfterMs: ms });
       }
       let body: Answer;
       try { body = await res.json() as Answer; } catch { throw new ConnectorError('error', `${method}: HTTP ${res.status}`, { sent }); }
       if (body?.ok === true) return { body, scopes: res.headers.get('x-oauth-scopes') };
       const code = typeof body?.error === 'string' ? body.error.replace(/[^a-z0-9_]/gi, '').slice(0, 60) : `http_${res.status}`;
-      if (AUTH.has(code)) { if (!o.key) me = null; throw new ConnectorError('auth', code); }
+      if (AUTH.has(code)) { if (!o.key) my.me = null; throw new ConnectorError('auth', code); }
       if (code === 'missing_scope') {
         throw new ConnectorError('scope', code, { needed: String(body.needed ?? '').split(',').map((x) => x.trim()).filter(Boolean) });
       }
@@ -169,12 +177,13 @@ export function createSlackConnector(ports: SlackPorts): Connector {
   }
 
   async function check(key?: string): Promise<ConnectorAccount> {
+    const my = cur;
     const { body, scopes } = await call('auth.test', {}, { key });
     const url = String(body.url ?? '');
     if (!/^https:\/\/[a-z0-9.-]+\.slack\.com\/$/i.test(url) || !body.user_id || !body.team_id) throw new ConnectorError('error', 'auth.test: unexpected answer');
     // It would post as the app, not as the user.
     if (body.bot_id) throw new ConnectorError('auth', 'a bot token');
-    if (key === undefined) me = { user: String(body.user_id), url };
+    if (key === undefined) my.me = { user: String(body.user_id), url };
     const has = scopes === null ? null : new Set(scopes.split(',').map((s) => s.trim()));
     return {
       workspace: String(body.team_id), workspaceName: String(body.team ?? ''), userName: String(body.user ?? ''),
@@ -182,16 +191,18 @@ export function createSlackConnector(ports: SlackPorts): Connector {
     };
   }
   async function self(): Promise<Me> {
-    if (!me) await check();
-    return me!;
+    const my = cur;
+    if (!my.me) await check();
+    return my.me!;
   }
 
   /** The whole directory: only for picking somebody. */
   async function userList(): Promise<SlackUser[]> {
-    if (users && now() - users.at < LIST_TTL_MS) return users.list;
+    const my = cur;
+    if (my.users && now() - my.users.at < LIST_TTL_MS) return my.users.list;
     const list = await pages<SlackUser>('users.list', {}, 'members', 1000, true);
-    users = { at: now(), list };
-    for (const u of list) people.set(u.id, u);
+    my.users = { at: now(), list };
+    for (const u of list) my.people.set(u.id, u);
     return list;
   }
   const nameOf = (u: SlackUser | undefined): string | null =>
@@ -199,6 +210,7 @@ export function createSlackConnector(ports: SlackPorts): Connector {
 
   /** Names for these ids, as far as they can be had: a missing name never fails a read. */
   async function names(ids: Iterable<string>): Promise<(id: string) => string | null> {
+    const { people } = cur;
     // One by one, each asked once: a read never needs the whole directory, and
     // a guest from another company isn't in it.
     for (const id of [...new Set(ids)].filter((x) => !people.has(x)).slice(0, 20)) {
@@ -251,19 +263,15 @@ export function createSlackConnector(ports: SlackPorts): Connector {
 
   /** What was said in the threads under these messages of a direct chat — not the messages themselves: the history just read says how they are now. */
   async function threadsUnder(chat: string, heads: SlackMessage[]): Promise<SlackMessage[]> {
+    const { threads } = cur;
     const all = heads.map((m) => ({ ts: m.ts, key: `${chat}|${m.ts}`, sig: `${m.reply_count}|${m.latest_reply ?? ''}` }));
     const same = (t: { key: string; sig: string }): boolean => threads.get(t.key)?.sig === t.sig;
     // An edit inside a thread changes neither count nor time, so the ones read
     // longest ago are read again too, a few each time.
     const again = all.filter(same).sort((a, b) => threads.get(a.key)!.at - threads.get(b.key)!.at).slice(0, THREADS_AGAIN);
     const ask = new Set([...all.filter((x) => !same(x)), ...again]);
-    // Taken now: another key empties the cache while we ask.
-    const lists = new Map(all.filter((t) => !ask.has(t)).map((t) => [t.key, threads.get(t.key)!.list]));
-    for (const t of ask) {
-      const list = (await thread(chat, t.ts)).filter((m) => m.ts !== t.ts);
-      threads.set(t.key, { sig: t.sig, at: now(), list }); lists.set(t.key, list);
-    }
-    return [...lists.values()].flat();
+    for (const t of ask) threads.set(t.key, { sig: t.sig, at: now(), list: (await thread(chat, t.ts)).filter((m) => m.ts !== t.ts) });
+    return all.flatMap((t) => threads.get(t.key)!.list);
   }
 
   return {
@@ -272,15 +280,17 @@ export function createSlackConnector(ports: SlackPorts): Connector {
     maxLength: MAX_TEXT,
     // A locked Keychain throws: not connected for now, and nothing is lost.
     hasKey() { try { return !!ports.key.get(); } catch { return false; } },
-    setKey(key) { forget(); ports.key.set(key); },
+    setKey(key) { cur = fresh(); ports.key.set(key); },
     check,
-    link: (chat, id, ts) => (me ? linkBy(me, chat, id, ts) : ''),
+    link: (chat, id, ts) => (cur.me ? linkBy(cur.me, chat, id, ts) : ''),
     // The Date header is in whole seconds, and read a moment after it was written.
     clock: () => (ahead === null ? { now: now(), within: 120_000 } : { now: now() + ahead, within: 5_000 }),
 
     async send(chat, text, { thread: ts }) {
       // Asked first: once it is out, nothing else may be needed to say where it is.
+      const my = cur;
       const who = await self();
+      if (cur !== my) throw new ConnectorError('error', 'the key was changed'); // not sent
       const { body } = await call('chat.postMessage', {
         channel: chat.chat, text: slackEscape(text), ...(ts ? { thread_ts: ts } : {}),
       }, { sending: true });
@@ -309,30 +319,33 @@ export function createSlackConnector(ports: SlackPorts): Connector {
     },
 
     async targets() {
+      const my = cur;
       const { user } = await self();
       const everybody = await userList();
-      if (!channels || now() - channels.at >= LIST_TTL_MS) {
+      if (!my.channels || now() - my.channels.at >= LIST_TTL_MS) {
         const list = await pages<SlackChannel>('users.conversations', { types: 'public_channel,private_channel', exclude_archived: 'true' }, 'channels', 999, true);
-        channels = { at: now(), list };
-        for (const c of list) if (c.name) chatNames.set(c.id, `#${c.name}`);
+        my.channels = { at: now(), list };
+        for (const c of list) if (c.name) my.chatNames.set(c.id, `#${c.name}`);
       }
       const people: ConnectorTarget[] = everybody
         .filter((u) => u.id !== user && !u.deleted && !u.is_bot && u.id !== 'USLACKBOT' && nameOf(u))
         .map((u) => ({ source: 'slack', id: u.id, kind: 'person', name: nameOf(u)!, ...(u.real_name && u.real_name !== nameOf(u) ? { detail: u.real_name } : {}) }));
-      const rooms: ConnectorTarget[] = channels.list.filter((c) => c.name).map((c) => ({ source: 'slack', id: c.id, kind: 'channel', name: `#${c.name}` }));
+      const rooms: ConnectorTarget[] = my.channels.list.filter((c) => c.name).map((c) => ({ source: 'slack', id: c.id, kind: 'channel', name: `#${c.name}` }));
       return [...people, ...rooms].sort((a, b) => a.name.localeCompare(b.name));
     },
 
     async open(target): Promise<ConnectorChat> {
       if (target.kind === 'channel') return { chat: target.id, scope: 'thread' };
+      const my = cur;
       const { body } = await call('conversations.open', { users: target.id });
       const id = (body.channel as { id?: string } | undefined)?.id;
       if (!id) throw new ConnectorError('error', 'conversations.open: unexpected answer');
-      chatNames.set(id, target.name);
+      my.chatNames.set(id, target.name);
       return { chat: id, scope: 'day' };
     },
 
     async chatName(chat) {
+      const { chatNames } = cur;
       const known = chatNames.get(chat);
       if (known) return known;
       const { body } = await call('conversations.info', { channel: chat });

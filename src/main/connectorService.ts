@@ -382,6 +382,7 @@ export class ConnectorService {
     if ((await this.account(c)).workspace !== a.workspace) throw new ConnectorError('rejected', 'another workspace is connected on this Mac');
     const hit = await c.findSent(a.chat, a.text, { thread: a.thread, since: a.since, until: a.looked!.until, known: this.knownIn(a, d.id) });
     const no = (error: string, x: StoredDraft): SendResult => ({ ok: false, error, draft: draftView(x) });
+    if (!this.p.enabled()) return no('connectors are off', d);
     if (this.st(c.id) !== s) return no('the connection was changed meanwhile', d);
     if (!hit) return null;
     const owner = this.claimed.get(messageKey(a.source, a.workspace, a.chat.chat, hit.id));
@@ -416,8 +417,9 @@ export class ConnectorService {
       const t = c.clock();
       const until = a.looked?.until ?? t.now + t.within + LATE_MS;
       const hit = await c.findSent(a.chat, d.text, { thread: a.thread, since: a.since, until, known: this.knownIn(a, d.id) });
-      // Another key meanwhile: what it can't see may be there all the same.
-      if (this.st(c.id) !== s) return checking();
+      // Switched off meanwhile: it is looked for again once it is on. Another
+      // key: what that one can't see may be there all the same.
+      if (!this.p.enabled() || this.st(c.id) !== s) return checking();
       if (hit) {
         // Found by another draft with the same words meanwhile: look again later.
         const owner = this.claimed.get(messageKey(a.source, a.workspace, a.chat.chat, hit.id));
@@ -561,7 +563,7 @@ export class ConnectorService {
         this.rowProblem.set(r.key, 'not-connected');
         return !known;
       }
-      const live = this.p.liveIntents()(r.intentId);
+      const alive = this.p.liveIntents(), live = alive(r.intentId);
       const { sent, more } = this.toRead(r, live);
       const began = c.clock();
       const got = sent.length ? await c.fetchReplies(watchFor(r, sent)) : [];
@@ -572,7 +574,7 @@ export class ConnectorService {
       this.names.set(ck, name);
       const where = { source: r.source, workspace: r.workspace, chat: r.chat, scope: r.scope };
       // What you type in the source's own app stays there.
-      const ops = !live ? [] : replyOps(this.p.refs.get(), where, got.filter((m) => !m.mine && !m.deleted));
+      const ops = replyOps(this.p.refs.get(), where, got.filter((m) => !m.mine && !m.deleted), alive);
       const filed = this.p.refs.commit(ops); // no: unreadable right now, found again next time
       const here = new Set<string>();
       for (const m of got) {
