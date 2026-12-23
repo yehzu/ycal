@@ -1,0 +1,129 @@
+// Splits a format meeting's note by intent: decides whether to, asks the
+// model once, checks the answer, stores it. One meeting at a time, on its own
+// queue, so it never holds up a recording. Electron-free (tests/intent-split);
+// intentSplitRunner.ts supplies the app's parts.
+
+import { createSerialQueue } from '@shared/backToBack';
+import { intentsFromFile, resolveAssignment, seriesIdFromEventId, type IntentState, type LwwFile, type LwwOp } from '@shared/intents';
+import {
+  buildSplitPrompt, correctionOps, indexSplits, noteLines, readSplitAnswer, splitDoneOps, splitFailedOps, splitTargets,
+  type NoteLists, type SplitCommand, type SplitFailure, type TargetContext,
+} from '@shared/intentSegments';
+
+export interface AskUsage { inputTokens: number; outputTokens: number; costUsd: number | null }
+export type AskResult =
+  | { ok: true; text: string; usage: AskUsage | null }
+  | { ok: false; why: 'timeout' | 'model'; detail: string };
+
+export interface SplitterDeps {
+  enabled(): boolean;
+  state(): IntentState;
+  /** The note as the user sees it (their edits included), or null when there is none to split. */
+  loadNote(eventId: string): Promise<{ title: string; lists: NoteLists } | null>;
+  ask(prompt: string): Promise<AskResult>;
+  file(): LwwFile;
+  commit(ops: readonly LwwOp[]): boolean;
+  now(): number;
+  changed(): void;
+  log(line: string): void;
+}
+
+export type SplitOutcome =
+  | { eventId: string; result: 'split'; parts: number; filed: number; usage: AskUsage | null }
+  | { eventId: string; result: 'failed'; why: SplitFailure | 'save'; usage: AskUsage | null }
+  | { eventId: string; result: 'skipped'; why: 'off' | 'not-a-format' | 'no-note' | 'already-split' };
+
+/** The meeting is filed (itself or by its series) under a live format intent. */
+export function isFormatMeeting(state: IntentState, eventId: string): boolean {
+  const a = resolveAssignment(state.assign, eventId, seriesIdFromEventId(eventId), state.alias);
+  if (a.state !== 'filed') return false;
+  const formats = new Set(intentsFromFile(state.intents).filter((i) => i.format && !i.archived).map((i) => i.id));
+  return a.ids.some((id) => formats.has(id));
+}
+
+export class IntentSplitter {
+  private readonly queue = createSerialQueue();
+  private readonly waiting = new Map<string, Promise<SplitOutcome>>();
+  constructor(private readonly deps: SplitterDeps) {}
+
+  /** Meetings waiting for their split, or being split now. */
+  running(): string[] { return [...this.waiting.keys()]; }
+
+  /** Why this meeting would not be split; null = it would. */
+  refusal(eventId: string, again: boolean): 'off' | 'not-a-format' | 'already-split' | null {
+    if (!this.deps.enabled()) return 'off';
+    if (!isFormatMeeting(this.deps.state(), eventId)) return 'not-a-format';
+    if (!again) {
+      const m = indexSplits(this.deps.file()).get(eventId);
+      if (m?.record && (!m.failed || m.failed.at < m.record.at)) return 'already-split';
+    }
+    return null;
+  }
+
+  /** `again`: also when it has been split already. Never throws. */
+  split(eventId: string, again: boolean): Promise<SplitOutcome> {
+    const why = this.refusal(eventId, again);
+    if (why) return Promise.resolve({ eventId, result: 'skipped', why });
+    const same = this.waiting.get(eventId);
+    if (same) return same;
+    const p = this.queue.run(() => this.run(eventId)).catch((e: unknown): SplitOutcome => {
+      this.deps.log(`split(${eventId}) failed: ${e instanceof Error ? e.message.slice(0, 200) : 'error'}`);
+      return this.fail(eventId, 'model', null);
+    }).finally(() => { this.waiting.delete(eventId); this.deps.changed(); });
+    this.waiting.set(eventId, p);
+    this.deps.changed();
+    return p;
+  }
+
+  private fail(eventId: string, why: SplitFailure, usage: AskUsage | null): SplitOutcome {
+    try { this.deps.commit(splitFailedOps(eventId, why, this.deps.now())); } catch { /* the log has the reason */ }
+    return { eventId, result: 'failed', why, usage };
+  }
+
+  private async run(eventId: string): Promise<SplitOutcome> {
+    // It may have waited behind others: the switch and the filing can have changed.
+    const why = this.refusal(eventId, true);
+    if (why) return { eventId, result: 'skipped', why };
+    const note = await this.deps.loadNote(eventId);
+    const lines = note ? noteLines(note.lists) : [];
+    if (!note || !lines.length) return { eventId, result: 'skipped', why: 'no-note' };
+    const ctx = this.context();
+    const p = buildSplitPrompt(note.title, lines, ctx, indexSplits(this.deps.file()).get(eventId)?.corrections);
+    // Nothing to file under: no reason to ask.
+    const res: AskResult = splitTargets(ctx.intents).length ? await this.deps.ask(p.prompt) : { ok: true, text: '{"parts":[{"heading":"","intent":null,"lines":["s1"]}]}', usage: null };
+    if (!res.ok) {
+      this.deps.log(`split(${eventId}) failed (${res.why}): ${res.detail.slice(0, 200)}`);
+      return this.fail(eventId, res.why, null);
+    }
+    const u = res.usage;
+    const used = u ? ` tokens in=${u.inputTokens} out=${u.outputTokens}` : '';
+    const rec = readSplitAnswer(res.text, p, lines, ctx, this.deps.now());
+    if (!rec) {
+      // Never the answer itself: it is meeting content.
+      this.deps.log(`split(${eventId}) failed (answer): ${res.text.length} characters, not a usable split${used}`);
+      return this.fail(eventId, 'answer', u);
+    }
+    if (!this.deps.commit(splitDoneOps(eventId, rec))) {
+      this.deps.log(`split(${eventId}) not saved: ${this.deps.enabled() ? 'the file is still syncing' : 'switched off meanwhile'}${used}`);
+      return { eventId, result: 'failed', why: 'save', usage: u };
+    }
+    const filed = rec.segs.filter((s) => s.to).length;
+    this.deps.log(`split(${eventId}) parts=${rec.segs.length} filed=${filed}${used}`);
+    return { eventId, result: 'split', parts: rec.segs.length, filed, usage: u };
+  }
+
+  private context(): TargetContext {
+    const s = this.deps.state();
+    return { intents: intentsFromFile(s.intents), alias: s.alias };
+  }
+
+  /** A correction by the user. */
+  command(cmd: SplitCommand): { ok: true } | { ok: false; error: string } {
+    if (!this.deps.enabled()) return { ok: false, error: 'splitting notes is off' };
+    const r = correctionOps(this.context(), cmd);
+    if (!r.ok) return r;
+    if (!this.deps.commit(r.ops)) return { ok: false, error: 'the file is still syncing — try again in a moment' };
+    this.deps.changed();
+    return { ok: true };
+  }
+}

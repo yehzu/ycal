@@ -26,6 +26,7 @@ import type {
   MeetingArtifactKind,
   MeetingNote,
   MeetingNoteSummary,
+  IntentSplitState,
   MergeCandidate,
   MergeRequest,
   MergeResult,
@@ -53,6 +54,7 @@ import type {
   WeatherDay,
 } from '@shared/types';
 import type { IntentCommand, IntentState } from '@shared/intents';
+import type { SplitCommand } from '@shared/intentSegments';
 import type { CarryRequest, IntentOpBody, IntentHistory } from '@shared/intentOps';
 import type {
   ConnectorCommand, ConnectorDraftInput, ConnectorDraftView, ConnectorTarget, ConnectorsView,
@@ -437,6 +439,16 @@ const api = {
   connectorsCommand: (cmd: ConnectorCommand): Promise<Result<object>> => ipcRenderer.invoke(IPC.ConnectorsCommand, cmd),
   connectorsFocus: (rows: string[]): Promise<void> => ipcRenderer.invoke(IPC.ConnectorsFocus, rows),
   connectorsConnect: (source: string, key: string): Promise<Result<object>> => ipcRenderer.invoke(IPC.ConnectorsConnect, source, key),
+  // Notes split by intent.
+  intentSplitGet: (): Promise<IntentSplitState> => ipcRenderer.invoke(IPC.IntentSplitGet),
+  onIntentSplitChanged: (handler: (next: IntentSplitState) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: IntentSplitState): void => handler(payload);
+    ipcRenderer.on(IPC.IntentSplitChanged, listener);
+    return () => ipcRenderer.removeListener(IPC.IntentSplitChanged, listener);
+  },
+  intentSplitCommand: (cmd: SplitCommand): Promise<Result<object>> => ipcRenderer.invoke(IPC.IntentSplitCommand, cmd),
+  /** Resolves when it is over; the result itself arrives through onIntentSplitChanged. */
+  intentSplitRun: (eventId: string): Promise<unknown> => ipcRenderer.invoke(IPC.IntentSplitRun, eventId),
   connectorsDisconnect: (source: string): Promise<Result<object>> => ipcRenderer.invoke(IPC.ConnectorsDisconnect, source),
   onNotesOverlayChanged: (handler: (next: NotesOverlayFile) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: NotesOverlayFile): void =>

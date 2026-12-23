@@ -65,6 +65,8 @@ import {
 import { demoIntentSeed, demoUi, isDemoMode } from './demoData';
 import { ingestRemoteConnectorRefs } from './connectorRefsStore';
 import { registerConnectorsIpc, startConnectors } from './connectorsRunner';
+import { ingestRemoteIntentSegments } from './intentSegmentsStore';
+import { registerIntentSplit } from './intentSplitRunner';
 import type { IntentCommand } from '@shared/intents';
 import {
   clearAllVoiceprints, deleteVoicePerson, ingestRemoteMeetingVoices, ingestRemoteVoiceprints,
@@ -1066,6 +1068,7 @@ function registerIpc() {
     try { return { ok: true as const, history: getIntentHistory() }; } catch (e) { return intentErr(e); }
   });
   registerConnectorsIpc(isDemoMode());
+  registerIntentSplit();
   ipcMain.handle(IPC.VoiceprintList, () => {
     try { return { ok: true as const, people: listVoicePeople() }; }
     catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
@@ -1407,6 +1410,10 @@ function startCloudSync(win: BrowserWindow): void {
         case 'connector-refs.json':
           if (!isParseableJsonObject(body)) return;
           ingestRemoteConnectorRefs(body);
+          break;
+        case 'intent-segments.json':
+          if (!isParseableJsonObject(body)) return;
+          ingestRemoteIntentSegments(body);
           break;
         case 'meeting-notes.json': {
           if (!isParseableJsonObject(body)) return;

@@ -352,6 +352,12 @@ export interface UiSettings {
   connectors?: {
     enabled?: boolean;
   };
+  // Split the notes of format meetings by intent (@shared/intentSegments).
+  // Default OFF; absent = off. No Settings UI turns it on:
+  // `ycal config set intentSplit.enabled true`.
+  intentSplit?: {
+    enabled?: boolean;
+  };
 }
 
 // Recording-pipeline dependency status. Surfaced to the Settings →
@@ -1133,6 +1139,11 @@ export const IPC = {
   ConnectorsFocus: 'ycal:connectorsFocus',
   ConnectorsConnect: 'ycal:connectorsConnect',
   ConnectorsDisconnect: 'ycal:connectorsDisconnect',
+  // Notes split by intent (src/main/intentSplitRunner.ts).
+  IntentSplitGet: 'ycal:intentSplitGet',
+  IntentSplitChanged: 'ycal:intentSplitChanged',   // main → renderer push
+  IntentSplitCommand: 'ycal:intentSplitCommand',
+  IntentSplitRun: 'ycal:intentSplitRun',
 } as const;
 
 // Lightweight wire shape for the renderer / CLI to know which artifacts
@@ -1323,6 +1334,9 @@ export interface MeetingNoteSummary {
   // unmerged.
   mergedOn?: { hostname: string };
 }
+
+/** Notes split by intent, as main has it. `running`: meetings waiting for their split. */
+export type IntentSplitState = { enabled: false } | { enabled: true; file: import('./intents').LwwFile; running: string[] };
 
 // The full structured note for one meeting (base, pre-overlay).
 export interface MeetingNote extends MeetingNoteSummary {

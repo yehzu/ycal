@@ -336,6 +336,10 @@ export const CLOUD_FILES = [
   // links only, never a message's text. Merged per entry, like intents.json;
   // doesn't exist until the first message is sent.
   'connector-refs.json',
+  // Which part of a format meeting's note belongs to which intent
+  // (intentSegmentsStore). Merged per entry, like intents.json; doesn't exist
+  // until the first note is split.
+  'intent-segments.json',
   'voiceprints.json',
   'meeting-voices.json',
 ];

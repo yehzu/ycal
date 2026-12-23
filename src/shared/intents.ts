@@ -10,7 +10,7 @@
 //
 //   intents.json        key `i|<intentId>|<field>` — one key per FIELD of an
 //                       intent (name / parent / color / archived / order /
-//                       createdAt / goal / description), so a rename on one
+//                       createdAt / goal / description / format), so a rename on one
 //                       Mac and a move on the other both survive. goal and
 //                       description (0.8.61) are optional text keys; older
 //                       versions ignore them on read and keep them on merge.
@@ -141,6 +141,8 @@ export interface Intent {
   goal?: string;
   /** Free text, multi-line: background for the summary prompt. Absent when empty. */
   description?: string;
+  /** A format (a standup, a review), not a goal: its meetings' notes are split by intent (@shared/intentSegments). */
+  format?: true;
 }
 
 /** goal / description as read from a synced file: same cleaning, cap and placeholder rule as a write. */
@@ -154,6 +156,8 @@ function readText(v: unknown, field: 'goal' | 'description'): string {
 export const INTENT_GOAL_MAX = 200;
 export const INTENT_DESCRIPTION_MAX = 2000;
 const tkey = (id: string, field: 'goal' | 'description'): string => `i|${id}|${field}`;
+/** Optional like goal / description: older versions keep it on merge and ignore it on read. */
+const fkey = (id: string): string => `i|${id}|format`;
 
 const FIELDS = ['name', 'parent', 'color', 'archived', 'order', 'createdAt'] as const;
 const ikey = (id: string, field: (typeof FIELDS)[number]): string => `i|${id}|${field}`;
@@ -189,6 +193,7 @@ export function intentsFromFile(raw: unknown): Intent[] {
       createdAt: typeof createdAt === 'number' ? createdAt : 0,
       ...(goal ? { goal } : {}),
       ...(description ? { description } : {}),
+      ...(val(f, fkey(id)) === true ? { format: true as const } : {}),
     });
   }
   // A parent that vanished, or a cycle (concurrent moves on two Macs),
@@ -406,6 +411,7 @@ export type IntentCommand =
   | { type: 'reorder'; id: string; order: number }
   | { type: 'goal'; id: string; goal: string }
   | { type: 'description'; id: string; description: string }
+  | { type: 'format'; id: string; format: boolean }
   | { type: 'assign'; eventId: string; seriesId?: string | null; ids: string[] }
   | { type: 'none'; eventId: string }
   | { type: 'clear'; eventId: string }
@@ -517,6 +523,12 @@ export function intentCommandOps(state: IntentState, cmd: IntentCommand, now: nu
       if (!text) return done(typeof cur === 'string' ? [{ key, remove: true }] : []);
       if (cur === text) return done([]);
       return done([{ key, value: text }]);
+    }
+    case 'format': {
+      if (!byId.has(cmd.id)) return err('intent not found');
+      const on = asLww(state.intents).entries[fkey(cmd.id)]?.v === true;
+      if (on === (cmd.format === true)) return done([]);
+      return done([cmd.format === true ? { key: fkey(cmd.id), value: true } : { key: fkey(cmd.id), remove: true }]);
     }
     case 'assign': {
       if (!cmd.eventId) return err('eventId is required');

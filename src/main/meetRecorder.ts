@@ -434,6 +434,10 @@ const HAND_OVER_STOP_TIMEOUT_MS = 30_000;
 // recording no longer waits for the previous one's post-processing, two
 // back-to-back meetings would otherwise transcribe side by side.
 const postProcessQueue = createSerialQueue();
+// Told once a note is finished and uploaded, however it came about (a new
+// recording, a Re-summarize, a merge's summary, a retry).
+const noteReadyListeners = new Set<(eventId: string) => void>();
+export function onNoteReady(fn: (eventId: string) => void): void { noteReadyListeners.add(fn); }
 // Room mode (@shared/roomMode). Room code → how its last recording on this
 // Mac ended. Room mode will not start a room again while roomEndBlocks()
 // says so — until every Meet tab has been confirmed closed for the debounce
@@ -3881,6 +3885,9 @@ async function postProcess(
       if (diarizeWarning) finalStatus.warning = diarizeWarning;
       pushStatus();
     }
+    if (!nowFollow.heldForEdits) {
+      for (const fn of noteReadyListeners) { try { fn(eventId); } catch (e) { console.error('[yCal recorder] note-ready listener failed', e); } }
+    }
     // D. A freshly transcribed take of a Meet that was split: join it with
     // its neighbours (one merged transcript + one summary-only run). Not
     // after a Re-summarize / Reprocess / background retry — a merge's own
@@ -4169,7 +4176,7 @@ const HOMEBREW_BIN_DIRS = [
 // older copy floating around in ~/.ycal/bin. Callers can tack on more env
 // via envExtras (e.g. a per-call YCAL_SUMMARY_PROMPT pointing at the
 // user's customised prompt).
-function buildScriptEnv(envExtras?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function buildScriptEnv(envExtras?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const bundledTap = resolveBundled('native', 'coreaudio-tap');
   const bundledVpio = resolveBundled('native', 'voiceproc-mic');
   return {

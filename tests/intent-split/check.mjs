@@ -1,0 +1,173 @@
+// A note split by intent: the pure part (@shared/intentSegments) and the
+// splitter (src/main/intentSplitter.ts) around a fake model. Its ways of being
+// wrong: a correction undone by a new split or another Mac, a line that
+// disappears, a part put where nobody asked, and a failure that looks like
+// "nothing to split".
+//   npm run test:intent-split
+import * as path from 'node:path';
+import * as esbuild from 'esbuild';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const built = await esbuild.build({
+  stdin: { contents: ['src/shared/intentSegments.ts', 'src/shared/intents.ts', 'src/main/intentSplitter.ts'].map((f) => `export * from ${JSON.stringify(path.join(ROOT, f))};`).join('\n'), resolveDir: ROOT, loader: 'ts' },
+  bundle: true, format: 'esm', platform: 'node', write: false, alias: { '@shared': path.join(ROOT, 'src/shared') },
+});
+// No electron stub: these files may not import it.
+const M = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'));
+let pass = 0, fail = 0;
+const check = (name, ok, detail) => { if (ok) { pass++; console.log(`ok       ${name}`); } else { fail++; console.error(`FAIL     ${name}${detail === undefined ? '' : `\n  ${JSON.stringify(detail)}`}`); } };
+
+// ── the tree: Standup is a format; AI and Ops are goals, Old is archived ──
+let st = { intents: M.emptyLww(), assign: M.emptyLww() };
+let T = 1000;
+const cmd = (c) => { const r = M.applyIntentCommand(st, c, ++T); if (!r.ok) throw new Error(r.error); st = r.state; };
+for (const [id, name] of [['fmt', 'Standup'], ['ai', 'AI'], ['ops', 'Ops'], ['old', 'Old']]) cmd({ type: 'create', id, name, parent: null });
+cmd({ type: 'archive', id: 'old', archived: true });
+cmd({ type: 'format', id: 'fmt', format: true });
+const intents = () => M.intentsFromFile(st.intents);
+check('format: set on the intent, read back', intents().find((i) => i.id === 'fmt').format === true && !intents().find((i) => i.id === 'ai').format);
+cmd({ type: 'format', id: 'fmt', format: false });
+check('format: off removes the key’s value', st.intents.entries['i|fmt|format'].v === undefined && !intents().find((i) => i.id === 'fmt').format);
+cmd({ type: 'format', id: 'fmt', format: true });
+const ctx = { get intents() { return intents(); } };
+
+const NOTE = {
+  summary: ['Rollout is late; Rundeck is ready; testing is done'], decisions: ['Ship the wireframe'],
+  actions: [{ text: 'Write the runbook', owner: 'Me' }, { text: 'Ping Bob', owner: 'Ann' }, { text: 'Ping Bob', owner: 'Ann' }],
+  openQuestions: ['Who signs?'], followups: [],
+};
+const L = M.noteLines(NOTE);
+check('lines: one per item, the same text twice gets two keys', L.length === 6 && new Set(L.map((l) => l.key)).size === 6);
+const EV = 'series_20261207T023000Z';
+const good = JSON.stringify({ parts: [
+  { heading: 'Rollout', intent: 'ai', lines: [{ line: 's1', quote: 'Rollout is late' }, 'd1'] },
+  { heading: 'Rundeck', intent: 'ops', lines: [{ line: 's1', quote: 'Rundeck is ready' }, 'a1'] },
+  { heading: 'Bob', intent: null, lines: ['a2', 'a3'] },
+] });
+const prompt = M.buildSplitPrompt('Daily', L, ctx);
+check('prompt: a format or archived intent is no target', prompt.prompt.includes('- ai: AI') && !prompt.prompt.includes('- fmt:') && !prompt.prompt.includes('- old:'));
+const rec = M.readSplitAnswer(good, prompt, L, ctx, 5000);
+let file = M.applySplitOps(M.emptyLww(), M.splitDoneOps(EV, rec), 5000);
+const meeting = () => M.indexSplits(file).get(EV);
+const view = (lines = L) => M.splitView(meeting(), ctx, lines);
+const textOf = (p, lines = L) => p.refs.map((r) => lines.find((l) => l.key === r.line).text.slice(r.from, r.to));
+const part = (h, lines) => view(lines).parts.find((p) => p.heading === h);
+check('a line about several topics goes to several intents', part('Rollout').to === 'ai' && textOf(part('Rollout')).includes('Rollout is late') && textOf(part('Rundeck')).includes('Rundeck is ready'));
+{
+  const seen = view().parts.flatMap((p) => p.refs.map((r) => [r.line, r.from, r.to]));
+  const covered = L.every((l) => { const chars = new Array(l.text.length).fill(0); for (const [k, a, b] of seen) if (k === l.key) for (let i = a; i < b; i++) chars[i]++; return chars.every((n, i) => n === 1 || (n === 0 && !/[\p{L}\p{N}]/u.test(l.text[i]))); });
+  check('every word of the note is in exactly one part', covered, seen);
+}
+check('what the answer left out is there, not sorted', view().parts.some((p) => p.by === 'rest' && p.to === null && textOf(p).some((t) => t.includes('testing is done'))) && view().parts.some((p) => p.by === 'rest' && textOf(p).includes('Who signs?')));
+check('without the note’s text the same filed parts are known (map counts)', M.splitView(meeting(), ctx).parts.filter((p) => p.to).length === 2);
+
+// ── answers that can't be trusted ─────────────────────────────────────────
+const read = (o) => M.readSplitAnswer(typeof o === 'string' ? o : JSON.stringify(o), prompt, L, ctx, 1);
+check('no JSON / not the asked shape / nothing usable = no split', read('sorry') === null && read({ x: 1 }) === null && read('{"parts": [') === null && read({ parts: [] }) === null && read({ parts: [{ heading: 'x', intent: 'ai', lines: ['z9'] }] }) === null);
+check('JSON inside a code fence is read', read('```json\n' + good + '\n```').segs.length === 3);
+{
+  const r = read({ parts: [
+    { heading: 'a', intent: 'made-up', lines: ['d1'] }, { heading: 'b', intent: 'fmt', lines: ['a1'] }, { heading: 'c', intent: 'old', lines: ['q1'] },
+    { heading: 'd', intent: 'ai', lines: ['d1', 'a2', { line: 's1', quote: 'not in the line' }] }] });
+  check('an invented, format or archived intent becomes not sorted', r.segs.slice(0, 3).every((s) => s.to === null));
+  check('a line used twice stays where it was first; a made-up quote is dropped', r.segs[3].refs.length === 1 && r.segs[3].refs[0].line === L[2 + 1].key, r.segs[3]);
+}
+
+// ── corrections ───────────────────────────────────────────────────────────
+const move = (h, to, lines = L) => { const p = part(h, lines); const r = M.correctionOps(ctx, { type: 'move', eventId: EV, refs: p.refs, heading: p.heading, to, texts: textOf(p, lines) }); if (!r.ok) throw new Error(r.error); return r.ops; };
+for (const to of ['fmt', 'old', 'nope']) check(`can't move a part to ${to}`, !M.correctionOps(ctx, { type: 'move', eventId: EV, refs: part('Bob').refs, heading: 'x', to, texts: [] }).ok);
+file = M.applySplitOps(file, move('Rundeck', 'ai'), 6000);
+check('moved: under the new intent, and it says where the split had it', part('Rundeck').to === 'ai' && part('Rundeck').by === 'user' && part('Rundeck').aiTo === 'ops');
+{
+  // Another split, grouping the same words differently and filing them elsewhere.
+  const other = M.readSplitAnswer(JSON.stringify({ parts: [{ heading: 'All', intent: null, lines: ['s1', 'd1', 'a1', 'a2', 'a3', 'q1'] }] }), prompt, L, ctx, 9e12);
+  const before = JSON.stringify(Object.entries(file.entries).filter(([k]) => k.startsWith('u|')));
+  file = M.applySplitOps(file, M.splitDoneOps(EV, other), 9e12);
+  check('a later split writes no correction entry', JSON.stringify(Object.entries(file.entries).filter(([k]) => k.startsWith('u|'))) === before);
+  check('…and the moved part is still where the user put it', part('Rundeck').to === 'ai' && part('Rundeck').by === 'user' && textOf(part('Rundeck')).join('|') === 'Rundeck is ready|Write the runbook', view());
+  check('…the rest of the split line is not lost', textOf(part('All')).some((t) => t.includes('Rollout is late')) && textOf(part('All')).some((t) => t.includes('testing is done')));
+}
+{
+  const undo = M.correctionOps(ctx, { type: 'forget', eventId: EV, keys: part('Rundeck').keys });
+  const f2 = M.applySplitOps(file, undo.ops, 9.1e12);
+  check('undo: back to what the split says', !M.splitView(M.indexSplits(f2).get(EV), ctx, L).parts.some((p) => p.by === 'user'));
+  check('undo takes only this meeting’s corrections', !M.correctionOps(ctx, { type: 'forget', eventId: 'other', keys: part('Rundeck').keys }).ok && !M.correctionOps(ctx, { type: 'forget', eventId: EV, keys: [`r|${EV}`] }).ok);
+}
+{
+  // Two Macs, offline: one moves a part, the other splits again. Either order.
+  const base = M.applySplitOps(M.emptyLww(), M.splitDoneOps(EV, rec), 5000);
+  const p = M.splitView(M.indexSplits(base).get(EV), ctx, L).parts.find((x) => x.heading === 'Bob');
+  const a = M.applySplitOps(base, M.correctionOps(ctx, { type: 'move', eventId: EV, refs: p.refs, heading: 'Bob', to: 'ops', texts: textOf(p) }).ops, 6000);
+  const b = M.applySplitOps(base, M.splitDoneOps(EV, { ...rec, at: 7000 }), 7000);
+  const ab = M.mergeLww(a, b), ba = M.mergeLww(b, a);
+  check('moved here, split again there: both survive, in either merge order', M.lwwSignature(ab) === M.lwwSignature(ba)
+    && M.splitView(M.indexSplits(ab).get(EV), ctx, L).parts.find((x) => x.heading === 'Bob').to === 'ops' && M.indexSplits(ab).get(EV).record.at === 7000);
+}
+{
+  // The note was summarized again: one moved line is unchanged, the other reworded.
+  const L2 = M.noteLines({ ...NOTE, summary: ['Rollout is late and Rundeck can go'] });
+  check('summarized again: known as changed', M.splitIsStale(meeting().record, L2) && !M.splitIsStale(meeting().record, L));
+  const v = view(L2);
+  check('…an unchanged line stays where the user put it', v.parts.find((p) => p.by === 'user' && textOf(p, L2).includes('Write the runbook'))?.to === 'ai');
+  check('…a correction whose line is gone is reported, with its heading', v.lost.length === 1 && v.lost[0].heading === 'Rundeck' && v.lost[0].to === 'ai' && v.lost[0].keys.length === 1);
+  check('…and told to the next split', M.buildSplitPrompt('Daily', L2, ctx, meeting().corrections).prompt.includes('"Rundeck is ready" → ai'));
+}
+{
+  const s2 = st; cmd({ type: 'format', id: 'ai', format: true });
+  check('a part under an intent that became a format is not sorted', M.splitView(meeting(), ctx, L).parts.every((p) => p.to !== 'ai'));
+  st = s2;
+  check('a part under a merged intent counts for the one it became', M.liveTarget({ intents: intents(), alias: { ops: 'ai' } }, 'ops') === 'ai');
+}
+check('garbage in the file is left out, not thrown on', M.indexSplits({ entries: { 'r|x': { c: 1, v: { at: 1, lines: ['a'], segs: [{ p: [[5, 0, 1], [0, 3, 1], 'x'] }] } }, 'r|y': { c: 1, v: 3 }, 'u|z': { c: 1, v: {} }, 'u|z|k|5-2': { c: 1, v: {} } } }).get('x').record.segs.length === 0);
+
+// ── the splitter ──────────────────────────────────────────────────────────
+const filed = { ...st, assign: M.applyLwwOps(M.emptyLww(), [{ key: 's|series', value: { ids: ['fmt'] } }, { key: 'e|goal-1', value: { ids: ['ai'] } }, { key: 'e|series_20261210T023000Z', value: { ids: ['ops'] } }], 1) };
+function rig(o = {}) {
+  const r = { on: true, asked: 0, file: M.emptyLww(), log: [], now: 10_000, saves: true, note: NOTE, answer: () => ({ ok: true, text: good, usage: { inputTokens: 10, outputTokens: 2, costUsd: null } }), ...o };
+  r.s = new M.IntentSplitter({
+    enabled: () => r.on, state: () => filed, loadNote: async () => (r.note ? { title: 'Daily', lists: r.note } : null),
+    ask: async (p) => { r.asked++; r.prompt = p; return r.answer(p); }, file: () => r.file,
+    commit: (ops) => { if (!r.saves) return false; r.file = M.applySplitOps(r.file, ops, r.now); return true; },
+    now: () => ++r.now, changed: () => {}, log: (l) => r.log.push(l),
+  });
+  r.status = () => { const m = M.indexSplits(r.file).get(EV); return M.splitStatus(m, m ? M.splitView(m, ctx, L) : null); };
+  return r;
+}
+{
+  const r = rig({ on: false });
+  const x = await r.s.split(EV, true);
+  check('switch off: the model is not asked, nothing is written', x.why === 'off' && r.asked === 0 && Object.keys(r.file.entries).length === 0 && !r.s.command({ type: 'forget', eventId: EV, keys: ['u|x|a|0-1'] }).ok);
+}
+{
+  const r = rig();
+  check('not under a format: not asked (another intent; this one instance filed elsewhere)', (await r.s.split('goal-1', true)).why === 'not-a-format' && (await r.s.split('series_20261210T023000Z', true)).why === 'not-a-format' && (await r.s.split('nobody', true)).why === 'not-a-format' && r.asked === 0);
+  const [a, b] = await Promise.all([r.s.split(EV, true), r.s.split(EV, true)]);
+  check('under a format by its series: split once, asked twice at the same time or not', a.result === 'split' && a === b && r.asked === 1 && r.status() === 'done' && a.usage.inputTokens === 10);
+  check('already split: skipped unless asked again', (await r.s.split(EV, false)).why === 'already-split' && r.asked === 1 && (await r.s.split(EV, true)).result === 'split' && r.asked === 2);
+}
+{
+  const r = rig({ answer: () => ({ ok: true, text: JSON.stringify({ parts: [{ heading: 'x', intent: null, lines: ['s1'] }] }), usage: null }) });
+  await r.s.split(EV, true);
+  check('nothing fits any intent: "nothing", not a failure', r.status() === 'nothing');
+}
+for (const [name, answer, why] of [['timeout', () => ({ ok: false, why: 'timeout', detail: '' }), 'timeout'], ['claude fails', () => ({ ok: false, why: 'model', detail: 'login' }), 'model'],
+  ['an unusable answer', () => ({ ok: true, text: 'SECRET', usage: null }), 'answer'], ['a crash', () => { throw new Error('boom'); }, 'model']]) {
+  const r = rig(); await r.s.split(EV, true);
+  r.answer = answer; const x = await r.s.split(EV, true);
+  const m = M.indexSplits(r.file).get(EV);
+  check(`${name}: says failed, keeps the split before it`, x.result === 'failed' && x.why === why && r.status() === 'failed' && m.failed.why === why && m.record.segs.length === 3);
+  check(`${name}: the log has no meeting content`, !r.log.join().includes('SECRET'));
+  r.answer = rig().answer; await r.s.split(EV, false);
+  check(`${name}: a retry clears it`, r.status() === 'done');
+}
+{
+  const r = rig({ note: null });
+  check('no note: skipped, not asked', (await r.s.split(EV, true)).why === 'no-note' && r.asked === 0);
+  const s = rig({ saves: false });
+  check('can’t save yet (iCloud): says so', (await s.s.split(EV, true)).why === 'save');
+  const q = rig(); q.answer = () => { q.on = false; q.saves = false; return rig().answer(); };
+  check('switched off while asking: nothing is written', (await q.s.split(EV, true)).result === 'failed' && Object.keys(q.file.entries).length === 0);
+}
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

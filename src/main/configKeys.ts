@@ -267,6 +267,14 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     patch: (_s, v) => ({ ui: { connectors: { enabled: v as boolean } } }),
   },
   {
+    key: 'intentSplit.enabled',
+    type: 'boolean',
+    default: false,
+    description: 'Split the notes of meetings filed under a format intent (a standup, a review) by intent: one more claude call per note, on the Mac that made it. Applies to all your Macs.',
+    read: (s) => s.ui.intentSplit?.enabled,
+    patch: (_s, v) => ({ ui: { intentSplit: { enabled: v as boolean } } }),
+  },
+  {
     key: 'recorderMeetImport.enabled',
     type: 'boolean',
     default: true,

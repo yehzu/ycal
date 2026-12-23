@@ -64,6 +64,8 @@ import { getNotesOverlayFile } from './notesOverlayStore';
 import { meetImportRequest, meetImportScanStart, meetImportStatus } from './meetImportRunner';
 import type { MeetImportStatus } from '@shared/meetImport';
 import { peekIntentState } from './intentsStore';
+import { intentSplitOn } from './intentSegmentsStore';
+import { splitter } from './intentSplitRunner';
 import { noteOnlyEvents } from '@shared/noteEvent';
 import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
 import {
@@ -2040,6 +2042,7 @@ async function cmdVoiceprint(args: ParsedArgs, io: CliIo): Promise<number> {
 // Read-only view of intents.json + event-intents.json joined with the
 // agenda's events (same filtering as `events`). Never writes either file.
 async function cmdIntents(args: ParsedArgs, io: CliIo): Promise<number> {
+  if (args.positional[0] === 'split') return cmdIntentsSplit(args, io);
   const format = getFormat(args);
   // Read-only: never writes the recovered union back (unlike the GUI path).
   const state = peekIntentState();
@@ -2086,6 +2089,44 @@ async function cmdIntents(args: ParsedArgs, io: CliIo): Promise<number> {
     io,
   );
   return 0;
+}
+
+// `ycal intents split`: split notes that already exist. The only writer here,
+// and it writes intent-segments.json alone.
+async function cmdIntentsSplit(args: ParsedArgs, io: CliIo): Promise<number> {
+  const format = getFormat(args);
+  if (!intentSplitOn()) throw new CliError('splitting notes is off — turn it on with `ycal config set intentSplit.enabled true`');
+  const named = args.positional.slice(1);
+  const ranged = args.flags.from !== undefined || args.flags.to !== undefined;
+  if (named.length ? ranged : !ranged) throw new CliError('usage: ycal intents split <event-id>... | --from <when> [--to <when>]  [--dry-run] [--force]');
+  const force = args.flags.force === true, dryRun = args.flags['dry-run'] === true;
+  const notes = new Map((await listNotes()).map((n) => [n.eventId, n]));
+  let ids = [...new Set(named)];
+  if (ranged) {
+    const now = new Date();
+    const { range } = readQueryOptions(args, { from: startOfDay(addDays(now, -30)), to: endOfDay(now) });
+    // A range is every format meeting in it, not every note.
+    ids = [...notes.values()].filter((n) => n.startedAt !== null && n.startedAt >= range.from.getTime() && n.startedAt <= range.to.getTime()
+      && splitter.refusal(n.eventId, true) === null).sort((a, b) => a.startedAt! - b.startedAt!).map((n) => n.eventId);
+  }
+  const meetings: Array<{ eventId: string; title: string | null } & Record<string, unknown>> = [];
+  for (const eventId of ids) {
+    const n = notes.get(eventId);
+    const head = { eventId, title: n?.title ?? null };
+    const why = splitter.refusal(eventId, force);
+    if (dryRun) meetings.push({ ...head, ...(why ? { result: 'skipped', why } : !n?.hasSummary ? { result: 'skipped', why: 'no-note' } : { result: 'would-split' }) });
+    else { const { eventId: _id, ...r } = await splitter.split(eventId, force); meetings.push({ ...head, ...r }); }
+  }
+  emit(
+    { command: 'intents split', dryRun, count: meetings.length, meetings },
+    format,
+    () => (meetings.length ? meetings.map((m) => {
+      const u = m.usage as { inputTokens: number; outputTokens: number } | null | undefined;
+      return `${m.title ?? m.eventId} — ${String(m.result)}${m.why ? ` (${String(m.why)})` : ''}${m.parts !== undefined ? `: ${String(m.parts)} parts, ${String(m.filed)} filed` : ''}${u ? ` · ${u.inputTokens} tokens in, ${u.outputTokens} out` : ''}`;
+    }).join('\n') : '(no format meetings with a note in this range)'),
+    io,
+  );
+  return meetings.some((m) => m.result === 'failed') ? 1 : 0;
 }
 
 function renderBackfill(r: BackfillReport, dryRun: boolean): string {
@@ -2227,6 +2268,12 @@ COMMANDS
                             hasNote. Default range -30d → +30d.
                             Flags: --from <when>, --to <when>,
                                    --include-archived
+  intents split <event-id>...
+                            Split the notes of format meetings by intent (one
+                            claude call each). Or a range: --from <when>
+                            [--to <when>]. Already split = skipped unless
+                            --force; your own corrections always stay.
+                            --dry-run lists them without asking claude.
   voiceprint list           記住講者的聲音: who the voiceprint library knows.
   voiceprint clear --yes    Delete every voiceprint (library + per-meeting
                             vectors) on all your Macs (synced tombstone).
