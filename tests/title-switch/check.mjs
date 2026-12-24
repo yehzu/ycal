@@ -111,7 +111,7 @@ const SCENARIOS = {
   },
   blind: {
     name: 'the windows can\'t be listed: not cut',
-    steps: hold(32, 35, B, 'a', { windows: null }), stops: [],
+    steps: hold(32, 35, B, 'a', { windows: null }), stops: [], logs: ['the windows could not be listed'],
   },
   unknown: {
     name: 'a title the calendar doesn\'t have (renamed, presenting): same recording',
@@ -151,7 +151,7 @@ const SCENARIOS = {
   },
   otherTimeout: {
     name: 'Zen, with Chrome open and not answering: not cut until it does',
-    steps: [...hold(32, 34, B, 'a', { tabs: [], unanswered: true }), [34.5, B, 'a'], [35, B, 'a'], [35.6, B, 'b']], stops: [MOVED],
+    steps: [...hold(32, 34, B, 'a', { tabs: [], unanswered: true }), [34.5, B, 'a'], [35, B, 'a'], [35.6, B, 'b']], stops: [MOVED], logs: ['Chrome or Arc did not answer'],
   },
 };
 
@@ -181,10 +181,16 @@ async function parent() {
     });
   });
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  for (const [sc, res, err] of await Promise.all(Object.keys(SCENARIOS).map(run))) {
-    const { name, steps, stops } = SCENARIOS[sc];
+  // A few at a time: each one bundles the recorder.
+  const todo = Object.keys(SCENARIOS), results = {};
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    for (let sc = todo.shift(); sc; sc = todo.shift()) results[sc] = await run(sc);
+  }));
+  for (const [sc, res, err] of Object.keys(SCENARIOS).map((k) => results[k])) {
+    const { name, steps, stops, logs = [] } = SCENARIOS[sc];
     const want = { running: ['a', ...steps.map((s) => s[2])], stops, starts: stops.includes(MOVED) ? ['a', 'b'] : ['a'] };
-    const ok = !err && res && same({ running: res.running, stops: res.stops, starts: res.starts }, want);
+    const ok = !err && res && same({ running: res.running, stops: res.stops, starts: res.starts }, want)
+      && same(res.log.filter((l) => l.includes('not splitting')).map((l) => l.split('not splitting: ')[1]), logs);   // said once
     if (ok) { pass++; console.log(`ok       ${name}`); }
     else { fail++; console.error(`FAIL     ${name}\n  want ${JSON.stringify(want)}\n  got  ${err || JSON.stringify(res)}`); }
   }
@@ -309,7 +315,12 @@ export function findEventAccount() { return 'acc-1'; }
   // Bounded waits: a broken build must turn into a FAIL, never a hang.
   const until = async (cond, tries = 100) => { for (let i = 0; i < tries && !cond(); i++) await sleep(30); };
 
+  // Its first look 2 s after the start is left out too: on a busy Mac it would
+  // land after the clock was moved.
+  const later = globalThis.setTimeout;
+  globalThis.setTimeout = () => ({ unref() {}, ref() {} });
   MR.startMeetRecorder({ isDestroyed: () => true, webContents: { send() {} } });
+  globalThis.setTimeout = later;
   const ticks = [...timers];
   const send = (title, { windows, code, tabs, unanswered = false, mic = true, tick = false } = {}) => {
     globalThis.__mic = mic;

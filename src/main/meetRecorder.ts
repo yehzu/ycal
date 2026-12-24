@@ -426,6 +426,8 @@ function logMeetSkip(meetKey: string, reason: string, detail: string): void {
 // split waits out MEET_SWITCH_DEBOUNCE_MS so a glance at the next meeting's
 // tab doesn't cut this one. lastSeenAt: the last look that saw it.
 let meetSwitchPending: { eventId: string; code: string; since: number; lastSeenAt: number } | null = null;
+// The move a title could not confirm because something didn't answer, logged once.
+let switchBlindLogged = '';
 // room code → when a recording was split away from it; never split back.
 const meetSwitchLeftCodes = new Map<string, number>();
 // A start is under way — mic-held or room mode, or a hand-over leading to
@@ -2158,7 +2160,14 @@ async function evaluateMeetSwitch(
     ? judgeMeetSwitch(input)
     // Its event's title too: it may have started as "Meet - abc-defg-hij".
     : judgeTitleSwitch({ ...input, signalTitle: signal.title, sessionTitles: [...sessionTitles, `Meet - ${s.title}`], windowTitles });
-  if (verdict === 'unseen') return { verdict: 'keep' };
+  if (verdict === 'unseen') {
+    const blind = `${s.eventId}|${target}`;
+    if ((windowTitles === null || tabs?.unanswered) && switchBlindLogged !== blind) {
+      switchBlindLogged = blind;
+      rlog(`Meet room ${target} (by its window title) may be on screen while ${s.eventId} records — not splitting: ${windowTitles === null ? 'the windows could not be listed' : 'Chrome or Arc did not answer'}`);
+    }
+    return { verdict: 'keep' };
+  }
   if (verdict === 'wait' && pending && since !== null) {
     pending.lastSeenAt = now;
   } else if (verdict === 'wait') {
