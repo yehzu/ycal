@@ -73,7 +73,9 @@ async function bundle(entry, extraAlias = {}) {
 }
 
 const VP = await bundle('src/shared/voiceprint.ts');
-const { sortPlaybackLines, renderPlaybackCheck, namesByLabel } = await bundle('src/shared/playbackCheck.ts');
+const { sortPlaybackLines, renderPlaybackCheck, namesByLabel, REMOVED_LINES_MARK, REMOVED_LINES_NOTICE, removedLinesIn } = await bundle('src/shared/playbackCheck.ts');
+const { parseTranscript } = await bundle('src/shared/noteTranscript.ts');
+const { transcriptPart } = await bundle('src/shared/continuousRecording.ts');
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const {
   VOICE_AUTO_SCORE, VOICE_AUTO_LEAD, VOICE_CANDIDATE_SCORE, VOICE_MIN_SPEECH_S,
@@ -677,20 +679,18 @@ function runPost({ channels, mic, sys, turns, micTurns = [], env = {}, post = PO
   fs.writeFileSync(path.join(stub, 'mic-turns.json'), typeof micTurns === 'string' ? micTurns : JSON.stringify(micTurns));
   fs.writeFileSync(path.join(dir, 'meeting.context.json'), JSON.stringify({ me: { name: 'Test User', email: 'user@example.com' } }));
   fs.writeFileSync(path.join(stub, 'model.bin'), 'not a model');
-  const r = spawnSync('/bin/bash', [post, audio, 'Synthetic meeting'], {
-    encoding: 'utf-8',
-    env: {
-      ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('YCAL_'))),
-      STUB_DIR: stub,
-      YCAL_WHISPER_BIN: exe('whisper-cli', WHISPER_STUB),
-      YCAL_CLAUDE_BIN: exe('claude', CLAUDE_STUB),
-      YCAL_WHISPER_MODEL: path.join(stub, 'model.bin'),
-      YCAL_DIARIZE_ENABLED: '1',
-      YCAL_DIARIZE_PY: diarize,
-      YCAL_DIARIZE_VENV_PY: exe('venv-python', DIARIZE_STUB),
-      ...env,
-    },
-  });
+  const full = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('YCAL_'))),
+    STUB_DIR: stub,
+    YCAL_WHISPER_BIN: exe('whisper-cli', WHISPER_STUB),
+    YCAL_CLAUDE_BIN: exe('claude', CLAUDE_STUB),
+    YCAL_WHISPER_MODEL: path.join(stub, 'model.bin'),
+    YCAL_DIARIZE_ENABLED: '1',
+    YCAL_DIARIZE_PY: diarize,
+    YCAL_DIARIZE_VENV_PY: exe('venv-python', DIARIZE_STUB),
+    ...env,
+  };
+  const r = spawnSync('/bin/bash', [post, audio, 'Synthetic meeting'], { encoding: 'utf-8', env: full });
   const files = fs.readdirSync(dir).filter((n) => n !== 'stub').sort();
   const out = {
     code: r.status, stderr: r.stderr, files,
@@ -699,8 +699,9 @@ function runPost({ channels, mic, sys, turns, micTurns = [], env = {}, post = PO
     summary: read(path.join(dir, 'meeting.summary.md')),
     prompt: read(path.join(stub, 'prompt.txt')),
     log: read(path.join(dir, 'meeting.speakers.log')),
+    removed: fs.existsSync(path.join(dir, 'meeting.removed.txt')) ? read(path.join(dir, 'meeting.removed.txt')) : '',
     voices: (() => { try { return JSON.parse(read(path.join(dir, 'meeting.voices.json'))); } catch { return null; } })(),
-    dir,
+    dir, env: full,
   };
   if (!keep) fs.rmSync(dir, { recursive: true, force: true });
   return out;
@@ -809,20 +810,149 @@ function remoteMeeting(seedShift = 0) {
     check('room: playback is looked up at the bleed lag, not at the transcript\'s own offset', /\] SPK2: played back/.test(known) && /\] Room·1: guest/.test(known), known);
     // Alone at the mic: only the playback line moves; the user talking over
     // the others (voice 1 also under system speech) is still the user.
-    const alone = (sysTurns, extra = []) => {
-      const r = spawnSync('python3', [DIARIZE_PY, '--audio', wav, '--mic-audio', wav, '--transcript', f('t.txt', ''), '--out', path.join(dir, 'o.txt'),
-        '--segments', f('s.jsonl', [line(12, 15, 'played back'), line(46, 60, 'owner'), line(66, 67, 'faint')].join('\n')),
+    // What was online (5 s later on that channel) is what the mic hears at 5–25 s.
+    const gone = path.join(dir, 'gone.txt');
+    const toWav = (name, pcmTrack) => {
+      writeRecording(path.join(dir, `${name}.m4a`), [pcmTrack, track(110)]);
+      spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, `${name}.m4a`), '-af', 'pan=mono|c0=c0', '-ar', '16000', path.join(dir, `${name}.wav`)]);
+      return path.join(dir, `${name}.wav`);
+    };
+    const played = track(110); voice(played, 5, 25, { f0: 220, seed: 21 });
+    const online = track(110); online.set(played.subarray(0, 105 * SR), 5 * SR);
+    const heard = track(110); played.forEach((x, i) => { heard[i] = x * 0.2; });
+    voice(heard, 45, 65, { f0: 140, seed: 22 }); voice(heard, 70, 95, { f0: 260, seed: 23 });
+    const [onlineWav, heardWav] = [toWav('online', online), toWav('heard', heard)];
+    const alone = (sysTurns, extra = [], remote = true) => {
+      fs.rmSync(gone, { force: true });
+      const args = ['--segments', f('s.jsonl', [line(12, 15, 'played back'), line(46, 60, 'owner'), line(66, 67, 'faint')].join('\n')), ...extra];
+      // The remote side's own words over that stretch, unless the case is about them missing.
+      const segs = args.lastIndexOf('--segments') + 1;
+      if (remote) args[segs] = f('with-remote.jsonl', `${read(args[segs])}\n${JSON.stringify({ off: 10000, dur: 20000, label: 'Other', text: 'their own words' })}`);
+      const r = spawnSync('python3', [DIARIZE_PY, '--audio', onlineWav, '--mic-audio', heardWav, '--transcript', f('t.txt', ''), '--out', path.join(dir, 'o.txt'),
         '--turns', f('sys.json', JSON.stringify(sysTurns)),
         '--mic-turns', f('mic.json', JSON.stringify([{ Start: 0.5, End: 25, Speaker: 0 }, { Start: 45, End: 65, Speaker: 1 }])),
-        '--voices-out', path.join(dir, 'v.json'), '--voice-library', libFile, '--voice-mode', 'remote', '--bleed-lag-ms', '5000', ...extra],
+        '--voices-out', path.join(dir, 'v.json'), '--voice-library', libFile, '--voice-mode', 'remote', '--bleed-lag-ms', '5000', '--removed-out', gone, ...args],
       { encoding: 'utf-8', env: { ...process.env, YCAL_VOICEPRINT_FAKE_EMBED: '1' } });
       return read(path.join(dir, 'o.txt')) + r.stderr;
     };
     const sys2 = [{ Start: 5, End: 16, Speaker: 0 }, { Start: 16.5, End: 30, Speaker: 1 }];
     const on2 = ['--room-speakers', '--relabel-playback'];
+    const lost = () => (fs.existsSync(gone) ? read(gone) : '');
     const solo = alone(sys2, on2);
-    check('alone: playback goes to the remote speaker, everything else stays Me (no Room, no Unsure)',
-      /\] SPK2: played back/.test(solo) && /\] Me: owner faint/.test(solo) && !/Room·|\] Unsure/.test(solo) && /1 of 3 \[Me\] lines are loudspeaker playback/.test(solo), solo);
+    check('alone: playback leaves the transcript, everything else stays Me (no Room, no Unsure)',
+      !/played back/.test(solo) && /\] Me: owner faint/.test(solo) && !/Room·|\] (Unsure|Me\?):/.test(solo) && /1 of 3 \[Me\] lines are loudspeaker playback/.test(solo), solo);
+    check('alone: … and is kept in full beside the recording, with its time, who was playing and how to put it back',
+      /^1 lines your microphone picked up/.test(lost()) && /\[00:12\] Me: played back\n +3\.0 s; the voice of SPK2 playing/.test(lost()) && /To put one back/.test(lost()), lost());
+    check('alone: the log counts what was taken out', /1 lines are the loudspeakers beyond doubt → taken out \(0 of them were \[Me\?\]\)/.test(solo), solo);
+    {
+      // The merge's own [Me?] marks: the proven one goes, the user's words stay.
+      const marks = f('marks.jsonl', [line(12, 15, 'marked playback').replace('"Me"', '"Me?"'), line(47, 50, 'marked but mine').replace('"Me"', '"Me?"'), line(52, 60, 'owner')].join('\n'));
+      const m = alone(sys2, [...on2, '--segments', marks]);
+      check('alone: a line the merge marked Me? goes when it is proven, stays when it is not', !/marked playback/.test(m) && /\] Me\?: marked but mine/.test(m) && /\] Me\?: marked playback/.test(lost()), m + lost());
+      const off = alone(sys2, ['--room-speakers', '--segments', marks]);
+      check('alone: switched off, a marked line stays marked and no file appears', /\] Me\?: marked playback/.test(off) && lost() === '', off);
+      const noFile = alone(sys2, [...on2, '--removed-out', path.join(dir, 'no-such-folder', 'x.txt')]);
+      check('alone: the lines cannot be kept on disk — none is taken out', /\] Me\?: played back/.test(noFile) && /could not keep the 1 loudspeaker lines on disk/.test(noFile), noFile);
+      // Another voice was playing than the one the mic heard.
+      const other = track(110); voice(other, 10, 30, { f0: 180, seed: 31 });
+      const wrong = alone(sys2, [...on2, '--audio', toWav('other', other)]);
+      check('alone: not the voice that was playing at that moment — kept as Me?', /\] Me\?: played back/.test(wrong) && lost() === '' && /not clearly the voice online|1 may be you/.test(wrong), wrong);
+      const hush = alone(sys2, [...on2, '--audio', toWav('hush', track(110))]);
+      check('alone: a sound nothing online explains — kept as Me?', /\] Me\?: played back/.test(hush) && lost() === '', hush);
+      const unheard = alone(sys2, on2, false);
+      check('alone: the remote side has no words written down there — kept as Me?, or nobody would have them',
+        /\] Me\?: played back/.test(unheard) && lost() === '' && /1 not written down for the remote side/.test(unheard), unheard);
+      // 6 s of a voice under the others: too little to say it is not the user.
+      const some = f('some.json', JSON.stringify([{ Start: 0.5, End: 13, Speaker: 0 }, { Start: 13, End: 19, Speaker: 2 }, { Start: 19, End: 25, Speaker: 0 }, { Start: 45, End: 65, Speaker: 1 }]));
+      const unsure = alone(sys2, [...on2, '--mic-turns', some, '--segments', f('some.jsonl', [line(12, 15, 'marked').replace('"Me"', '"Me?"'), line(46, 60, 'owner')].join('\n'))]);
+      check('alone: a voice with too little speech to compare with the user keeps the line it is in',
+        /voice 2: too little of it is clear/.test(unsure) && /\] Me\?: marked/.test(unsure) && /1 another voice in it/.test(unsure), unsure);
+      // Somebody else in the room too: the same proof, and the report shows it.
+      const three = f('three.json', JSON.stringify([{ Start: 0.5, End: 25, Speaker: 0 }, { Start: 45, End: 65, Speaker: 1 }, { Start: 70, End: 95, Speaker: 2 }]));
+      const roomSegs = f('room.jsonl', [line(12, 15, 'played back'), line(46, 60, 'owner'), line(72, 90, 'guest')].join('\n'));
+      const rep2 = path.join(dir, 'report2.json');
+      const withGuest = alone(sys2, [...on2, '--mic-turns', three, '--segments', roomSegs]);
+      check('room: playback leaves the transcript with a colleague there too', /\] Me: owner/.test(withGuest) && /\] Room·1: guest/.test(withGuest) && !/played back/.test(withGuest) && /Me: played back/.test(lost()), withGuest);
+      alone(sys2, ['--room-speakers', '--playback-report', rep2, '--mic-turns', three, '--segments', roomSegs]);
+      const r2 = JSON.parse(read(rep2));
+      check('room: … and check-playback lists it', eq(r2.lines.map((l) => [l.text, l.was, l.remove]), [['played back', 'Me', true]]) && r2.me === 2 && lost() === '', JSON.stringify(r2));
+
+      // prove_playback by itself, with an embedder that is exact: the share of
+      // each of two tones. 440 Hz is played online 3 s later, 880 Hz is the user.
+      const py = `
+import json, sys, numpy as np
+sys.path.insert(0, sys.argv[1])
+import voiceprint as v
+SR = v.SR
+t = np.arange(60 * SR) / SR
+tone = lambda f, a, b, amp: np.where((t >= a) & (t < b), amp * np.sin(2 * np.pi * f * t), 0)
+def embed(x):
+    p = lambda f: abs(np.dot(x, np.exp(-2j * np.pi * f * np.arange(len(x)) / SR))) ** 2 / len(x)
+    return [float(p(440)), float(p(880))] if len(x) > SR // 2 else []
+online = tone(440, 13, 28, .5).astype(np.float32)
+def ask(mic, lines, turns={0: [(10, 25)]}, foreign=(), sys_turns=[(13, 28)]):
+    mic = (mic + 1e-4 * np.random.default_rng(1).standard_normal(len(t))).astype(np.float32)
+    return [h["why"] for h in v.prove_playback(lines, mic=mic, online=online, lag_s=3.0, mic_turns=turns, sys_turns=sys_turns,
+                                               foreign=foreign, prints=[[0.0, 1.0]], embed=embed, th=json.loads(sys.argv[2]))]
+echo = tone(440, 10, 25, .1)
+hole = echo - tone(440, 17, 18, .1)
+print(json.dumps({
+  "clean": ask(echo, [(10, 25), (12, 13.6)]),
+  "short": ask(echo, [(12, 13.4)]),
+  "second": ask(hole + tone(880, 17, 18, .1), [(10, 25)]),
+  "tail": ask(tone(440, 10, 24, .1) + tone(880, 24, 25, .1), [(10, 25)]),
+  "user": ask(tone(880, 10, 25, .1), [(10, 25)]),
+  "otherVoice": ask(echo, [(10, 25)], turns={0: [(10, 24)], 1: [(24, 25)]}, foreign=[1]),
+  "notOnline": ask(echo + tone(440, 25, 25.9, .1), [(10.5, 25.9)], turns={0: [(10, 25.9)]}),
+  "uncovered": ask(echo, [(10, 25)], sys_turns=[(13, 25)]),
+  "noSpeech": ask(echo, [(30, 33)]),
+  "quiet": ask(tone(440, 10, 25, 1e-5), [(10, 25)]),
+  "word": ask(echo + tone(880, 17, 17.3, .05), [(10, 25), (16, 20)]),
+  "pause": ask(hole + tone(880, 17.2, 17.5, .1), [(10, 25)]),
+  "under": ask(echo + tone(880, 10, 25, .03), [(10, 25)]),
+  "colleague": ask(echo + tone(660, 10, 25, .1), [(10, 25)]) + ask(echo + tone(660, 17, 18, .05), [(10, 25)]),
+  "faint": ask(echo * .01 + tone(880, 17, 18, .001), [(10, 25)]),
+}))`;
+      const r = spawnSync('python3', ['-c', py, path.dirname(VOICEPRINT_PY), JSON.stringify(VOICE_THRESHOLDS)], { encoding: 'utf-8' });
+      const why = JSON.parse(r.stdout || '{}');
+      const is = (name, k, want) => check(`proof: ${name}`, eq(why[k], want), `${JSON.stringify(why[k])} ${r.stderr}`);
+      is('a line that is what was playing is proven, long or 1.6 s', 'clean', [null, null]);
+      is('under 1.5 s is not asked', 'short', ['too short']);
+      is('one second of the user inside 15 s of playback keeps the line', 'second', ['a piece of it may be somebody else']);
+      is('… and at its end', 'tail', ['a piece of it may be somebody else']);
+      is('the user talking over the others keeps the line', 'user', ['may be you']);
+      // Each number by itself: vectors handed in, [mic, online] per call; the user is [0, 1, 0].
+      const only = (name, m, o, want) => {
+        const code = py.slice(0, py.indexOf('online = tone')) + `
+m, o = json.loads(sys.argv[3])
+sound = (tone(440, 5, 20, .1) + 1e-3 * np.random.default_rng(1).standard_normal(len(t))).astype(np.float32)
+calls = iter(range(10 ** 6))
+print(json.dumps(v.prove_playback([(10, 11.5)], mic=sound, online=sound, lag_s=0.0, mic_turns={0: [(5, 20)]}, sys_turns=[(5, 20)], foreign=[],
+      prints=[[0.0, 1.0, 0.0]], embed=lambda x: (m if (k := next(calls)) % 2 == 0 else o)[min(k // 2, 1)], th=json.loads(sys.argv[2]))[0]["why"]))`;
+        const got = spawnSync('python3', ['-c', code, path.dirname(VOICEPRINT_PY), JSON.stringify(VOICE_THRESHOLDS), JSON.stringify([m, o])], { encoding: 'utf-8' });
+        check(`proof: ${name}`, eq(JSON.parse(got.stdout || '"?"'), want), got.stdout + got.stderr);
+      };
+      const at = (deg) => [Math.cos((deg * Math.PI) / 180), 0, Math.sin((deg * Math.PI) / 180)];
+      const you = (share) => [Math.sqrt(1 - share * share), share, 0];
+      only('0.50 alike passes', [at(0), at(0)], [at(60), at(60)], null);
+      only('0.42 alike is not clearly the voice online', [at(0), at(0)], [at(65), at(65)], 'not clearly the voice online');
+      only('0.55 like the user keeps it, however alike the online voice is', [you(0.55), you(0.55)], [you(0.55), you(0.55)], 'may be you');
+      only('closer to the user than to what was online keeps it', [you(0.48), you(0.48)], [at(59), at(59)], 'may be you');
+      only('a piece only 0.34 alike keeps it', [at(0), at(0)], [at(30), at(70)], 'a piece of it may be somebody else');
+      only('a piece 0.42 alike but 0.40 the user keeps it', [at(0), you(0.4)], [at(30), at(62.7)], 'a piece of it may be somebody else');
+      is('a second under a voice that is not the loudspeakers keeps it', 'otherVoice', ['another voice in it']);
+      is('a sound that was not online keeps it', 'notOnline', ['a sound that was not online']);
+      is('speech with nobody speaking online under it keeps it', 'uncovered', ['not all of it under speech online']);
+      is('no speech at all: not asked', 'noSpeech', ['too short']);
+      is('hardly any sound: not asked', 'quiet', ['too quiet to tell']);
+      // The test that does not go by voices: what the loudspeakers can't account for.
+      const more = 'more on the mic than the loudspeakers';
+      is('0.3 s of the user at half the level of the playback keeps the line', 'word', [more, more]);
+      is('… and 0.3 s in a pause of it', 'pause', [more]);
+      is('… and the user all through it at a third of its level', 'under', [more]);
+      is('somebody else in the room over it, whose voice nobody knows, keeps it', 'colleague', [more, more]);
+      is('… on a mic 40 dB down too', 'faint', [more]);
+    }
     // Everything the user says lies under the others' speech, and long enough to hear whose voice it is.
     const all = [...sys2, { Start: 49, End: 75, Speaker: 0 }];
     const over = alone(all, on2);
@@ -833,16 +963,18 @@ function remoteMeeting(seedShift = 0) {
     const few = f('few.json', JSON.stringify([{ Start: 0.5, End: 25, Speaker: 0 }, { Start: 45, End: 51, Speaker: 1 }]));
     const brief = alone(all, [...on2, '--mic-turns', few, '--segments', f('few.jsonl', [line(12, 15, 'played back'), line(46, 50, 'owner')].join('\n'))]);
     check('alone: a voice under the others with too little speech to compare with the user is left alone',
-      cover(brief, 1) >= 90 && /voice 1: too little of it is clear/.test(brief) && /\] Me: owner/.test(brief) && /\] SPK2: played back/.test(brief), brief);
+      cover(brief, 1) >= 90 && /voice 1: too little of it is clear/.test(brief) && /\] Me: owner/.test(brief) && /\] Me\?: played back/.test(brief) && lost() === '', brief);
     // The lag was not measured: the offset the transcript was aligned by is no stand-in for it.
     const noLag = (() => { const r = spawnSync('python3', [DIARIZE_PY, '--audio', wav, '--mic-audio', wav, '--transcript', f('t.txt', ''), '--out', path.join(dir, 'o.txt'),
       '--segments', f('s.jsonl', [line(12, 15, 'played back'), line(46, 60, 'owner')].join('\n')), '--turns', f('sys.json', JSON.stringify(sys2)),
       '--mic-turns', f('mic.json', JSON.stringify([{ Start: 0.5, End: 25, Speaker: 0 }, { Start: 45, End: 65, Speaker: 1 }])),
       '--voices-out', path.join(dir, 'v.json'), '--voice-library', libFile, '--voice-mode', 'remote', '--sys-offset-ms', '5000', ...on2], { encoding: 'utf-8', env: { ...process.env, YCAL_VOICEPRINT_FAKE_EMBED: '1' } }); return read(path.join(dir, 'o.txt')) + r.stderr; })();
     check('alone: the lag not measured, only an alignment offset — no line moves', /\] Me: played back owner/.test(noLag) && /voice 0: .*→ echo/.test(noLag) && /channel lag not measured/.test(noLag), noLag);
+    check('alone: the user not clearly recognised on this mic — no line of the recording is taken out',
+      /your voice was not clearly recognised in this recording \(best 0\.\d\d\) — no line is taken out/.test(brief) && /1 your voice was not recognised/.test(brief), brief);
     // Under the playback voice, but nobody online within 2 s (sys 5–14 and 20–30 = mic 0–9 and 15–25).
     const empty = alone([{ Start: 5, End: 14, Speaker: 0 }, { Start: 20, End: 30, Speaker: 1 }], [...on2, '--segments', f('gap.jsonl', [line(11.5, 14, 'into the gap'), line(18, 21, 'played back'), line(46, 60, 'owner')].join('\n'))]);
-    check('alone: nobody online at that moment — the line stays Me, never Other', /\] Me: into the gap/.test(empty) && /\] SPK2: played back/.test(empty) && !/\] Other/.test(empty) && /1 with no remote speaker/.test(empty), empty);
+    check('alone: nobody online at that moment — the line stays Me, never Other', /\] Me: into the gap/.test(empty) && !/\] Other/.test(empty) && /1 with no remote speaker/.test(empty) && !/into the gap/.test(lost()), empty);
     // The model put one sentence of the user's under the playback voice.
     const mixed = track(110);
     voice(mixed, 5, 25, { f0: 220, seed: 21, amp: 0.05 }); mixed.fill(0, 12 * SR, 15 * SR); voice(mixed, 12, 15, { f0: 140, seed: 22 }); voice(mixed, 45, 65, { f0: 140, seed: 22 });
@@ -851,7 +983,7 @@ function remoteMeeting(seedShift = 0) {
     spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, 'mixed.m4a'), '-af', 'pan=mono|c0=c0', '-ar', '16000', mixedWav]);
     const own = alone(sys2, [...on2, '--mic-audio', mixedWav]);
     const yes = alone(sys2, [...on2, '--mic-audio', mixedWav, '--segments', f('yes.jsonl', [line(13, 14, 'yes'), line(20, 23, 'played back'), line(46, 60, 'owner')].join('\n'))]);
-    check('alone: a one-second "yes" of the user under a playback voice stays Me', /\] Me: yes/.test(yes) && /\] SPK2: played back/.test(yes), yes);
+    check('alone: a one-second "yes" of the user under a playback voice stays Me', /\] Me: yes/.test(yes) && !/yes/.test(lost()), yes);
     check('alone: a line under a playback voice that itself sounds like the user stays Me',
       /\] Me: played back/.test(own) && /kept as \[Me\]: 1 sound like the owner/.test(own), own);
     // Whisper ran one line on for 20 s: the loudspeakers for 15, then the user.
@@ -863,7 +995,7 @@ function remoteMeeting(seedShift = 0) {
     const tail = (to) => alone(sys2, [...on2, '--mic-audio', lateWav, '--segments', f('late.jsonl', [line(5, to, 'ran on'), line(46, 60, 'owner')].join('\n'))]);
     check('alone: a long line under a playback voice stays Me when the user is only heard at its end',
       /\] Me: ran on/.test(tail(25)) && /1 sound like the owner/.test(tail(25)), tail(25));
-    check('alone: … and is moved when they are not in it', /\] SPK\d: ran on/.test(tail(20)), tail(20));
+    check('alone: … and goes when they are not in it', !/ran on/.test(tail(20)) && /Me: ran on/.test(lost()), tail(20));
     // One line that runs on 25 s after the user stopped: the sample is the speech.
     const long = f('long.jsonl', line(46, 90, 'a line that runs on'));
     const secs = (extra) => { alone(sys2, ['--segments', long, ...extra]); return JSON.parse(read(path.join(dir, 'v.json'))).speakers.Me?.secs; };
@@ -878,10 +1010,10 @@ function remoteMeeting(seedShift = 0) {
     const rep = path.join(dir, 'report.json');
     const short = f('short.jsonl', [line(12, 15, 'played back'), line(20, 21, 'brief'), line(46, 60, 'owner'),
       JSON.stringify({ off: 17500, dur: 3000, label: 'Other', text: 'said online' })].join('\n'));
-    const report = (extra) => { const text = alone(sys2, ['--segments', short, '--playback-report', rep, ...extra]); return { text, r: JSON.parse(read(rep)) }; };
+    const report = (extra) => { const text = alone(sys2, ['--segments', short, '--playback-report', rep, ...extra], false); return { text, r: JSON.parse(read(rep)) }; };
     const dry = report(['--room-speakers']);
     check('report: lists the lines, changes none', /\] Me: played back/.test(dry.text) && !/SPK\d: (played back|brief)/.test(dry.text) && dry.r.me === 3
-      && dry.r.lines.map((l) => `${l.text}→${l.to} ${l.keep}`).join() === 'played back→SPK2 null,brief→SPK2 short', JSON.stringify(dry.r) + dry.text);
+      && dry.r.lines.map((l) => `${l.text}→${l.to} ${l.keep}`).join() === 'played back→SPK2 null,brief→SPK2 short' && dry.r.lines[0].remove && dry.r.lines[0].was === 'Me' && lost() === '', JSON.stringify(dry.r) + dry.text);
     check('report: a line too short to check says so, a longer one has its likeness', dry.r.lines[1].like === null && dry.r.lines[0].like < 0.5, JSON.stringify(dry.r));
     check('report: what was said online at that moment', dry.r.lines[0].remote === 'said online', JSON.stringify(dry.r));
     check('report: the same with relabelling on, and without the room setting', eq(report(on2).r, dry.r) && eq(report([]).r, dry.r));
@@ -892,7 +1024,8 @@ function remoteMeeting(seedShift = 0) {
     const said = [{ id: 'sp-spk1', label: 'SPK1', name: 'Guess One' }, { id: 'sp-spk2', label: 'SPK2', name: 'Guess Two' }];
     check('report: a name the user gave in Notes beats the guessed one', eq([...namesByLabel(said, { 'sp-spk2': 'Pat Example' })], [['SPK1', 'Guess One'], ['SPK2', 'Pat Example']])
       && /namesByLabel\(note\?\.speakers \?\? \[\], got\.eventId \? getNotesOverlayFile\(\)/.test(src('src/main/cli.ts')));
-    check('report: worded as a list, the unchecked lines apart', /1 of 3 "Me" lines .* Nothing was changed/.test(md) && /## Would change \(1\)[\s\S]*\| 00:12 \| played back \| Pat \\\| Example \(SPK2\) \| said online \|[\s\S]*## Stays Me, not checked \(1\)[\s\S]*\| 00:20 \| brief/.test(md), md);
+    check('report: a likely line that is not proven is listed as becoming Me?', /## Would become Me\? \(1\)[\s\S]*played back/.test(renderPlaybackCheck('W', sortPlaybackLines({ ...dry.r, lines: dry.r.lines.map((l) => ({ ...l, remove: false })) }))));
+    check('report: worded as a list, the unchecked lines apart', /1 would be taken out of the transcript, 0 of the 3 "Me" lines would become "Me\?"\. Nothing was changed/.test(md) && /## Would be taken out \(1\)[\s\S]*\| 00:12 \| played back \| Pat \\\| Example \(SPK2\) \| said online \|[\s\S]*## Stays Me, not checked \(1\)[\s\S]*\| 00:20 \| brief/.test(md), md);
     const unknown = run([]);
     check('room: with no known lag, playback names no remote speaker', /\] Other: played back/.test(unknown) && /\] Room·1: guest/.test(unknown), unknown);
   }
@@ -916,14 +1049,18 @@ function remoteMeeting(seedShift = 0) {
       && (sample === 'any' ? true : sample === 'speech only' ? got.voices.speakers.Me.secs <= off.voices.speakers.Me.secs : JSON.stringify(off.voices) === JSON.stringify(got.voices)),
       `differs: ${diff} ${got.transcript}${got.log}`);
   };
-  // …except a line that is plainly the loudspeakers, which goes to the remote speaker.
+  // …except a line that is the loudspeakers beyond doubt, which leaves the transcript.
   const onlyPlayback = (name, m, why) => {
     const off = runPost({ ...m, env: env(lib, false) });
     const got = runPost({ ...m, env: env(lib, true, true) });
     const words = (r) => r.transcript.split('\n').flatMap((l) => { const x = l.match(/\] ([^:]+): (.*)/); return x ? x[2].split(' ').map((w) => `${x[1]}:${w}`) : []; }).sort().join();
     check(`room: ${name} — only the playback line changes`,
-      off.code === 0 && got.code === 0 && labelOf(off, 'misheard playback') === 'Me' && labelOf(got, 'misheard playback') === 'SPK1' && why.test(got.log)
-        && words(got) === words({ transcript: off.transcript.replace('Me: misheard playback words', 'SPK1: misheard playback words') }), got.transcript + off.transcript + got.log);
+      off.code === 0 && got.code === 0 && labelOf(off, 'misheard playback') === 'Me' && labelOf(got, 'misheard playback') === undefined && why.test(got.log)
+        && /\[00:06\] Me: misheard playback words/.test(got.removed) && off.removed === ''
+        && /^\[loudspeaker lines left out: 1 — kept in meeting\.removed\.txt on the Mac that recorded this\]\n\[00:05\]/.test(got.transcript)
+        && /^> Loudspeaker lines left out: 1 — kept in meeting\.removed\.txt on the Mac that recorded this\.\n\n/.test(got.summary) && /written by the recorder, not said by anybody/.test(got.prompt)
+        && !/left out/.test(off.transcript + off.summary)
+        && words(got) === words({ transcript: off.transcript.replace('Me: misheard playback words', 'Me: ') }).split(',').filter((w) => w !== 'Me:').join(), got.transcript + off.transcript + got.log);
   };
   // Relabelling is its own switch, off by default: then not a word of the
   // transcript differs from the one without this step.
@@ -933,12 +1070,50 @@ function remoteMeeting(seedShift = 0) {
     const m = meeting();
     const off = runPost({ ...m, env: env(lib, false) });
     const got = runPost({ ...m, env: env(lib, false, true) });
-    check('room: only relabelling playback on — the colleague is not told apart, playback still moves',
-      got.code === 0 && got.transcript === off.transcript.replace('Me: misheard playback words', 'SPK1: misheard playback words') || (labelOf(got, 'misheard playback') === 'SPK1' && labelOf(got, 'colleague speaks') === 'Me' && !/Room·|Unsure/.test(got.transcript)), got.transcript + got.log);
+    check('room: only relabelling playback on — the colleague is not told apart, playback still goes',
+      got.code === 0 && (/misheard playback words/.test(got.removed) && labelOf(got, 'misheard playback') === undefined && labelOf(got, 'colleague speaks') === 'Me' && !/Room·|Unsure/.test(got.transcript)), got.transcript + got.log);
+  }
+  {
+    // Reprocess that fails before there is a new transcript: the old one still
+    // lacks those lines, so the file that has them must stay.
+    const m = meeting({ guest: false });
+    const first = runPost({ ...m, env: env(lib, true, true), keep: true });
+    const broken = path.join(first.dir, 'stub', 'broken');
+    fs.writeFileSync(broken, '#!/bin/bash\nexit 1\n', { mode: 0o755 });
+    const again = (extra) => spawnSync('/bin/bash', [POST_SH, path.join(first.dir, 'meeting.m4a'), 'Synthetic meeting'], { encoding: 'utf-8', env: { ...first.env, ...extra } });
+    const left = () => ({ t: read(path.join(first.dir, 'meeting.transcript.txt')), r: fs.existsSync(path.join(first.dir, 'meeting.removed.txt')) ? read(path.join(first.dir, 'meeting.removed.txt')) : '' });
+    const failed = again({ YCAL_WHISPER_BIN: broken });
+    check('removed: a reprocess that fails keeps the lines of the run before', failed.status !== 0 && /misheard playback words/.test(first.removed)
+      && left().t === first.transcript && left().r === first.removed, `${failed.status} ${JSON.stringify(left())}`);
+    const off = again({ YCAL_RELABEL_PLAYBACK: '' });
+    check('removed: reprocessed with the switch off, every line is back and the file is gone', off.status === 0 && /misheard playback words/.test(left().t) && left().r === '', `${off.status} ${JSON.stringify(left())}`);
+    fs.rmSync(first.dir, { recursive: true, force: true });
+  }
+  {
+    // The line that says lines are missing is nobody's words, wherever it stands.
+    const mark = `${REMOVED_LINES_MARK}2 — kept in a.removed.txt on the Mac that recorded this]`;
+    const part = transcriptPart(`${mark}\n[00:05] Me: two\n`, 600, false, (x) => x);
+    const got = parseTranscript(`${mark}\n[00:01] Me: one\n${part.join('\n')}\n`);
+    check('removed: Notes and a merge keep the marker out of what was said', eq(got.lines.map((l) => [l.t, l.text]), [[1, 'one'], [605, 'two']]) && part[0] === mark, JSON.stringify([got, part]));
+    check('removed: the script, diarize.py and the app mean the same marker', src('tools/recording/post-meet.sh').includes(`REMOVED_LINES_MARK='${REMOVED_LINES_MARK}'`)
+      && src('tools/recording/diarize.py').includes(`f"${REMOVED_LINES_MARK}{`) && REMOVED_LINES_NOTICE === REMOVED_LINES_MARK.replace('[l', '> L'));
+  }
+  {
+    // Notes says so on every Mac, from the transcript alone; a merged one has a line per recording.
+    const line = (n, f) => `${REMOVED_LINES_MARK}${n} — kept in ${f}.removed.txt on the Mac that recorded this]`;
+    const got = removedLinesIn(`${line(2, 'a on b')}\n[00:01] Me: one\n[gap 10:00–10:05]\n${line(1, 'c')}\r\n[10:01] Me: ${line(9, 'said')}\n`);
+    check('removed: Notes counts them, per recording', eq(got, [{ count: 2, file: 'a on b.removed.txt' }, { count: 1, file: 'c.removed.txt' }]) && eq(removedLinesIn('[00:01] Me: one\n'), []), JSON.stringify(got));
+    check('removed: nothing that goes along with a shared note names the Mac', !/ComputerName|mac-name|mac_name/.test(src('tools/recording/post-meet.sh') + src('tools/recording/diarize.py')));
+    check('removed: the note carries it to the window', /linesLeftOut = removedLinesIn\(transcript/.test(src('src/main/notesStore.ts')) && /base\.linesLeftOut/.test(src('src/renderer/src/components/NotesView.tsx')));
   }
   onlyPlayback('the user alone (with loudspeakers)', meeting({ guest: false }), /nobody else heard in the room/);
   onlyPlayback('the user split over two voices by the model', meeting({ guest: false, micTurns: [{ Start: 5, End: 30, Speaker: 0 }, { Start: 45, End: 55, Speaker: 1 }, { Start: 55, End: 65, Speaker: 2 }] }), /nobody else heard in the room/);
-  onlyPlayback('a voice in the room but the owner never recognised', meeting({ owner: false }), /the owner's was not recognised/);
+  {
+    const m = meeting({ owner: false });
+    const [off, got] = [runPost({ ...m, env: env(lib, false) }), runPost({ ...m, env: env(lib, true, true) })];
+    check('room: a voice in the room but the owner never recognised — playback is only marked, nothing taken out',
+      got.code === 0 && got.transcript === off.transcript.replace('Me: misheard playback words', 'Me?: misheard playback words') && got.removed === '' && /the owner's was not recognised/.test(got.log), got.transcript + got.log);
+  }
   same('no print of the owner yet', meeting(), emptyKeyed(), /no print of the owner/, { sample: 'speech only' });
   same('the mic cannot be diarized', meeting({ micTurns: 'not json' }), lib, /failed, nothing changed/);
 

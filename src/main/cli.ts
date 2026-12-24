@@ -2254,8 +2254,9 @@ COMMANDS
                             Also: --status (what the automatic importer is
                             doing), --scan (check for new recordings now)
   recordings check-playback <event-id | file-stem>
-                            Which "Me" lines are really the loudspeakers, as
-                            a before/after list (--format markdown). Changes
+                            Which lines from your microphone are really the
+                            loudspeakers: what would be taken out, what would
+                            become Me? (--format markdown). Changes
                             nothing; transcribes a copy again, so it takes
                             minutes, and a meeting that ends meanwhile is
                             transcribed after it. The setting that applies it:

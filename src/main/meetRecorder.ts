@@ -5187,7 +5187,7 @@ export function startVoiceBackfill(): { ok: boolean; queued: number; error?: str
 }
 
 /**
- * `ycal recordings check-playback`: which [Me] lines of a recording are the
+ * `ycal recordings check-playback`: which mic lines of a recording are the
  * loudspeakers (recorderRelabelPlayback), without changing anything. The
  * line lengths this needs are not kept, so a copy of the audio is transcribed
  * again in a temp folder that is removed afterwards.
