@@ -61,10 +61,10 @@ function electronBin() {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Launch; returns { proc, pid, browser, page, logs, kill }. Asserts storage paths via the renderer before returning. */
-async function launch(env, { port = 9355 } = {}) {
+async function launch(env, { port = 9355, app = REPO } = {}) {
   if (port === 9333) throw new Error('SAFETY: 9333 is reserved');
   const puppeteer = loadPuppeteer();
-  const args = [REPO, `--user-data-dir=${env.userData}`, `--remote-debugging-port=${port}`];
+  const args = [app, `--user-data-dir=${env.userData}`, `--remote-debugging-port=${port}`];
   assertSafe(env.userData, env.root, 'userData');
   const proc = spawn(electronBin(), args, {
     cwd: REPO,

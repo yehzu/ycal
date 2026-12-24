@@ -9,7 +9,7 @@ import {
 } from '@shared/calendarWrite';
 import { fmtDate } from './dates';
 
-/** A reply, and an event with guests, wait this long for an Undo before anything is sent. */
+/** An event with guests waits this long for an Undo before anything is sent. A reply doesn't. */
 export const UNDO_MS = 5_000;
 const TOAST_MS = 4_000;
 
@@ -24,15 +24,11 @@ export interface Draft {
   /** The event being changed, as it was when the form opened; null = a new one. */
   edit: CalendarEvent | null;
 }
-export interface PendingReply {
+interface Reply {
   /** As Google has it: without the answer that is only shown so far. */
   event: CalendarEvent;
   answer: InviteAnswer;
   label: string;
-  /** Stopped while a note is being written. */
-  noting: boolean;
-  /** Times another reply was asked for meanwhile. */
-  held: number;
 }
 export interface ReplyError {
   text: string;
@@ -54,14 +50,12 @@ export interface CalendarWrite {
   canAnswer: (e: CalendarEvent) => boolean;
   organizes: (e: CalendarEvent) => boolean;
   signInAgain: () => void;
-  pending: PendingReply | null;
   errors: ReadonlyMap<string, ReplyError>;
   reply: (e: CalendarEvent, answer: InviteAnswer) => void;
   tryAgain: (x: ReplyError) => void;
   dismiss: (x: ReplyError) => void;
-  undoReply: () => void;
-  startNote: () => void;
-  sendReply: (note: string) => void;
+  /** To the organizer, with the answer already given: a reply of its own. */
+  addNote: (e: CalendarEvent, note: string) => void;
   invites: CalendarEvent[];
   toast: string | null;
   draft: Draft | null;
@@ -83,9 +77,9 @@ export const useWrite = (): CalendarWrite | null => useContext(CalendarWriteCtx)
 
 export const eventKey = (e: Pick<CalendarEvent, 'accountId' | 'id'>): string => `${e.accountId}|${e.id}`;
 /** A date of a series says so: the others are not answered with it. */
-const asked = (event: CalendarEvent, answer: InviteAnswer): PendingReply =>
-  ({ event, answer, label: `${ANSWER_WORD[answer]} · ${event.title}${event.recurringEventId ? ' · this date' : ''}`, noting: false, held: 0 });
-const request = (x: PendingReply, note = ''): AskedReply =>
+const asked = (event: CalendarEvent, answer: InviteAnswer): Reply =>
+  ({ event, answer, label: `${ANSWER_WORD[answer]} · ${event.title}${event.recurringEventId ? ' · this date' : ''}` });
+const request = (x: Reply, note: string): AskedReply =>
   ({ accountId: x.event.accountId, eventId: x.event.id, answer: x.answer, note, event: x.event });
 const failed = (message: string): WriteResult & { ok: false } => ({ ok: false, reason: 'unknown', message });
 
@@ -101,15 +95,12 @@ export function useCalendarWrite(p: {
 }): CalendarWrite | null {
   const { enabled, accounts, calendars, events, applyWritten, refreshEvents, signIn } = p;
   const [status, setStatus] = useState<WriteStatus | null>(null);
-  const [pending, setPending] = useState<PendingReply | null>(null);
   /** On their way to Google; the newest of each event. */
-  const [sending, setSending] = useState<ReadonlyMap<string, PendingReply>>(new Map());
+  const [sending, setSending] = useState<ReadonlyMap<string, Reply>>(new Map());
   const [errors, setErrors] = useState<ReadonlyMap<string, ReplyError>>(new Map());
   const [toast, setToast] = useState<string | null>(null);
   const [draft, setDraftState] = useState<Draft | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const pendingRef = useRef<PendingReply | null>(null);
   const going = useRef(sending);
   const held = useRef(false);
   const google = useRef(events);
@@ -119,13 +110,10 @@ export function useCalendarWrite(p: {
   const readStatus = useCallback(async () => { setStatus(await window.ycal.calendarWriteStatus()); }, []);
   useEffect(() => {
     if (enabled) { void readStatus(); return; }
-    // Switched off (here or on another Mac): what is waiting is not sent.
-    clearTimeout(timer.current);
-    if (pendingRef.current) void window.ycal.calendarReplyWaits(null);
-    pendingRef.current = null;
-    setPending(null); setErrors(new Map()); setDraftState(null); setStatus(null); setToast(null);
+    // Switched off (here or on another Mac).
+    setErrors(new Map()); setDraftState(null); setStatus(null); setToast(null);
   }, [enabled, accounts, readStatus]);
-  useEffect(() => () => { clearTimeout(timer.current); clearTimeout(toastTimer.current); }, []);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
 
   const say = useCallback((text: string) => {
     setToast(text);
@@ -158,13 +146,13 @@ export function useCalendarWrite(p: {
     return window.ycal.onCalendarReplyMissed(ask);
   }, [enabled, explain]);
 
-  const setGoing = useCallback((k: string, x: PendingReply | null) => {
+  const setGoing = useCallback((k: string, x: Reply | null) => {
     const n = new Map(going.current);
     if (x) n.set(k, x); else n.delete(k);
     going.current = n;
     setSending(n);
   }, []);
-  const send = useCallback(async (x: PendingReply, note: string) => {
+  const send = useCallback(async (x: Reply, note: string) => {
     const k = eventKey(x.event);
     setGoing(k, x);
     const r = await window.ycal.calendarReply(request(x, note))
@@ -174,59 +162,24 @@ export function useCalendarWrite(p: {
     settle(r, false);
     if (!r.ok) { explain(x.event, x.answer, note, r); return; }
     change(setErrors, k, null);
-    say(`Replied ${x.label}`);
+    say(note ? `Note sent with ${x.label}` : `Replied ${x.label}`);
   }, [say, settle, explain, setGoing]);
 
-  const take = useCallback((): PendingReply | null => {
-    clearTimeout(timer.current);
-    const x = pendingRef.current;
-    pendingRef.current = null;
-    setPending(null);
-    return x;
-  }, []);
-  const sendReply = useCallback((note: string) => { const x = take(); if (x) void send(x, note); }, [send, take]);
-
   const reply = useCallback((shown: CalendarEvent, answer: InviteAnswer) => {
-    // One waits at a time; the one before it goes out now, as it was asked for.
-    // Not with a note half written: that can't be taken back from the organizer.
-    if (pendingRef.current?.noting) {
-      pendingRef.current = { ...pendingRef.current, held: pendingRef.current.held + 1 };
-      setPending(pendingRef.current);
-      return;
-    }
-    const k = eventKey(shown);
-    const onItsWay = going.current.get(k)?.answer;
-    const before = pendingRef.current && eventKey(pendingRef.current.event) === k ? pendingRef.current : null;
-    const event = atGoogle(before?.event ?? shown);
-    if (before) {
-      // Another answer for the one that waits: only the last is ever sent.
-      if (before.answer === answer) return;
-      take();
-      if ((onItsWay ?? event.rsvp) === answer) { void window.ycal.calendarReplyWaits(null); return; }
-    } else {
-      // Already the answer: nothing to send.
-      if ((onItsWay ?? event.rsvp) === answer) { change(setErrors, k, null); return; }
-      sendReply('');
-    }
+    const event = atGoogle(shown);
+    const k = eventKey(event);
     change(setErrors, k, null);
-    const x = asked(event, answer);
-    pendingRef.current = x;
-    setPending(x);
-    void window.ycal.calendarReplyWaits(request(x));
-    setToast(null);
-    timer.current = setTimeout(() => sendReply(''), UNDO_MS);
-  }, [sendReply, take, atGoogle]);
+    // Already the answer: nothing to send.
+    if ((going.current.get(k)?.answer ?? event.rsvp) !== answer) void send(asked(event, answer), '');
+  }, [send, atGoogle]);
+  const addNote = useCallback((shown: CalendarEvent, note: string) => {
+    if (!shown.rsvp || shown.rsvp === 'needsAction' || !note.trim()) return;
+    change(setErrors, eventKey(shown), null);
+    void send(asked(atGoogle(shown), shown.rsvp), note);
+  }, [send, atGoogle]);
 
   const dismiss = useCallback((x: ReplyError) => change(setErrors, eventKey(x.event), null), []);
-  // Already thought over: no wait.
   const tryAgain = useCallback((x: ReplyError) => { dismiss(x); void send(asked(x.event, x.answer), x.note); }, [dismiss, send]);
-
-  const startNote = useCallback(() => {
-    clearTimeout(timer.current);
-    if (!pendingRef.current) return;
-    pendingRef.current = { ...pendingRef.current, noting: true };
-    setPending(pendingRef.current);
-  }, []);
 
   const create = useCallback(async (req: CreateRequest) => {
     const r = await window.ycal.calendarCreate(req).catch((e: unknown) => failed(e instanceof Error ? e.message : String(e)));
@@ -257,11 +210,9 @@ export function useCalendarWrite(p: {
 
   const minute = Math.floor(p.now.getTime() / 60_000);
   const shown = useMemo(() => {
-    const given = new Map(sending);
-    if (pending) given.set(eventKey(pending.event), pending);
-    if (given.size === 0) return events;
-    return events.map((e) => { const x = given.get(eventKey(e)); return x && x.event.calendarId === e.calendarId ? withAnswer(e, x.answer) : e; });
-  }, [events, sending, pending]);
+    if (sending.size === 0) return events;
+    return events.map((e) => { const x = sending.get(eventKey(e)); return x && x.event.calendarId === e.calendarId ? withAnswer(e, x.answer) : e; });
+  }, [events, sending]);
   const invites = useMemo(() => (enabled ? unansweredInvites(shown, calendars, minute * 60_000) : []), [enabled, shown, calendars, minute]);
 
   return useMemo(() => (!enabled ? null : {
@@ -270,8 +221,7 @@ export function useCalendarWrite(p: {
     canAnswer: (e) => canAnswer(e, calendars),
     organizes: (e) => organizes(e, calendars),
     signInAgain: () => { void signIn().then(readStatus); },
-    pending, errors, reply, tryAgain, dismiss,
-    undoReply: () => { if (take()) void window.ycal.calendarReplyWaits(null); }, startNote, sendReply,
+    errors, reply, tryAgain, dismiss, addNote,
     invites, toast, draft,
     whyNotEdit: (e) => whyNotEdit(e, calendars, minute * 60_000),
     openDraft: (d) => open({ ...d, title: '', edit: null }),
@@ -280,7 +230,7 @@ export function useCalendarWrite(p: {
     closeDraft: () => setDraftState(null),
     create, edit,
     guests: () => window.ycal.calendarGuests(),
-  }), [enabled, shown, calendars, accounts, status, signIn, readStatus, pending, errors, reply, tryAgain, dismiss, take, startNote, sendReply, invites, toast, draft, create, edit, open, openEdit, holdDraft, minute]);
+  }), [enabled, shown, calendars, accounts, status, signIn, readStatus, errors, reply, tryAgain, dismiss, addNote, invites, toast, draft, create, edit, open, openEdit, holdDraft, minute]);
 }
 
 /** A new event on `day`: at the next full hour today, else 9:00. */

@@ -573,7 +573,8 @@ Off by default: yCal then only reads your calendars. Switch it on in Settings â†
 
 - **Reply**: Yes / Maybe / No in an event's popover, or in the *Needs your reply* list in the left column. Of a repeating event only that date is answered; the link next to it opens it in Google Calendar, where you can answer the whole series.
 - **Create**: drag on an empty part of the week or day view, or press + in the toolbar. The guest field suggests people from your own past meetings; anybody else needs a full email address.
-- **Undo**: a reply is shown at once; it, and an event with guests, wait 5 seconds before anything is sent. If you close the window or quit yCal within those 5 seconds, a reply is still sent, an event is not. If a reply can't be sent, your old answer is shown again and a message says so. Maybe and No can carry a note to the organizer.
+- **Undo**: an event with guests waits 5 seconds before anything is sent; closing the window or quitting yCal within them sends nothing. A reply is sent as soon as you press it, also if you close yCal right after. If it can't be sent, your old answer is shown again and a message says so.
+- **Note to the organizer**: after Maybe or No, *Add a note* appears under the buttons. It is sent as a second reply.
 - When something could not be sent, yCal says so, in the left column too, and keeps showing what Google has.
 
 ---

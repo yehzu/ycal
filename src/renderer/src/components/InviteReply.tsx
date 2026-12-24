@@ -1,9 +1,9 @@
 // Replying to an invite: the buttons in the event popover, the list of what
-// still needs a reply, and the bar that waits before anything is sent.
-import { useEffect, useRef, useState } from 'react';
+// still needs a reply, and the line that says it was sent.
+import { useState } from 'react';
 import type { CalendarEvent } from '@shared/types';
 import { ANSWER_WORD, asAccount, type InviteAnswer } from '@shared/calendarWrite';
-import { UNDO_MS, eventKey, useWrite, type CalendarWrite, type ReplyError } from '../calendarWrite';
+import { eventKey, useWrite, type ReplyError } from '../calendarWrite';
 import { DOW_SHORT, MONTH_SHORT, formatTime } from '../dates';
 
 const ANSWERS: InviteAnswer[] = ['accepted', 'tentative', 'declined'];
@@ -61,6 +61,7 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
           >{ANSWER_WORD[a]}</button>
         ))}
       </div>
+      {(event.rsvp === 'tentative' || event.rsvp === 'declined') && !w.organizes(event) && <AddNote key={eventKey(event) + event.rsvp} event={event} />}
       {w.organizes(event) && <div className="wr-series">Your own answer only: the meeting stays on, and no guest is emailed.</div>}
       <WholeSeries event={event} />
     </div>
@@ -116,39 +117,29 @@ function Invite({ e, onOpen }: { e: CalendarEvent; onOpen: (e: CalendarEvent) =>
   );
 }
 
-export function WriteBar() {
-  const w = useWrite();
-  if (!w) return null;
-  if (w.pending) return <Waiting key={eventKey(w.pending.event) + w.pending.label} w={w} />;
-  return w.toast ? <div className="wr-toast" role="status">{w.toast}</div> : null;
-}
-
-function Waiting({ w }: { w: CalendarWrite }) {
-  const [note, setNote] = useState('');
-  const x = w.pending!;
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (x.held > 0) input.current?.focus(); }, [x.held]);
+/** Under the buttons once the answer is Maybe or No. */
+function AddNote({ event }: { event: CalendarEvent }) {
+  const w = useWrite()!;
+  const [note, setNote] = useState<string | null>(null);
+  if (note === null) return <div className="wr-series"><button onClick={() => setNote('')}>Add a note</button></div>;
+  const send = (): void => { if (!note.trim()) return; w.addNote(event, note); setNote(null); };
   return (
-    <div className="wr-toast wr-wait" role="status" onKeyDown={(e) => e.stopPropagation()}>
-      <div className="wr-w1">
-        <span>{x.held > 0 ? 'Send or undo this one first: ' : 'Sending '}{x.label}</span>
-        {x.answer !== 'accepted' && !x.noting && !w.organizes(x.event) && <button onClick={w.startNote}>Add a note</button>}
-        <button onClick={w.undoReply}>Undo</button>
-      </div>
-      {x.noting ? (
-        <div className="wr-w2">
-          <input
-            ref={input} autoFocus placeholder="Note to the organizer" aria-label="Note to the organizer" maxLength={500} value={note}
-            onChange={(e) => setNote(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === 'Enter') w.sendReply(note);
-              if (e.key === 'Escape') w.undoReply();
-            }}
-          />
-          <button onClick={() => w.sendReply(note)}>Send</button>
-        </div>
-      ) : <i style={{ animationDuration: `${UNDO_MS}ms` }} />}
+    <div className="wr-note" onKeyDown={(e) => e.stopPropagation()}>
+      <input
+        autoFocus placeholder="Note to the organizer" aria-label="Note to the organizer" maxLength={500} value={note}
+        onChange={(e) => setNote(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === 'Enter') send();
+          if (e.key === 'Escape') setNote(null);
+        }}
+      />
+      <button disabled={!note.trim()} onClick={send}>Send</button>
     </div>
   );
+}
+
+export function WriteToast() {
+  const w = useWrite();
+  return w?.toast ? <div className="wr-toast" role="status">{w.toast}</div> : null;
 }
