@@ -68,6 +68,8 @@ export interface CalendarEvent {
   // but the organizer is kept even when the user is the organizer so the
   // popover can show "you · organizer".
   attendees?: EventAttendee[];
+  // Google left guests out of the list above.
+  guestsMissing?: true;
   // When events with the same title + slot are duplicated across calendars,
   // we collapse them into one for rendering and stash the originals here.
   // Includes the kept event itself, so length ≥ 1 after merging.
@@ -967,6 +969,7 @@ export const IPC = {
   CalendarWriteStatus: 'ycal:calendarWriteStatus',
   CalendarReply: 'ycal:calendarReply',
   CalendarCreate: 'ycal:calendarCreate',
+  CalendarEdit: 'ycal:calendarEdit',
   CalendarGuests: 'ycal:calendarGuests',
   GetColors: 'ycal:getColors',
   IsConfigured: 'ycal:isConfigured',

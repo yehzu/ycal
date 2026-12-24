@@ -1,5 +1,5 @@
-// The one place yCal changes a Google calendar: answering an invite and
-// creating an event. Its ways of being wrong are worse than a read's: a reply
+// The one place yCal changes a Google calendar: answering an invite, creating
+// an event and changing one. Its ways of being wrong are worse than a read's: a reply
 // shown as sent that never was, an invitation mailed twice, an answer given in
 // a colleague's name. So: nothing is written with the setting off, every
 // success is what Google's own answer says (not a 200), and a write that got
@@ -7,13 +7,13 @@
 import { createHash } from 'node:crypto';
 import type { calendar_v3 } from 'googleapis';
 import { accountGrantedScopes } from './auth';
-import { onCalendar, ownedCalendars, recordCreated, recordReplies, shapeEvent } from './calendar';
+import { onCalendar, ownedCalendars, recordReplies, recordWhole, shapeEvent } from './calendar';
 import { isDemoMode } from './demoData';
 import { getUiSettings } from './settings';
 import { getAccount, listAccounts } from './tokenStore';
 import {
   CALENDAR_WRITE_SCOPE, isEmail,
-  type CreateRequest, type InviteAnswer, type ReplyRequest, type WriteFailure, type WriteResult, type WriteStatus,
+  type CreateRequest, type EditRequest, type InviteAnswer, type ReplyRequest, type WriteFailure, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import type { CalendarEvent } from '@shared/types';
 
@@ -44,6 +44,7 @@ function failure(e: unknown): Failed {
   const reasons = (detail?.errors ?? []).map((r) => r.reason ?? '');
   if (status === 403 && (reasons.includes('insufficientPermissions') || /insufficient.*scope/i.test(detail?.message ?? ''))) return new Failed('permission', NO_PERMISSION);
   if (status === 404 || status === 410) return new Failed('gone', 'This event isn’t on your calendar any more.');
+  if (status === 412) return new Failed('changed', 'Somebody answered or changed this event just now.');
   if (status === 429 || reasons.some((r) => /limit|quota/i.test(r))) {
     return new Failed('refused', 'Google is getting too many requests. Wait a minute.', status === 429 || reasons.some((r) => /^(user)?rateLimitExceeded$/i.test(r)));
   }
@@ -207,10 +208,12 @@ export function createCalendarEvent(req: CreateRequest): Promise<WriteResult> {
       if (there.status === 'cancelled') throw new Failed('refused', 'This event was created and deleted again. Start a new one.');
       // An earlier try got through; changed since → bring it up to date.
       const had = (there.attendees ?? []).length > 0;
+      // As Google has them: a guest sent by address only loses the answer they gave.
+      const asThere = (a: { email?: string | null }) => there.attendees?.find((t) => t.email?.toLowerCase() === a.email?.toLowerCase()) ?? a;
       try {
         // Guests taken off since have to be named as gone, and hear of it.
         made = same(there) ? there : (await onCalendar(req.accountId, 'events.patch', (c, o) =>
-          c.events.patch({ ...at, sendUpdates: had ? 'all' : sendUpdates, requestBody: { ...body, attendees: body.attendees ?? [] } }, { ...o, ...ONCE }))).data;
+          c.events.patch({ ...at, sendUpdates: had ? 'all' : sendUpdates, requestBody: { ...body, attendees: (body.attendees ?? []).map(asThere) } }, { ...o, ...ONCE }))).data;
       } catch (x) {
         const f = failure(x);
         throw new Failed('created', `The event was already created by an earlier try${f.reason === 'unknown' ? '; yCal can’t tell whether your latest changes are in it' : ', but without your latest changes'}. ${f.message}`);
@@ -222,7 +225,104 @@ export function createCalendarEvent(req: CreateRequest): Promise<WriteResult> {
       made = there;
     }
     const row = shapeEvent(req.accountId, req.calendarId, made);
-    if (row) recordCreated(row);
+    if (row) recordWhole(row);
     return { ok: true, events: row ? [row] : [] };
   });
+}
+
+// ── changing ────────────────────────────────────────────────────────────
+
+const NO_TITLE = '(no title)';                                               // as calendar.ts shows it
+const msOf = (d: GEvent['start']): number => Date.parse(d?.dateTime ?? '');
+
+/**
+ * One event the user organizes, or one date of a series; never the series.
+ * What Google has is read first and only the difference is sent, tied to that
+ * version (If-Match), so neither an answer nor a change made meanwhile is
+ * written over. Sent again after an unclear try, there is no difference left:
+ * nobody is mailed twice.
+ */
+export function editCalendarEvent(req: EditRequest): Promise<WriteResult> {
+  return inTurn(() => run(req.accountId, async () => {
+    const at = { calendarId: req.calendarId, eventId: req.eventId };
+    const read = async (): Promise<GEvent> => (await onCalendar(req.accountId, 'events.get', (c, o) => c.events.get(at, o))).data;
+    const cals = await ownedCalendars(req.accountId).catch((e) => { throw failure(e); });
+    if (!cals.some((c) => c.id === req.calendarId)) throw new Failed('refused', 'yCal only changes events on calendars you own.');
+    const ev = await read().catch((e) => {
+      const f = failure(e);
+      throw f.reason === 'unknown' ? new Failed('offline', 'Google can’t be reached.') : f;     // nothing was sent yet
+    });
+    if (ev.status === 'cancelled') throw new Failed('gone', 'This event isn’t on your calendar any more.');
+    if (ev.recurrence) throw new Failed('refused', 'yCal changes one date of a series at a time.');
+    if (!ev.organizer?.self) throw new Failed('refused', 'Only the organizer can change this event.');
+    if ((ev.eventType ?? 'default') !== 'default' || !ev.start?.dateTime || !ev.end?.dateTime) throw new Failed('refused', 'This kind of event can only be changed in Google Calendar.');
+    if (ev.attendeesOmitted) throw new Failed('refused', 'Google didn’t give yCal the whole guest list.');
+    if (msOf(ev.end) <= Date.now()) throw new Failed('refused', 'This event is over.');
+
+    const me = getAccount(req.accountId)!.email.toLowerCase();
+    const had = ev.attendees ?? [];
+    const mail = (a: { email?: string | null }): string => (a.email ?? '').toLowerCase();
+    const lower = (l: readonly string[]): string[] => [...new Set(l.map((g) => g.trim().toLowerCase()))];
+    const elsewhere = (what: string): Failed => new Failed('changed', `Its ${what} was changed in Google Calendar meanwhile.`);
+    const body: GEvent = {};
+
+    const title = req.title?.trim();
+    if (title === '') throw new Failed('refused', 'The event needs a title.');
+    if (title !== undefined && title !== ev.summary) {
+      if ((ev.summary ?? NO_TITLE) !== req.was.title) throw elsewhere('title');
+      body.summary = title;
+    }
+
+    if (req.time) {
+      const [start, end] = [Date.parse(req.time.start), Date.parse(req.time.end)];
+      if (!(end > start)) throw new Failed('refused', 'The event has to end after its start.');
+      if (start !== msOf(ev.start) || end !== msOf(ev.end)) {
+        if (msOf(ev.start) !== Date.parse(req.was.start) || msOf(ev.end) !== Date.parse(req.was.end)) throw elsewhere('time');
+        if (had.some((a) => a.resource)) throw new Failed('refused', 'A room is booked for it, so its time can only be changed in Google Calendar.');
+        const on = (ms: number, was: GEvent['start']) => ({ dateTime: new Date(ms).toISOString(), timeZone: was?.timeZone ?? req.timeZone });
+        body.start = on(start, ev.start);
+        body.end = on(end, ev.end);
+      }
+    }
+
+    const bad = lower(req.add).find((g) => !isEmail(g));
+    if (bad) throw new Failed('refused', `“${bad}” isn’t an email address.`);
+    const gone = lower(req.remove);
+    const keep = had.filter((a) => a.self || a.resource || !gone.includes(mail(a)));
+    const add = lower(req.add).filter((g) => g !== me && !keep.some((a) => mail(a) === g)).map((email) => ({ email }));
+    if (add.length > 0 || keep.length < had.length) {
+      // Guests who stay go back exactly as Google has them: one sent by address only loses their answer.
+      body.attendees = had.length === 0 ? [{ email: me, responseStatus: 'accepted' }, ...add]
+        : add.length > 0 || keep.some((a) => !a.self) ? [...keep, ...add] : [];
+    }
+
+    const people = (l: GEvent['attendees']): string => [...new Set((l ?? []).map(mail))].sort().join();
+    const holds = (x: GEvent): boolean => (body.summary === undefined || x.summary === body.summary)
+      && (!body.start || (msOf(x.start) === msOf(body.start) && msOf(x.end) === msOf(body.end)))
+      && (!body.attendees || people(x.attendees) === people(body.attendees));
+
+    let now = ev;
+    if (Object.keys(body).length > 0) {
+      const guests = [...had, ...add].some((a) => !('self' in a && a.self) && !('resource' in a && a.resource) && mail(a) !== me);
+      try {
+        now = (await onCalendar(req.accountId, 'events.patch', (c, o) => c.events.patch(
+          { ...at, sendUpdates: guests ? 'all' : 'none', requestBody: body },
+          { ...o, ...ONCE, ...(ev.etag ? { headers: { 'If-Match': ev.etag } } : {}) }))).data;
+      } catch (e) {
+        const f = failure(e);
+        if (f.reason !== 'unknown') throw f;
+        // It may have got through all the same.
+        const there = await read().catch(() => null);
+        if (!there || !holds(there)) throw new Failed('unknown', `${f.message} yCal can’t tell whether your changes were saved. Saving again is safe: nothing is sent twice.`);
+        now = there;
+      }
+      if (!holds(now)) {
+        now = await read().catch(() => now);
+        if (!holds(now)) throw new Failed('unknown', 'Google saved it, but not as you entered it. Check it in Google Calendar.');
+      }
+    }
+    const row = shapeEvent(req.accountId, req.calendarId, now);
+    if (row) recordWhole(row);
+    return { ok: true, events: row ? [row] : [] };
+  }));
 }

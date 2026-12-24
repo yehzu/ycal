@@ -80,6 +80,7 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
     if (method === 'calendarWriteStatus') return main.calendarWriteStatus();
     if (method === 'calendarReply') return main.replyToInvite(req);
     if (method === 'calendarCreate') return main.createCalendarEvent(req);
+    if (method === 'calendarEdit') return main.editCalendarEvent(req);
     if (method === 'calendarGuests') return main.guestSuggestions(main.ownEventsKept(), ACCOUNTS.map((a) => a.email), new Map(), Date.now());
     try {
       if (method === 'listCalendars') return { ok: true, calendars: await main.listAllCalendars({ keep: 'events' }) };
@@ -284,6 +285,80 @@ const scenarios = {
     check('… and nothing of it with the setting off', [await off.page.$('.wr-org'), await off.text('.b-rsvp')], [null, 'Accepted']);
   },
 
+  async edit() {
+    const u = await open({ seed: (G) => { const e = G.own('m', 'Plan review', at(2, 13)); e.start.dateTime = new Date(at(2, 13) + 10 * 60_000).toISOString(); e.end.dateTime = new Date(at(2, 14) + 5 * 60_000).toISOString(); } });
+    const pencil = () => u.page.click('.b-pop [aria-label="Edit"]').then(() => u.page.waitForSelector('.wr-new .wr-title'));
+    const go = () => u.page.$eval('.wr-new .wr-nf .wr-go', (b) => [b.textContent, b.disabled]);
+    await u.click('day', '.b-seg button'); await u.click('week', '.b-seg button');
+    if (!(await u.page.$('.tv-event[title="Plan review"]'))) await u.page.click('.b-nav .b-ico:last-child');
+    await u.event('Plan review');
+    await pencil();
+    const values = () => u.page.$$eval('.wr-new .wr-title, .wr-new select', (l) => l.map((x) => (x.tagName === 'SELECT' ? x.selectedOptions[0].textContent : x.value)));
+    const v = await values();
+    check('edit: the form has the event as it is, also at odd minutes', [v[0], v[2], v[3], await u.all('.wr-g'), await go(), await u.page.$('.wr-hear')], ['Plan review', '1:10p', '2:05p (55 min)', ['You', 'Ann Lee', 'bob@example.com'], ['Save', true], null]);
+    await u.page.focus('.wr-title'); await u.page.keyboard.press('End'); await u.page.keyboard.type(', final');
+    check('… a new title: who will hear of it, before anything is sent', [await u.text('.wr-hear'), await go()], ['Ann Lee and bob@example.com get an email about the change.', ['Save and email 2', false]]);
+    await u.shot('20-edit');
+    await u.page.keyboard.press('Enter');
+    await u.page.waitForSelector('.wr-nf.wait');
+    await u.page.click('[aria-label="New event"]');
+    check('… while it waits, another form can’t push it aside', [await u.text('.wr-toast'), await u.page.$eval('.wr-title', (x) => x.value)], ['One event is still being sent. Undo it or wait a moment.', 'Plan review, final']);
+    await u.click('Undo', '.wr-nf button');
+    await sleep(5500);
+    check('… Undo: nothing is sent, and the form is still there', [u.G.writes.length, await go()], [0, ['Save and email 2', false]]);
+    await u.click('Save and email 2');
+    await u.until(() => !document.querySelector('.wr-new'));
+    check('… saved: the title only, so the times and answers are not touched', [u.G.writes.map((w) => [w.sendUpdates, w.body]), await u.until(() => document.querySelector('.tv-event[title="Plan review, final"]'))], [[['all', { summary: 'Plan review, final' }]], true]);
+
+    await u.event('Plan review, final');
+    await pencil();
+    await u.page.select('[aria-label="Starts"]', String(15 * 60));
+    check('a new start keeps the length and says what happens to the replies', [(await values()).slice(2), await u.text('.wr-hear')], [['3p', '3:55p (55 min)'], 'Ann Lee and bob@example.com get an email about the change. A new start clears the replies given so far: Google asks for them again.']);
+    await u.page.click('[aria-label="Remove bob@example.com"]');
+    await u.page.focus('.wr-gin input'); await u.page.keyboard.type('carl@example.com'); await u.page.keyboard.press('Enter');
+    check('… one off, one on: each is told their own thing', [await u.text('.wr-hear'), await go()], ['Ann Lee gets an email about the change. A new start clears the replies given so far: Google asks for them again. carl@example.com gets an invitation. bob@example.com gets a cancellation.', ['Save and email 3', false]]);
+    await u.shot('21-edit-all');
+    u.G.set((q) => (q.method === 'PATCH' ? { status: 412, reason: 'conditionNotMet' } : 'ok'));
+    await u.click('Save and email 3');
+    await u.page.waitForSelector('.wr-new .wr-err', { timeout: 9000 }).catch(() => {});
+    check('… changed elsewhere meanwhile: says so, the form stays', [await u.text('.wr-new .wr-err'), await go()], ['Not saved. Somebody answered or changed this event just now. Close this and open the event again to see it, or press Save to try once more.', ['Save and email 3', false]]);
+    await u.shot('22-edit-changed');
+    u.G.set(() => 'ok');
+    await u.click('Save and email 3');
+    await u.until(() => !document.querySelector('.wr-new'));
+    const m = u.G.data.events.find((e) => e.id === 'm');
+    check('… and saves on the next try', [new Date(m.start.dateTime).getHours(), m.attendees.map((a) => a.email.split('@')[0])], [15, ['work', 'ann', 'carl']]);
+    check('no errors in the window', u.errors, []);
+  },
+
+  async editNot() {
+    const u = await open({ seed: (G) => {
+      G.invite('a', 'Board review', at(0, 13)); G.own('r', 'Room review', at(0, 15)).attendees.push({ email: 'r1@resource.calendar.google.com', displayName: 'Room 1', resource: true, responseStatus: 'accepted' });
+      const [x] = G.weekly('s', 'Weekly sync', at(0, 17), 3); Object.assign(x, { organizer: { email: WORK, self: true }, htmlLink: 'https://calendar.google.com/x', attendees: [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted' }] });
+      for (const e of G.data.events) if (['a', 'r', 's_0'].includes(e.id)) { const ms = Date.now() + 2 * HOUR; if (Date.parse(e.end.dateTime) < ms) e.end.dateTime = new Date(Math.min(ms, at(1, 0) - 60_000)).toISOString(); }
+    } });
+    await u.event('Board review');
+    const tip = () => u.page.$eval('.b-pop [aria-label^="Edit"]', (b) => [b.getAttribute('aria-disabled'), b.dataset.tip]);
+    check('somebody else’s event: the pencil says why not', await tip(), ['true', 'Only the organizer can change this event.']);
+    await u.page.hover('.b-pop [aria-label^="Edit"]'); await u.shot('23-edit-not');
+    await u.page.click('.b-pop [aria-label^="Edit"]'); await sleep(200);
+    check('… and does nothing', [await u.page.$('.wr-new'), !!(await u.page.$('.b-pop'))], [null, true]);
+    await u.page.keyboard.press('Escape');
+    await u.event('Room review'); await u.page.click('.b-pop [aria-label="Edit"]'); await u.page.waitForSelector('.wr-new');
+    check('a room is booked: the time stays, and why', [await u.page.$$eval('.wr-new select', (l) => l.map((x) => x.disabled)), await u.text('.wr-kept'), await u.all('.wr-g')], [[true, true, true], 'A room is booked, so the time can only be changed in Google Calendar.', ['You', 'Ann Lee', 'bob@example.com']]);
+    await u.shot('24-edit-room');
+    await u.page.keyboard.press('Escape');
+    await u.event('Weekly sync'); await u.page.click('.b-pop [aria-label="Edit"]'); await u.page.waitForSelector('.wr-new');
+    check('one date of a series: says so, with the way to the whole', await u.text('.wr-new .wr-series'), 'Changes this date only. Change the whole series in Google Calendar');
+    await u.shot('25-edit-series');
+    const off = await open({ write: null, seed: (G) => G.own('m', 'Plan review', at(0, 13)) });
+    await off.event('Plan review');
+    check('switched off: no pencil', await off.page.$('.b-pop [aria-label^="Edit"]'), null);
+    const no = await open({ scopes: () => ['openid'], seed: (G) => G.own('m', 'Plan review', at(0, 13)) });
+    await no.event('Plan review');
+    check('not allowed on this Mac: no pencil', await no.page.$('.b-pop [aria-label^="Edit"]'), null);
+  },
+
   async openFromList() {
     const u = await open({ seed: (G) => G.invite('b', 'Next week review', at(8, 11)) });
     await u.page.waitForSelector('.wr-ir');
@@ -355,8 +430,10 @@ const scenarios = {
     await u.page.keyboard.press('Enter');
     check('create: both on the list, with the user', await u.all('.wr-g'), ['You', 'Ann Lee', 'new.person@other.org']);
     await u.shot('7-form');
-    await u.click('Create and invite 2');
-    await sleep(1500);
+    await u.page.focus('.wr-title'); await u.page.keyboard.press('Enter');
+    await sleep(300);
+    check('create: Enter in the title sends it, and is not taken for an Undo as well', !!(await u.page.$('.wr-nf.wait')), true);
+    await sleep(1200);
     check('create: waits before inviting', [u.G.writes.length, await u.text('.wr-nf')], [0, 'Inviting 2… Undo']);
     await u.click('Undo', '.wr-nf button');
     await sleep(4500);

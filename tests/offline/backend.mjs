@@ -78,7 +78,7 @@ export async function startGoogle({ route } = {}) {
         })) });
         return;
       }
-      if (route?.({ method: req.method, accountId: token, calendarId, url, body, send, data, what, socket: req.socket })) return;
+      if (route?.({ method: req.method, headers: req.headers, accountId: token, calendarId, url, body, send, data, what, socket: req.socket })) return;
       const min = Date.parse(url.searchParams.get('timeMin'));
       const max = Date.parse(url.searchParams.get('timeMax'));
       const at = (d) => (d.dateTime ? Date.parse(d.dateTime) : new Date(`${d.date}T00:00:00`).getTime());

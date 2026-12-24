@@ -9,6 +9,9 @@
 .wr-btns button.on, .wr-go, .wr-btns button.on:hover, .wr-go:hover { background: var(--ink); color: var(--paper); }
 .wr-btns button:disabled, .wr-go:disabled, .wr-cancel:disabled { opacity: .5; cursor: default; }
 /* On the row of icons, beside the grey answer if there are no buttons. */
+.wr-noedit { cursor: default; }
+.wr-noedit svg { opacity: .4; }
+.wr-noedit.tip[data-tip]:hover::after { left: 0; top: auto; bottom: calc(100% + 6px); transform: none; white-space: normal; width: 200px; text-align: left; line-height: 1.4; }
 .wr-org { margin-left: auto; min-width: 0; text-align: right; color: var(--ink-mute); font: 400 12px/1.3 var(--b-font); }
 .wr-org + .b-rsvp { margin-left: 4px; flex: none; }
 .wr-series { margin-top: 8px; color: var(--ink-mute); font: 400 11.5px/1.45 var(--b-font); }
@@ -54,6 +57,8 @@
 .wr-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .wr-row > svg { color: var(--ink-mute); flex: none; margin-right: 4px; }
 .wr-kept { margin-left: 24px; color: var(--ink-mute); font: 400 11.5px/1.45 var(--b-font); }
+.wr-nb .wr-series { margin: 0 0 0 24px; }
+.wr-hear { padding: 0 18px 12px 42px; color: var(--ink-soft); font: 400 12px/1.5 var(--b-font); overflow-wrap: anywhere; }
 .wr-row.top { align-items: flex-start; }
 .wr-row.top > svg { margin-top: 8px; }
 .wr-new select {

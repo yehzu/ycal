@@ -54,7 +54,8 @@ export interface Store {
   refreshEvents: () => Promise<void>;
   // What yCal itself just changed at Google (src/main/calendarWrite.ts), on
   // screen at once: answered events in place, a created one added.
-  applyWritten: (rows: CalendarEvent[], created: boolean) => void;
+  /** whole: created or changed, not only answered. */
+  applyWritten: (rows: CalendarEvent[], whole: boolean) => void;
   signIn: () => Promise<{ ok: boolean; error?: string }>;
   signOut: (id: string) => Promise<void>;
 
@@ -266,14 +267,14 @@ export function useStore(
     await fetchRange(range.start, range.end, true);
   }, [fetchRange]);
 
-  const applyWritten = useCallback((rows: CalendarEvent[], created: boolean) => {
+  const applyWritten = useCallback((rows: CalendarEvent[], whole: boolean) => {
     const key = (e: CalendarEvent): string => `${calKey(e.accountId, e.calendarId)}|${e.id}`;
     const by = new Map(rows.map((r) => [key(r), r]));
     setEvents((prev) => {
       const have = new Set(prev.map(key));
       return [
-        ...prev.map((e) => { const r = by.get(key(e)); return !r ? e : created ? r : withAnswer(e, r.rsvp); }),
-        ...(created ? rows.filter((r) => !have.has(key(r))) : []),
+        ...prev.map((e) => { const r = by.get(key(e)); return !r ? e : whole ? r : withAnswer(e, r.rsvp); }),
+        ...(whole ? rows.filter((r) => !have.has(key(r))) : []),
       ];
     });
   }, []);

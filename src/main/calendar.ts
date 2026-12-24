@@ -577,6 +577,7 @@ function eventRow(
     ...(meet.meetUrl ? { meetUrl: meet.meetUrl } : {}),
     ...(meet.meetLabel ? { meetLabel: meet.meetLabel } : {}),
     ...(attendees ? { attendees } : {}),
+    ...(ev.attendeesOmitted ? { guestsMissing: true as const } : {}),
   };
 }
 
@@ -618,32 +619,36 @@ export function ownEventsKept(): CalendarEvent[] {
 // screen again. What was written lately is laid over it.
 const WRITE_SETTLE_MS = 5_000;
 const WRITES_KEPT_MS = 60_000;
-let writes: Array<{ at: number; row: CalendarEvent; created: boolean }> = [];
+// whole: the event itself was written (created, changed), not only an answer.
+let writes: Array<{ at: number; row: CalendarEvent; whole: boolean }> = [];
+const sameRow = (a: CalendarEvent, b: CalendarEvent): boolean => a.id === b.id && a.calendarId === b.calendarId && a.accountId === b.accountId;
 
-function recordWrites(rows: CalendarEvent[], created: boolean): void {
+function recordWrites(rows: CalendarEvent[], whole: boolean): void {
   const at = Date.now();
-  const ids = new Set(rows.map((r) => r.id));
-  writes = [...writes.filter((w) => at - w.at < WRITES_KEPT_MS && !ids.has(w.row.id)), ...rows.map((row) => ({ at, row, created }))];
+  const recent = writes.filter((w) => at - w.at < WRITES_KEPT_MS);
+  // An answer to an event changed a moment ago: Google's row has both.
+  const now = rows.map((row) => ({ at, row, whole: whole || recent.some((w) => w.whole && sameRow(w.row, row)) }));
+  writes = [...recent.filter((w) => !rows.some((r) => sameRow(w.row, r))), ...now];
   eventsCache.clear();
   for (const row of rows) {
     const kept = lastKnown().cals[`${row.accountId}|${row.calendarId}`];
     if (!kept) continue;
-    if (created && !kept.events.some((e) => e.id === row.id)) kept.events = [...kept.events, row];
-    else kept.events = kept.events.map((e) => (e.id === row.id ? withAnswer(e, row.rsvp) : e));
+    if (whole && !kept.events.some((e) => e.id === row.id)) kept.events = [...kept.events, row];
+    else kept.events = kept.events.map((e) => (e.id !== row.id ? e : whole ? row : withAnswer(e, row.rsvp)));
   }
   saveLastKnown(true);
 }
 export const recordReplies = (rows: CalendarEvent[]): void => recordWrites(rows, false);
-export const recordCreated = (row: CalendarEvent): void => recordWrites([row], true);
+/** Created or changed. */
+export const recordWhole = (row: CalendarEvent): void => recordWrites([row], true);
 
 function withWrites(rows: CalendarEvent[], cal: CalendarSummary, askedAt: number, min: number, max: number): CalendarEvent[] {
   const late = writes.filter((w) => w.row.accountId === cal.accountId && w.row.calendarId === cal.id && w.at + WRITE_SETTLE_MS > askedAt);
   if (late.length === 0) return rows;
   const by = new Map(late.map((w) => [w.row.id, w]));
-  const ids = new Set(rows.map((r) => r.id));
   return [
-    ...rows.map((r) => { const w = by.get(r.id); return w && !w.created ? withAnswer(r, w.row.rsvp) : r; }),
-    ...late.filter((w) => w.created && !ids.has(w.row.id) && Date.parse(w.row.end) > min && Date.parse(w.row.start) < max).map((w) => w.row),
+    ...rows.flatMap((r) => { const w = by.get(r.id); return !w ? [r] : w.whole ? [] : [withAnswer(r, w.row.rsvp)]; }),
+    ...late.filter((w) => w.whole && Date.parse(w.row.end) > min && Date.parse(w.row.start) < max).map((w) => w.row),
   ];
 }
 

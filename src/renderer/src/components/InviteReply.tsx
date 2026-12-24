@@ -26,16 +26,16 @@ function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?:
   );
 }
 
-/** Why only one date of a series is answered here, and where all of them are. */
-function WholeSeries({ event }: { event: CalendarEvent }) {
+/** Why only one date of a series is written here, and where all of them are. */
+export function WholeSeries({ event, text = 'yCal answers this date only.', link: label = 'Answer the whole series in Google Calendar' }: { event: CalendarEvent; text?: string; link?: string }) {
   const w = useWrite()!;
   if (!event.recurringEventId) return null;
   const email = w.accounts.find((a) => a.id === event.accountId)?.email;
   const link = event.htmlLink && email ? asAccount(event.htmlLink, email) : event.htmlLink;
   return (
     <div className="wr-series">
-      yCal answers this date only.{' '}
-      {link && <button onClick={() => window.open(link, '_blank', 'noopener')}>Answer the whole series in Google Calendar</button>}
+      {text}{' '}
+      {link && <button onClick={() => window.open(link, '_blank', 'noopener')}>{label}</button>}
     </div>
   );
 }
