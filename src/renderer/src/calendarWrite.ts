@@ -4,7 +4,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AccountSummary, CalendarEvent, CalendarSummary } from '@shared/types';
 import {
-  ANSWER_WORD, canAnswer, unansweredInvites,
+  ANSWER_WORD, canAnswer, organizes, unansweredInvites,
   type CreateRequest, type GuestSuggestion, type InviteAnswer, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import { fmtDate } from './dates';
@@ -46,6 +46,7 @@ export interface CalendarWrite {
   /** false = this Mac's sign-in may not write; unknown counts as yes. */
   mayWrite: (accountId: string) => boolean;
   canAnswer: (e: CalendarEvent) => boolean;
+  organizes: (e: CalendarEvent) => boolean;
   signInAgain: () => void;
   pending: PendingReply | null;
   sending: ReadonlyMap<string, InviteAnswer>;
@@ -193,6 +194,7 @@ export function useCalendarWrite(p: {
     calendars, accounts,
     mayWrite: (id) => status?.accounts[id] !== false,
     canAnswer: (e) => canAnswer(e, calendars),
+    organizes: (e) => organizes(e, calendars),
     signInAgain: () => { void signIn().then(readStatus); },
     pending, sending, errors, reply, tryAgain, dismiss,
     undoReply: () => { take(); }, startNote, sendReply,

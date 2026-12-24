@@ -56,6 +56,9 @@ export interface GuestSuggestion {
   score: number;
 }
 
+const isOwnCopy = (e: CalendarEvent, calendars: readonly CalendarSummary[]): boolean =>
+  calendars.some((c) => c.id === e.calendarId && c.accountId === e.accountId && c.primary);
+
 /**
  * Can the user answer this event from yCal? `rsvp` alone is not enough: on a
  * colleague's shared calendar it is the COLLEAGUE's answer. Only the copy on
@@ -64,7 +67,12 @@ export interface GuestSuggestion {
 export function canAnswer(e: CalendarEvent, calendars: readonly CalendarSummary[]): boolean {
   if (e.rsvp === null || e.status === 'cancelled') return false;
   if (e.attendees?.some((a) => a.self && a.organizer)) return false;
-  return calendars.some((c) => c.id === e.calendarId && c.accountId === e.accountId && c.primary);
+  return isOwnCopy(e, calendars);
+}
+
+/** The user's own meeting, so there is nothing to answer. On a colleague's calendar `self` is the colleague. */
+export function organizes(e: CalendarEvent, calendars: readonly CalendarSummary[]): boolean {
+  return !!e.attendees?.some((a) => a.self && a.organizer) && isOwnCopy(e, calendars);
 }
 
 /** Invites still to be answered, soonest first; a series once, at its next unanswered date. */

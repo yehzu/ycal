@@ -253,6 +253,30 @@ const scenarios = {
     check('no note being written: the first goes out at once, as asked for', [u.G.mine('b').responseStatus, u.G.mine('c').responseStatus], ['declined', 'needsAction']);
   },
 
+  async organizer() {
+    const attendees = [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted' }, { email: 'ann@example.com', displayName: 'Ann Lee', responseStatus: 'accepted' }];
+    const seed = (G) => G.invite('mine', 'My own review', at(0, 13), 'accepted', { attendees });
+    const u = await open({ seed });
+    await u.event('My own review');
+    check('the user’s own meeting: no buttons, and why', [await u.page.$('.wr-btns'), await u.text('.wr-org'), await u.text('.b-rsvp')], [null, 'You’re the organizer', 'Accepted']);
+    check('… on one line with the answer, inside the popover', await u.page.evaluate(() => {
+      const [o, r, p] = ['.wr-org', '.b-rsvp', '.b-pop'].map((s) => document.querySelector(s).getBoundingClientRect());
+      return [Math.abs((o.top + o.bottom) - (r.top + r.bottom)) < 3, o.right <= r.left, r.right <= p.right];
+    }), [true, true, true]);
+    await u.shot('13-organizer');
+    // A past meeting has up to three icons on the same line.
+    check('… also with minutes, a transcript and the Google link beside it', await u.page.evaluate(() => {
+      const bar = document.querySelector('.b-pop .b-pa');
+      bar.querySelectorAll('.b-ico').forEach((b) => b.remove());
+      for (let i = 0; i < 3; i++) { const b = document.createElement('button'); b.className = 'b-ico'; b.innerHTML = '<svg width="15" height="15"></svg>'; bar.prepend(b); }
+      return [bar.scrollWidth <= bar.clientWidth, document.querySelector('.b-rsvp').getBoundingClientRect().right <= bar.getBoundingClientRect().right + 0.5];
+    }), [true, true]);
+    await u.shot('14-organizer-icons');
+    const off = await open({ write: { enabled: false }, seed });
+    await off.event('My own review');
+    check('… and nothing of it with the setting off', [await off.page.$('.wr-org'), await off.text('.b-rsvp')], [null, 'Accepted']);
+  },
+
   async openFromList() {
     const u = await open({ seed: (G) => G.invite('b', 'Next week review', at(8, 11)) });
     await u.page.waitForSelector('.wr-ir');

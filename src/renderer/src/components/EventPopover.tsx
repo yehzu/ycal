@@ -269,6 +269,7 @@ export function EventPopover({
               <Icon name="ext" />
             </button>
           )}
+          {rLabel && write?.organizes(event) && <span className="wr-org">You’re the organizer</span>}
           {rLabel && !(answerable && write?.mayWrite(event.accountId)) && (
             <span className={'b-rsvp ' + (rc ?? 'rsvp-accepted')}>{rLabel}</span>
           )}
