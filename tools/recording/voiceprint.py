@@ -446,6 +446,18 @@ def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
 ANY_LAG_S = (-2.0, 10.0)
 # A single line says something about whose voice it is from about this long.
 LINE_VOICE_MIN_S = 1.5
+# Taking a line OUT of the transcript asks for proof, not only for a voice that
+# is not the user's (prove_playback; its thresholds are playback* in the
+# snapshot). A word of the user's inside a line of playback hardly moves the
+# line's own score, but it does that of the piece it is in.
+PIECE_S = 1.5
+PIECE_HOP_S = PIECE_S / 3
+# "Nothing online explains it": loud for this line on the mic, while the system
+# channel is quiet for ONLINE_PAD_S around (reverb, a lag that is a bit off).
+ONLINE_QUIET_DB = -50.0
+ONLINE_PAD_S = 0.3
+LOUD_BELOW_PEAK_DB = 12.0
+LOUD_ABOVE_FLOOR_DB = 6.0
 ROOM_LABEL = "Room·{n}"
 UNSURE_LABEL = "Unsure"
 
@@ -555,8 +567,96 @@ def label_mic_lines(lines, turns, kinds, names, th):
     return out, short
 
 
+def _levels(x):
+    """dB per 20 ms."""
+    import numpy as np
+    h = SR // 50
+    n = len(x) // h
+    return 10 * np.log10((x[: n * h].reshape(n, h).astype(np.float64) ** 2).mean(axis=1) + 1e-12)
+
+
+def _units(s, e):
+    """[s, e) in pieces of UNIT_S; a tail too short to embed joins the last."""
+    at = [s + i * UNIT_S for i in range(max(1, int((e - s) // UNIT_S) + 1))]
+    if len(at) > 1 and e - at[-1] < MIN_PIECE_S:
+        at.pop()
+    return list(zip(at, at[1:] + [e]))
+
+
+def _pieces(s, e):
+    """PIECE_S windows over [s, e), the last one ending at e."""
+    at, out = s, []
+    while True:
+        a = max(s, min(at, e - PIECE_S))
+        out.append((a, min(e, a + PIECE_S)))
+        if out[-1][1] >= e:
+            return out
+        at += PIECE_HOP_S
+
+
+def prove_playback(lines, *, mic, online, lag_s, mic_turns, sys_turns, foreign, prints, embed, th):
+    """For each (start, end) line on the mic: is it the loudspeakers beyond
+    doubt? {"why": None = proven, or what is missing, "like": …, "match": …}.
+
+    like: how much it sounds like the user (highest over the line's units).
+    match: how much it sounds like what the system channel says `lag_s` later
+    (lowest over the units, then asked again of every PIECE_S). foreign: the channels of mic_turns that are not a
+    loudspeaker voice. Every test has to pass; a line that cannot be tested is
+    not proven."""
+    import numpy as np
+    level, played = _levels(mic), _levels(online) > ONLINE_QUIET_DB
+    pad = int(ONLINE_PAD_S * 50)
+    played = np.convolve(played, np.ones(2 * pad + 1), "same") > 0
+    awake = level[level > -85.0]
+    floor = float(np.percentile(awake, 10)) if len(awake) else -85.0
+    n, lag = len(level), int(round(lag_s * 50))
+    voiced = _mask([t for spans in mic_turns.values() for t in spans], n)
+    others = _mask([t for ch in foreign for t in mic_turns.get(ch, [])], n)
+    under = _mask(sys_turns, n, -lag_s)
+    def heard_at(u, v):
+        """(like the user, like what was online) for [u, v), None = too short to say."""
+        m, o = embed(mic[int(u * SR):int(v * SR)]), embed(online[max(0, int((u + lag_s) * SR)):max(0, int((v + lag_s) * SR))])
+        return (max(cosine(m, p) for p in prints), cosine(m, o)) if m and o else None
+
+    out = []
+    for s, e in lines:
+        hit = {"why": None, "like": None, "match": None}
+        out.append(hit)
+        a, b = max(0, int(s * 50)), min(n, int(e * 50))
+        speech = voiced[a:b]
+        if e - s < MIN_PIECE_S or not speech.any():
+            hit["why"] = "too short"
+            continue
+        scores = [heard_at(u, v) for u, v in _units(s, e)]
+        if not all(scores):
+            hit["why"] = "too short"
+            continue
+        hit["like"], hit["match"] = max(x for x, _ in scores), min(y for _, y in scores)
+        x = level[a:b]
+        loud = (x >= np.percentile(x, 95) - LOUD_BELOW_PEAK_DB) & (x > floor + LOUD_ABOVE_FLOOR_DB)
+        at = np.arange(a, b) + lag
+        heard = np.zeros(b - a, dtype=bool)
+        inside = (at >= 0) & (at < len(played))
+        heard[inside] = played[at[inside]]
+        if hit["like"] >= th["candidate"] or hit["like"] >= hit["match"]:
+            hit["why"] = "may be you"
+        elif loud.sum() / 50 < th["playbackMaxForeignS"]:
+            hit["why"] = "too quiet to tell"
+        elif others[a:b].sum() / 50 >= th["playbackMaxForeignS"]:
+            hit["why"] = "another voice in it"
+        elif (loud & ~heard).sum() / 50 >= th["playbackMaxForeignS"]:
+            hit["why"] = "a sound that was not online"
+        elif under[a:b][speech].mean() < th["playbackMinCover"]:
+            hit["why"] = "not all of it under speech online"
+        elif hit["match"] < th["playbackMinMatch"]:
+            hit["why"] = "not clearly the voice online"
+        elif not all(p and p[1] >= th["playbackPieceMatch"] and p[1] - p[0] >= th["playbackPieceLead"] for p in (heard_at(u, v) for u, v in _pieces(s, e))):
+            hit["why"] = "a piece of it may be somebody else"
+    return out
+
+
 def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, say,
-              room_speakers=True, lag_measured=True):
+              room_speakers=True, lag_measured=True, online_audio=None, marked=()):
     """New labels for the mic's lines (None = keep that one), or None when
     there is nothing to change at all.
 
@@ -572,6 +672,10 @@ def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, sa
     (it does), "short" (too short to tell) or None (it is playback). What
     cannot be told is left alone: a voice with too little clear speech to
     compare with the user's, and everything when the lag was not measured.
+
+    With online_audio (the system channel) each line that is playback also
+    gets prove_playback's answer: "proof" (one per line, None = not playback)
+    and "marked" (one per span in `marked`, the merge's [Me?] lines).
     """
     library = json.loads(Path(library_path).read_text(encoding="utf-8"))
     if not any(p.get("owner") and p.get("centroid") for p in library.get("people") or []):
@@ -584,6 +688,18 @@ def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, sa
     for n in notes:
         say(n)
     room = [c for c, k in kinds.items() if k == "room"]
+    prints = [p["centroid"] for p in library["people"] if p.get("owner") and p.get("centroid")]
+    prints += [vectors[c]["v"] for c, k in kinds.items() if k == "owner"]
+
+    def with_proof(got, is_playback):
+        if online_audio is None or lag_s is None or not lag_measured:
+            return got
+        prove = lambda spans: prove_playback(
+            spans, mic=audio, online=read_mono(online_audio), lag_s=lag_s, mic_turns=mic_turns, sys_turns=sys_turns,
+            foreign=[c for c, k in kinds.items() if k != "echo"], prints=prints, embed=embed, th=library["thresholds"])
+        proof = iter(prove([ln for ln, yes in zip(lines, is_playback) if yes] + list(marked)))
+        return {**got, "proof": [next(proof) if yes else None for yes in is_playback], "marked": list(proof)}
+
     if not room_speakers or not room or "owner" not in kinds.values():
         say("nobody else heard in the room" if not room
             else "other voices in the room — not told apart, switched off" if not room_speakers
@@ -600,8 +716,6 @@ def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, sa
         # Each line is asked once more on its own: the user's words must not
         # be handed to somebody else, so one that sounds like them stays, and
         # so does one too short to ask (a "yes" of theirs under that voice).
-        prints = [p["centroid"] for p in library["people"] if p.get("owner") and p.get("centroid")]
-        prints += [vectors[c]["v"] for c, k in kinds.items() if k == "owner"]
         for hit, (s, e) in zip(found, lines):
             if hit is None or e - s < LINE_VOICE_MIN_S:
                 continue
@@ -612,10 +726,10 @@ def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, sa
             if any(heard):
                 hit["like"] = max(cosine(v, p) for v in heard if v for p in prints)
                 hit["keep"] = "own" if hit["like"] >= library["thresholds"]["candidate"] else None
-        if not any(found):
+        if not any(found) and not marked:
             say("nothing changed")
             return None
-        return {"playback": found}
+        return with_proof({"playback": found}, [bool(hit) and not hit["keep"] for hit in found])
     # One person the model put on two channels is one label.
     names, first = {}, {}
     th = library["thresholds"]
@@ -630,7 +744,8 @@ def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, sa
     say(f"{len(lines)} [Me] lines → " + ", ".join(f"{k} {n}" for k, n in count.items()) + " (Other = loudspeaker playback)")
     say(f"Unsure: {short} lines with under {th['lineMinSpeechS']} s of speech, {count[UNSURE_LABEL] - short} with no voice on "
         f"at least {th['lineMinShare']:.0%} of it")
-    return {"labels": labels, "vectors": {lab: vectors[ch] for ch, lab in first.items()}}
+    return with_proof({"labels": labels, "vectors": {lab: vectors[ch] for ch, lab in first.items()}},
+                      [lab == "Other" for lab in labels])
 
 
 def _cli(argv):

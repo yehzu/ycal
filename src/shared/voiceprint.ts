@@ -67,6 +67,21 @@ export const VOICE_MEETING_RETAIN_DAYS = 30;
  *  clears and negatives are never garbage-collected. */
 export const VOICE_TOMBSTONE_RETAIN_MS = 60 * 24 * 60 * 60 * 1000;
 
+// Taking a mic line out of the transcript as loudspeaker playback
+// (voiceprint.py#prove_playback, only with recorderRelabelPlayback).
+/** The mic's voice is the one the system channel plays at that moment. Real
+ *  lines (2026-12): playback 0.63–0.90 on a clear mic, 0.16–0.61 on a very
+ *  quiet one; the user against other people's speech at most 0.34. */
+export const PLAYBACK_MIN_MATCH = 0.45;
+/** … asked again of every 1.5 s of the line, and by how much each must be
+ *  closer to what was playing than to the user. */
+export const PLAYBACK_PIECE_MATCH = 0.4;
+export const PLAYBACK_PIECE_LEAD = 0.05;
+/** Share of the line's speech with speech online under it. */
+export const PLAYBACK_MIN_COVER = 0.9;
+/** Seconds of another voice, or of a sound nothing online explains, that keep it. */
+export const PLAYBACK_MAX_FOREIGN_S = 0.3;
+
 export const VOICE_THRESHOLDS = {
   auto: VOICE_AUTO_SCORE,
   lead: VOICE_AUTO_LEAD,
@@ -78,6 +93,11 @@ export const VOICE_THRESHOLDS = {
   roomMinClean: MIC_ROOM_MIN_CLEAN,
   lineMinSpeechS: MIC_LINE_MIN_SPEECH_S,
   lineMinShare: MIC_LINE_MIN_SHARE,
+  playbackMinMatch: PLAYBACK_MIN_MATCH,
+  playbackPieceMatch: PLAYBACK_PIECE_MATCH,
+  playbackPieceLead: PLAYBACK_PIECE_LEAD,
+  playbackMinCover: PLAYBACK_MIN_COVER,
+  playbackMaxForeignS: PLAYBACK_MAX_FOREIGN_S,
 } as const;
 
 export const VOICEPRINTS_FILE = 'voiceprints.json';

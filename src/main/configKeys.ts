@@ -252,7 +252,7 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     key: 'recorderRelabelPlayback.enabled',
     type: 'boolean',
     default: false,
-    description: 'Online meeting, you alone at the mic without headphones: lines of Me that are the loudspeakers go to the remote speaker (needs recorderVoiceprint.enabled). Applies to recordings transcribed from now on, a Reprocess included. See what it would change first: `ycal recordings check-playback <event-id>`.',
+    description: 'Online meeting without headphones: lines your microphone picked up from the loudspeakers are taken out of the transcript when that is certain (kept in <recording>.removed.txt beside it) and marked Me? when it is only likely (needs recorderVoiceprint.enabled). Applies to recordings transcribed from now on, a Reprocess included. See what it would change first: `ycal recordings check-playback <event-id>`.',
     read: (s) => s.ui.recorderRelabelPlayback?.enabled,
     patch: (_s, v) => ({ ui: { recorderRelabelPlayback: { enabled: v as boolean } } }),
   },

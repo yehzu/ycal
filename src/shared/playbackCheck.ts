@@ -1,5 +1,5 @@
-// `ycal recordings check-playback`: which `Me` lines of one recording are the
-// loudspeakers, as a before / after list to read. diarize.py writes the
+// `ycal recordings check-playback`: which mic lines of one recording are the
+// loudspeakers, and what would become of them, as a list to read. diarize.py writes the
 // report (--playback-report); this words it. Pure.
 
 export interface PlaybackLine {
@@ -11,14 +11,17 @@ export interface PlaybackLine {
   keep: 'own' | 'short' | 'nobody' | null;
   to: string | null;         // the remote speaker at that moment
   remote: string;            // what the remote side was saying at that moment
+  was: 'Me' | 'Me?';         // its label without recorderRelabelPlayback
+  remove: boolean;           // the loudspeakers beyond doubt: taken out; otherwise it would read `Me?`
 }
 export interface PlaybackReport { version: number; me: number; lines: PlaybackLine[] }
 
-export interface PlaybackCheck { me: number; changes: PlaybackLine[]; tooShort: PlaybackLine[]; nobody: PlaybackLine[]; own: PlaybackLine[] }
+export interface PlaybackCheck { me: number; removed: PlaybackLine[]; doubtful: PlaybackLine[]; tooShort: PlaybackLine[]; nobody: PlaybackLine[]; own: PlaybackLine[] }
 
 export function sortPlaybackLines(r: PlaybackReport): PlaybackCheck {
   const by = (keep: PlaybackLine['keep']): PlaybackLine[] => r.lines.filter((l) => l.keep === keep);
-  return { me: r.me, changes: by(null), tooShort: by('short'), nobody: by('nobody'), own: by('own') };
+  // A [Me?] line that is not proven stays as it is: nothing to list.
+  return { me: r.me, removed: by(null).filter((l) => l.remove), doubtful: by(null).filter((l) => !l.remove && l.was === 'Me'), tooShort: by('short'), nobody: by('nobody'), own: by('own') };
 }
 
 const clock = (ms: number): string => {
@@ -42,14 +45,15 @@ export function renderPlaybackCheck(title: string, c: PlaybackCheck, names: Read
     return name && name !== label ? `${name} (${label})` : label;
   };
   const table = (rows: PlaybackLine[], to: string): string[] => [
-    `| Time | Line now under Me | ${to} | Said online at that moment |`, '| --- | --- | --- | --- |',
+    `| Time | Line from your microphone | ${to} | Said online at that moment |`, '| --- | --- | --- | --- |',
     ...rows.map((l) => `| ${clock(l.off)} | ${cell(l.text)} | ${l.to ? cell(who(l.to)) : '—'} | ${cell(l.remote) || '—'} |`),
   ];
-  const n = c.changes.length;
-  const out = [`# ${title}`, '', n
-    ? `${n} of ${c.me} "Me" lines are the loudspeakers and would go to the remote speaker. Nothing was changed.`
+  const [gone, maybe] = [c.removed.length, c.doubtful.length];
+  const out = [`# ${title}`, '', gone + maybe
+    ? `Lines your microphone picked up from the loudspeakers: ${gone} would be taken out of the transcript, ${maybe} of the ${c.me} "Me" lines would become "Me?". Nothing was changed.`
     : `None of the ${c.me} "Me" lines would change.`];
-  if (n) out.push('', `## Would change (${n})`, '', ...table(c.changes, 'Would go to'));
+  if (gone) out.push('', `## Would be taken out (${gone})`, '', ...table(c.removed, 'Voice playing then'));
+  if (maybe) out.push('', `## Would become Me? (${maybe})`, '', 'Probably the loudspeakers, not certain enough to take out.', '', ...table(c.doubtful, 'Voice playing then'));
   if (c.tooShort.length) {
     out.push('', `## Stays Me, not checked (${c.tooShort.length})`, '',
       'Probably the loudspeakers too, but too short (under 1.5 s) to tell from your voice.', '', ...table(c.tooShort, 'Probably'));

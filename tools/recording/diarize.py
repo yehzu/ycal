@@ -242,7 +242,9 @@ def split_room(args, segments: list[dict], sys_raw: list[dict], label_at) -> tup
     """The voices on the mic (voiceprint.py#split_mic): other people in the
     user's room, and the loudspeakers. Relabels the [Me] entries of `segments`
     in place; playback heard by a user alone is marked on the entry
-    ("playback") and relabelled only with --relabel-playback. Returns the
+    ("playback"). With --relabel-playback, lines that are the loudspeakers
+    beyond doubt get "removed" (write_out leaves them out, write_removed keeps
+    them) and the rest of the playback becomes [Me?]. Returns the
     room's vectors and when anybody was speaking on the mic (None: not known).
     Any failure leaves every line as it was."""
     speech: list[tuple[float, float]] | None = None
@@ -254,7 +256,9 @@ def split_room(args, segments: list[dict], sys_raw: list[dict], label_at) -> tup
 
     try:
         mine = [d for d in segments if d["label"] == "Me" and d.get("dur")]
-        if not mine:
+        # The merge's own mark (the level track says playback).
+        marked = [d for d in segments if d["label"] == "Me?" and d.get("dur")] if args.relabel_playback or args.playback_report else []
+        if not mine and not marked:
             return {}, speech
         if args.mic_turns:
             raw = json.loads(Path(args.mic_turns).read_text(encoding="utf-8"))
@@ -271,10 +275,12 @@ def split_room(args, segments: list[dict], sys_raw: list[dict], label_at) -> tup
         lag_ms = args.bleed_lag_ms if args.bleed_lag_ms is not None else (args.sys_offset_ms or None)
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import voiceprint
+        span = lambda d: (d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0)
         got = voiceprint.split_mic(
             mic_audio=args.mic_audio, mic_turns=dict(turns),
             sys_turns=[(float(s["Start"]), float(s["End"])) for s in sys_raw if s["End"] > s["Start"]],
-            lines=[(d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0) for d in mine],
+            lines=[span(d) for d in mine], marked=[span(d) for d in marked],
+            online_audio=args.audio if args.relabel_playback or args.playback_report else None,
             lag_s=None if lag_ms is None else lag_ms / 1000.0,
             library_path=args.voice_library, say=say,
             room_speakers=args.room_speakers, lag_measured=args.bleed_lag_ms is not None)
@@ -284,48 +290,95 @@ def split_room(args, segments: list[dict], sys_raw: list[dict], label_at) -> tup
         # the offset the transcript was aligned by. No known lag: nobody can
         # be looked up, the line stays [Other].
         at = lambda d: None if lag_ms is None else (d["off"] + lag_ms - max(0, args.sys_offset_ms)) / 1000.0
+        proof = got.get("proof") or [None] * len(mine)
+        gone = lambda why: why is not None and why["why"] is None
+        def remove(d, why) -> None:
+            d["removed"] = {**why, "at": at(d), "was": d["label"]}
         kept = defaultdict(int)
-        for d, hit in zip(mine, got.get("playback") or []):
+        for d, hit, why in zip(mine, got.get("playback") or [], proof):
             if hit is None:
                 continue
             d["playback"] = {**hit, "at": at(d)}
             # Nobody online was speaking there: then it was not them either.
             if not hit["keep"] and not label_at(at(d)):
                 d["playback"]["keep"] = "nobody"
+            d["playback"]["proof"] = why
             kept[d["playback"]["keep"]] += 1
             if args.relabel_playback and not d["playback"]["keep"]:
-                d["label"], d["at"] = "Other", at(d)
+                if gone(why):
+                    remove(d, why)
+                else:
+                    d["label"] = "Me?"
         if kept:
             say(f"{kept[None]} of {len(mine)} [Me] lines are loudspeaker playback" + (
-                " → the remote speaker" if args.relabel_playback else " — left as [Me], relabelling is switched off"))
+                "" if args.relabel_playback else " — left as [Me], relabelling is switched off"))
             say(f"under a playback voice but kept as [Me]: {kept['own']} sound like the owner, {kept['short']} under"
                 f" {voiceprint.LINE_VOICE_MIN_S} s, {kept['nobody']} with no remote speaker within {SNAP_S} s")
-        for d, lab in zip(mine, got.get("labels") or []):
-            d["label"] = lab
+        for d, lab, why in zip(mine, got.get("labels") or [], proof):
             if lab == "Other":
                 d["at"] = at(d)
+                if args.relabel_playback and gone(why):
+                    remove(d, why)
+            d["label"] = lab
+        for d, why in zip(marked, got.get("marked") or []):
+            d["mark"] = {**why, "at": at(d)}
+            if args.relabel_playback and gone(why):
+                remove(d, why)
+        if args.relabel_playback:
+            left = defaultdict(int)
+            for why in [*proof, *(got.get("marked") or [])]:
+                if why and why["why"]:
+                    left[why["why"]] += 1
+            out = [d for d in segments if "removed" in d]
+            say(f"{len(out)} lines are the loudspeakers beyond doubt → taken out"
+                f" ({sum(d['removed']['was'] == 'Me?' for d in out)} of them were [Me?]); not proven, still in the transcript: "
+                + (", ".join(f"{n} {why}" for why, n in sorted(left.items())) or "none"))
         return got.get("vectors") or {}, speech
     except Exception as e:  # noqa: BLE001 — the transcript without this step is what it always was
         say(f"failed, nothing changed: {e}")
         return {}, speech
 
 
+def write_removed(path: str, segments: list[dict], label_at) -> None:
+    """The lines taken out of the transcript, in full, for a person to read:
+    beside the recording, so none is lost."""
+    clock = lambda ms: f"{int(ms / 1000 // 60):02d}:{int(ms / 1000 % 60):02d}"
+    rows = []
+    for d in segments:
+        r = d.get("removed")
+        if r:
+            who = (label_at(r["at"]) if r["at"] is not None else None) or "Other"
+            rows.append(f"[{clock(d['off'])}] {r['was']}: {d['text']}\n"
+                        f"        {d['dur'] / 1000:.1f} s; the voice of {who} playing at that moment: {r['match']:.2f}; your voice: {r['like']:.2f}\n")
+    if not rows:
+        return
+    head = (f"{len(rows)} lines your microphone picked up from the loudspeakers. They are not in the transcript;\n"
+            "what was said is there under the remote speaker.\n"
+            "To put one back: copy its text into the line of that time in Notes.\n\n")
+    tmp = Path(path + ".tmp")
+    tmp.write_text(head + "".join(rows), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def write_playback_report(path: str, segments: list[dict], label_at) -> None:
-    """The [Me] lines the relabelling is about, for `ycal recordings
-    check-playback`: what each is or would be called, how sure that is, and
+    """The mic lines --relabel-playback is about, for `ycal recordings
+    check-playback`: what it does with each (or would), how sure that is, and
     what the remote side was saying at that moment."""
     remote = [(d["off"], d["off"] + (d.get("dur") or 0), d["text"])
               for d in segments if d["label"] == "Other" and "playback" not in d]
     rows = []
     for d in segments:
         hit = d.get("playback")
+        if hit is None and "mark" in d:   # the merge's [Me?]: stays that, or goes
+            hit = {"like": d["mark"]["like"], "keep": None, "at": d["mark"]["at"], "proof": d["mark"]}
         if hit is None:
             continue
         a, b = (hit["at"] * 1000.0, hit["at"] * 1000.0 + d["dur"]) if hit["at"] is not None else (0, 0)
         rows.append({
-            "off": d["off"], "dur": d["dur"], "text": d["text"], "like": hit["like"], "keep": hit["keep"],
+            "off": d["off"], "dur": d["dur"], "text": d["text"], "was": "Me?" if "mark" in d else "Me", "like": hit["like"], "keep": hit["keep"],
             "to": label_at(hit["at"]) if hit["at"] is not None else None,
             "remote": " ".join(t for s, e, t in remote if s < b and e > a),
+            "remove": bool(hit.get("proof")) and hit["proof"]["why"] is None and not hit["keep"],
         })
     mine = sum(1 for d in segments if d["label"] == "Me" or "playback" in d)
     Path(path).write_text(json.dumps({"version": 1, "me": mine, "lines": rows}, ensure_ascii=False), encoding="utf-8")
@@ -401,8 +454,10 @@ def main() -> int:
                          " the user's room is [Room·n] and not [Me] (needs --mic-audio, --voice-library,"
                          " --segments)")
     ap.add_argument("--relabel-playback", action="store_true",
-                    help="online meeting, the user alone at the mic: [Me] lines that are the loudspeakers"
-                         " go to the remote speaker (needs what --room-speakers needs)")
+                    help="online meeting: mic lines that are the loudspeakers beyond doubt are taken out of the"
+                         " transcript and kept in --removed-out; the user alone at the mic, the other playback"
+                         " lines become [Me?] (needs what --room-speakers needs)")
+    ap.add_argument("--removed-out", help="text file for the lines --relabel-playback takes out")
     ap.add_argument("--playback-report", help="write those lines here as JSON, relabelled or not")
     ap.add_argument("--speakers-log", help="post-meet.sh's decision log, appended to")
     ap.add_argument("--mic-turns", help="like --turns, for the mic")
@@ -478,6 +533,8 @@ def main() -> int:
         rows: list[list] = []  # [t, label, text], same-label neighbours joined
         upgraded = unmatched = 0
         for d in segments:
+            if "removed" in d:
+                continue
             t, lab, txt = d["off"] / 1000.0, d["label"], d["text"]
             # The mic's lines are not this channel's to name. [Me?] is the
             # merge's mark for a mic line that is probably playback;
@@ -507,6 +564,17 @@ def main() -> int:
         room_vectors, mic_speech = split_room(args, segments, raw, label_at)
         if args.playback_report:
             write_playback_report(args.playback_report, segments, label_at)
+        # Kept on disk first, then gone from the transcript.
+        try:
+            if any("removed" in d for d in segments):
+                if not args.removed_out:
+                    raise ValueError("no file to keep them in")
+                write_removed(args.removed_out, segments, label_at)
+        except Exception as e:  # noqa: BLE001 — not kept, so not removed
+            print(f"[diarize] could not keep the removed lines, they stay as [Me?]: {e}", file=sys.stderr, flush=True)
+            for d in segments:
+                if d.pop("removed", None):
+                    d["label"] = "Me?"
         upgraded, unmatched, written = write_out()
     if args.voices_out and args.voice_library:
         write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech)

@@ -28,5 +28,8 @@ export function remapCutTranscriptFile(
   fs.writeFileSync(`${base}.gaps.json`, JSON.stringify({ version: 1, cuts }, null, 2));
   const text = fs.readFileSync(tPath, 'utf8');
   fs.writeFileSync(tPath, remapCutTranscript(text, cuts, opts.startedAtMs, opts.tzOffsetMin));
+  // Loudspeaker lines left out of it carry the same clock.
+  const removed = `${base}.removed.txt`;
+  if (fs.existsSync(removed)) fs.writeFileSync(removed, remapCutTranscript(fs.readFileSync(removed, 'utf8'), cuts, opts.startedAtMs, opts.tzOffsetMin));
   return true;
 }

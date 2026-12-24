@@ -58,10 +58,13 @@ writes what it decided — and why — next to the audio:
 - `<audio>.speakers.json` — the mode, each channel's levels, what each step
   did, and `diarization`.
 - `<audio>.speakers.log` — one line per decision, with the numbers behind it.
+- `<audio>.removed.txt` — loudspeaker lines left out of the transcript, in full
+  (only with `recorderRelabelPlayback.enabled`, and only when there are any).
 
 The rule throughout: text is removed only where nothing was said. Anything
 judged from the audio that could be wrong about real speech **marks** the
-line instead.
+line instead. The one exception is a setting of its own, off by default, and
+keeps what it takes out: see *Loudspeaker lines*.
 
 | Situation | What the script sees | Labels |
 | --- | --- | --- |
@@ -128,25 +131,49 @@ remote speaker's own line says, usually less well; you said almost nothing
 strictest lag is assumed, which usually means not applied.
 `ycal config set recorderRoomSpeakers.enabled false` switches it off.
 
-**Loudspeaker lines when you are alone.** Off by default:
+**Loudspeaker lines.** Off by default:
 `ycal config set recorderRelabelPlayback.enabled true`
-(`YCAL_RELABEL_PLAYBACK`, `diarize.py --relabel-playback`). A `Me` line held by
-a playback voice then goes to the remote speaker who said it. **What can't be
-told stays `Me`**: a line that itself sounds like you; one under 1.5 s, too
-short to ask; one with no remote speaker within 2 s; a voice with under 8 s
-clear of the other voices on the mic, which can't be compared with yours; and
-every line when the lag between the channels was not measured. On a quiet mic
-the audio alone may only hint at that lag; it counts when matching the text of
-the two channels gives the same one (within 250 ms). `speakers.log`
-has the counts. It is off by default because it changes the labels of nearly
-every meeting taken without headphones.
-`ycal recordings check-playback <event-id> --format markdown` shows what it
-would change in one recording, and the short lines it would not, and changes
-nothing. Relabelled or not, lines under a playback voice are not used for your
-voice sample unless they sound like you. Known gaps: a relabelled line repeats
-what the remote speaker's own line says; if your voice always lies under
-somebody else's and the loudspeakers drown it, it may not sound like you, and
-only the check of each line protects it.
+(`YCAL_RELABEL_PLAYBACK`, `diarize.py --relabel-playback`). What the
+loudspeakers said is in the transcript already, under the remote speaker; the
+mic's copy of it is a repeat, usually with mistakes. With this on, a mic line
+that is the loudspeakers **beyond doubt is taken out of the transcript** and
+kept, word for word, in `<audio>.removed.txt`; one that only probably is
+becomes `Me?`. It applies to recordings transcribed from then on.
+
+Beyond doubt (`voiceprint.py#prove_playback`) means all of this, for a line of
+1 s or more with the lag between the channels measured:
+
+- the voice on the mic is the voice the system channel plays at that very
+  moment (≥ 0.45 alike), more than it is yours, and it does not sound like you
+  (< 0.50);
+- the same holds for every 1.5 s of the line (≥ 0.40, and ≥ 0.05 closer to
+  what was playing than to you), so a word of yours inside it keeps it;
+- ≥ 90 % of its speech lies under speech online, under 0.3 s of it belongs to a
+  voice that is not a loudspeaker voice, and under 0.3 s of it is a sound
+  nothing online explains.
+
+It is asked of the lines the merge marked `Me?` and of `Me` lines held by a
+playback voice. **Those stay `Me` as before** when they sound like you, are
+under 1.5 s, have no remote speaker within 2 s, belong to a voice with under
+8 s clear of the others, or when the lag was not measured. On a quiet mic the
+audio alone may only hint at that lag; it counts when matching the text of the
+two channels gives the same one (within 250 ms). `speakers.log` has the counts
+and why lines were kept; `removed.txt` has the numbers of each line taken out.
+
+**To put a line back**: open `<audio>.removed.txt` beside the recording (in
+Notes, `⤢` on the player shows the folder), find it by its time and copy its
+text into the transcript line of that time in Notes.
+
+`ycal recordings check-playback <event-id> --format markdown` lists for one
+recording what would be taken out and what would become `Me?`, and changes
+nothing. Lines under a playback voice are never used for your voice sample
+unless they sound like you. Measured on two real meetings (2026-12): your voice
+against other people's speech reached 0.34 at most, playback on a clear mic
+0.63–0.90. On a very quiet mic most playback cannot be proven and stays `Me?`.
+Known gap: a second or so of yours said over louder playback can go unnoticed.
+In a test that laid real speech of the user over 306 such lines, 11 of the 228
+with a second or more of it were still taken out (5 %), none with 2.5 s; in nine
+of the 11 those words had not reached the transcribed line anyway.
 
 **Diarization status.** `diarization` is `"ok"`, `"disabled"`, or
 `"skipped:<reason>"` — `venv-not-ready`, `missing-dependency`,
@@ -280,8 +307,9 @@ before every meeting.
   each (`MARK [Me?]`).
 - **No `SPK` labels although diarization is on** — read `diarization` in
   `<audio>.speakers.json`; the reason is there.
-- **A line is missing** — search `<audio>.speakers.log` for `DROP`; every
-  removed segment is listed with what decided it.
+- **A line is missing** — look in `<audio>.removed.txt`, then search
+  `<audio>.speakers.log` for `DROP`; every removed segment is listed with what
+  decided it.
 - **Claude summary fails** — `<audio>.summary.log`, next to the
   recording, has the CLI's exit code, its stderr and the head of its
   stdout (where `claude -p` prints most errors). yCal retries a failed

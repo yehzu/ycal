@@ -323,9 +323,10 @@ export interface UiSettings {
   recorderRoomSpeakers?: {
     enabled: boolean;
   };
-  // The user alone at the mic without headphones: [Me] lines that are the
-  // loudspeakers go to the remote speaker. Off unless switched on — it
-  // rewrites the labels of nearly every meeting (`ycal config set
+  // No headphones: mic lines that are the loudspeakers beyond doubt are taken
+  // out of the transcript (kept in <base>.removed.txt), likely ones become
+  // [Me?]. Off unless switched on — it changes nearly every such meeting's
+  // transcript (`ycal config set
   // recorderRelabelPlayback.enabled true`). Needs recorderVoiceprint too.
   recorderRelabelPlayback?: {
     enabled: boolean;

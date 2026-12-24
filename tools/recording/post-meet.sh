@@ -75,8 +75,10 @@
 #                          [Unsure].
 #   YCAL_RELABEL_PLAYBACK  set to "1" by yCal with YCAL_VOICEPRINT when
 #                          recorderRelabelPlayback.enabled is on (default
-#                          off): with the user alone at the mic, [Me] lines
-#                          that are the loudspeakers go to the remote speaker.
+#                          off): mic lines that are the loudspeakers beyond
+#                          doubt are left out of the transcript and kept in
+#                          <audio>.removed.txt; with the user alone at the
+#                          mic, [Me] lines that only probably are become [Me?].
 #   YCAL_PLAYBACK_REPORT   path: list those lines there as JSON, whether they
 #                          are relabelled or not (`ycal recordings
 #                          check-playback`).
@@ -111,6 +113,7 @@ transcript="${base}.transcript.txt"
 summary="${base}.summary.md"
 speakers_json="${base}.speakers.json"
 speakers_log="${base}.speakers.log"
+removed_txt="${base}.removed.txt"      # loudspeaker lines left out of the transcript
 
 MODEL="${YCAL_WHISPER_MODEL:-${HOME}/.ycal/models/ggml-large-v3-turbo.bin}"
 WHISPER_BIN="${YCAL_WHISPER_BIN:-whisper-cli}"
@@ -1037,7 +1040,7 @@ def cmd_set(argv):
 if __name__ == "__main__":
     sys.exit({"levels": cmd_levels, "merge": cmd_merge, "set": cmd_set}[sys.argv[1]](sys.argv[2:]))
 SPEAKERS_PY
-  rm -f "$speakers_json" "$speakers_log"
+  rm -f "$speakers_json" "$speakers_log" "$removed_txt"
 
   # === Channel levels → mode ===============================================
   # Before whisper runs, measure both channels:
@@ -1169,9 +1172,10 @@ SPEAKERS_PY
           if [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" && "$skip_mic" != "1" ]]; then
             voice_args+=(--room-speakers --speakers-log "$speakers_log")
           fi
-          # The user alone, no headphones: loudspeaker lines are not [Me].
+          # No headphones: what the loudspeakers said is in the transcript
+          # already, under the remote speaker.
           if [[ "${YCAL_RELABEL_PLAYBACK:-}" == "1" && "$skip_mic" != "1" ]]; then
-            voice_args+=(--relabel-playback)
+            voice_args+=(--relabel-playback --removed-out "$removed_txt")
             [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" ]] || voice_args+=(--speakers-log "$speakers_log")
           fi
           if [[ -n "${YCAL_PLAYBACK_REPORT:-}" && "$skip_mic" != "1" ]]; then
@@ -1213,7 +1217,7 @@ except Exception: pass' "$speakers_json" 2>/dev/null || true)"
           5) diar_status="skipped:inference-failed" ;;
           *) diar_status="skipped:diarize-exit-${diar_rc}" ;;
         esac
-        rm -f "$diarized"
+        rm -f "$diarized" "$removed_txt"
       fi
     fi
     if [[ "$diar_status" == skipped:* ]]; then
