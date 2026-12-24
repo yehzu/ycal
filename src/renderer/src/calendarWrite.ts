@@ -150,9 +150,12 @@ export function useCalendarWrite(p: {
       event, answer, note, permission: r.reason === 'permission',
     });
   }, [atGoogle]);
-  // What failed while no window was open.
+  // What failed with no window to hear it: before this one opened, or since.
   useEffect(() => {
-    if (enabled) void window.ycal.calendarRepliesMissed().then((l) => { for (const m of l) explain(m.req.event, m.req.answer, m.req.note ?? '', m.result); });
+    if (!enabled) return undefined;
+    const ask = (): void => { void window.ycal.calendarRepliesMissed().then((l) => { for (const m of l) explain(m.req.event, m.req.answer, m.req.note ?? '', m.result); }); };
+    ask();
+    return window.ycal.onCalendarReplyMissed(ask);
   }, [enabled, explain]);
 
   const setGoing = useCallback((k: string, x: PendingReply | null) => {
@@ -201,7 +204,8 @@ export function useCalendarWrite(p: {
       take();
       if ((onItsWay ?? event.rsvp) === answer) { void window.ycal.calendarReplyWaits(null); return; }
     } else {
-      if (onItsWay === answer) return;
+      // Already the answer: nothing to send.
+      if ((onItsWay ?? event.rsvp) === answer) { change(setErrors, k, null); return; }
       sendReply('');
     }
     change(setErrors, k, null);

@@ -19,8 +19,17 @@ let entries: Entry[] | null = null;
 /** The one that can still be undone; the window has the clock. */
 let waiting: Entry | null = null;
 const onTheirWay = new Set<Promise<unknown>>();
-let notify: (title: string, body: string) => void = () => {};
-export const onUnheardFailure = (fn: typeof notify): void => { notify = fn; };
+/** Quitting: a window still there won't be read any more. */
+let leaving = false;
+interface Hooks {
+  sent: (r: WriteResult) => void;
+  /** No window heard of it. */
+  unheard: (title: string, body: string) => void;
+  /** There is something for missedReplies(), if a window is open by now. */
+  missed: () => void;
+}
+let hooks: Hooks = { sent: () => {}, unheard: () => {}, missed: () => {} };
+export const onReplies = (h: Hooks): void => { hooks = h; };
 
 const file = (): string => path.join(app.getPath('userData'), 'reply-outbox.json');
 
@@ -65,8 +74,10 @@ export async function sendReply(req: AskedReply, heard = true): Promise<WriteRes
   if (r.ok || entry.heard) save(all().filter((e) => e !== entry));
   else {
     entry.failed = r;
-    notify('yCal — reply not confirmed', `“${req.event.title}” — ${r.message}`);
+    hooks.unheard('yCal — reply not confirmed', `“${req.event.title}” — ${r.message}`);
+    if (!leaving) hooks.missed();
   }
+  if (r.ok) hooks.sent(r);
   return r;
 }
 
@@ -81,6 +92,7 @@ export function replyWindowGone(): void {
 export function repliesBeforeQuit(): Promise<unknown> | null {
   replyWindowGone();
   if (onTheirWay.size === 0) return null;
+  leaving = true;
   return Promise.race([Promise.allSettled(onTheirWay), new Promise((r) => setTimeout(r, QUIT_WAIT_MS))]);
 }
 

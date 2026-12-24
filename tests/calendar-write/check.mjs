@@ -206,17 +206,19 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
     const run = async () => {
       const main = await launch(mac, bundle);
       const told = [];
-      main.onUnheardFailure((_t, body) => told.push(body));
-      return { main, told };
+      const heard = { sent: 0, missed: 0 };
+      main.onReplies({ sent: () => { heard.sent++; }, unheard: (_t, body) => told.push(body), missed: () => { heard.missed++; } });
+      return { main, told, heard };
     };
     const ask = (id, answer = 'accepted') => ({ accountId: 'work-acct', eventId: id, answer, note: '', event: { id, accountId: 'work-acct', calendarId: WORK, title: `Review ${id}`, rsvp: 'needsAction' } });
     const file = path.join(mac.userData, 'reply-outbox.json');
     return { G, run, ask, kept: () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).map((r) => r.eventId) : null), ...o };
   };
+  const until = async (fn) => { for (let k = 0; k < 100 && !fn(); k++) await sleep(20); };
   const refuse = (q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok');
   {
     const w = await start();
-    const { main, told } = await w.run();
+    const { main, told, heard } = await w.run();
     check('nothing given: a quit waits for nothing', main.repliesBeforeQuit(), null);
     main.replyWaits(w.ask('a'));
     check('waiting for its Undo: on disk, not sent', [w.kept(), w.G.writes.length], [['a'], 0]);
@@ -229,6 +231,7 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
     main.replyWindowGone();
     await main.repliesBeforeQuit();
     check('the window closes while one waits: the last answer goes out, once', [w.G.writes.map((x) => x.body.attendees[0].responseStatus), w.kept(), told], [['accepted'], null, []]);
+    check('… and whoever follows the calendar hears of it, as of one a window sent', heard, { sent: 1, missed: 0 });
   }
   {
     const w = await start();
@@ -243,13 +246,14 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
   }
   {
     const w = await start();
-    const { main, told } = await w.run();
+    const { main, told, heard: hooks } = await w.run();
     w.G.set(refuse);
     main.replyWaits(w.ask('a'));
     main.replyWindowGone();
-    await main.repliesBeforeQuit();
+    await until(() => told.length);
     check('refused with no window open: a notification says so, and it is kept', [told.length, /Review a/.test(told[0]), w.kept()], [1, true, ['a']]);
     const m = await main.missedReplies();
+    check('… and a window opened meanwhile is told to ask', hooks, { sent: 0, missed: 1 });
     check('… the next window is told why, once', [m.map((x) => [x.req.eventId, x.result.reason]), await main.missedReplies(), w.kept()], [[['a', 'refused']], [], null]);
     const heard = await main.sendReply(w.ask('a'));
     check('refused with the window open: it says so itself', [heard.ok, told.length, w.kept()], [false, 1, null]);
@@ -279,7 +283,7 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
   }
   {
     const w = await start();
-    const { main } = await w.run();
+    const { main, heard } = await w.run();
     let patched = false;
     w.G.set((q) => { if (q.method === 'PATCH') patched = true; return patched ? 'hang' : 'ok'; });      // the write, then the look at what became of it
     main.replyWaits(w.ask('a'));
@@ -288,6 +292,8 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
     const took = Date.now() - t;
     truthy('Google keeps it waiting: a quit is held up for so long only', took > 450 && took < 700, `${took} ms`);
     w.G.set('ok');
+    await sleep(500);
+    check('… no window about to go is told in its place', heard.missed, 0);
     const next = await w.run();
     check('… and the reply is not forgotten', (await next.main.missedReplies()).map((x) => x.req.eventId), ['a']);
   }

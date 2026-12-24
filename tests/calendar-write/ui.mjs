@@ -174,6 +174,10 @@ const scenarios = {
     check('another answer while the first waits: shown at once', [await u.pressed(), /Sending No/.test(await u.text('.wr-wait'))], ['No', true]);
     await u.toast();
     check('… and only the last is ever sent', [u.G.writes.map((w) => w.body.attendees[0].responseStatus), await u.pressed()], [['declined'], 'No']);
+    await u.until(() => !document.querySelector('.wr-toast'));
+    await u.click('No', '.wr-btns button');
+    await sleep(100);
+    check('the answer it already has: nothing waits, nothing is said', [await u.page.$('.wr-toast'), await u.pressed(), u.G.writes.length], [null, 'No', 1]);
     await u.click('Yes', '.wr-btns button');
     await sleep(100);
     await u.click('No', '.wr-btns button');
@@ -218,13 +222,19 @@ const scenarios = {
     const event = { id: 'a', accountId: 'work-acct', calendarId: WORK, title: 'Board review', start: new Date(at(0, 13)).toISOString(), end: new Date(at(0, 14)).toISOString(), rsvp: 'tentative' };
     const u = await open({
       seed: (G) => G.invite('a', 'Board review', at(0, 13), 'tentative'),
-      before: async (main, G) => { G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok')); main.replyWaits({ accountId: 'work-acct', eventId: 'a', answer: 'declined', event }); main.replyWindowGone(); await main.repliesBeforeQuit(); G.set('ok'); },
+      before: async (main, G) => { G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok')); await main.sendReply({ accountId: 'work-acct', eventId: 'a', answer: 'declined', event }, false); G.set('ok'); },
     });
     await u.page.waitForSelector('.wr-ir .wr-err', { timeout: 9000 }).catch(() => {});
     check('failed while no window was open: the next one says so', /^Not sent\..*Your reply is still Maybe\./.test(await u.text('.wr-ir .wr-err')), true);
     await u.click('Try again', '.wr-ir button');
     await u.toast();
     check('… and it can be sent from there', u.G.mine('a').responseStatus, 'declined');
+    // This window is open already when an earlier window's reply fails.
+    u.main.onReplies({ sent: () => {}, unheard: () => {}, missed: () => { void u.page.evaluate(() => window.dispatchEvent(new Event('ycal-reply-missed'))); } });
+    u.G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok'));
+    void u.main.sendReply({ accountId: 'work-acct', eventId: 'a', answer: 'accepted', event: { ...event, rsvp: 'declined' } }, false);
+    await u.page.waitForSelector('.wr-ir .wr-err', { timeout: 9000 }).catch(() => {});
+    check('failed after this window opened, unheard: it says so by itself', /^Not sent\..*Your reply is still No\./.test(await u.text('.wr-ir .wr-err')), true);
   },
 
   async note() {

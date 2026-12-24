@@ -84,7 +84,7 @@ import {
 } from './recorderSetup';
 import { loadPeopleText, parsePeople, savePeopleText } from './peopleStore';
 import { calendarWriteEnabled, calendarWriteStatus, createCalendarEvent, editCalendarEvent } from './calendarWrite';
-import { missedReplies, onUnheardFailure, repliesBeforeQuit, replyWaits, replyWindowGone, sendReply } from './replyOutbox';
+import { missedReplies, onReplies, repliesBeforeQuit, replyWaits, replyWindowGone, sendReply } from './replyOutbox';
 import { guestSuggestions, type AskedReply, type CreateRequest, type EditRequest, type WriteResult } from '@shared/calendarWrite';
 import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
@@ -396,10 +396,14 @@ function registerIpc() {
 
   // The only channels that change a Google calendar (off by default).
   ipcMain.handle(IPC.CalendarWriteStatus, () => calendarWriteStatus());
-  ipcMain.handle(IPC.CalendarReply, async (_e, req: AskedReply) => afterWrite(await sendReply(req)));
+  ipcMain.handle(IPC.CalendarReply, (_e, req: AskedReply) => sendReply(req));
   ipcMain.handle(IPC.CalendarReplyWaits, (_e, req: AskedReply | null) => replyWaits(req));
   ipcMain.handle(IPC.CalendarRepliesMissed, () => missedReplies());
-  onUnheardFailure((title, body) => { if (Notification.isSupported()) new Notification({ title, body }).show(); });
+  onReplies({
+    sent: afterWrite,
+    unheard: (title, body) => { if (Notification.isSupported()) new Notification({ title, body }).show(); },
+    missed: () => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(IPC.CalendarReplyMissed); },
+  });
   ipcMain.handle(IPC.CalendarCreate, async (_e, req: CreateRequest) => afterWrite(await createCalendarEvent(req)));
   ipcMain.handle(IPC.CalendarEdit, async (_e, req: EditRequest) => afterWrite(await editCalendarEvent(req)));
   ipcMain.handle(IPC.CalendarGuests, () => (calendarWriteEnabled()
