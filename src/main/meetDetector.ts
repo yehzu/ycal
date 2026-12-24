@@ -396,15 +396,17 @@ async function probeRoomTab(tab: MeetSignal): Promise<RecorderRoomTab> {
 
 // Every meeting room open in a Chrome or Arc tab, which of them is the
 // selected tab of its window, and which is in front of the user. null when
-// neither browser answered — "no rooms" and "couldn't look" must not read
-// the same to a caller that is about to end a recording on the answer.
+// neither browser is here to ask; `unanswered` when one is but didn't answer
+// (a timeout) — "no rooms" and "couldn't look" must not read the same to a
+// caller that is about to end a recording on the answer.
 export async function probeRoomTabs(): Promise<{
-  codes: string[]; activeCodes: string[]; frontCodes: string[] | null;
+  codes: string[]; activeCodes: string[]; frontCodes: string[] | null; unanswered: boolean;
 } | null> {
   const codes = new Set<string>();
   const activeCodes = new Set<string>();
   const frontByApp = new Map<string, string[]>();
   let answered = false;
+  let unanswered = false;
   for (const app of ['Google Chrome', 'Arc'] as const) {
     try {
       const found = parseRoomTabs(await runScript(roomTabsProbe(app), 8_000));
@@ -412,9 +414,11 @@ export async function probeRoomTabs(): Promise<{
       for (const c of found.codes) codes.add(c);
       for (const c of found.activeCodes) activeCodes.add(c);
       frontByApp.set(app, found.frontCodes);
-    } catch { /* not installed / not running / timed out */ }
+    } catch (e) {
+      if (!probeErrorMeansNoBrowser((e as Error).message)) unanswered = true;
+    }
   }
-  if (!answered) return null;
+  if (!answered) return unanswered ? { codes: [], activeCodes: [], frontCodes: null, unanswered } : null;
   // A browser's front window is in front of the user only if that browser
   // is the frontmost app. If System Events can't say, frontCodes is null:
   // undetermined, which room mode treats as "do not start on your own".
@@ -423,7 +427,40 @@ export async function probeRoomTabs(): Promise<{
     const frontApp = await runScript(FRONTMOST_APP_PROBE);
     frontCodes = frontByApp.get(frontApp) ?? [];
   } catch { /* stays null */ }
-  return { codes: [...codes], activeCodes: [...activeCodes], frontCodes };
+  return { codes: [...codes], activeCodes: [...activeCodes], frontCodes, unanswered };
+}
+
+// Every "Meet - …" window title on screen, in any browser. The detector's own
+// pass stops at the first one; before a recording is ended on a title alone,
+// the recorder has to know that its own meeting isn't in another window.
+// titles null = couldn't look, at one app's windows included (`failed` says
+// which): the missing one may be this meeting's. Names are asked for an app at a time; one window at a time
+// takes seconds.
+const MEET_WINDOWS_PROBE = `tell application "System Events"
+  set output to ""
+  repeat with proc in (processes whose visible is true)
+    set wnames to {}
+    set pname to "?"
+    try
+      set pname to name of proc
+      set wnames to name of every window of proc
+    on error msg number num
+      if exists proc then error "the windows of " & pname & " could not be read (" & num & "): " & msg
+    end try
+    repeat with nameRef in wnames
+      set wname to contents of nameRef
+      if class of wname is text and wname starts with "Meet - " then set output to output & wname & linefeed
+    end repeat
+  end repeat
+  return output
+end tell`;
+export async function probeMeetWindowTitles(): Promise<{ titles: string[] | null; failed?: string }> {
+  try {
+    return { titles: (await runScript(MEET_WINDOWS_PROBE)).split(/[\r\n]+/).map((t) => t.trim()).filter(isMeetingTitle) };
+  } catch (e) {
+    const msg = (e as Error).message;
+    return { titles: null, failed: (/the windows of .*?(?= \(-2700\)|$)/.exec(msg)?.[0] ?? `the windows could not be listed: ${msg}`).slice(0, 200) };
+  }
 }
 
 async function probeTabs(): Promise<MeetSignal> {

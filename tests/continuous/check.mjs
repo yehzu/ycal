@@ -1039,7 +1039,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3e tripwire: the auto-start gate and the hand-over read one failure gate; the hand-over asks startHeldByFailures',
     (SRC.match(/meetFailureGate\(signal, signalCode\)/g) || []).length === 2
     && /const fGate = meetFailureGate\(signal, signalCode\);/.test(SRC)
-    && /startFailed: startHeldByFailures\(signalCode !== undefined && failedMeetCodes\.has\(signalCode\), meetFailureGate\(signal, signalCode\)\),/.test(SRC)
+    && /startFailed: startHeldByFailures\(target !== undefined && failedMeetCodes\.has\(target\), meetFailureGate\(signal, signalCode\)\),/.test(SRC)
     && /return failureBook\.gate\(meetFailureKey\(signal, signalCode\), Date\.now\(\)\);/.test(SRC) && !/startFailureGate\(/.test(SRC));
   check('L3e tripwire: a manual start clears the meeting\'s start-failure record as well as the room block',
     /if \(manualCode\) failedMeetCodes\.delete\(manualCode\);\n  failureBook\.manualDoOver\(event\.id, failureKey\(manualCode, event\.title\)\);/.test(SRC));
