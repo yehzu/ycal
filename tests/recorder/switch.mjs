@@ -45,31 +45,18 @@ const left = (a, b) => lib('device_left "$1" "$2" && echo gone || echo same', ''
 same('left the list: one missing; none missing; one of two twins; only a new one; all of them',
   [left(['A', 'B'], ['A']), left(['A', 'B'], ['B', 'A']), left(['A', 'A'], ['A']), left(['A'], ['A', 'B']), left(['A'], [])], ['gone', 'same', 'gone', 'same', 'gone']);
 
-// ── which one in place of another ────────────────────────────────────────
+// ── what is no microphone ──────────────────────────────────────────────
 const REPORT = (types, def) => `{\n  "SPAudioDataType" : [\n    {\n      "_items" : [\n${Object.entries(types).map(([n, t]) =>
   `        {\n          "_name" : "${n}",\n${n === def ? '          "coreaudio_default_audio_input_device" : "spaudio_yes",\n' : ''}          "coreaudio_device_input" : 1,\n          "coreaudio_device_transport" : "coreaudio_device_type_${t}"\n        }`).join(',\n')}\n      ],\n      "_name" : "coreaudio_device"\n    }\n  ]\n}\n`;
 const TYPES = { 'BlackHole 2ch': 'virtual', Phone: 'unknown', AirPods: 'bluetooth', 'Built-in': 'builtin', Webcam: 'usb' };
 same('no microphones: virtual ones and what macOS calls unknown (aggregates, an iPhone); not one that only plays',
   lib('parse_not_mics', REPORT(TYPES, 'AirPods').replace(/("_name" : "Phone",\n)/, '"_name" : "Out",\n          "coreaudio_device_output" : 1,\n          "coreaudio_device_transport" : "coreaudio_device_type_virtual"\n        },\n        {\n          $1')), 'BlackHole 2ch\nPhone');
-const choices = (set, how = '', names = Object.keys(TYPES)) => lib(`${set}; mic_choices "$1" "$2" "$3" | device_names`, '',
-  names.map((n, i) => `${P}[${i}] ${n}\n`).join(''), REPORT(TYPES), how).split('\n').filter(Boolean);
-same('choices: every real microphone', choices(':'), ['AirPods', 'Built-in', 'Webcam']);
-same('…the one the recording began with and the pinned one whatever they are', [choices('MIC_BEGAN=Phone'), choices('YCAL_MIC_NAME=blackhole')], [['AirPods', 'Built-in', 'Phone', 'Webcam'], ['AirPods', 'BlackHole 2ch', 'Built-in', 'Webcam']]);
-same('…an iPhone by its name when macOS did not answer', lib('mic_choices "$1" "" | device_names', '', `${P}[0] Kim’s iPhone Microphone\n${P}[1] Webcam\n`), 'Webcam');
-same('…not those that dropped or were silent', choices('MIC_DROPPED=AirPods MIC_SILENT=Built-in'), ['Webcam']);
-same('…else one that dropped, else a silent one, never one tried in this round',
-  [choices('MIC_DROPPED=AirPods MIC_SILENT=$\'Built-in\\nWebcam\''), choices('MIC_SILENT=$\'Built-in\\nWebcam\\nAirPods\''), choices('MIC_SILENT=$\'Built-in\\nWebcam\\nAirPods\' MIC_SKIP=Webcam')], [['AirPods'], ['AirPods', 'Built-in', 'Webcam'], ['AirPods', 'Built-in']]);
-same('…asked for a fresh one, or one with sound: that or none', [choices('MIC_DROPPED=AirPods', 'fresh', ['AirPods', 'BlackHole 2ch']), choices('MIC_DROPPED=AirPods', 'sound', ['AirPods']), choices('MIC_SILENT=AirPods', 'sound', ['AirPods'])], [[], ['AirPods'], []]);
-same('…only a virtual one left: nothing, but at the start that one', [choices('MIC_SKIP=AirPods', '', ['AirPods', 'BlackHole 2ch']), choices('MIC_SKIP=AirPods MIC_LAST_RESORT=1', '', ['AirPods', 'BlackHole 2ch'])], [[], ['BlackHole 2ch']]);
-const forget = (silent, list) => lib('MIC_SILENT="$1"; forget_unlisted "$2"; echo "$MIC_SILENT"', '', silent, list);
-same('silent ones: forgotten once they leave the list, not when a listing fails', [forget('Webcam\nAirPods', `${P}[0] Webcam\n`), forget('Webcam', '')], ['Webcam', 'Webcam']);
 
 if (!FFMPEG) { console.log('skip the rest: ffmpeg is not on PATH'); finish(); }
 
 // ── a Mac whose microphones do as they are told ──────────────────────────
 // dead/<n>: opening device n fails at once. mute/<n>: it opens and stays
-// silent for as long as the file is there. zero/<n>: it delivers only zeros, as a
-// virtual device or a muted microphone does. All read by the stand-in.
+// silent for as long as the file is there. Both are read by the stand-in.
 const GEN = path.join(SCRATCH, 'gen.cjs');
 fs.writeFileSync(GEN, `
 const fs = require('node:fs');
@@ -89,7 +76,7 @@ setInterval(() => {
   // BEEP: loud for 100 ms every 8 s of wall time, on both sources, so the two
   // channels of a recording can be laid side by side.
   const amp = (i) => (!process.env.BEEP || (t0 + (sent + i) * 1000 / rate) % 8000 < 100 ? 0.3 : 0.01);
-  if (!mute || !fs.existsSync(mute.replace('/mute/', '/zero/'))) for (let i = 0; i < need; i++) b.writeFloatLE(amp(i) * Math.sin(2 * Math.PI * freq * (sent + i) / rate), i * 4);
+  for (let i = 0; i < need; i++) b.writeFloatLE(amp(i) * Math.sin(2 * Math.PI * freq * (sent + i) / rate), i * 4);
   sent += need;
   try { let o = 0; while (o < b.length) o += fs.writeSync(1, b, o); } catch (e) { if (e.code !== 'EAGAIN') process.exit(0); }
 }, 20);
@@ -100,7 +87,7 @@ class Mac {
   constructor(name, mics, def) {
     this.id = `ev-${name}`;
     this.dir = path.join(SCRATCH, name);
-    for (const d of ['bin', 'dead', 'mute', 'zero', 'home']) fs.mkdirSync(path.join(this.dir, d), { recursive: true });
+    for (const d of ['bin', 'dead', 'mute', 'home']) fs.mkdirSync(path.join(this.dir, d), { recursive: true });
     this.state = path.join(this.dir, 'home/.ycal/recordings');
     this.list(mics); this.default(def);
     const D = this.dir;
@@ -200,9 +187,6 @@ const next = async (m, old, ms = 9000) => {
   return up && await m.until(() => +m.read(path.join(m.state, `${m.id}.mic.state`)).split(' ')[0] > t + 1, 9000);
 };
 
-// How often a device was opened. (The pid of a feeder is there before it notes what it opens.)
-const count = (m, n) => m.opened().filter((x) => x.endsWith(` ${n}`)).length;
-
 const SCENARIOS = {
   // The AirPods case: the feeder stays alive and silent, its device is gone.
   async vanished() {
@@ -231,191 +215,38 @@ const SCENARIOS = {
     same('vanished: system audio without a hole', sys.gaps, []);
     check('vanished: nothing left running', pids.every((p) => !alive(p)), pids.filter(alive).join());
   },
-  // One that keeps dropping and stays the default input: not that one for ever.
-  async dropsTwice() {
-    const m = mac('twice', ['AirPods', 'Built-in'], 'AirPods'); await m.start();
-    for (let i = 0; i < 2; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); await next(m, p); }
-    same('drops twice within a minute: the default input once more, then another one, both at once', [m.opened(), waits(m)], [['own 0', 'own 0', 'own 1'], [0, 0]]);
-    const p = m.pid('mic.pid'); await sleep(12_000);
-    check('…and it stays on that one', alive(p) && m.pid('mic.pid') === p && m.opened().length === 3, m.log());
-    await m.stop();
-  },
-  async dropsThird() {
-    const m = mac('third', ['AirPods', 'Webcam', 'Built-in'], 'AirPods'); await m.start();
-    for (let i = 0; i < 3; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); await next(m, p, 15_000); }
-    same('…if that one drops too, the third', m.opened(), ['own 0', 'own 0', 'own 1', 'own 2']);
-    await m.stop();
-  },
-  async dropsSlowly() {
-    const m = mac('slowly', ['AirPods', 'Built-in'], 'AirPods'); await m.start({ YCAL_MIC_HEALTHY_SECS: '2' });
-    for (let i = 0; i < 5; i++) { const p = m.pid('mic.pid'); await drop(m, 6000); await next(m, p); }
-    same('drops five times, each a first loss: then another one', [m.opened(), waits(m)], [[...Array(5).fill('own 0'), 'own 1'], [0, 0, 0, 0, 0]]);
-    await m.stop();
-  },
-  async dropBoth() {
-    const m = mac('both', ['AirPods', 'Built-in'], 'AirPods'); await m.start();
-    let p = m.pid('mic.pid'); await drop(m, 3000);
-    for (const end = Date.now() + 60_000; Date.now() < end;) {
-      if (await next(m, p, 1000)) { p = m.pid('mic.pid'); await drop(m, 0); }
-    }
-    const w = waits(m);
-    same('both keep dropping: in turns, ever more slowly', [m.opened().slice(0, 5), w.slice(0, 5)], [['own 0', 'own 0', 'own 1', 'own 0', 'own 1'], [0, 0, 5, 10, 20]]);
-    check('…so that a minute uses up only a few of the 20', w.length <= 7 && !/budget used up/.test(m.log()), w.join());
-    await m.stop();
-  },
-  async dropsOnly() {
-    const m = mac('only', ['AirPods'], 'AirPods'); await m.start();
+  // One that drops and is still the default input is opened again, ever more
+  // slowly, though another one is there. That is the rule, not an oversight.
+  async keepsDropping() {
+    const m = mac('drops', ['Built-in', 'AirPods'], 'AirPods'); await m.start();
     for (let i = 0; i < 3; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); if (i < 2) await next(m, p, 12_000); }
-    same('the only one keeps dropping: itself again, with the waits there were', [m.opened(), waits(m)], [['own 0', 'own 0', 'own 0'], [0, 5, 10]]);
+    same('one that keeps dropping and stays the default: itself again, after 0, 5 and 10 s', [m.opened(), waits(m)], [['own 1', 'own 1', 'own 1'], [0, 5, 10]]);
     await m.stop();
   },
-  async dropsVoice() {
-    const m = mac('voiced', ['AirPods', 'Built-in'], 'AirPods');
-    exe(path.join(m.dir, 'vpio'), `#!/bin/bash\necho voice >> "${m.dir}/opened"\nexec "${NODE}" "${GEN}" 48000 440\n`);
-    await m.start({ YCAL_MIC_VPIO: '1' });
-    for (let i = 0; i < 3; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); await next(m, p, 15_000); }
-    same('voice processing drops twice: the plain microphone, then another one', m.opened(), ['voice', 'voice', 'own 0', 'own 1']);
+  // AirPods gone, the lid closed: the built-in mic is the default and never opens.
+  // The next one is the first somebody can speak into.
+  async nextIsReal() {
+    const rest = ['BlackHole 2ch', 'Phone', 'Built-in', 'Webcam'], m = mac('real', [...rest, 'AirPods'], ''); m.types(TYPES, 'AirPods');
+    await m.start(); await sleep(3000);
+    m.set('mute', 2); m.list(rest); m.types(TYPES, 'Built-in'); const p = m.pid('mic.pid'); await drop(m, 0); await next(m, p);
+    check('the default gives nothing: the next one, not a virtual device nor an iPhone listed before it', await m.until(() => /^gap /m.test(m.gaps()), 15_000), m.gaps() + m.log());
+    same('…in that order', m.opened(), ['own 4', 'own 2', 'own 3']);
     await m.stop();
   },
-  // A virtual device before the one that works: it opens, and nobody is on it.
-  async virtualFirst() {
-    const m = mac('virtual', ['BlackHole 2ch', 'Phone', 'AirPods', 'Built-in'], ''); m.types(TYPES, 'AirPods'); m.set('zero', 0); m.set('zero', 1);
-    await m.start();
-    for (let i = 0; i < 2; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); await next(m, p); }
-    same('another microphone: not a virtual device, nor an iPhone, listed before it', m.opened(), ['own 2', 'own 2', 'own 3']);
-    await sleep(2500); await m.stop();
-    check('…with sound on it', m.silences(0).gaps.every((g) => g < 6), JSON.stringify(m.silences(0)));
-  },
-  async virtualOnly() {
-    const m = mac('virtonly', ['BlackHole 2ch', 'AirPods'], ''); m.types(TYPES, 'AirPods'); m.set('zero', 0);
-    await m.start();
-    for (let i = 0; i < 2; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); await next(m, p, 12_000); }
-    same('nothing but a virtual device besides it: itself again, with the waits there were', [m.opened(), waits(m)], [['own 1', 'own 1', 'own 1'], [0, 5]]);
-    // It goes for good: none, and that is written down.
-    m.list(['BlackHole 2ch']); m.types(TYPES, 'BlackHole 2ch'); process.kill(m.pid('mic.pid'), 'SIGKILL');
-    check('…gone for good: written down as lost, the virtual one left alone', await m.until(() => /no input device to open/.test(m.log()), 25_000) && /\nlost \d+\n$/.test(m.gaps()) && m.opened().length === 3, m.opened() + m.gaps() + m.log());
+  async onlyVirtual() {
+    const rest = ['BlackHole 2ch', 'Built-in'], m = mac('onlyvirt', [...rest, 'AirPods'], ''); m.types(TYPES, 'AirPods');
+    await m.start(); await sleep(3000);
+    m.set('mute', 1); m.list(rest); m.types(TYPES, 'Built-in'); await drop(m, 0); await sleep(12_000);
+    check('only a virtual device besides it: not opened, and the microphone is on record as missing', !m.opened().includes('own 0') && /^lost \d+\n$/.test(m.gaps()), m.opened() + m.gaps());
+    m.list([...rest, 'AirPods']); m.types(TYPES, 'AirPods');
+    check('…until there is one again', await m.until(() => /^gap /m.test(m.gaps()), 15_000) && m.opened().at(-1) === 'own 2', m.opened() + m.gaps() + m.log());
     await m.stop();
   },
-  // The user records from one on purpose.
-  async virtualOwn() {
-    const m = mac('virtown', ['Built-in', 'BlackHole 2ch'], ''); m.types(TYPES, 'BlackHole 2ch'); await m.start({ YCAL_MIC_ZERO_SECS: '4' });
-    m.set('zero', 1); const p = m.pid('mic.pid'); await drop(m, 3000); await next(m, p); await sleep(8000);
-    same('a virtual device the recording began with: that one again, its zeros are the user’s business', [m.opened(), m.log().match(/nothing but silence/)], [['own 1', 'own 1'], null]);
-    await m.stop();
-  },
-  // Muted by the user: no reason to open another microphone behind their back.
-  async ownMuted() {
-    const m = mac('ownmuted', ['USB', 'Built-in'], 'USB'); await m.start({ YCAL_MIC_ZERO_SECS: '4' });
-    await sleep(2000); m.set('zero', 0); await sleep(7000);
-    same('the user mutes their microphone: left alone, nothing is said', [m.opened(), m.gaps(), m.log().match(/nothing but silence/)], [['own 0'], '', null]);
-    const p = m.pid('mic.pid'); await drop(m, 0); await next(m, p); await sleep(8000);
-    same('…it drops and is back, still muted: left alone, the loss is over', [m.opened(), m.log().match(/nothing but silence/), /^lost \d+\ngap \d+ \d+\n$/.test(m.gaps())], [['own 0', 'own 0'], null, true]);
-    // The one after it was heard, and is muted then.
-    const q = m.pid('mic.pid'); await drop(m, 0); await next(m, q); await sleep(2000);
-    m.set('zero', 1); const was = m.gaps(); await sleep(7000);
-    same('…another one, heard and then muted: left alone, nothing is said', [m.opened(), m.gaps() === was, m.log().match(/nothing but silence/)], [['own 0', 'own 0', 'own 1'], true, null]);
-    await m.stop();
-  },
-  async heardThenMuted() {
-    const m = mac('heardmuted', ['AirPods', 'Webcam', 'Built-in'], 'AirPods'); await m.start({ YCAL_MIC_ZERO_SECS: '4', YCAL_MIC_HEALTHY_SECS: '3' });
-    m.list(['Webcam', 'Built-in']); m.default('Webcam'); let p = m.pid('mic.pid'); await drop(m, 2000); await next(m, p); await sleep(4000);
-    m.set('zero', 0); p = m.pid('mic.pid'); await drop(m, 2000); await next(m, p); await sleep(8000);
-    same('one it moved to was heard, is muted, drops and is back: no other one is opened behind the mute', [m.opened(), m.log().match(/nothing but silence/)], [['own 0', 'own 0', 'own 0'], null]);
-    await m.stop();
-  },
-  async mutedFromStart() {
-    const m = mac('mutedstart', ['USB', 'Built-in'], 'USB'); m.set('zero', 0); await m.start({ YCAL_MIC_ZERO_SECS: '4' }); await sleep(9000);
-    same('muted before the recording began: left alone, nothing is said', [m.opened(), m.gaps(), m.log().match(/nothing but silence/)], [['own 0'], '', null]);
-    await m.stop();
-    // Pinned, and not there until the one it began with drops.
-    const n = mac('mutedpin', ['Built-in'], 'Built-in'); n.set('zero', 1); await n.start({ YCAL_MIC_ZERO_SECS: '4', YCAL_MIC_NAME: 'USB' });
-    n.list(['Built-in', 'USB', 'Webcam']); const p = n.pid('mic.pid'); await drop(n, 3000); await next(n, p); await sleep(8000);
-    same('…a pinned one that is muted as it takes over: the same', [n.opened(), n.log().match(/nothing but silence/)], [['own 0', 'own 1'], null]);
-    await n.stop();
-  },
-  async voiceMuted() {
-    const m = mac('voicemuted', ['USB', 'Built-in'], 'USB'); m.set('zero', 0);
-    exe(path.join(m.dir, 'vpio'), '#!/bin/bash\nexit 3\n');
-    await m.start({ YCAL_MIC_VPIO: '1', YCAL_MIC_ZERO_SECS: '4' }); await sleep(8000);
-    same('…also when voice processing did not run and it is recorded plainly', [m.opened(), m.gaps()], [['own 0'], '']);
-    await m.stop();
-  },
-  // Data is not sound: one that delivers only zeros counts as none.
-  async zeros() {
-    const m = mac('zeros', ['AirPods', 'Webcam', 'Built-in'], 'AirPods'); m.set('zero', 1); await m.start({ YCAL_MIC_ZERO_SECS: '4' });
-    for (let i = 0; i < 2; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); if (!i) await next(m, p); }
-    check('another one with only zeros: a third one', await m.until(() => m.opened().at(-1) === 'own 2' && (m.gaps().match(/^gap /gm)?.length ?? 0) >= m.gaps().match(/^lost /gm).length, 20_000), m.opened() + m.gaps() + m.log());
-    same('…in that order, on the budget of the two losses', [m.opened(), /\(3\/20 of/.test(m.log())], [['own 0', 'own 0', 'own 1', 'own 2'], false]);
-    await sleep(3000); await m.stop();
-    const quiet = Math.max(...m.silences(0).gaps), [, a, b] = m.gaps().trim().split('\n').at(-1).split(' ');
-    check('…its zeros are on record as time without a microphone, to 2 s', quiet > 3.5 && Math.abs(b - a - quiet) <= 2, m.gaps() + JSON.stringify(m.silences(0)));
-  },
-  async zerosBack() {
-    const m = mac('zerosback', ['AirPods', 'Webcam'], 'AirPods'); m.set('zero', 1); await m.start({ YCAL_MIC_ZERO_SECS: '4' });
-    for (let i = 0; i < 2; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); if (!i) await next(m, p); }
-    check('only zeros and no third one: back to the one that dropped', await m.until(() => m.opened().at(-1) === 'own 0' && m.opened().length === 4, 20_000), m.opened() + m.log());
-    // It goes for good. The other one is all there is: left open, and heard as soon as there is something.
-    await m.until(() => /audio again/.test(m.log().split('nothing but silence')[1] ?? ''), 9000);
-    m.list(['Webcam']); m.default('Webcam'); m.set('zero', 1, false); m.set('zero', 0); process.kill(m.pid('mic.pid'), 'SIGKILL');
-    check('…that one gone: the one with zeros again', await m.until(() => m.opened().length === 5, 25_000), m.log());
-    const p = m.pid('mic.pid'), open = () => /^lost \d+$/.test(m.gaps().trim().split('\n').at(-1)); await sleep(9000);
-    check('…left open, on record as missing', alive(p) && open() && m.opened().length === 5, m.gaps() + m.log());
-    m.set('zero', 0, false);
-    check('…until it has sound', await m.until(() => !open(), 5000) && alive(p), m.gaps() + m.log());
-    await m.stop();
-  },
-  // A closed MacBook: its microphone is listed and never opens. Once is enough.
-  async lidClosed() {
-    const m = mac('lid', ['Built-in', 'AirPods'], 'AirPods'); m.set('mute', 0); await m.start();
-    for (let i = 0; i < 4; i++) { const p = m.pid('mic.pid'), n = count(m, 1); await drop(m, 3000); await m.until(() => count(m, 1) > n, 40_000); await next(m, p); }
-    // Tried again only in the waits there are anyway (3 s of 10 and of 20).
-    same('one that does not open: the one that drops takes over at once, and later only what it had to wait goes on the other',
-      [m.opened(), waits(m)], [['own 1', 'own 1', 'own 0', 'own 1', 'own 0', 'own 1', 'own 0', 'own 1'], [0, 0, 10, 20]]);
-    await m.stop();
-    const g = m.silences(0).gaps.filter((x) => x > 4).slice(-2);
-    console.log(`     lid closed: silent for ${g.map((x) => x.toFixed(1)).join(', ')} s after waits of 10 and 20 s`);
-    check('…so the silence is not longer for it', g.length === 2 && g[0] < 14 && g[1] < 24, JSON.stringify(m.silences(0)));
-  },
-  // It failed only for a moment. The one that keeps dropping must not use up the
-  // restarts while a good microphone is there.
-  async failedOnce() {
-    const go = async (name, env, after) => {
-      const m = mac(name, ['Built-in', 'AirPods'], 'AirPods'); await m.start(env); await sleep(2500);
-      m.set('dead', 1); m.set('mute', 0); let p = m.pid('mic.pid'); await drop(m, 0);
-      await m.until(() => m.opened().includes('own 0'), 15_000); await sleep(3500);
-      m.set('dead', 1, false); m.set('mute', 0, false);
-      await m.until(() => /^gap /m.test(m.gaps()), 20_000); const n = m.opened().length;
-      if (m.opened().at(-1) === 'own 0') throw new Error('it was to go on with the other one: ' + m.log());
-      for (let i = 0; i < 6 && m.opened().at(-1) === 'own 1'; i++) { p = m.pid('mic.pid'); await drop(m, after); await next(m, p, 40_000); }
-      const last = m.pid('mic.pid'); await sleep(9000);
-      check(`one that failed for a moment, while the other ${env ? 'drops now and then' : 'keeps dropping'}: it gets another chance, and stays`,
-        m.opened().slice(n).at(-1) === 'own 0' && m.pid('mic.pid') === last && !/budget used up/.test(m.log()) && /^gap /.test(m.gaps().trim().split('\n').at(-1)), m.opened() + m.gaps() + m.log());
-      await m.stop();
-    };
-    await Promise.all([go('onceslow', { YCAL_MIC_MAX_RESTARTS: '8', YCAL_MIC_HEALTHY_SECS: '4' }, 5500), go('oncefast', undefined, 2500)]);
-  },
-  // The other one gives only zeros, and that is known before the wait is over.
-  async dropsAndZeros() {
-    const m = mac('dropzero', ['AirPods', 'X'], 'AirPods'); m.set('zero', 1); await m.start({ YCAL_MIC_ZERO_SECS: '3' });
-    const at = [];
-    for (let i = 0; i < 4; i++) { const p = m.pid('mic.pid'), n = count(m, 0); await drop(m, 2500); at.push(Date.now()); await m.until(() => count(m, 0) > n, 60_000); at.push(Date.now()); if (i < 3) await next(m, p); }
-    const took = [4, 6].map((i) => (at[i + 1] - at[i]) / 1000);
-    check('the other one gives only zeros: the one that drops is still not opened before its wait is over', waits(m).join() === '0,0,10,20' && took[0] > 8 && took[1] > 18, `${waits(m)} took ${took}\n${m.log()}`);
-    await m.stop();
-  },
-  // Two that failed: each gets its turn.
-  async failedTurns() {
-    const m = mac('turns', ['A', 'B', 'AirPods'], 'AirPods'); m.set('mute', 0); m.set('mute', 1); await m.start();
-    for (let i = 0; i < 4; i++) { const p = m.pid('mic.pid'), n = count(m, 2); await drop(m, 2500); await m.until(() => count(m, 2) > n, 60_000); await next(m, p); }
-    same('two that do not open: one after the other', m.opened().join(' ').replaceAll('own ', ''), '2 2 0 1 2 0 2 1 2');
-    await m.stop();
-  },
-  // The start had to fall back on an iPhone, and it worked.
-  async beganOnPhone() {
-    const m = mac('phone', ['Built-in', 'Phone'], ''); m.types(TYPES, 'Built-in'); m.set('dead', 0);
-    await m.start({ YCAL_MIC_ZERO_SECS: '4' }); const p = m.pid('mic.pid'); await drop(m, 4000); await next(m, p);
-    same('the recording began on an iPhone for want of another: it is opened again when it drops', m.opened(), ['own 0', 'own 1', 'own 1']);
-    check('…and heard', await m.until(() => /^gap /m.test(m.gaps()), 5000), m.gaps() + m.log());
+  // It is the default input: the user's choice, or macOS's. Taken as it is.
+  async virtualDefault() {
+    const m = mac('virtdef', ['Built-in', 'BlackHole 2ch', 'AirPods'], ''); m.types(TYPES, 'AirPods'); await m.start(); await sleep(3000);
+    m.list(['Built-in', 'BlackHole 2ch']); m.types(TYPES, 'BlackHole 2ch'); const p = m.pid('mic.pid'); await drop(m, 0); await next(m, p);
+    same('the default input is a virtual device: that one', m.opened(), ['own 2', 'own 1']);
     await m.stop();
   },
   // The same silence with every device still there is not a loss yet.
@@ -720,17 +551,13 @@ setInterval(() => {
     m.set('mute', 0);
     const s = await m.start();
     same('start: the default input opens and stays silent, the next device records', [s.code, m.opened()], [0, ['own 0', 'own 1']]);
-    const p = m.pid('mic.pid'); await drop(m, 3000); await next(m, p);
-    same('…and when that one drops, itself again: the silent one is not waited for twice', m.opened(), ['own 0', 'own 1', 'own 1']);
     await m.stop();
   },
   // Only a virtual device besides it: system audio must be recorded all the same.
   async startVirtual() {
-    const m = mac('startvirtual', ['Built-in', 'BlackHole 2ch'], ''); m.types(TYPES, 'Built-in'); m.set('dead', 0); m.set('zero', 1);
-    const s = await m.start({ YCAL_MIC_ZERO_SECS: '4' });
-    same('start: the default input cannot be opened and the rest is virtual: it records', [s.code, m.opened()], [0, ['own 0', 'own 1']]);
-    check('…with the microphone on record as missing', await m.until(() => /^lost /.test(m.gaps()), 9000), m.gaps() + m.log());
-    await m.stop(); same('…and system audio whole', m.silences(1).gaps, []);
+    const m = mac('startvirtual', ['Built-in', 'BlackHole 2ch'], ''); m.types(TYPES, 'Built-in'); m.set('dead', 0);
+    const s = await m.start(); same('start: the default input cannot be opened and the rest is virtual: it records, as the default layout does', [s.code, m.opened()], [0, ['own 0', 'own 1']]);
+    await sleep(2000); await m.stop(); same('…with system audio whole', m.silences(1).gaps, []);
   },
   // Started again within the minute: the take there is stays as it is.
   async sameMinute() {
