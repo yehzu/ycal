@@ -8,6 +8,7 @@ import { loadOAuthConfig } from './config';
 import { upsertAccount, type StoredAccount } from './tokenStore';
 import { NETWORK_TIMEOUT_MS, withNetworkTimeout } from './networkTimeout';
 import { DRIVE_READONLY_SCOPE } from '@shared/meetImport';
+import { CALENDAR_WRITE_SCOPE } from '@shared/calendarWrite';
 
 const SCOPES = [
   'https://www.googleapis.com/auth/calendar.readonly',
@@ -28,6 +29,9 @@ const SCOPES = [
   'https://www.googleapis.com/auth/userinfo.profile',
   'openid',
 ];
+
+/** What a sign-in asks for. Writing only when the user switched it on. */
+export const scopesToAsk = (write: boolean): string[] => (write ? [...SCOPES, CALENDAR_WRITE_SCOPE] : SCOPES);
 
 const SUCCESS_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>yCal — signed in</title>
@@ -52,7 +56,7 @@ interface AuthCallbackResult {
   state: string;
 }
 
-export async function startAddAccount(): Promise<StoredAccount> {
+export async function startAddAccount(write = false): Promise<StoredAccount> {
   const cfg = loadOAuthConfig();
   if (!cfg) {
     throw new Error(
@@ -60,12 +64,13 @@ export async function startAddAccount(): Promise<StoredAccount> {
     );
   }
   const state = crypto.randomBytes(16).toString('hex');
-  return runAuthDance(cfg, state);
+  return runAuthDance(cfg, state, scopesToAsk(write));
 }
 
 async function runAuthDance(
   cfg: { client_id: string; client_secret: string },
   state: string,
+  scopes: string[],
 ): Promise<StoredAccount> {
   // Bind a localhost server on an ephemeral port. Google treats
   // http://127.0.0.1 as a wildcard for any port on a Desktop OAuth client,
@@ -131,7 +136,7 @@ async function runAuthDance(
   const authUrl = oauth2.generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
-    scope: SCOPES,
+    scope: scopes,
     state,
     include_granted_scopes: true,
   });

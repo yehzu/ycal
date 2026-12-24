@@ -25,7 +25,7 @@ npm install
    - User type: **External**
    - App name: `yCal`
    - Support email + developer contact: your email
-   - Scopes: `.../auth/calendar.readonly`, `.../auth/calendar.events.readonly`, `.../auth/userinfo.email`, `.../auth/userinfo.profile`, `openid`
+   - Scopes: `.../auth/calendar.readonly`, `.../auth/calendar.events.readonly`, `.../auth/calendar.events.owned` (only asked for with *Reply to invites and create events* on), `.../auth/userinfo.email`, `.../auth/userinfo.profile`, `openid`
    - **Publishing status: In production.** This is the key step that kills the 7-day refresh-token TTL that "Testing" mode imposes. Unverified-but-published apps still work — first sign-in shows a "Google hasn't verified this app" warning and the user clicks Advanced → Go to yCal. Cap is 100 users; for personal/team use that's plenty. Submit for verification later if you want to remove the warning.
 4. **Create the OAuth client:** APIs & Services → Credentials → Create credentials → OAuth client ID.
    - Application type: **Desktop app**
@@ -556,7 +556,7 @@ recordings; the others say which one that is.
 
 ## What's not built (yet)
 
-- Creating / editing / deleting events (read-only for now; the scopes are restricted to `*.readonly`)
+- Editing, moving or deleting events, and creating all-day or repeating ones (yCal replies to invites and creates single events: see below)
 - Google webhook/push-driven Apple Calendar mirroring. Background sync polls
   on launch/focus/every five minutes rather than receiving instant Google
   change notifications.
@@ -564,11 +564,19 @@ recordings; the others say which one that is.
 - Offline cache / persistent event storage between launches
 - Recurring-event editing UI
 - Time-zone handling beyond the system zone
-- Reminders, attendees, conferencing data
+- Reminders, adding a video call to a new event
 - Search
 - Holidays / journal sidebar sections (those were prototype-only mock content)
 
-To enable write access, broaden the OAuth scopes in `src/main/auth.ts` (drop the `.readonly` suffix) and add IPC handlers for `events.insert/update/delete`.
+## Replying to invites and creating events
+
+Off by default: yCal then only reads your calendars. Switch it on in Settings → Accounts (or `ycal config set calendarWrite.enabled true`), then sign in to each Google account again **on each Mac**: Google has to allow one more permission, `calendar.events.owned`, which covers calendars you own and no others.
+
+- **Reply**: Yes / Maybe / No in an event's popover, or in the *Needs your reply* list in the left column. Of a repeating event only that date is answered; the link next to it opens it in Google Calendar, where you can answer the whole series.
+- **Create**: drag on an empty part of the week or day view, or press + in the toolbar. The guest field suggests people from your own past meetings; anybody else needs a full email address.
+- **Undo**: an event with guests waits 5 seconds before anything is sent; closing the window or quitting yCal within them sends nothing. A reply is sent as soon as you press it, also if you close yCal right after. If it can't be sent, your old answer is shown again and a message says so.
+- **Note to the organizer**: after Maybe or No, *Add a note* appears under the buttons. It is sent as a second reply.
+- When something could not be sent, yCal says so, in the left column too, and keeps showing what Google has.
 
 ---
 
@@ -614,7 +622,7 @@ It uses the installed Google Chrome and a temporary profile; set `CHROME_PATH` i
 
 ## Privacy & security notes
 
-- The app has read-only access to your Google Calendar, and read-only access to your Google Drive, used only to download the Meet recording of a meeting nobody recorded (Notes from Meet recordings); the downloaded video and its audio are deleted once the note is made.
+- The app has read-only access to your Google Calendar unless you switch on *Reply to invites and create events*, and read-only access to your Google Drive, used only to download the Meet recording of a meeting nobody recorded (Notes from Meet recordings); the downloaded video and its audio are deleted once the note is made.
 - `ycal config` never prints a secret setting's value — only whether it is set and its length.
 - Refresh tokens are encrypted via the OS keystore (Keychain on macOS) before being written to disk.
 - The renderer process runs with `contextIsolation: true` and `nodeIntegration: false`. All Google API calls happen in the main process; the renderer only sees event objects via IPC.

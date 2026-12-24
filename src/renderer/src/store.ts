@@ -11,6 +11,7 @@ import type {
 } from '@shared/types';
 import { addDays, fmtDate, startOfMonth } from './dates';
 import { dedupEvents } from '@shared/dedup';
+import { withAnswer } from '@shared/calendarWrite';
 import { coverageOf, type Coverage } from '@shared/eventsSnapshot';
 
 // Calendar visibility is keyed per (account, calendar) because shared/public
@@ -51,6 +52,10 @@ export interface Store {
   // renderer-side fetchedRangeRef cache and the main-side eventsCache.
   // No-op if no range has been fetched yet (caller should await initial load).
   refreshEvents: () => Promise<void>;
+  // What yCal itself just changed at Google (src/main/calendarWrite.ts), on
+  // screen at once: answered events in place, a created one added.
+  /** whole: created or changed, not only answered. */
+  applyWritten: (rows: CalendarEvent[], whole: boolean) => void;
   signIn: () => Promise<{ ok: boolean; error?: string }>;
   signOut: (id: string) => Promise<void>;
 
@@ -262,6 +267,18 @@ export function useStore(
     await fetchRange(range.start, range.end, true);
   }, [fetchRange]);
 
+  const applyWritten = useCallback((rows: CalendarEvent[], whole: boolean) => {
+    const key = (e: CalendarEvent): string => `${calKey(e.accountId, e.calendarId)}|${e.id}`;
+    const by = new Map(rows.map((r) => [key(r), r]));
+    setEvents((prev) => {
+      const have = new Set(prev.map(key));
+      return [
+        ...prev.map((e) => { const r = by.get(key(e)); return !r ? e : whole ? r : withAnswer(e, r.rsvp); }),
+        ...(whole ? rows.filter((r) => !have.has(key(r))) : []),
+      ];
+    });
+  }, []);
+
   const signIn = useCallback(async () => {
     const res = await window.ycal.addAccount();
     if (!res.ok) return { ok: false, error: res.error };
@@ -447,6 +464,7 @@ export function useStore(
     refreshCalendars,
     loadEventsForRange,
     refreshEvents,
+    applyWritten,
     signIn,
     signOut,
     weatherUrl,
