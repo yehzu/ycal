@@ -84,9 +84,9 @@ import {
   bindRecorderSetup, getRecorderSetupStatus, runDiarizeSetup, runRecorderSetup,
 } from './recorderSetup';
 import { loadPeopleText, parsePeople, savePeopleText } from './peopleStore';
-import { calendarWriteEnabled, calendarWriteStatus, createCalendarEvent, editCalendarEvent } from './calendarWrite';
+import { calendarWriteEnabled, calendarWriteStatus, createCalendarEvent, editCalendarEvent, planFollowing } from './calendarWrite';
 import { missedReplies, onReplies, repliesBeforeQuit, replyWindowGone, sendReply } from './replyOutbox';
-import { guestSuggestions, type AskedReply, type CreateRequest, type EditRequest, type WriteResult } from '@shared/calendarWrite';
+import { guestSuggestions, type AskedReply, type CreateRequest, type EditRequest, type FollowingRequest, type WriteResult } from '@shared/calendarWrite';
 import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
   listMeetingArchive, uploadEventGlossarySidecar,
@@ -332,7 +332,7 @@ async function openQuickAdd(): Promise<void> {
 }
 
 function afterWrite(r: WriteResult): WriteResult {
-  if (r.ok && r.events.length) { refreshTraySoon(); scheduleAppleCalendarAutoSync(); }
+  if (r.events?.length) { refreshTraySoon(); scheduleAppleCalendarAutoSync(); }
   return r;
 }
 
@@ -398,6 +398,7 @@ function registerIpc() {
   // The only channels that change a Google calendar (off by default).
   ipcMain.handle(IPC.CalendarWriteStatus, () => calendarWriteStatus());
   ipcMain.handle(IPC.CalendarReply, (_e, req: AskedReply) => sendReply(req));
+  ipcMain.handle(IPC.CalendarFollowing, (_e, req: FollowingRequest) => planFollowing(req));
   ipcMain.handle(IPC.CalendarRepliesMissed, () => missedReplies());
   onReplies({
     sent: afterWrite,

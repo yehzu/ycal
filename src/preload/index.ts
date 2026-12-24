@@ -61,7 +61,7 @@ import type {
 } from '@shared/connectors';
 type IntentResult = { ok: true; state: IntentState; id?: string; notice?: string; unrecorded?: true } | { ok: false; error: string };
 
-import type { AskedReply, CreateRequest, EditRequest, GuestSuggestion, MissedReply, WriteResult, WriteStatus } from '@shared/calendarWrite';
+import type { AskedReply, CreateRequest, EditRequest, FollowingAnswer, FollowingRequest, GuestSuggestion, MissedReply, WriteResult, WriteStatus } from '@shared/calendarWrite';
 
 type Result<T> = { ok: true } & T | { ok: false; error: string };
 
@@ -78,6 +78,8 @@ const api = {
     ipcRenderer.invoke(IPC.ListEvents, req),
   calendarWriteStatus: (): Promise<WriteStatus> => ipcRenderer.invoke(IPC.CalendarWriteStatus),
   calendarReply: (req: AskedReply): Promise<WriteResult> => ipcRenderer.invoke(IPC.CalendarReply, req),
+  /** What a reply to this date and the ones after it would change; changes nothing. */
+  calendarFollowing: (req: FollowingRequest): Promise<FollowingAnswer> => ipcRenderer.invoke(IPC.CalendarFollowing, req),
   calendarRepliesMissed: (): Promise<MissedReply[]> => ipcRenderer.invoke(IPC.CalendarRepliesMissed),
   onCalendarReplyMissed: (handler: () => void): (() => void) => {
     const listener = (): void => handler();
