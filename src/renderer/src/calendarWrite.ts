@@ -132,6 +132,9 @@ export function useCalendarWrite(p: {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const going = useRef(sending);
   const groups = useRef<Map<string, Group>>(new Map());
+  /** The dates that stay when others are answered, by event, with their series: answered by
+   * themselves here, or said to stay. The one record of it; as long as the window. */
+  const apart = useRef<Map<string, string>>(new Map());
   const held = useRef(false);
   const google = useRef(events);
   google.current = events;
@@ -171,6 +174,13 @@ export function useCalendarWrite(p: {
       event: x.event, answer: x.answer, note, some: some || before, stale: r.reason === 'changed', permission: r.reason === 'permission', ...(x.following ? { following: x.following } : {}),
     });
   }, [atGoogle]);
+  /** Answered with others: no longer dates of their own, but for the ones said to stay. Answers those that were. */
+  const goAlong = useCallback((e: CalendarEvent, f: Following): Array<[string, string]> => {
+    const taken = [...apart.current].filter(([at]) => Object.keys(f.dates).some((id) => at === `${e.accountId}|${id}`));
+    for (const [at] of taken) apart.current.delete(at);
+    if (e.recurringEventId) for (const id of f.keep) apart.current.set(`${e.accountId}|${id}`, e.recurringEventId);
+    return taken;
+  }, []);
   // What failed with no window to hear it: before this one opened, or since.
   useEffect(() => {
     if (!enabled) return undefined;
@@ -178,14 +188,17 @@ export function useCalendarWrite(p: {
       void window.ycal.calendarRepliesMissed().then((l) => {
         for (const { req, result } of l) {
           const x: Reply = { event: req.event, answer: req.answer, ...(req.following ? { following: afterwards(req.following, req.answer, result) } : {}) };
-          if (x.following) groups.current.set(eventKey(x.event), { ...x, following: x.following, by: null });
+          if (x.following) {
+            groups.current.set(eventKey(x.event), { ...x, following: x.following, by: null });
+            goAlong(x.event, x.following);
+          }
           explain(x, req.note ?? '', result);
         }
       });
     };
     ask();
     return window.ycal.onCalendarReplyMissed(ask);
-  }, [enabled, explain]);
+  }, [enabled, explain, goAlong]);
 
   const setGoing = useCallback((k: string, x: Reply | null) => {
     const n = new Map(going.current);
@@ -198,12 +211,15 @@ export function useCalendarWrite(p: {
     const k = keyOf(x);
     const group = eventKey(x.event);
     if (x.following) groups.current.set(group, { ...x, following: x.following, by: x });
+    const taken = x.following ? goAlong(x.event, x.following) : [];
     setGoing(k, x);
     const r = await window.ycal.calendarReply(request(x, note))
       .catch((e: unknown) => failed(e instanceof Error ? e.message : String(e)));
     // Another answer for the same event may have followed it.
     if (going.current.get(k) === x) setGoing(k, null);
     settle(r, false);
+    // Not taken along after all: they are what they were.
+    if (r.ok || r.reason !== 'unknown') for (const [at, series] of taken) if (!r.events?.some((e) => eventKey(e) === at)) apart.current.set(at, series);
     let now = x;
     const g = groups.current.get(group);
     if (x.following && g?.by === x) {
@@ -216,19 +232,20 @@ export function useCalendarWrite(p: {
     // Also what one of these dates failed to get before: it has this answer now.
     setErrors((m) => new Map([...m].filter(([at, e]) => at !== k && !(has.has(at) && !e.note))));
     say(`${note ? 'Note sent with' : 'Replied'} ${label(x, r.events.length)}`);
-  }, [say, settle, explain, setGoing]);
+  }, [say, settle, explain, setGoing, goAlong]);
 
   /** What is on screen for this event: Google's answer, or the last one on its way. */
   const shownAnswer = useCallback((e: CalendarEvent): CalendarEvent['rsvp'] =>
     [...going.current.values()].filter((x) => covers(x, e)).pop()?.answer ?? e.rsvp, []);
-  /** The answers yCal gave this event's dates, from this one on or from another: they still go together. */
+  /** The answers yCal gave this event's dates, from this one on or from another: they still go together. And the ones that stay. */
   const given = useCallback((e: CalendarEvent): Pick<Following, 'dates' | 'keep'> => {
     const dates: Following['dates'] = {};
     for (const g of groups.current.values()) {
       if (g.event.accountId !== e.accountId || g.event.recurringEventId !== e.recurringEventId) continue;
       for (const [id, was] of Object.entries(g.by ? alsoHaving(g.following.dates, g.answer) : g.following.dates)) dates[id] = [...new Set([...(dates[id] ?? []), ...was])];
     }
-    return { dates, keep: groups.current.get(eventKey(e))?.following.keep ?? [] };
+    const here = `${e.accountId}|`;
+    return { dates, keep: [...apart.current].filter(([at, series]) => series === e.recurringEventId && at.startsWith(here)).map(([at]) => at.slice(here.length)) };
   }, []);
   const planFollowing = useCallback((e: CalendarEvent): Promise<FollowingAnswer> => {
     return window.ycal.calendarFollowing({ accountId: e.accountId, eventId: e.id, given: given(e) })
@@ -239,9 +256,11 @@ export function useCalendarWrite(p: {
     const g = groups.current.get(eventKey(event));
     if (g?.by && g.answer === answer && event.id in g.following.dates) return;      // pressed twice
     const before = given(event);
+    // The rest of an answer they may have heard of, unless this date got another one since.
+    const rest = g && !g.by && g.answer === answer && event.id in g.following.dates ? g.following : null;
     // Answered by itself, or just now being so.
     const keep = new Set([...plan.kept.map((x) => x.id),
-      ...[...going.current.values()].filter((x) => !x.following && x.event.accountId === event.accountId).map((x) => x.event.id)]);
+      ...[...going.current.values()].filter((x) => !x.following && x.event.accountId === event.accountId && x.event.recurringEventId === event.recurringEventId).map((x) => x.event.id)]);
     keep.delete(event.id);
     const dates = Object.fromEntries(plan.dates.filter((x) => !keep.has(x.id))
       .map((x) => [x.id, [...new Set([x.rsvp, ...(before.dates[x.id] ?? [])])]]));
@@ -250,16 +269,17 @@ export function useCalendarWrite(p: {
     void send({
       event, answer,
       following: {
+        dates, keep: [...keep], whole: plan.whole,
         // As Google had it, not as shown: whether the organizer has heard of it depends on that.
-        dates, keep: [...keep], whole: plan.whole, first: plan.dates[0].rsvp,
-        // The rest of an answer they have heard of, unless this date got another one since.
-        ...(g && !g.by && g.answer === answer && g.following.told && event.id in g.following.dates ? { told: true } : {}),
+        lead: rest?.lead ?? plan.dates.find((x) => x.rsvp !== answer)?.id,
+        ...(rest?.told ? { told: true } : {}),
       },
     }, '');
   }, [send, given]);
 
   /** Answered by itself now: an answer to several dates that stopped half-way, or is tried again, leaves it alone. */
   const setApart = useCallback((e: CalendarEvent, answer: InviteAnswer) => {
+    if (e.recurringEventId) apart.current.set(eventKey(e), e.recurringEventId);
     const without = <T extends Reply>(x: T): T => (x.following && x.answer !== answer && x.event.accountId === e.accountId && e.id in x.following.dates
       ? { ...x, following: leaveOut(x.following, e.id) } : x);
     for (const [k, g] of groups.current) groups.current.set(k, without(g));

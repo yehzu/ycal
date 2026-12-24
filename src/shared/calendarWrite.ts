@@ -31,8 +31,9 @@ export interface Following {
   keep: string[];
   /** The series itself was to be answered: dates past the 12 months too. */
   whole: boolean;
-  /** The answer of the date that was clicked. */
-  first: Rsvp;
+  /** The date whose write tells the organizer: the first that didn't have the answer.
+   * If it has it by now, an earlier try got through and they have heard. */
+  lead?: string;
   /** The organizer heard of it in an earlier try. */
   told?: boolean;
 }
@@ -153,8 +154,9 @@ export function afterwards(f: Following, answer: InviteAnswer, r: WriteResult): 
     // Not among them though all went well: it was answered by itself meanwhile.
     .filter(([id]) => !r.ok || done.has(id))
     .map(([id, was]) => [id, done.has(id) ? [answer] : was] as const);
-  const { told, ...rest } = f;
-  return { ...rest, dates: Object.fromEntries(dates), ...(!r.ok && (told || r.told) ? { told: true } : {}) };
+  // Done: what is answered from here on next is news again.
+  const { told, lead, ...rest } = f;
+  return { ...rest, dates: Object.fromEntries(dates), ...(!r.ok && lead ? { lead } : {}), ...(!r.ok && (told || r.told) ? { told: true } : {}) };
 }
 
 /** Why the user can't change this event from yCal; null = they can. Main looks again at what Google has. */

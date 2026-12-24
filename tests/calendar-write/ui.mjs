@@ -95,6 +95,8 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
   const ui = {
     G, page, errors, calls, ctx, main,
     click: (text, sel = 'button') => page.evaluate((t, s) => { const b = [...document.querySelectorAll(s)].find((x) => x.textContent.trim() === t && !x.disabled); b?.click(); return !!b; }, text, sel),
+    /** Pressed, and what is on screen right after: read in the page, so a busy machine can't be too late. */
+    right: (text, sel, look) => page.evaluate(async (t, s, f) => { [...document.querySelectorAll(s)].find((x) => x.textContent.trim() === t && !x.disabled).click(); await new Promise((r) => requestAnimationFrame(() => setTimeout(r))); return (0, eval)(`(${f})`)(); }, text, sel, look.toString()),
     text: (sel) => page.evaluate((s) => document.querySelector(s)?.innerText.replace(/\s+/g, ' ').trim() ?? null, sel),
     all: (sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((x) => x.innerText.replace(/\s+/g, ' ').trim()), sel),
     until: (fn, ...a) => page.waitForFunction(fn, { timeout: 9_000, polling: 40 }, ...a).then(() => true, () => false),
@@ -278,9 +280,7 @@ const scenarios = {
     await u.event('Weekly sync');
     let hold = true;
     u.G.set((q) => (q.path.endsWith('/instances') && hold ? { delay: 250 } : 'ok'));
-    await u.click('This and following', '.b-pop button');
-    await sleep(60);
-    check('following: no answer can be given before it is said which dates', [await u.text('.b-pop .wr-scope p'), await u.page.$$eval('.wr-btns button', (l) => l.every((b) => b.disabled))], ['Looking at its dates…', true]);
+    check('following: no answer can be given before it is said which dates', await u.right('This and following', '.b-pop button', () => [document.querySelector('.b-pop .wr-scope p')?.innerText, [...document.querySelectorAll('.wr-btns button')].every((b) => b.disabled)]), ['Looking at its dates…', true]);
     hold = false;
     const d = (days) => new Date(at(days + 1, 13));
     const md = (x) => x.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
@@ -289,9 +289,7 @@ const scenarios = {
     await u.shot('30-following');
     check('… the popover is inside the window', await u.page.evaluate(() => { const r = document.querySelector('.b-pop').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), true);
     u.G.set((q) => (q.method === 'PATCH' ? { delay: 120 } : 'ok'));
-    await u.click('Yes', '.wr-btns button');
-    await sleep(40);
-    check('following: shown at once, before Google has it', [await u.pressed(), u.G.writes.length], ['Yes', 0]);
+    check('following: shown at once, before Google has it', await u.right('Yes', '.wr-btns button', () => [document.querySelector('.wr-btns [aria-pressed=true]')?.textContent, !document.querySelector('.wr-toast')]), ['Yes', true]);
     await u.click('Yes', '.wr-btns button');
     await u.until(() => /Replied/.test(document.querySelector('.wr-toast')?.innerText));
     check('following: then said, pressed twice or not, one mail', [await u.text('.wr-toast'), of(), u.G.writes.map((w) => w.sendUpdates).sort().join()], ['Replied Yes · Weekly sync · this date and 5 after it', 'aaaadaaa', 'all,none,none,none,none,none']);
@@ -492,6 +490,84 @@ const scenarios = {
       await u.shot('35-following-left');
     }];
     await Promise.all(scenes.map((f) => f()));
+  },
+
+  /** Answered from one date on, then from another one of the same series. */
+  async otherStart() {
+    /** One date a day, six of them side by side. */
+    const start = async (n, was) => {
+      const u = await open({ seed: (G) => G.weekly('s', 'Daily sync', at(8 - new Date(at(0, 0)).getDay(), 13), n, was, 1) });
+      const of = () => u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus[0]).join('');
+      const said = (what) => u.until((t) => document.querySelector('.wr-toast')?.innerText.startsWith(t), what);
+      const shown = () => u.page.$$eval('.tv-event[title="Daily sync"]', (l) => l.length);
+      for (let k = 0; k < 3 && await shown() < 6; k++) { await u.page.evaluate(() => document.querySelector('[aria-label^="Next"]').click()); await sleep(400); }
+      const pick = async (k, scope) => {
+        await u.page.keyboard.press('Escape');
+        await u.page.evaluate((n) => [...document.querySelectorAll('.tv-event[title="Daily sync"]')].sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x)[n].click(), k);
+        await u.page.waitForSelector('.b-pop .wr-btns');
+        await u.click(scope, '.b-pop button');
+        return scope === 'This event' ? null : u.says();
+      };
+      const answer = async (word) => { const n = u.G.writes.length; await u.click(word, '.wr-btns button'); for (let k = 0; k < 200 && u.G.writes.length === n; k++) await sleep(20); await said(`Replied ${word}`); await sleep(100); };
+      return { u, of, pick, answer };
+    };
+    await Promise.all([async () => {
+      const { u, of, pick, answer } = await start(10, (k) => (k === 9 ? 'declined' : 'needsAction'));
+      await pick(0, 'This and following'); await answer('Yes');
+      await pick(1, 'This and following'); await answer('No');
+      await pick(3, 'This event'); await answer('Yes');
+      check('from another date on: the one answered by itself since is said to stay, and the one from before', / 2 dates you answered by themselves stay: .+ \(Yes\), .+ \(No\)\./.test(await pick(2, 'This and following')), true);
+      await answer('Maybe');
+      check('… and they stay', of(), 'adtatttttd');
+      await pick(3, 'This and following'); await answer('No');
+      check('… until a newer answer takes them along', [/ 1 date you answered by itself stays: .+ \(No\)\./.test(await pick(2, 'This and following')), of()], [true, 'adtddddddd']);
+      check('from another date on: no errors', u.errors, []);
+    }, async () => {
+      // The last two answered alike, each by itself.
+      const { u, of, pick, answer } = await start(6, () => 'needsAction');
+      await pick(4, 'This event'); await answer('No');
+      await pick(5, 'This event'); await answer('No');
+      check('two answered alike with This event: from the first of them on, the other is said to stay', /^Answers this date: no other goes with it\. 1 date you answered by itself stays: .+ \(No\)\. Dates before this one stay as they are\.$/.test(await pick(4, 'This and following')), true);
+      await answer('Yes');
+      check('… and it does', of(), 'nnnnad');
+      // Said to be taken along, but nothing was sent: still its own.
+      await pick(5, 'This and following');
+      u.G.set(() => 'reset');
+      await u.click('Maybe', '.wr-btns button');
+      await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+      u.G.set('ok');
+      check('… also after an answer from it on that was never sent', / 1 date you answered by itself stays: .+ \(No\)\./.test(await pick(4, 'This and following')), true);
+    }, async () => {
+      const { of, pick, answer } = await start(6, (k) => (k > 3 ? 'declined' : 'needsAction'));
+      check('answered alike before this window: it is said that the other changes too', /^Answers 2 dates, until .+ \(now 2 No\)\. Others with the same answer as this date change too\. Dates before this one stay as they are\.$/.test(await pick(4, 'This and following')), true);
+      await answer('Yes');
+      check('… and it does', of(), 'nnnnaa');
+    }].map((f) => f()));
+  },
+
+  /** yCal was killed after the first of the dates; the same answer is pressed again, not Try again. */
+  async killed() {
+    const u = await open({
+      seed: (G) => G.weekly('s', 'Weekly sync', at(-6, 13), 6),
+      before: async (main, G) => {
+        const plan = await main.planFollowing({ accountId: 'work-acct', eventId: 's_1' });
+        const e = G.data.events.find((x) => x.id === 's_1');
+        fs.writeFileSync(path.join(globalThis.__offline.userData, 'reply-outbox.json'), JSON.stringify([{
+          accountId: 'work-acct', eventId: 's_1', answer: 'accepted', note: '',
+          following: { dates: Object.fromEntries(plan.dates.map((d) => [d.id, [d.rsvp]])), keep: [], whole: plan.whole, lead: 's_1' },
+          event: { id: 's_1', accountId: 'work-acct', calendarId: WORK, title: 'Weekly sync', recurringEventId: 's', start: e.start.dateTime, end: e.end.dateTime, rsvp: 'needsAction' },
+        }]));
+        G.mine('s_1').responseStatus = 'accepted';
+      },
+    });
+    await u.event('Weekly sync');
+    await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+    check('killed half-way: said in the next window', /Trying again answers only the rest/.test(await u.text('.b-pop .wr-err')), true);
+    await u.click('This and following', '.b-pop button');
+    await u.says();
+    await u.click('Yes', '.wr-btns button');
+    await u.until(() => /Replied Yes/.test(document.querySelector('.wr-toast')?.innerText));
+    check('… the same answer pressed again: the rest gets it, and no second mail', [u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus[0]).join(''), u.G.writes.map((w) => w.sendUpdates)], ['naaaaa', ['none', 'none', 'none', 'none']]);
   },
 
   async list() {

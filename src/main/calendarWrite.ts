@@ -239,7 +239,9 @@ async function readSeries(accountId: string, first: GEvent, f?: Pick<Following, 
     && (!e.originalStartTime || startMs(e.originalStartTime) === startMs(e.start));
   const even = noteThere(master) === '' && all.every(goes) && near.every((e) => startMs(e.start) >= from && like(e));
   const beyond = (e: GEvent): boolean => startMs(e.start) >= horizon;
-  const later = (await datesOf(accountId, seriesId, { timeMin: iso(horizon) }, even ? PAGE : 50, (l) => l.some(beyond))).filter(beyond);
+  // Before the series itself is written every later date is looked at, whatever
+  // the size of Google's pages (a series without an end stops at some 700).
+  const later = (await datesOf(accountId, seriesId, { timeMin: iso(horizon) }, even ? PAGE : 50, (l) => !even && l.some(beyond))).filter(beyond);
   return {
     master, dates: all.filter(goes), kept: all.filter((e) => !goes(e)),
     whole: even && later.every(like), more: later.length > 0, before: near.some((e) => startMs(e.start) < from),
@@ -286,8 +288,8 @@ async function answerFollowing(accountId: string, first: GEvent, answer: InviteA
   const todo = s.dates.filter((e) => !has(e));
   let failed: Failed | null = null;
   // The organizer is mailed once, not for every date, nor again on a second
-  // try: by then the series, or the clicked date, has the answer it hadn't.
-  let told = !!f.told || (f.whole && has(s.master)) || (has(first) && f.first !== answer);
+  // try: by then the series, or the date the mail was for, has the answer it hadn't.
+  let told = !!f.told || (f.whole && has(s.master)) || done.some((e) => e.id === f.lead);
 
   // It said every date, also those past the 12 months: that or nothing.
   if (f.whole && !s.whole && s.more && !has(s.master)) throw new Failed('changed', 'One of its dates was answered or changed meanwhile. Look at the dates and answer again.');

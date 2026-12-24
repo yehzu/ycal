@@ -72,6 +72,10 @@ function nowHave(dates: ReadonlyArray<{ rsvp: CalendarEvent['rsvp'] }>): string 
   return parts.length === 0 || dates.length === 1 ? '' : ` (now ${[...parts, ...(none ? [`${none} no reply`] : [])].join(', ')})`;
 }
 
+/** Google doesn't say which dates were answered by themselves: some of these may have been. */
+const sameGoAlong = ([first, ...others]: ReadonlyArray<{ rsvp: CalendarEvent['rsvp'] }>): boolean =>
+  !!first?.rsvp && first.rsvp !== 'needsAction' && others.some((x) => x.rsvp === first.rsvp);
+
 function ScopeChoice({ event, scope }: { event: CalendarEvent; scope: Scope }) {
   const { following, plan, choose } = scope;
   return (
@@ -92,6 +96,7 @@ function ScopeChoice({ event, scope }: { event: CalendarEvent; scope: Scope }) {
               {plan.more && plan.whole ? `Answers every date from here on, ${plan.dates.length} in the next 12 months${nowHave(plan.dates)}.`
                 : plan.dates.length === 1 ? 'Answers this date: no other goes with it.'
                   : `Answers ${plan.dates.length} dates, until ${day(plan.last, true)}${nowHave(plan.dates)}.`}
+              {sameGoAlong(plan.dates) && ' Others with the same answer as this date change too.'}
               {plan.more && !plan.whole && ' Later ones are left as they are.'}
               {plan.kept.length > 0 && ` ${plan.kept.length === 1 ? '1 date you answered by itself stays' : `${plan.kept.length} dates you answered by themselves stay`}: ${
                 plan.kept.slice(0, 3).map((k) => `${day(k)} (${k.rsvp && k.rsvp !== 'needsAction' ? ANSWER_WORD[k.rsvp] : 'no reply'})`).join(', ')}${plan.kept.length > 3 ? ` and ${plan.kept.length - 3} more` : ''}.`}
