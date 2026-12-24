@@ -66,11 +66,10 @@ const isOwnCopy = (e: CalendarEvent, calendars: readonly CalendarSummary[]): boo
  */
 export function canAnswer(e: CalendarEvent, calendars: readonly CalendarSummary[]): boolean {
   if (e.rsvp === null || e.status === 'cancelled') return false;
-  if (e.attendees?.some((a) => a.self && a.organizer)) return false;
   return isOwnCopy(e, calendars);
 }
 
-/** The user's own meeting, so there is nothing to answer. On a colleague's calendar `self` is the colleague. */
+/** The user's own meeting. On a colleague's calendar `self` is the colleague. */
 export function organizes(e: CalendarEvent, calendars: readonly CalendarSummary[]): boolean {
   return !!e.attendees?.some((a) => a.self && a.organizer) && isOwnCopy(e, calendars);
 }
@@ -79,7 +78,7 @@ export function organizes(e: CalendarEvent, calendars: readonly CalendarSummary[
 export function unansweredInvites(events: readonly CalendarEvent[], calendars: readonly CalendarSummary[], now: number): CalendarEvent[] {
   const seen = new Set<string>();
   return events
-    .filter((e) => e.rsvp === 'needsAction' && Date.parse(e.end) > now && canAnswer(e, calendars))
+    .filter((e) => e.rsvp === 'needsAction' && Date.parse(e.end) > now && canAnswer(e, calendars) && !organizes(e, calendars))
     .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
     .filter((e) => {
       const k = `${e.accountId}|${e.recurringEventId ?? e.id}`;
