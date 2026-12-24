@@ -7,6 +7,7 @@
 
 import type { GlossaryEntry, NoteTerm } from './types';
 import { GAP_LINE_RE } from './continuousRecording';
+import { REMOVED_LINES_MARK } from './playbackCheck';
 
 export function escapeHtml(s: string): string {
   return s
@@ -43,7 +44,7 @@ export function parseTranscript(text: string): { lines: RawLine[]; labels: strin
     if (!line) continue;
     // A merged transcript's `[gap HH:MM–HH:MM]` marker (recordingMerge.ts):
     // not speech, and not a continuation of the line above it.
-    if (GAP_LINE_RE.test(line) || isMergedTranscript(line)) continue;
+    if (GAP_LINE_RE.test(line) || isMergedTranscript(line) || line.startsWith(REMOVED_LINES_MARK)) continue;
     const m = line.match(re);
     if (!m) {
       // Continuation of the previous speaker's turn (wrapped line).

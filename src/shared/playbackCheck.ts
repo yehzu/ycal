@@ -16,12 +16,20 @@ export interface PlaybackLine {
 }
 export interface PlaybackReport { version: number; me: number; lines: PlaybackLine[] }
 
-export interface PlaybackCheck { me: number; removed: PlaybackLine[]; doubtful: PlaybackLine[]; tooShort: PlaybackLine[]; nobody: PlaybackLine[]; own: PlaybackLine[] }
+/** The transcript's first line when lines were taken out of it (diarize.py): how many, which file has them, on which Mac. Not speech. */
+export const REMOVED_LINES_MARK = '[loudspeaker lines left out: ';
+/** … and what post-meet.sh writes above the summary of such a transcript. */
+export const REMOVED_LINES_NOTICE = '> Loudspeaker lines left out: ';
+
+/** `changes`: every line that would change, as this list was before `removed` / `doubtful` told them apart. */
+export interface PlaybackCheck { me: number; changes: PlaybackLine[]; removed: PlaybackLine[]; doubtful: PlaybackLine[]; tooShort: PlaybackLine[]; nobody: PlaybackLine[]; own: PlaybackLine[] }
 
 export function sortPlaybackLines(r: PlaybackReport): PlaybackCheck {
   const by = (keep: PlaybackLine['keep']): PlaybackLine[] => r.lines.filter((l) => l.keep === keep);
   // A [Me?] line that is not proven stays as it is: nothing to list.
-  return { me: r.me, removed: by(null).filter((l) => l.remove), doubtful: by(null).filter((l) => !l.remove && l.was === 'Me'), tooShort: by('short'), nobody: by('nobody'), own: by('own') };
+  const removed = by(null).filter((l) => l.remove);
+  const doubtful = by(null).filter((l) => !l.remove && l.was === 'Me');
+  return { me: r.me, changes: by(null).filter((l) => l.remove || l.was === 'Me'), removed, doubtful, tooShort: by('short'), nobody: by('nobody'), own: by('own') };
 }
 
 const clock = (ms: number): string => {

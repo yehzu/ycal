@@ -140,25 +140,41 @@ that is the loudspeakers **beyond doubt is taken out of the transcript** and
 kept, word for word, in `<audio>.removed.txt`; one that only probably is
 becomes `Me?`. It applies to recordings transcribed from then on.
 
-Beyond doubt (`voiceprint.py#prove_playback`) means all of this, for a line of
-1 s or more with the lag between the channels measured:
+Beyond doubt (`voiceprint.py#prove_playback`, thresholds in
+`src/shared/voiceprint.ts`) means all of this, for a line of 1.5 s or more with
+the lag between the channels measured:
 
+- **nothing on the mic is left over.** From the system channel it is worked out
+  what the loudspeakers alone would have put on the mic (a linear echo path per
+  frequency, fitted on the line and 20 s around it). Sound 5 dB above that and
+  the room's noise, for 0.08 s in all, is somebody in the room, and the line
+  stays. This does not go by voices: it holds for you, for a colleague beside
+  you, and for a microphone your voiceprint does not fit;
 - the voice on the mic is the voice the system channel plays at that very
   moment (≥ 0.45 alike), more than it is yours, and it does not sound like you
-  (< 0.50);
-- the same holds for every 1.5 s of the line (≥ 0.40, and ≥ 0.05 closer to
-  what was playing than to you), so a word of yours inside it keeps it;
+  (< 0.50); the same for every 1.5 s of the line (≥ 0.40, and ≥ 0.05 closer to
+  what was playing than to you);
 - ≥ 90 % of its speech lies under speech online, under 0.3 s of it belongs to a
-  voice that is not a loudspeaker voice, and under 0.3 s of it is a sound
-  nothing online explains.
+  voice that is not known to be the loudspeakers, and under 0.3 s of it is a
+  sound nothing online explains;
+- the remote side's own words were written down for at least half of it;
+- your voice was clearly recognised somewhere in the recording (≥ 0.65).
+  Otherwise nothing is taken out of that recording at all.
 
 It is asked of the lines the merge marked `Me?` and of `Me` lines held by a
-playback voice. **Those stay `Me` as before** when they sound like you, are
-under 1.5 s, have no remote speaker within 2 s, belong to a voice with under
-8 s clear of the others, or when the lag was not measured. On a quiet mic the
-audio alone may only hint at that lag; it counts when matching the text of the
-two channels gives the same one (within 250 ms). `speakers.log` has the counts
-and why lines were kept; `removed.txt` has the numbers of each line taken out.
+playback voice, with somebody else in the room too. **Those stay `Me` as
+before** when they sound like you, are under 1.5 s, have no remote speaker
+within 2 s, belong to a voice with under 8 s clear of the others, or when the
+lag was not measured. On a quiet mic the audio alone may only hint at that lag;
+it counts when matching the text of the two channels gives the same one (within
+250 ms). `speakers.log` has the counts and why lines were kept; `removed.txt`
+has the numbers of each line taken out.
+
+**It shows that lines are missing**: the transcript then starts with
+`[loudspeaker lines left out: N — kept in <file> on <Mac>]` and the summary with
+a line that says the same, also on your other Macs and on Drive. The file itself
+stays on the Mac that recorded, and goes when the recording is deleted. A
+Reprocess replaces it only once there is a new transcript.
 
 **To put a line back**: open `<audio>.removed.txt` beside the recording (in
 Notes, `⤢` on the player shows the folder), find it by its time and copy its
@@ -167,13 +183,17 @@ text into the transcript line of that time in Notes.
 `ycal recordings check-playback <event-id> --format markdown` lists for one
 recording what would be taken out and what would become `Me?`, and changes
 nothing. Lines under a playback voice are never used for your voice sample
-unless they sound like you. Measured on two real meetings (2026-12): your voice
-against other people's speech reached 0.34 at most, playback on a clear mic
-0.63–0.90. On a very quiet mic most playback cannot be proven and stays `Me?`.
-Known gap: a second or so of yours said over louder playback can go unnoticed.
-In a test that laid real speech of the user over 306 such lines, 11 of the 228
-with a second or more of it were still taken out (5 %), none with 2.5 s; in nine
-of the 11 those words had not reached the transcribed line anyway.
+unless they sound like you.
+
+Measured on a real 94-minute meeting (2026-12, one user, one room): 71 lines
+taken out. Real speech was then laid over the 102 lines the check could take
+out: the user's for 0.6 to 2.5 s (three rounds), 0.3 s of it at half the level of
+the playback, and a colleague's for 1 s. None of those 510 lines was taken out.
+Known gaps: the limits were set on that same meeting; somebody under a quarter
+of the playback's level was not tried and could go unnoticed; recordings made before 0.8.81 lost bits
+of sound, the echo cannot be worked out from them, and hardly a line is taken
+out; a process killed between writing `removed.txt` and the transcript leaves
+the lines in the transcript, and the file is deleted again.
 
 **Diarization status.** `diarization` is `"ok"`, `"disabled"`, or
 `"skipped:<reason>"` — `venv-not-ready`, `missing-dependency`,

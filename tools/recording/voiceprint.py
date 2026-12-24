@@ -594,6 +594,71 @@ def _pieces(s, e):
         at += PIECE_HOP_S
 
 
+# What the loudspeakers alone would have put on the mic, worked out from the
+# system channel (a linear echo path per frequency, fitted on the line and
+# ECHO_CONTEXT_S around it): anything the mic has beyond that is somebody in
+# the room, whoever it is. It does not go by voices at all.
+ECHO_FFT, ECHO_HOP = 512, 128           # 32 ms, every 8 ms
+ECHO_TAPS = range(-3, 12)               # frames of the system channel a mic frame may come from: −24…+88 ms around the lag
+ECHO_CONTEXT_S = 20.0
+ECHO_BAND_HZ = (300, 5000)
+ECHO_SMOOTH_S = 0.1
+ECHO_MAX_MISFIT = 1.0
+
+
+def unexplained_db(mic, online, s, e, lag_s):
+    """(dB per frame of [s, e), seconds per frame): how far the mic is above
+    what the loudspeakers and the room's own noise account for. None when
+    there is not enough to work it out from."""
+    import numpy as np
+    n, hop, taps = ECHO_FFT, ECHO_HOP, list(ECHO_TAPS)
+    a, b = max(0.0, s - ECHO_CONTEXT_S, -lag_s), min(len(mic) / SR, e + ECHO_CONTEXT_S)
+    m = mic[int(a * SR):int(b * SR)]
+    o = online[int((a + lag_s) * SR):][:len(m)]
+    m = m[:len(o)]
+    if a > s or len(m) < (e - a) * SR - hop or len(m) < SR:
+        return None
+    lo, hi = (int(f * n / SR) for f in ECHO_BAND_HZ)
+    win = np.hanning(n + 1)[:n].astype(np.float32)
+    at = np.arange(n)[None] + hop * np.arange(1 + (len(m) - n) // hop)[:, None]
+    spec = lambda x: np.fft.rfft(np.asarray(x, dtype=np.float32)[at] * win, axis=1)[:, lo:hi].astype(np.complex64)
+    played, heard = spec(o), spec(m)
+    past = np.zeros((*played.shape, len(taps)), dtype=np.complex64)      # frame, frequency, tap
+    for i, k in enumerate(taps):
+        if k > 0:
+            past[k:, :, i] = played[:-k]
+        elif k < 0:
+            past[:k, :, i] = played[-k:]
+        else:
+            past[:, :, i] = played
+    past = past.transpose(1, 0, 2)
+    cov = (past.conj().transpose(0, 2, 1) @ past).astype(np.complex128)
+    load = 1e-4 * np.trace(cov, axis1=1, axis2=2).real / len(taps) + 1e-9
+    cov += load[:, None, None] * np.eye(len(taps))
+    path = np.linalg.solve(cov, (past.conj().transpose(0, 2, 1) @ heard.T[:, :, None]).astype(np.complex128))
+    echo = (past @ path.astype(np.complex64))[:, :, 0].T
+    left, echo = np.abs(heard - echo) ** 2, np.abs(echo) ** 2
+
+    def smooth(x, k):
+        c = np.cumsum(np.pad(x.astype(np.float64), ((k // 2 + 1, k - k // 2 - 1), (0, 0)), mode="edge"), axis=0)
+        return (c[k:] - c[:-k]) / k
+    echo = smooth(echo, 3)
+    power = np.abs(heard) ** 2
+    # … and nothing 30 dB under what the mic mostly hears counts (codec dirt).
+    noise = np.maximum(np.percentile(smooth(power, 5), 10, axis=0), 1e-3 * power.mean()) + 1e-12
+    t = a + (np.arange(len(heard)) * hop + n / 2) / SR
+    inside = (t >= s) & (t < e)
+    # How well the path fits, from the playback around the line when there is
+    # any: the line itself may have somebody talking all through it.
+    loud = echo.sum(axis=1)
+    around = ~inside & (loud > np.median(loud))
+    misfit = np.minimum(np.median(left[around] / (echo[around] + 1e-12), axis=0), ECHO_MAX_MISFIT) if around.sum() * hop / SR >= 1.0 else np.full(hi - lo, ECHO_MAX_MISFIT)
+    # A median is ln 2 of the mean it stands for.
+    over = (left / ((misfit * echo + noise) / math.log(2)))[inside].mean(axis=1)
+    k = max(1, int(ECHO_SMOOTH_S * SR / hop))
+    return 10 * np.log10(smooth(over[:, None], k)[:, 0] + 1e-9), hop / SR
+
+
 def prove_playback(lines, *, mic, online, lag_s, mic_turns, sys_turns, foreign, prints, embed, th):
     """For each (start, end) line on the mic: is it the loudspeakers beyond
     doubt? {"why": None = proven, or what is missing, "like": …, "match": …}.
@@ -624,7 +689,7 @@ def prove_playback(lines, *, mic, online, lag_s, mic_turns, sys_turns, foreign, 
         out.append(hit)
         a, b = max(0, int(s * 50)), min(n, int(e * 50))
         speech = voiced[a:b]
-        if e - s < MIN_PIECE_S or not speech.any():
+        if e - s < LINE_VOICE_MIN_S or not speech.any():
             hit["why"] = "too short"
             continue
         scores = [heard_at(u, v) for u, v in _units(s, e)]
@@ -652,6 +717,11 @@ def prove_playback(lines, *, mic, online, lag_s, mic_turns, sys_turns, foreign, 
             hit["why"] = "not clearly the voice online"
         elif not all(p and p[1] >= th["playbackPieceMatch"] and p[1] - p[0] >= th["playbackPieceLead"] for p in (heard_at(u, v) for u, v in _pieces(s, e))):
             hit["why"] = "a piece of it may be somebody else"
+        else:
+            got = unexplained_db(mic, online, s, e, lag_s)
+            # Written so that anything not a number keeps the line.
+            if not (got and (~(got[0] <= th["playbackExtraDb"])).sum() * got[1] < th["playbackMaxExtraS"]):
+                hit["why"] = "more on the mic than the loudspeakers"
     return out
 
 
@@ -696,7 +766,14 @@ def split_mic(*, mic_audio, mic_turns, sys_turns, lines, lag_s, library_path, sa
             return got
         prove = lambda spans: prove_playback(
             spans, mic=audio, online=read_mono(online_audio), lag_s=lag_s, mic_turns=mic_turns, sys_turns=sys_turns,
-            foreign=[c for c, k in kinds.items() if k != "echo"], prints=prints, embed=embed, th=library["thresholds"])
+            # A voice that could not be compared with the user's may be theirs.
+            foreign=[c for c, k in kinds.items() if k != "echo" or c not in scores], prints=prints, embed=embed, th=library["thresholds"])
+        # The user not clearly recognised in this recording: another microphone,
+        # a cold, or they never spoke. Then "it is not them" means nothing.
+        best = max(scores.values(), default=0.0)
+        if best < library["thresholds"]["auto"]:
+            say(f"your voice was not clearly recognised in this recording (best {best:.2f}) — no line is taken out")
+            prove = lambda spans: [{"why": "your voice was not recognised", "like": None, "match": None} for _ in spans]
         proof = iter(prove([ln for ln, yes in zip(lines, is_playback) if yes] + list(marked)))
         return {**got, "proof": [next(proof) if yes else None for yes in is_playback], "marked": list(proof)}
 

@@ -81,6 +81,12 @@ export const PLAYBACK_PIECE_LEAD = 0.05;
 export const PLAYBACK_MIN_COVER = 0.9;
 /** Seconds of another voice, or of a sound nothing online explains, that keep it. */
 export const PLAYBACK_MAX_FOREIGN_S = 0.3;
+/** The test that does not go by voices (voiceprint.py#unexplained_db): sound on
+ *  the mic this far above what the loudspeakers can account for, for this long
+ *  in all, is somebody in the room. Real speech laid over 97 lines of playback
+ *  (2026-12), down to 0.3 s and a quarter of its level, was noticed every time. */
+export const PLAYBACK_EXTRA_DB = 5;
+export const PLAYBACK_MAX_EXTRA_S = 0.08;
 
 export const VOICE_THRESHOLDS = {
   auto: VOICE_AUTO_SCORE,
@@ -98,6 +104,8 @@ export const VOICE_THRESHOLDS = {
   playbackPieceLead: PLAYBACK_PIECE_LEAD,
   playbackMinCover: PLAYBACK_MIN_COVER,
   playbackMaxForeignS: PLAYBACK_MAX_FOREIGN_S,
+  playbackExtraDb: PLAYBACK_EXTRA_DB,
+  playbackMaxExtraS: PLAYBACK_MAX_EXTRA_S,
 } as const;
 
 export const VOICEPRINTS_FILE = 'voiceprints.json';

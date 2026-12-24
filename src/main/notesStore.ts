@@ -25,6 +25,7 @@
 // That split is deliberate: reprocessing a recording regenerates the base
 // note without ever clobbering the user's corrections.
 
+import { REMOVED_LINES_NOTICE } from '@shared/playbackCheck';
 import { SYSTEM_AUDIO_NOTICE } from '@shared/systemAudioGap';
 import { isMeetImportTake } from './meetImport';
 import { markMeetImportDeclined } from './meetImportDrive';
@@ -348,7 +349,7 @@ function parseSummaryMarkdown(md: string): ParsedSummary {
   let cur: { head: string; body: string } | null = null;
   for (const raw of md.split(/\r?\n/)) {
     // post-meet.sh's line above the note is about the recording, not a point of it.
-    if (raw.startsWith(SYSTEM_AUDIO_NOTICE)) continue;
+    if (raw.startsWith(SYSTEM_AUDIO_NOTICE) || raw.startsWith(REMOVED_LINES_NOTICE)) continue;
     const hm = raw.match(/^#{1,6}\s+(.*)$/);
     if (hm) {
       cur = { head: hm[1].trim(), body: '' };
