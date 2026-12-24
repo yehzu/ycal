@@ -290,6 +290,9 @@ for (const [name, rule, want] of [
   const ev = (o = {}) => ({ id: 'x', accountId: 'w', calendarId: WORK, status: 'confirmed', rsvp: 'needsAction', title: 'T', start: new Date(NOW + HOUR).toISOString(), end: new Date(NOW + 2 * HOUR).toISOString(), attendees: [{ email: WORK, self: true, rsvp: 'needsAction' }], ...o });
   check('a colleague’s calendar shows the colleague’s answer: not the user’s to change', [main.canAnswer(ev(), cals), main.canAnswer(ev({ calendarId: 'colleague@example.com' }), cals)], [true, false]);
   check('nor an event without an invitation, or one the user organizes', [main.canAnswer(ev({ rsvp: null }), cals), main.canAnswer(ev({ attendees: [{ self: true, organizer: true }] }), cals)], [false, false]);
+  const mine = { attendees: [{ self: true, organizer: true }, { email: 'ann@example.com' }] };
+  check('“you’re the organizer”: the user’s own meeting only, not a colleague’s, nor an invitation',
+    [main.organizes(ev(mine), cals), main.organizes(ev({ ...mine, calendarId: 'colleague@example.com' }), cals), main.organizes(ev(), cals)], [true, false, false]);
   const list = main.unansweredInvites([
     ev({ id: 'later', start: new Date(NOW + 9 * HOUR).toISOString(), end: new Date(NOW + 10 * HOUR).toISOString() }),
     ev({ id: 's2', recurringEventId: 's', start: new Date(NOW + 30 * HOUR).toISOString(), end: new Date(NOW + 31 * HOUR).toISOString() }),
