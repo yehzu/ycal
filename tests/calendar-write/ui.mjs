@@ -509,7 +509,7 @@ const scenarios = {
         return scope === 'This event' ? null : u.says();
       };
       const answer = async (word) => { const n = u.G.writes.length; await u.click(word, '.wr-btns button'); for (let k = 0; k < 200 && u.G.writes.length === n; k++) await sleep(20); await said(`Replied ${word}`); await sleep(100); };
-      return { u, of, pick, answer };
+      return { u, of, pick, answer, said };
     };
     await Promise.all([async () => {
       const { u, of, pick, answer } = await start(10, (k) => (k === 9 ? 'declined' : 'needsAction'));
@@ -542,7 +542,56 @@ const scenarios = {
       check('answered alike before this window: it is said that the other changes too', /^Answers 2 dates, until .+ \(now 2 No\)\. Others with the same answer as this date change too\. Dates before this one stay as they are\.$/.test(await pick(4, 'This and following')), true);
       await answer('Yes');
       check('… and it does', of(), 'nnnnaa');
-    }].map((f) => f()));
+    }, async () => {
+      const { pick, answer } = await start(6, (k) => (k > 2 ? 'declined' : 'needsAction'));
+      await pick(5, 'This event'); await answer('Yes'); await answer('No');
+      check('one alike changes, another alike stays: said so that both are true', /\(now 2 No\)\. Others with the same answer as this date change too, except the ones named next\. 1 date you answered by itself stays: .+ \(No\)\./.test(await pick(3, 'This and following')), true);
+    }, async () => {
+      // Google fails, having written nothing: yCal can't tell.
+      const { u, of, pick, answer } = await start(6, () => 'needsAction');
+      await pick(5, 'This event'); await answer('No');
+      await pick(5, 'This and following');
+      u.G.set((q) => (q.method === 'PATCH' ? 503 : 'ok'));
+      await u.click('Maybe', '.wr-btns button');
+      await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+      u.G.set('ok');
+      check('nobody can tell whether it was taken along: it stays', / 1 date you answered by itself stays: .+ \(No\)\./.test(await pick(4, 'This and following')), true);
+      await answer('Yes');
+      check('… and keeps its answer', of(), 'nnnnad');
+    }, async () => {
+      const { u, of, pick, answer, said } = await start(6, () => 'needsAction');
+      await pick(0, 'This and following'); await answer('Yes');
+      const refused = async () => {
+        await pick(3, 'This event');
+        u.G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok'));
+        await u.click('No', '.wr-btns button');
+        await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+        u.G.set('ok');
+      };
+      await refused();
+      check('This event, not sent: that date has no answer of its own', /^Answers 4 dates, until /.test(await pick(2, 'This and following')), true);
+      await answer('Maybe');
+      check('… and goes along', of(), 'aatttt');
+      await refused();
+      await u.click('Try again', '.b-pop .wr-err button');
+      await said('Replied No');
+      check('… tried again and sent: now it has', / 1 date you answered by itself stays: .+ \(No\)\./.test(await pick(2, 'This and following')), true);
+    }, ...['pressed again', 'Try again'].map((how) => async () => {
+      // Yes stops half-way, No from the date before it goes through: the last they heard is No.
+      const { u, of, pick, answer, said } = await start(6, () => 'accepted');
+      for (const k of [0, 1, 2, 3, 4, 5]) u.G.mine(`s_${k}`).responseStatus = 'needsAction';
+      let n = 0;
+      await pick(1, 'This and following');
+      u.G.set((q) => (q.method === 'PATCH' && ++n > 2 ? { status: 403, reason: 'forbidden' } : 'ok'));
+      await u.click('Yes', '.wr-btns button');
+      await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+      u.G.set('ok');
+      await pick(0, 'This and following'); await answer('No');
+      const none = of();
+      if (how === 'Try again') { await pick(1, 'This event'); await u.click('Try again', '.b-pop .wr-err button'); await said('Replied Yes'); } else { await pick(1, 'This and following'); await answer('Yes'); }
+      const mails = u.G.writes.filter((w) => w.sendUpdates === 'all').map((w) => w.body.attendees[0].responseStatus);
+      check(`Yes half-way, No from the date before, Yes ${how}: the organizer hears each, last of all the Yes`, [none, of().slice(0, 2), mails], ['dddddd', 'da', ['accepted', 'declined', 'accepted']]);
+    })].map((f) => f()));
   },
 
   /** yCal was killed after the first of the dates; the same answer is pressed again, not Try again. */

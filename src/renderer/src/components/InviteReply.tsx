@@ -96,8 +96,8 @@ function ScopeChoice({ event, scope }: { event: CalendarEvent; scope: Scope }) {
               {plan.more && plan.whole ? `Answers every date from here on, ${plan.dates.length} in the next 12 months${nowHave(plan.dates)}.`
                 : plan.dates.length === 1 ? 'Answers this date: no other goes with it.'
                   : `Answers ${plan.dates.length} dates, until ${day(plan.last, true)}${nowHave(plan.dates)}.`}
-              {sameGoAlong(plan.dates) && ' Others with the same answer as this date change too.'}
               {plan.more && !plan.whole && ' Later ones are left as they are.'}
+              {sameGoAlong(plan.dates) && ` Others with the same answer as this date change too${plan.kept.some((k) => k.rsvp === plan.dates[0].rsvp) ? ', except the ones named next' : ''}.`}
               {plan.kept.length > 0 && ` ${plan.kept.length === 1 ? '1 date you answered by itself stays' : `${plan.kept.length} dates you answered by themselves stay`}: ${
                 plan.kept.slice(0, 3).map((k) => `${day(k)} (${k.rsvp && k.rsvp !== 'needsAction' ? ANSWER_WORD[k.rsvp] : 'no reply'})`).join(', ')}${plan.kept.length > 3 ? ` and ${plan.kept.length - 3} more` : ''}.`}
               {plan.before && ' Dates before this one stay as they are.'}
