@@ -780,6 +780,7 @@ function NoteDoc({
   // ── derived pipeline state ──
   const pendTerms = pendingTermsOf(note);
   const flags = pendingFlags(note);
+  const leftOut = (base.linesLeftOut ?? []).reduce((n, r) => n + r.count, 0);
   const stale = isStale(note);
   const dictFixFor = useCallback((heard: string): string | null => {
     const h = heard.trim().toLowerCase();
@@ -1380,11 +1381,14 @@ function NoteDoc({
           <button className="nt-trans-disclosure" onClick={() => setTranscriptOpen(!transcriptOpen)} aria-expanded={transcriptOpen}>
             <span className={'chev' + (transcriptOpen ? ' open' : '')}>▸</span>
             <span className="lbl">Transcript</span>
-            <span className="meta">{note.segments.length} lines{flags > 0 ? ' · ' + flags + ' to check' : ''}</span>
+            <span className="meta">{note.segments.length} lines{flags > 0 ? ' · ' + flags + ' to check' : ''}{leftOut > 0 ? ` · ${leftOut} loudspeaker line${leftOut === 1 ? '' : 's'} left out` : ''}</span>
             <span className="hint">{transcriptOpen ? 'Hide' : 'Open the transcript only if a noun needs checking'}</span>
           </button>
 
           {transcriptOpen && <>
+            {base.linesLeftOut && <p className="nt-left-out">
+              Your microphone picked up {leftOut === 1 ? 'a line' : `${leftOut} lines`} from the loudspeakers, not shown here. The original text is on the Mac that recorded this, beside the recording: {base.linesLeftOut.map((r) => r.file).join(', ')}
+            </p>}
             <div className="nt-trans-toolbar">
               <span className="lc-key"><span className="lc-swatch" /> low-confidence — click the word to fix</span>
               <button className="resolve" disabled={flags === 0} onClick={resolveAllFlags}>

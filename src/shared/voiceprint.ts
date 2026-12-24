@@ -83,8 +83,9 @@ export const PLAYBACK_MIN_COVER = 0.9;
 export const PLAYBACK_MAX_FOREIGN_S = 0.3;
 /** The test that does not go by voices (voiceprint.py#unexplained_db): sound on
  *  the mic this far above what the loudspeakers can account for, for this long
- *  in all, is somebody in the room. Real speech laid over 97 lines of playback
- *  (2026-12), down to 0.3 s and a quarter of its level, was noticed every time. */
+ *  in all, is somebody in the room. Real speech laid over playback
+ *  (2026-12): short words start to go unnoticed about 12 dB under it (the
+ *  numbers: tools/recording/README.md). */
 export const PLAYBACK_EXTRA_DB = 5;
 export const PLAYBACK_MAX_EXTRA_S = 0.08;
 

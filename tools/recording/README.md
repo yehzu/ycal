@@ -171,8 +171,10 @@ it counts when matching the text of the two channels gives the same one (within
 has the numbers of each line taken out.
 
 **It shows that lines are missing**: the transcript then starts with
-`[loudspeaker lines left out: N — kept in <file> on <Mac>]` and the summary with
-a line that says the same, also on your other Macs and on Drive. The file itself
+`[loudspeaker lines left out: N — kept in <file> on the Mac that recorded this]`
+and the summary file with a line that says the same. Notes shows the number
+beside the Transcript heading, on your other Macs too, and the file when the
+transcript is open. The file itself
 stays on the Mac that recorded, and goes when the recording is deleted. A
 Reprocess replaces it only once there is a new transcript.
 
@@ -189,8 +191,19 @@ Measured on a real 94-minute meeting (2026-12, one user, one room): 71 lines
 taken out. Real speech was then laid over the 102 lines the check could take
 out: the user's for 0.6 to 2.5 s (three rounds), 0.3 s of it at half the level of
 the playback, and a colleague's for 1 s. None of those 510 lines was taken out.
-Known gaps: the limits were set on that same meeting; somebody under a quarter
-of the playback's level was not tried and could go unnoticed; recordings made before 0.8.81 lost bits
+Those were clear snippets. With the user's ordinary ones over 40 of the lines,
+short words start to go once they are about 12 dB under the playback (a quarter
+of its level) — lines wrongly taken out, of 40:
+
+| the user's part | 0 dB | −6 dB | −12 dB | −18 dB | −24 dB |
+| --- | --- | --- | --- | --- | --- |
+| 0.3 s | 1 | 1 | 5 | 12 | 26 |
+| 0.6 s | 0 | 0 | 1 | 10 | 20 |
+| 1.0 s | 0 | 0 | 0 | 4 | 17 |
+| 1.6 s | 0 | 0 | 0 | 0 | 11 |
+
+Known gaps: the limits were set on that same meeting; a noisy room makes short
+words go sooner, and one that echoes leaves nearly every line in; recordings made before 0.8.81 lost bits
 of sound, the echo cannot be worked out from them, and hardly a line is taken
 out; a process killed between writing `removed.txt` and the transcript leaves
 the lines in the transcript, and the file is deleted again.

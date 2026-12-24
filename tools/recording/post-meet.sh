@@ -1179,7 +1179,7 @@ SPEAKERS_PY
           # No headphones: what the loudspeakers said is in the transcript
           # already, under the remote speaker.
           if [[ "${YCAL_RELABEL_PLAYBACK:-}" == "1" && "$skip_mic" != "1" ]]; then
-            voice_args+=(--relabel-playback --removed-out "$removed_txt" --mac-name "$(scutil --get ComputerName 2>/dev/null || hostname -s)")
+            voice_args+=(--relabel-playback --removed-out "$removed_txt")
             [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" ]] || voice_args+=(--speakers-log "$speakers_log")
           fi
           if [[ -n "${YCAL_PLAYBACK_REPORT:-}" && "$skip_mic" != "1" ]]; then

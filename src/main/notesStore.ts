@@ -25,7 +25,7 @@
 // That split is deliberate: reprocessing a recording regenerates the base
 // note without ever clobbering the user's corrections.
 
-import { REMOVED_LINES_NOTICE } from '@shared/playbackCheck';
+import { REMOVED_LINES_NOTICE, removedLinesIn } from '@shared/playbackCheck';
 import { SYSTEM_AUDIO_NOTICE } from '@shared/systemAudioGap';
 import { isMeetImportTake } from './meetImport';
 import { markMeetImportDeclined } from './meetImportDrive';
@@ -642,6 +642,7 @@ export async function getNote(
   const entries = getEffectiveEntries(eventId);
 
   const { lines, labels } = parseTranscript(transcript || '');
+  const linesLeftOut = removedLinesIn(transcript || '');
 
   const noteJson = noteBody ? parseNoteJson(noteBody) : null;
 
@@ -745,6 +746,7 @@ export async function getNote(
     ...(opts.markdown && meName ? { meName } : {}),
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
     ...(merged ? { merged } : {}),
+    ...(linesLeftOut.length ? { linesLeftOut } : {}),
     ...(outside.length ? { outside, outsideCount: outside.length } : {}),
     ...(noteJson && parseIntentGuesses(noteJson.intents).length
       ? { intentGuesses: parseIntentGuesses(noteJson.intents) } : {}),

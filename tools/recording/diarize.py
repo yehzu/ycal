@@ -364,7 +364,7 @@ def take_out(args, segments: list[dict], label_at) -> str | None:
         write_removed(args.removed_out, segments, label_at)
         note = f"{len(out)} lines are the loudspeakers beyond doubt → taken out ({sum(d['removed']['was'] == 'Me?' for d in out)} of them were [Me?])"
         # @shared/playbackCheck REMOVED_LINES_MARK
-        mark = f"[loudspeaker lines left out: {len(out)} — kept in {Path(args.removed_out).name} on {args.mac_name or 'the Mac that recorded this'}]"
+        mark = f"[loudspeaker lines left out: {len(out)} — kept in {Path(args.removed_out).name} on the Mac that recorded this]"
     except Exception as e:  # noqa: BLE001
         for d in out:
             del d["removed"]
@@ -496,7 +496,6 @@ def main() -> int:
                          " transcript and kept in --removed-out; the user alone at the mic, the other playback"
                          " lines become [Me?] (needs what --room-speakers needs)")
     ap.add_argument("--removed-out", help="text file for the lines --relabel-playback takes out")
-    ap.add_argument("--mac-name", help="named in the transcript as where that file is")
     ap.add_argument("--playback-report", help="write those lines here as JSON, relabelled or not")
     ap.add_argument("--speakers-log", help="post-meet.sh's decision log, appended to")
     ap.add_argument("--mic-turns", help="like --turns, for the mic")

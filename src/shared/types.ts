@@ -1397,6 +1397,8 @@ export interface MeetingNote extends MeetingNoteSummary {
   meName?: string;
   peaks: number[];              // 0..1 pseudo-waveform for the scrubber
   merged?: MergedPart[];        // a merged note: the recordings behind it, in time order
+  // Loudspeaker lines the transcript was cleared of, per recording (@shared/playbackCheck). Absent = none.
+  linesLeftOut?: import('./playbackCheck').RemovedLines[];
   outside?: OutsideTake[];      // …and the recordings of its event that are not in it
 }
 

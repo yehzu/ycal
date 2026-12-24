@@ -73,7 +73,7 @@ async function bundle(entry, extraAlias = {}) {
 }
 
 const VP = await bundle('src/shared/voiceprint.ts');
-const { sortPlaybackLines, renderPlaybackCheck, namesByLabel, REMOVED_LINES_MARK, REMOVED_LINES_NOTICE } = await bundle('src/shared/playbackCheck.ts');
+const { sortPlaybackLines, renderPlaybackCheck, namesByLabel, REMOVED_LINES_MARK, REMOVED_LINES_NOTICE, removedLinesIn } = await bundle('src/shared/playbackCheck.ts');
 const { parseTranscript } = await bundle('src/shared/noteTranscript.ts');
 const { transcriptPart } = await bundle('src/shared/continuousRecording.ts');
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -1057,8 +1057,8 @@ print(json.dumps(v.prove_playback([(10, 11.5)], mic=sound, online=sound, lag_s=0
     check(`room: ${name} — only the playback line changes`,
       off.code === 0 && got.code === 0 && labelOf(off, 'misheard playback') === 'Me' && labelOf(got, 'misheard playback') === undefined && why.test(got.log)
         && /\[00:06\] Me: misheard playback words/.test(got.removed) && off.removed === ''
-        && /^\[loudspeaker lines left out: 1 — kept in meeting\.removed\.txt on .+\]\n\[00:05\]/.test(got.transcript)
-        && /^> Loudspeaker lines left out: 1 — kept in meeting\.removed\.txt on .+\.\n\n/.test(got.summary) && /written by the recorder, not said by anybody/.test(got.prompt)
+        && /^\[loudspeaker lines left out: 1 — kept in meeting\.removed\.txt on the Mac that recorded this\]\n\[00:05\]/.test(got.transcript)
+        && /^> Loudspeaker lines left out: 1 — kept in meeting\.removed\.txt on the Mac that recorded this\.\n\n/.test(got.summary) && /written by the recorder, not said by anybody/.test(got.prompt)
         && !/left out/.test(off.transcript + off.summary)
         && words(got) === words({ transcript: off.transcript.replace('Me: misheard playback words', 'Me: ') }).split(',').filter((w) => w !== 'Me:').join(), got.transcript + off.transcript + got.log);
   };
@@ -1091,12 +1091,20 @@ print(json.dumps(v.prove_playback([(10, 11.5)], mic=sound, online=sound, lag_s=0
   }
   {
     // The line that says lines are missing is nobody's words, wherever it stands.
-    const mark = `${REMOVED_LINES_MARK}2 — kept in a.removed.txt on Some Mac]`;
+    const mark = `${REMOVED_LINES_MARK}2 — kept in a.removed.txt on the Mac that recorded this]`;
     const part = transcriptPart(`${mark}\n[00:05] Me: two\n`, 600, false, (x) => x);
     const got = parseTranscript(`${mark}\n[00:01] Me: one\n${part.join('\n')}\n`);
     check('removed: Notes and a merge keep the marker out of what was said', eq(got.lines.map((l) => [l.t, l.text]), [[1, 'one'], [605, 'two']]) && part[0] === mark, JSON.stringify([got, part]));
     check('removed: the script, diarize.py and the app mean the same marker', src('tools/recording/post-meet.sh').includes(`REMOVED_LINES_MARK='${REMOVED_LINES_MARK}'`)
       && src('tools/recording/diarize.py').includes(`f"${REMOVED_LINES_MARK}{`) && REMOVED_LINES_NOTICE === REMOVED_LINES_MARK.replace('[l', '> L'));
+  }
+  {
+    // Notes says so on every Mac, from the transcript alone; a merged one has a line per recording.
+    const line = (n, f) => `${REMOVED_LINES_MARK}${n} — kept in ${f}.removed.txt on the Mac that recorded this]`;
+    const got = removedLinesIn(`${line(2, 'a on b')}\n[00:01] Me: one\n[gap 10:00–10:05]\n${line(1, 'c')}\r\n[10:01] Me: ${line(9, 'said')}\n`);
+    check('removed: Notes counts them, per recording', eq(got, [{ count: 2, file: 'a on b.removed.txt' }, { count: 1, file: 'c.removed.txt' }]) && eq(removedLinesIn('[00:01] Me: one\n'), []), JSON.stringify(got));
+    check('removed: nothing that goes along with a shared note names the Mac', !/ComputerName|mac-name|mac_name/.test(src('tools/recording/post-meet.sh') + src('tools/recording/diarize.py')));
+    check('removed: the note carries it to the window', /linesLeftOut = removedLinesIn\(transcript/.test(src('src/main/notesStore.ts')) && /base\.linesLeftOut/.test(src('src/renderer/src/components/NotesView.tsx')));
   }
   onlyPlayback('the user alone (with loudspeakers)', meeting({ guest: false }), /nobody else heard in the room/);
   onlyPlayback('the user split over two voices by the model', meeting({ guest: false, micTurns: [{ Start: 5, End: 30, Speaker: 0 }, { Start: 45, End: 55, Speaker: 1 }, { Start: 55, End: 65, Speaker: 2 }] }), /nobody else heard in the room/);

@@ -16,10 +16,22 @@ export interface PlaybackLine {
 }
 export interface PlaybackReport { version: number; me: number; lines: PlaybackLine[] }
 
-/** The transcript's first line when lines were taken out of it (diarize.py): how many, which file has them, on which Mac. Not speech. */
+/** The transcript's first line when lines were taken out of it (diarize.py): how many, and which file has them. Not speech. */
 export const REMOVED_LINES_MARK = '[loudspeaker lines left out: ';
 /** … and what post-meet.sh writes above the summary of such a transcript. */
 export const REMOVED_LINES_NOTICE = '> Loudspeaker lines left out: ';
+
+/** What those lines of a transcript say, for Notes: one entry per recording (a merged transcript has several). */
+export interface RemovedLines { count: number; file: string }
+export function removedLinesIn(transcript: string): RemovedLines[] {
+  const out: RemovedLines[] = [];
+  for (const line of transcript.split(/\r?\n/)) {
+    if (!line.startsWith(REMOVED_LINES_MARK)) continue;
+    const m = /^(\d+) — kept in (.+\.removed\.txt) on /.exec(line.slice(REMOVED_LINES_MARK.length));
+    if (m) out.push({ count: +m[1], file: m[2] });
+  }
+  return out;
+}
 
 /** `changes`: every line that would change, as this list was before `removed` / `doubtful` told them apart. */
 export interface PlaybackCheck { me: number; changes: PlaybackLine[]; removed: PlaybackLine[]; doubtful: PlaybackLine[]; tooShort: PlaybackLine[]; nobody: PlaybackLine[]; own: PlaybackLine[] }
