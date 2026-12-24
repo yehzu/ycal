@@ -9,9 +9,6 @@ import { DOW_SHORT, MONTH_SHORT, formatTime } from '../dates';
 const ANSWERS: InviteAnswer[] = ['accepted', 'tentative', 'declined'];
 const MARK: Record<InviteAnswer, string> = { accepted: '✓', tentative: '?', declined: '✕' };
 
-const waitingFor = (w: CalendarWrite, e: CalendarEvent): InviteAnswer | undefined =>
-  w.sending.get(eventKey(e)) ?? (w.pending && eventKey(w.pending.event) === eventKey(e) ? w.pending.answer : undefined);
-
 function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?: boolean }) {
   const w = useWrite()!;
   if (!err) return null;
@@ -51,7 +48,6 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
       </div>
     );
   }
-  const waiting = waitingFor(w, event);
   return (
     <div className="wr-reply">
       <ReplyProblem err={w.errors.get(eventKey(event))} />
@@ -59,11 +55,10 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
         {ANSWERS.map((a) => (
           <button
             key={a}
-            disabled={!!waiting}
             aria-pressed={event.rsvp === a}
             className={event.rsvp === a ? 'on' : ''}
             onClick={() => w.reply(event, a)}
-          >{waiting !== a ? ANSWER_WORD[a] : w.sending.has(eventKey(event)) ? 'Sending…' : 'Waiting…'}</button>
+          >{ANSWER_WORD[a]}</button>
         ))}
       </div>
       {w.organizes(event) && <div className="wr-series">Your own answer only: the meeting stays on, and no guest is emailed.</div>}
@@ -96,7 +91,6 @@ export function InviteList({ onOpen }: { onOpen: (e: CalendarEvent) => void }) {
 function Invite({ e, onOpen }: { e: CalendarEvent; onOpen: (e: CalendarEvent) => void }) {
   const w = useWrite()!;
   const d = new Date(e.start);
-  const waiting = waitingFor(w, e);
   return (
     <div className="wr-ir">
       <div className="wr-ir1">
@@ -109,9 +103,9 @@ function Invite({ e, onOpen }: { e: CalendarEvent; onOpen: (e: CalendarEvent) =>
           <span className="wr-irb">
             {ANSWERS.map((a) => (
               <button
-                key={a} className="tip" data-tip={ANSWER_WORD[a]} aria-label={`${ANSWER_WORD[a]}: ${e.title}`} disabled={!!waiting}
+                key={a} className="tip" data-tip={ANSWER_WORD[a]} aria-label={`${ANSWER_WORD[a]}: ${e.title}`}
                 onClick={() => w.reply(e, a)}
-              >{waiting === a ? '…' : MARK[a]}</button>
+              >{MARK[a]}</button>
             ))}
           </span>
         )}

@@ -83,8 +83,9 @@ import {
   bindRecorderSetup, getRecorderSetupStatus, runDiarizeSetup, runRecorderSetup,
 } from './recorderSetup';
 import { loadPeopleText, parsePeople, savePeopleText } from './peopleStore';
-import { calendarWriteEnabled, calendarWriteStatus, createCalendarEvent, editCalendarEvent, replyToInvite } from './calendarWrite';
-import { guestSuggestions, type CreateRequest, type EditRequest, type ReplyRequest, type WriteResult } from '@shared/calendarWrite';
+import { calendarWriteEnabled, calendarWriteStatus, createCalendarEvent, editCalendarEvent } from './calendarWrite';
+import { missedReplies, onUnheardFailure, repliesBeforeQuit, replyWaits, replyWindowGone, sendReply } from './replyOutbox';
+import { guestSuggestions, type AskedReply, type CreateRequest, type EditRequest, type WriteResult } from '@shared/calendarWrite';
 import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
   listMeetingArchive, uploadEventGlossarySidecar,
@@ -190,6 +191,11 @@ function createWindow(): BrowserWindow {
       void shell.openExternal(url);
     }
   });
+
+  // A reply shown as given goes out even if its window is gone (or reloaded).
+  win.webContents.on('destroyed', replyWindowGone);
+  win.webContents.on('render-process-gone', replyWindowGone);
+  win.webContents.on('did-navigate', replyWindowGone);
 
   if (process.env.ELECTRON_RENDERER_URL) {
     win.loadURL(process.env.ELECTRON_RENDERER_URL);
@@ -390,7 +396,10 @@ function registerIpc() {
 
   // The only channels that change a Google calendar (off by default).
   ipcMain.handle(IPC.CalendarWriteStatus, () => calendarWriteStatus());
-  ipcMain.handle(IPC.CalendarReply, async (_e, req: ReplyRequest) => afterWrite(await replyToInvite(req)));
+  ipcMain.handle(IPC.CalendarReply, async (_e, req: AskedReply) => afterWrite(await sendReply(req)));
+  ipcMain.handle(IPC.CalendarReplyWaits, (_e, req: AskedReply | null) => replyWaits(req));
+  ipcMain.handle(IPC.CalendarRepliesMissed, () => missedReplies());
+  onUnheardFailure((title, body) => { if (Notification.isSupported()) new Notification({ title, body }).show(); });
   ipcMain.handle(IPC.CalendarCreate, async (_e, req: CreateRequest) => afterWrite(await createCalendarEvent(req)));
   ipcMain.handle(IPC.CalendarEdit, async (_e, req: EditRequest) => afterWrite(await editCalendarEvent(req)));
   ipcMain.handle(IPC.CalendarGuests, () => (calendarWriteEnabled()
@@ -1313,6 +1322,18 @@ if (isCliInvocation(process.argv)) {
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
+  });
+
+  // Quitting waits (seconds at most) for a reply that is shown as given.
+  let repliesSeenTo = false;
+  app.on('before-quit', (e) => {
+    const sent = repliesSeenTo ? null : repliesBeforeQuit();
+    if (!sent) return;
+    e.preventDefault();
+    repliesSeenTo = true;
+    for (const w of BrowserWindow.getAllWindows()) w.hide();
+    // Never from inside this event: a quit asked for there is lost.
+    void sent.finally(() => setTimeout(() => app.quit(), 50));
   });
 
   app.on('will-quit', () => {

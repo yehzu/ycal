@@ -54,12 +54,13 @@ const at = (days, h) => today.getTime() + days * DAY + h * HOUR;
 
 let launching = Promise.resolve();
 /** A window of its own: its own Google, Mac and browser session. */
-async function open({ write = { enabled: true }, port = PORT, scopes = () => [SCOPE], seed = () => {} } = {}) {
+async function open({ write = { enabled: true }, port = PORT, scopes = () => [SCOPE], seed = () => {}, before = () => {} } = {}) {
   const G = await writableGoogle();
   seed(G);
   // One launch at a time: a main side takes its Mac from a global while it loads.
   let mac;
   const main = await (launching = launching.then(async () => { const m = await launch({ ...newMac(G.base), write, scopes }, bundle); mac = globalThis.__offline; return m; }));
+  await before(main, G);
   const ctx = await browser.createBrowserContext();
   const page = await ctx.newPage();
   const errors = [];
@@ -78,7 +79,9 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
     if (method === 'setUiSettings') { if (req.calendarWrite) mac.write = req.calendarWrite; return null; }
     if (method === 'listAccounts') return main.listAccountSummaries();
     if (method === 'calendarWriteStatus') return main.calendarWriteStatus();
-    if (method === 'calendarReply') return main.replyToInvite(req);
+    if (method === 'calendarReply') return main.sendReply(req);
+    if (method === 'calendarReplyWaits') return main.replyWaits(req);
+    if (method === 'calendarRepliesMissed') return main.missedReplies();
     if (method === 'calendarCreate') return main.createCalendarEvent(req);
     if (method === 'calendarEdit') return main.editCalendarEvent(req);
     if (method === 'calendarGuests') return main.guestSuggestions(main.ownEventsKept(), ACCOUNTS.map((a) => a.email), new Map(), Date.now());
@@ -90,7 +93,7 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
   await page.goto(`http://localhost:${port}/?intents=empty`, { waitUntil: 'load' });
   await page.waitForSelector('.b-seg', { timeout: 20_000 });
   const ui = {
-    G, page, errors, calls, ctx,
+    G, page, errors, calls, ctx, main,
     click: (text, sel = 'button') => page.evaluate((t, s) => { const b = [...document.querySelectorAll(s)].find((x) => x.textContent.trim() === t && !x.disabled); b?.click(); return !!b; }, text, sel),
     text: (sel) => page.evaluate((s) => document.querySelector(s)?.innerText.replace(/\s+/g, ' ').trim() ?? null, sel),
     all: (sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((x) => x.innerText.replace(/\s+/g, ' ').trim()), sel),
@@ -139,11 +142,17 @@ const scenarios = {
     const u = await open({ seed: (G) => G.invite('a', 'Board review', at(0, 13)) });
     await u.event('Board review');
     check('reply: three buttons, none chosen', [await u.all('.wr-btns button'), await u.pressed()], [['Yes', 'Maybe', 'No'], null]);
+    const now = () => u.page.evaluate(() => [document.querySelector('.wr-btns [aria-pressed=true]')?.textContent ?? null, document.querySelectorAll('.tv-event.rsvp-needsaction[title="Board review"]').length, document.querySelectorAll('.wr-ir').length]);
+    const before = await now();
     await u.click('Yes', '.wr-btns button');
-    await u.page.waitForSelector('.wr-wait');
+    await sleep(60);
+    check('reply: shown everywhere at once: button, calendar, left column', await now(), ['Yes', 0, 0]);
     await sleep(1500);
-    check('reply: waits, nothing sent yet, not shown as replied', [u.G.writes.length, await u.pressed(), /Sending Yes · Board review/.test(await u.text('.wr-wait'))], [0, null, true]);
+    check('reply: … while nothing is sent yet, and the bar says so', [u.G.writes.length, await u.pressed(), /Sending Yes · Board review/.test(await u.text('.wr-wait'))], [0, 'Yes', true]);
+    await u.shot('0-at-once');
     await u.click('Undo', '.wr-wait button');
+    await sleep(60);
+    check('Undo: as it was, at once', [await now(), before.slice(0, 2)], [before, [null, 1]]);
     await sleep(4500);
     check('Undo: nothing was sent, still unanswered', [u.G.writes.length, await u.pressed(), await u.page.$('.wr-toast')], [0, null, null]);
     await u.click('Yes', '.wr-btns button');
@@ -153,6 +162,69 @@ const scenarios = {
     check('reply: still shown after the refresh', [await u.pressed(), await u.page.$$eval('.tv-event.rsvp-needsaction[title="Board review"]', (x) => x.length)], ['Yes', 0]);
     await u.shot('1-replied');
     check('reply: no errors', u.errors, []);
+  },
+
+  async changedMind() {
+    const u = await open({ seed: (G) => { G.invite('a', 'Board review', at(0, 13), 'tentative'); } });
+    await u.event('Board review');
+    await u.click('Yes', '.wr-btns button');
+    await sleep(300);
+    await u.click('No', '.wr-btns button');
+    await sleep(60);
+    check('another answer while the first waits: shown at once', [await u.pressed(), /Sending No/.test(await u.text('.wr-wait'))], ['No', true]);
+    await u.toast();
+    check('… and only the last is ever sent', [u.G.writes.map((w) => w.body.attendees[0].responseStatus), await u.pressed()], [['declined'], 'No']);
+    await u.click('Yes', '.wr-btns button');
+    await sleep(100);
+    await u.click('No', '.wr-btns button');
+    await sleep(5400);
+    check('back to the answer Google has: nothing waits, nothing is sent', [await u.page.$('.wr-wait'), u.G.writes.length, await u.pressed()], [null, 1, 'No']);
+    // One is on its way, slowly, when another is given.
+    let n = 0;
+    u.G.set((q) => (q.method === 'PATCH' && ++n === 1 ? { delay: 300 } : 'ok'));
+    await u.click('Yes', '.wr-btns button');
+    await u.until(() => !document.querySelector('.wr-wait'));
+    await sleep(60);
+    await u.click('Maybe', '.wr-btns button');
+    const seen = [];
+    for (let k = 0; k < 40; k++) { seen.push(await u.pressed()); await sleep(100); }
+    check('another answer while the first is on its way: shown, and stays when the first arrives', [[...new Set(seen)], u.G.mine('a').responseStatus, await u.page.$('.wr-err')], [['Maybe'], 'accepted', null]);
+    await u.until(() => !document.querySelector('.wr-wait'));
+    await u.toast();
+    check('… and Google ends with the last one', [u.G.mine('a').responseStatus, await u.pressed(), u.G.writes.length], ['tentative', 'Maybe', 3]);
+    check('changed mind: no errors', u.errors, []);
+  },
+
+  async rolledBack() {
+    const u = await open({ seed: (G) => { G.invite('a', 'Board review', at(0, 13), 'tentative'); } });
+    await u.event('Board review');
+    u.G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden', delay: 250 } : 'ok'));
+    await u.click('No', '.wr-btns button');
+    await u.until(() => !document.querySelector('.wr-wait'));
+    check('on its way: still shown, not yet called sent', [await u.pressed(), await u.page.$('.wr-toast')], ['No', null]);
+    await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+    check('refused: back to what Google has, and said', [await u.pressed(), await u.page.$$eval('.tv-event.rsvp-tentative[title="Board review"]', (x) => x.length), /^Not sent\..*Your reply is still Maybe\./.test(await u.text('.b-pop .wr-err')), await u.page.$('.wr-toast')], ['Maybe', 1, true, null]);
+    await sleep(4500);
+    check('… and it stays until it is dealt with', !!(await u.page.$('.b-pop .wr-err')), true);
+    u.G.set('ok');
+    await u.click('Try again', '.b-pop .wr-err button');
+    await sleep(40);
+    check('try again: shown at once again', await u.pressed(), 'No');
+    await u.toast();
+    check('… sent, and the complaint is gone', [u.G.mine('a').responseStatus, await u.pressed(), await u.page.$('.wr-err')], ['declined', 'No', null]);
+  },
+
+  async missed() {
+    const event = { id: 'a', accountId: 'work-acct', calendarId: WORK, title: 'Board review', start: new Date(at(0, 13)).toISOString(), end: new Date(at(0, 14)).toISOString(), rsvp: 'tentative' };
+    const u = await open({
+      seed: (G) => G.invite('a', 'Board review', at(0, 13), 'tentative'),
+      before: async (main, G) => { G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok')); main.replyWaits({ accountId: 'work-acct', eventId: 'a', answer: 'declined', event }); main.replyWindowGone(); await main.repliesBeforeQuit(); G.set('ok'); },
+    });
+    await u.page.waitForSelector('.wr-ir .wr-err', { timeout: 9000 }).catch(() => {});
+    check('failed while no window was open: the next one says so', /^Not sent\..*Your reply is still Maybe\./.test(await u.text('.wr-ir .wr-err')), true);
+    await u.click('Try again', '.wr-ir button');
+    await u.toast();
+    check('… and it can be sent from there', u.G.mine('a').responseStatus, 'declined');
   },
 
   async note() {
@@ -196,7 +268,9 @@ const scenarios = {
     await sleep(100);
     // The next one while the first still waits: the first goes out at once.
     await u.page.evaluate(() => document.querySelector('[aria-label="No: Late review"]').click());
-    await u.until(() => !document.querySelector('[aria-label="No: Late review"]') && !document.querySelector('.wr-wait'));
+    await sleep(60);
+    check('list: an answered one leaves it at once', [await u.page.$('[aria-label="No: Late review"]'), u.G.mine('b').responseStatus], [null, 'needsAction']);
+    await u.until(() => /Replied No/.test(document.querySelector('.wr-toast')?.innerText));
     check('list: both answered, of the series that date only', [u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus), u.G.mine('b').responseStatus], [['accepted', ...Array(4).fill('needsAction')], 'declined']);
     const next = new Date(at(8, 13));
     check('… and its next date is asked about, saying it is that date only', [await u.all('.wr-irt span'), (await u.text('.wr-irt small')).includes(` ${next.getDate()} · `), /^yCal answers this date only\./.test(await u.text('.wr-ir .wr-series'))], [['Weekly sync'], true, true]);

@@ -18,6 +18,9 @@ export interface ReplyRequest {
   note?: string;
 }
 
+/** `event`: as Google had it when it was answered, to say which one if it fails. */
+export interface AskedReply extends ReplyRequest { event: CalendarEvent }
+
 export interface CreateRequest {
   /** One per form, kept when it is tried again: the event's id comes from it,
    * so a second try can never make a second event. */
@@ -59,6 +62,9 @@ export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone'
 export type WriteResult =
   | { ok: true; events: CalendarEvent[] }
   | { ok: false; reason: WriteFailure; message: string };
+
+/** A reply that failed with no window open to say so. */
+export interface MissedReply { req: AskedReply; result: Extract<WriteResult, { ok: false }> }
 
 /** Per account: may this Mac's sign-in write? null = could not be asked. */
 export interface WriteStatus { enabled: boolean; accounts: Record<string, boolean | null> }

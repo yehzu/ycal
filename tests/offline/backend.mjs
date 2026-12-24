@@ -68,7 +68,7 @@ export async function startGoogle({ route } = {}) {
       if (what === 'hang') { held.add(req.socket); return; }
       if (what === 'invalid_grant') { send(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }); return; }
       if (typeof what === 'number') { send(what, { error: { code: what, message: `HTTP ${what}` } }); return; }
-      if (what.status) { send(what.status, { error: { code: what.status, message: what.reason, errors: [{ reason: what.reason }] } }); return; }
+      if (what.status) { if (what.delay) await new Promise((r) => setTimeout(r, what.delay)); send(what.status, { error: { code: what.status, message: what.reason, errors: [{ reason: what.reason }] } }); return; }
       if (what.delay) await new Promise((r) => setTimeout(r, what.delay));
       if (kind === 'token') { send(200, { access_token: `access-${token}`, token_type: 'Bearer', expires_in: 3600 }); return; }
       if (kind === 'colors') { send(200, { event: {}, calendar: {} }); return; }
@@ -147,6 +147,12 @@ export async function buildMain({ also = '', extra = {} } = {}) {
           const src = fs.readFileSync(a.path, 'utf8');
           const cut = src.replace('[1_000, 2_000, 4_000]', '[10, 20, 40]');
           if (cut === src) throw new Error('calendarWrite.ts: BACKOFF_MS not found');
+          return { contents: cut, loader: 'ts' };
+        });
+        b.onLoad({ filter: /main\/replyOutbox\.ts$/ }, (a) => {
+          const src = fs.readFileSync(a.path, 'utf8');
+          const cut = src.replace('QUIT_WAIT_MS = 6_000', 'QUIT_WAIT_MS = 500');
+          if (cut === src) throw new Error('replyOutbox.ts: QUIT_WAIT_MS not found');
           return { contents: cut, loader: 'ts' };
         });
         b.onLoad({ filter: /networkTimeout\.ts$/ }, (a) => {
