@@ -969,6 +969,7 @@ export const IPC = {
   ListEvents: 'ycal:listEvents',
   CalendarWriteStatus: 'ycal:calendarWriteStatus',
   CalendarReply: 'ycal:calendarReply',
+  CalendarFollowing: 'ycal:calendarFollowing',
   CalendarRepliesMissed: 'ycal:calendarRepliesMissed',
   CalendarReplyMissed: 'ycal:calendarReplyMissed',  // main → renderer push
   CalendarCreate: 'ycal:calendarCreate',

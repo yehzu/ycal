@@ -145,8 +145,11 @@ export async function buildMain({ also = '', extra = {} } = {}) {
         }));
         b.onLoad({ filter: /main\/calendarWrite\.ts$/ }, (a) => {
           const src = fs.readFileSync(a.path, 'utf8');
-          const cut = src.replace('[1_000, 2_000, 4_000]', '[10, 20, 40]');
-          if (cut === src) throw new Error('calendarWrite.ts: BACKOFF_MS not found');
+          let cut = src;
+          for (const [a, b] of [['[1_000, 2_000, 4_000]', '[10, 20, 40]'], ['8_000, 16_000]', '80, 160]'], ['GAP_MS = 1_000', 'GAP_MS = 10']]) {
+            if (!cut.includes(a)) throw new Error(`calendarWrite.ts: ${a} not found`);
+            cut = cut.replace(a, b);
+          }
           return { contents: cut, loader: 'ts' };
         });
         b.onLoad({ filter: /main\/replyOutbox\.ts$/ }, (a) => {
