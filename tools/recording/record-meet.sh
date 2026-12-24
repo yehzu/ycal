@@ -472,7 +472,9 @@ resolve_mic() {
 # What the recording knows about its microphones (feeder layout, one name per line):
 MIC_DROPPED=""   # keep dropping: only when there is no other
 MIC_SILENT=""    # would not open, or gave only zeros: only when there is nothing else at all
-MIC_OWN=""       # the one it began with: the user's own choice, whatever type it is
+MIC_OWN=""       # the one the user chose, if the recording began with it
+MIC_BEGAN=""     # the one it began with, chosen or fallen back on: never left out for its type
+MIC_HEARD=""     # had sound: zeros from these mean muted
 MIC_LAST_RESORT=0  # 1 at start: one that is no microphone rather than no recording
 
 # The part of the device list $1 to choose from in place of a microphone that was
@@ -482,13 +484,13 @@ MIC_LAST_RESORT=0  # 1 at start: one that is no microphone rather than no record
 # none, one that kept dropping; if none either, a silent one again.
 # $3 = "fresh": the first of these or nothing; "sound": the first two or nothing.
 mic_choices() {
-  local list="$1" not own="$MIC_OWN" pinned="" out
+  local list="$1" not pinned="" out
   if [[ -n "${YCAL_MIC_NAME:-}" ]]; then
     pinned="$(printf '%s\n' "$list" | device_name_at "$(printf '%s\n' "$list" | pick_device_index_substring "$YCAL_MIC_NAME")")"
   fi
   # An iPhone goes by its name too: the report may not have come in time.
   not="$({ printf '%s\n' "$2" | parse_not_mics; printf '%s\n' "$list" | device_names | grep -E 'iPhone|iPad' || true; } \
-    | OWN="$own" PINNED="$pinned" awk 'NF && $0 != ENVIRON["OWN"] && $0 != ENVIRON["PINNED"]')"
+    | BEGAN="$MIC_BEGAN" PINNED="$pinned" awk 'NF && $0 != ENVIRON["BEGAN"] && $0 != ENVIRON["PINNED"]')"
   list="$(printf '%s\n' "$list" | drop_devices "$MIC_SKIP")"
   out="$(printf '%s\n' "$list" | drop_devices "$not")"
   if [[ $MIC_LAST_RESORT -eq 0 || -n "$(printf '%s\n' "$out" | pick_first_device_index)" ]]; then list="$out"; fi
@@ -946,7 +948,7 @@ sys_audio_scan() {
 # The names mic_choices ($1 as its $3) has for the watcher at this moment.
 other_mics() {
   local list; list="$(list_devices)"
-  mic_choices "$list" "$(audio_report)" "$1" | device_names
+  mic_choices "$list" "$(audio_report)" "${1:-}" | device_names
 }
 
 # Background watcher with three independent triggers:
@@ -1027,9 +1029,14 @@ watch_recording() {
   # 1 while the feeder running is one opened in place of the user's own and has
   # given nothing but zeros. A muted microphone looks just the same, and to open
   # another one behind the user's back would be worse than silence. So it is not
-  # asked of the one the recording began with, nor of a pinned one, nor of any
-  # after its first sound.
+  # asked of the one the user chose for the recording, nor of a pinned one, nor of
+  # any that has had sound in this recording (MIC_HEARD).
   local unheard=0 zeros_told=0
+  # One on MIC_SILENT may have failed only for a moment. When the one in use keeps
+  # dropping and there is no other, one of them gets another chance, each in turn
+  # (`probed` had theirs), in the time there is to wait anyway: until probe_until,
+  # when the one that drops is due again.
+  local probe_until=0 probed="" silent
   if [[ -f "$pump_pid_file" ]]; then
     LIST_LIMIT=5
     feed_started="$(date +%s)"; began="$feed_started"
@@ -1039,7 +1046,7 @@ watch_recording() {
       FEED_DEVICES="$(list_devices | device_names)"
       # `start` had to give up on voiceproc-mic.
       [[ -n "$FEED_NAME" ]] && MIC_NO_VPIO=1
-      MIC_SILENT="${YCAL_WATCH_SILENT:-}"
+      MIC_SILENT="${YCAL_WATCH_SILENT:-}"; MIC_BEGAN="$FEED_NAME"
       if [[ "${YCAL_WATCH_INSTEAD:-}" == "1" ]]; then unheard=1; else MIC_OWN="$FEED_NAME"; fi
     fi
     MIC_INSTEAD=1
@@ -1111,7 +1118,9 @@ watch_recording() {
           delivered=0; quiet_for=$(( now - feed_started )); patience=$MIC_OPEN_SECS
         fi
         verdict="$(feeder_verdict "$alive" "$delivered" "$quiet_for" "$patience")"
-        if (( unheard == 1 )) && (( $(pump_last_sound "$event_id") > feed_started )); then unheard=0; fi
+        if (( unheard == 1 )) && (( $(pump_last_sound "$event_id") > feed_started )); then
+          unheard=0; MIC_HEARD="${MIC_HEARD:+$MIC_HEARD$'\n'}$FEED_NAME"
+        fi
         if [[ -z "$verdict" ]] && (( unheard == 1 && delivered == 1 && now - feed_started >= MIC_ZERO_SECS )); then verdict="only-zeros"; fi
         if (( mic_lost == 0 )) && [[ -n "$verdict" || ( $delivered -eq 1 && $quiet_for -ge $MIC_GONE_SECS ) ]]; then
           mic_lost=$(( delivered == 1 && unheard == 0 ? last_real : feed_started ))
@@ -1133,7 +1142,7 @@ watch_recording() {
             # over, with any other that dropped since: AirPods with a bad
             # connection must not cost the user the built-in mic. With nothing
             # else to open it is the same one again, as before.
-            MIC_SKIP=""; MIC_DROPPED=""
+            MIC_SKIP=""; MIC_DROPPED=""; probe_until=0
             if (( mic_streak >= 2 || mic_restarts >= MIC_MAX_DROPS )); then
               if [[ -z "$FEED_NAME" ]]; then
                 skip_this_mic; others="the plain microphone"   # it was voiceproc-mic
@@ -1145,6 +1154,18 @@ watch_recording() {
               if [[ -n "$others" ]]; then
                 wait_s="$(feeder_backoff_secs $(( mic_streak - 1 )))"; mic_next_try=$(( now + wait_s ))
                 mic_what="${mic_what}, it keeps dropping: another microphone next"
+              elif [[ -n "$MIC_SILENT" ]]; then
+                silent="$(MIC_SKIP="$mic_dropped"$'\n'"$probed"; other_mics)"
+                if [[ -z "$silent" ]] && (( wait_s >= MIC_OPEN_SECS )); then
+                  probed=""; silent="$(MIC_SKIP="$mic_dropped"; other_mics)"
+                fi
+                # Once each even with nothing to wait for: when the restarts are
+                # used up on the one that drops, a good one must not be left untried.
+                if [[ -n "$silent" ]] && (( wait_s >= MIC_OPEN_SECS || mic_restarts >= MIC_MAX_DROPS )); then
+                  MIC_SKIP="$mic_dropped"$'\n'"$probed"
+                  probe_until=$mic_next_try; mic_next_try=$now
+                  mic_what="${mic_what}, it keeps dropping: meanwhile one that gave nothing before"
+                fi
               fi
             fi
             rec_log "$event_id" "mic: feeder ${verdict}${mic_what} (${mic_restarts}/${MIC_MAX_RESTARTS} of the restart budget) — silence on the mic channel, new feeder in ${wait_s}s"
@@ -1157,6 +1178,9 @@ watch_recording() {
               rec_log "$event_id" "mic: feeder never delivered audio (could not open the device) — silence on the mic channel, trying the other devices, then all of them again every ${MIC_RETRY_SECS}s; not counted against the restart budget"
             fi
             kill_feeder "$feed_pid"; feed_pid=""; rm -f "$mic_pid_file" "${STATE_DIR}/${event_id}.vpio.pid"
+            if (( probe_until > 0 )); then
+              MIC_SKIP=""; mic_next_try=$probe_until; probe_until=0; probed="${probed:+$probed$'\n'}$FEED_NAME"
+            fi
             skip_this_mic
             ;;
           only-zeros)
@@ -1172,6 +1196,7 @@ watch_recording() {
               if [[ -n "$others" ]]; then
                 mic_next_try=$now
                 kill_feeder "$feed_pid"; feed_pid=""; rm -f "$mic_pid_file"
+                if (( probe_until > 0 )); then MIC_SKIP=""; probe_until=0; probed="${probed:+$probed$'\n'}$FEED_NAME"; fi
                 skip_this_mic
               fi
             fi
@@ -1180,7 +1205,7 @@ watch_recording() {
             # Healthy for a minute: the next death is a first one again.
             if (( delivered == 1 && unheard == 0 && now - feed_started >= MIC_HEALTHY_SECS )); then mic_streak=0; mic_dropped=""; fi
             if (( delivered == 1 && unheard == 0 && quiet_for < MIC_GONE_SECS )); then
-              mic_absent_logged=0; MIC_SKIP=""; MIC_DROPPED=""
+              mic_absent_logged=0; MIC_SKIP=""; MIC_DROPPED=""; probe_until=0
               [[ -n "$MIC_SILENT" ]] && MIC_SILENT="$(printf '%s\n' "$MIC_SILENT" | grep -Fxv -- "$FEED_NAME")" || true
               if (( mic_lost > 0 )); then
                 echo "gap $mic_lost $last_real" >> "$gap_log"
@@ -1200,7 +1225,8 @@ watch_recording() {
         elif start_mic_feeder "$event_id"; then
           feed_pid="$FEED_PID"; feed_started="$(date +%s)"; zeros_told=0
           # Not voiceproc-mic: whether its silences are zeros is not known.
-          unheard=0; [[ -n "$FEED_NAME" && "$FEED_NAME" != "$MIC_OWN" && "$MIC_HOW" != "pinned" ]] && unheard=1
+          unheard=0; [[ -n "$FEED_NAME" && "$FEED_NAME" != "$MIC_OWN" && "$MIC_HOW" != "pinned" ]] \
+            && ! grep -Fxq -- "$FEED_NAME" <<< "$MIC_HEARD" && unheard=1
         else
           mic_next_try=$(( now + MIC_RETRY_SECS ))
           if (( mic_absent_logged == 0 )); then

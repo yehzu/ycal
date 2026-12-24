@@ -54,7 +54,7 @@ same('no microphones: virtual ones and what macOS calls unknown (aggregates, an 
 const choices = (set, how = '', names = Object.keys(TYPES)) => lib(`${set}; mic_choices "$1" "$2" "$3" | device_names`, '',
   names.map((n, i) => `${P}[${i}] ${n}\n`).join(''), REPORT(TYPES), how).split('\n').filter(Boolean);
 same('choices: every real microphone', choices(':'), ['AirPods', 'Built-in', 'Webcam']);
-same('…the one the recording began with and the pinned one whatever they are', [choices('MIC_OWN=Phone'), choices('YCAL_MIC_NAME=blackhole')], [['AirPods', 'Built-in', 'Phone', 'Webcam'], ['AirPods', 'BlackHole 2ch', 'Built-in', 'Webcam']]);
+same('…the one the recording began with and the pinned one whatever they are', [choices('MIC_BEGAN=Phone'), choices('YCAL_MIC_NAME=blackhole')], [['AirPods', 'Built-in', 'Phone', 'Webcam'], ['AirPods', 'BlackHole 2ch', 'Built-in', 'Webcam']]);
 same('…an iPhone by its name when macOS did not answer', lib('mic_choices "$1" "" | device_names', '', `${P}[0] Kim’s iPhone Microphone\n${P}[1] Webcam\n`), 'Webcam');
 same('…not those that dropped or were silent', choices('MIC_DROPPED=AirPods MIC_SILENT=Built-in'), ['Webcam']);
 same('…else one that dropped, else a silent one, never one tried in this round',
@@ -313,6 +313,13 @@ const SCENARIOS = {
     same('…another one, heard and then muted: left alone, nothing is said', [m.opened(), m.gaps() === was, m.log().match(/nothing but silence/)], [['own 0', 'own 0', 'own 1'], true, null]);
     await m.stop();
   },
+  async heardThenMuted() {
+    const m = mac('heardmuted', ['AirPods', 'Webcam', 'Built-in'], 'AirPods'); await m.start({ YCAL_MIC_ZERO_SECS: '4', YCAL_MIC_HEALTHY_SECS: '3' });
+    m.list(['Webcam', 'Built-in']); m.default('Webcam'); let p = m.pid('mic.pid'); await drop(m, 2000); await next(m, p); await sleep(4000);
+    m.set('zero', 0); p = m.pid('mic.pid'); await drop(m, 2000); await next(m, p); await sleep(8000);
+    same('one it moved to was heard, is muted, drops and is back: no other one is opened behind the mute', [m.opened(), m.log().match(/nothing but silence/)], [['own 0', 'own 0', 'own 0'], null]);
+    await m.stop();
+  },
   async mutedFromStart() {
     const m = mac('mutedstart', ['USB', 'Built-in'], 'USB'); m.set('zero', 0); await m.start({ YCAL_MIC_ZERO_SECS: '4' }); await sleep(9000);
     same('muted before the recording began: left alone, nothing is said', [m.opened(), m.gaps(), m.log().match(/nothing but silence/)], [['own 0'], '', null]);
@@ -358,7 +365,45 @@ const SCENARIOS = {
   async lidClosed() {
     const m = mac('lid', ['Built-in', 'AirPods'], 'AirPods'); m.set('mute', 0); await m.start();
     for (let i = 0; i < 4; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); await m.until(() => m.opened().at(-1) === 'own 1' && Number.isFinite(m.pid('mic.pid')) && m.pid('mic.pid') !== p, 40_000); await next(m, p); }
-    same('one that does not open: tried once, then the one that drops at once, and not again', [m.opened(), waits(m)], [['own 1', 'own 1', 'own 0', 'own 1', 'own 1', 'own 1'], [0, 0, 10, 20]]);
+    // Tried again only in the waits there are anyway (3 s of 10 and of 20).
+    same('one that does not open: the one that drops takes over at once, and later only what it had to wait goes on the other',
+      [m.opened(), waits(m)], [['own 1', 'own 1', 'own 0', 'own 1', 'own 0', 'own 1', 'own 0', 'own 1'], [0, 0, 10, 20]]);
+    await m.stop();
+    const g = m.silences(0).gaps.filter((x) => x > 4).slice(-2);
+    console.log(`     lid closed: silent for ${g.map((x) => x.toFixed(1)).join(', ')} s after waits of 10 and 20 s`);
+    check('…so the silence is not longer for it', g.length === 2 && g[0] < 14 && g[1] < 24, JSON.stringify(m.silences(0)));
+  },
+  // It failed only for a moment. The one that keeps dropping must not use up the
+  // restarts while a good microphone is there.
+  async failedOnce() {
+    const go = async (name, env, after) => {
+      const m = mac(name, ['Built-in', 'AirPods'], 'AirPods'); await m.start(env); await sleep(2500);
+      m.set('dead', 1); m.set('mute', 0); let p = m.pid('mic.pid'); await drop(m, 0);
+      await m.until(() => m.opened().includes('own 0'), 15_000); await sleep(3500);
+      m.set('dead', 1, false); m.set('mute', 0, false);
+      await m.until(() => /^gap /m.test(m.gaps()), 20_000); const n = m.opened().length;
+      if (m.opened().at(-1) === 'own 0') throw new Error('it was to go on with the other one: ' + m.log());
+      for (let i = 0; i < 6 && m.opened().at(-1) === 'own 1'; i++) { p = m.pid('mic.pid'); await drop(m, after); await next(m, p, 40_000); }
+      const last = m.pid('mic.pid'); await sleep(9000);
+      check(`one that failed for a moment, while the other ${env ? 'drops now and then' : 'keeps dropping'}: it gets another chance, and stays`,
+        m.opened().slice(n).at(-1) === 'own 0' && m.pid('mic.pid') === last && !/budget used up/.test(m.log()) && /^gap /.test(m.gaps().trim().split('\n').at(-1)), m.opened() + m.gaps() + m.log());
+      await m.stop();
+    };
+    await Promise.all([go('onceslow', { YCAL_MIC_MAX_RESTARTS: '8', YCAL_MIC_HEALTHY_SECS: '4' }, 5500), go('oncefast', undefined, 2500)]);
+  },
+  // Two that failed: each gets its turn.
+  async failedTurns() {
+    const m = mac('turns', ['A', 'B', 'AirPods'], 'AirPods'); m.set('mute', 0); m.set('mute', 1); await m.start();
+    for (let i = 0; i < 4; i++) { const p = m.pid('mic.pid'); await drop(m, 2500); await m.until(() => m.opened().at(-1) === 'own 2' && Number.isFinite(m.pid('mic.pid')) && m.pid('mic.pid') !== p, 60_000); await next(m, p); }
+    same('two that do not open: one after the other', m.opened().join(' ').replaceAll('own ', ''), '2 2 0 1 2 0 2 1 2');
+    await m.stop();
+  },
+  // The start had to fall back on an iPhone, and it worked.
+  async beganOnPhone() {
+    const m = mac('phone', ['Built-in', 'Phone'], ''); m.types(TYPES, 'Built-in'); m.set('dead', 0);
+    await m.start({ YCAL_MIC_ZERO_SECS: '4' }); const p = m.pid('mic.pid'); await drop(m, 4000); await next(m, p);
+    same('the recording began on an iPhone for want of another: it is opened again when it drops', m.opened(), ['own 0', 'own 1', 'own 1']);
+    check('…and heard', await m.until(() => /^gap /m.test(m.gaps()), 5000), m.gaps() + m.log());
     await m.stop();
   },
   // The same silence with every device still there is not a loss yet.
