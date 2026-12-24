@@ -402,7 +402,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('D tripwire: auto-merge only after a fresh transcription', /if \(!summaryOnly && !explicit && !background\) gateAutoMerge\(/.test(SRC));
   check('D tripwire: refusal logged as one line', /rlog\(`merge\(\$\{eventId\}\) not merged — \$\{plan\.refused\}/.test(SRC));
   check('D tripwire: notesStore skips gap markers',
-    /isMergedTranscript = \(text: string\): boolean => text\.startsWith\('\[merged transcript of '\);[\s\S]*if \(GAP_LINE_RE\.test\(line\) \|\| isMergedTranscript\(line\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/shared/noteTranscript.ts'), 'utf8'))
+    /isMergedTranscript = \(text: string\): boolean => text\.startsWith\('\[merged transcript of '\);[\s\S]*if \(GAP_LINE_RE\.test\(line\) \|\| isMergedTranscript\(line\) \|\| line\.startsWith\(REMOVED_LINES_MARK\)\) continue;/.test(fs.readFileSync(path.join(ROOT, 'src/shared/noteTranscript.ts'), 'utf8'))
     && /import \{[^}]*parseTranscript[^}]*\} from '@shared\/noteTranscript';/.test(fs.readFileSync(path.join(ROOT, 'src/main/notesStore.ts'), 'utf8')));
   check('D tripwire: every stop writes segment.json', /writeSegmentInfo\(audioFile, \{/.test(SRC));
 }
@@ -1039,7 +1039,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3e tripwire: the auto-start gate and the hand-over read one failure gate; the hand-over asks startHeldByFailures',
     (SRC.match(/meetFailureGate\(signal, signalCode\)/g) || []).length === 2
     && /const fGate = meetFailureGate\(signal, signalCode\);/.test(SRC)
-    && /startFailed: startHeldByFailures\(signalCode !== undefined && failedMeetCodes\.has\(signalCode\), meetFailureGate\(signal, signalCode\)\),/.test(SRC)
+    && /startFailed: startHeldByFailures\(target !== undefined && failedMeetCodes\.has\(target\), meetFailureGate\(signal, signalCode\)\),/.test(SRC)
     && /return failureBook\.gate\(meetFailureKey\(signal, signalCode\), Date\.now\(\)\);/.test(SRC) && !/startFailureGate\(/.test(SRC));
   check('L3e tripwire: a manual start clears the meeting\'s start-failure record as well as the room block',
     /if \(manualCode\) failedMeetCodes\.delete\(manualCode\);\n  failureBook\.manualDoOver\(event\.id, failureKey\(manualCode, event\.title\)\);/.test(SRC));
@@ -1345,9 +1345,11 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     const cuts = [{ start: 120, end: 1320 }];
     const since = Date.now() - 1000;
     fs.writeFileSync(`${b}.transcript.txt`, '[00:10] Me: before\n[03:05] Other: after\n');   // what whisper wrote, in cut-copy time
+    fs.writeFileSync(`${b}.removed.txt`, '1 lines\n\n[03:07] Me: played back\n        2.0 s; the voice of SPK1\n');
     const done = GC.remapCutTranscriptFile(`${b}.m4a`, cuts, { since, startedAtMs: t0, tzOffsetMin: 480 });
     check("O2: a transcript this run wrote is remapped and the cuts kept", done && read(`${b}.transcript.txt`) === '[0:00:10] Me: before\n[gap 10:02–10:22]\n[0:23:05] Other: after\n'
       && eq(JSON.parse(read(`${b}.gaps.json`) || 'null')?.cuts, cuts));
+    check('O2: the lines taken out of it carry the same clock', /\[0:23:07\] Me: played back\n        2\.0 s; the voice of SPK1/.test(read(`${b}.removed.txt`)), read(`${b}.removed.txt`));
     const remapped = read(`${b}.transcript.txt`);
     check("O2: an older transcript (not this run's) is left alone — never remapped twice",
       !GC.remapCutTranscriptFile(`${b}.m4a`, cuts, { since: Date.now() + 60_000, startedAtMs: t0, tzOffsetMin: 480 }) && read(`${b}.transcript.txt`) === remapped);

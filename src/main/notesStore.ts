@@ -25,6 +25,7 @@
 // That split is deliberate: reprocessing a recording regenerates the base
 // note without ever clobbering the user's corrections.
 
+import { REMOVED_LINES_NOTICE, removedLinesIn } from '@shared/playbackCheck';
 import { AUDIO_NOTICES } from '@shared/systemAudioGap';
 import { isMeetImportTake } from './meetImport';
 import { markMeetImportDeclined } from './meetImportDrive';
@@ -348,7 +349,7 @@ function parseSummaryMarkdown(md: string): ParsedSummary {
   let cur: { head: string; body: string } | null = null;
   for (const raw of md.split(/\r?\n/)) {
     // post-meet.sh's lines above the note are about the recording, not points of it.
-    if (AUDIO_NOTICES.some((x) => raw.startsWith(x))) continue;
+    if ([...AUDIO_NOTICES, REMOVED_LINES_NOTICE].some((x) => raw.startsWith(x))) continue;
     const hm = raw.match(/^#{1,6}\s+(.*)$/);
     if (hm) {
       cur = { head: hm[1].trim(), body: '' };
@@ -641,6 +642,7 @@ export async function getNote(
   const entries = getEffectiveEntries(eventId);
 
   const { lines, labels } = parseTranscript(transcript || '');
+  const linesLeftOut = removedLinesIn(transcript || '');
 
   const noteJson = noteBody ? parseNoteJson(noteBody) : null;
 
@@ -744,6 +746,7 @@ export async function getNote(
     ...(opts.markdown && meName ? { meName } : {}),
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
     ...(merged ? { merged } : {}),
+    ...(linesLeftOut.length ? { linesLeftOut } : {}),
     ...(outside.length ? { outside, outsideCount: outside.length } : {}),
     ...(noteJson && parseIntentGuesses(noteJson.intents).length
       ? { intentGuesses: parseIntentGuesses(noteJson.intents) } : {}),
