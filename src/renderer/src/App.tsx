@@ -26,7 +26,7 @@ import { MonthGrid } from './components/MonthGrid';
 import { TimeView } from './components/TimeView';
 import { EventPopover } from './components/EventPopover';
 import { NewEvent } from './components/NewEvent';
-import { WriteBar } from './components/InviteReply';
+import { WriteToast } from './components/InviteReply';
 import { CalendarWriteCtx, defaultSlot, useCalendarWrite } from './calendarWrite';
 import { DayEventsModal } from './components/DayEventsModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -1150,7 +1150,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       )}
 
       <NewEvent />
-      <WriteBar />
+      <WriteToast />
       <UpdateOverlay />
     </div>
     </FreshCtx.Provider>

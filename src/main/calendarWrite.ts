@@ -87,6 +87,7 @@ async function run(accountId: string, fn: () => Promise<WriteResult>): Promise<W
 
 // ── replying ────────────────────────────────────────────────────────────
 
+const noteOf = (req: ReplyRequest): string => (req.note ?? '').trim().slice(0, 500);
 const selfOf = (ev: GEvent) => (ev.attendees ?? []).find((a) => a.self);
 
 /** The user's own copy: always the primary calendar, whatever the window shows. */
@@ -99,13 +100,16 @@ async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, no
   const own = !!(self?.organizer || ev.organizer?.self);
   if (!ev.id || !self?.email || ev.status === 'cancelled') throw new Failed('gone', 'You’re not on this event’s guest list any more.');
   const id = ev.id;
-  const took = (x: GEvent): boolean => selfOf(x)?.responseStatus === answer;
+  const words = own ? '' : note;
+  const took = (x: GEvent): boolean => selfOf(x)?.responseStatus === answer && (!words || !!selfOf(x)?.comment);
+  // With nothing to go by but what is there: an older note is not this one.
+  const there = (x: GEvent): boolean => took(x) && (!words || selfOf(x)?.comment === words);
   // Already so (an earlier try got through after all): a second write is a second mail.
-  if (took(ev) && (own || !note || note === self.comment)) return ev;
+  if (there(ev)) return ev;
   const send = async (): Promise<GEvent> => (await onCalendar(accountId, 'events.patch', (c, o) => c.events.patch({
       calendarId: 'primary', eventId: id, sendUpdates: own ? 'none' : 'all',
       // attendeesOmitted: this is one guest's own answer, not the guest list.
-      requestBody: { attendeesOmitted: true, attendees: [{ email: self.email, responseStatus: answer, ...(note && !own ? { comment: note } : {}) }] },
+      requestBody: { attendeesOmitted: true, attendees: [{ email: self.email, responseStatus: answer, ...(words ? { comment: words } : {}) }] },
     }, { ...o, ...ONCE }))).data;
   let sent: GEvent;
   try {
@@ -120,7 +124,7 @@ async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, no
     if (f.reason !== 'unknown') throw f;
     // It may have got through all the same.
     const now = await getEvent(accountId, id).catch(() => null);
-    if (now && took(now)) return now;
+    if (now && there(now)) return now;
     throw new Failed('unknown', now ? f.message : `${f.message} yCal can’t tell whether your reply went out; sending it again is safe.`);
   }
   if (took(sent)) return sent;
@@ -129,10 +133,14 @@ async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, no
   return now;
 }
 
-/** What Google has as the user's answer now; '' = not on the event any more. */
-export async function answerAtGoogle(accountId: string, eventId: string): Promise<string> {
-  try { return selfOf(await getEvent(accountId, eventId))?.responseStatus ?? ''; } catch (e) {
-    if (failure(e).reason === 'gone') return '';
+/** Does Google have this reply, note and all? */
+export async function hasReply(req: ReplyRequest): Promise<boolean> {
+  try {
+    const self = selfOf(await getEvent(req.accountId, req.eventId));
+    const note = noteOf(req);
+    return self?.responseStatus === req.answer && (!note || self.comment === note);
+  } catch (e) {
+    if (failure(e).reason === 'gone') return false;
     throw e;
   }
 }
@@ -152,7 +160,7 @@ function inTurn<T>(fn: () => Promise<T>): Promise<T> {
  */
 export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
   return inTurn(() => run(req.accountId, async () => {
-    const note = (req.note ?? '').trim().slice(0, 500);
+    const note = noteOf(req);
     if (!['accepted', 'tentative', 'declined'].includes(req.answer)) throw new Failed('refused', 'Not a reply.');
     const ev = await getEvent(req.accountId, req.eventId).catch((e) => {
       const f = failure(e);

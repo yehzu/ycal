@@ -78,7 +78,6 @@ const api = {
     ipcRenderer.invoke(IPC.ListEvents, req),
   calendarWriteStatus: (): Promise<WriteStatus> => ipcRenderer.invoke(IPC.CalendarWriteStatus),
   calendarReply: (req: AskedReply): Promise<WriteResult> => ipcRenderer.invoke(IPC.CalendarReply, req),
-  calendarReplyWaits: (req: AskedReply | null): Promise<void> => ipcRenderer.invoke(IPC.CalendarReplyWaits, req),
   calendarRepliesMissed: (): Promise<MissedReply[]> => ipcRenderer.invoke(IPC.CalendarRepliesMissed),
   onCalendarReplyMissed: (handler: () => void): (() => void) => {
     const listener = (): void => handler();

@@ -80,7 +80,6 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
     if (method === 'listAccounts') return main.listAccountSummaries();
     if (method === 'calendarWriteStatus') return main.calendarWriteStatus();
     if (method === 'calendarReply') return main.sendReply(req);
-    if (method === 'calendarReplyWaits') return main.replyWaits(req);
     if (method === 'calendarRepliesMissed') return main.missedReplies();
     if (method === 'calendarCreate') return main.createCalendarEvent(req);
     if (method === 'calendarEdit') return main.editCalendarEvent(req);
@@ -100,7 +99,7 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
     until: (fn, ...a) => page.waitForFunction(fn, { timeout: 9_000, polling: 40 }, ...a).then(() => true, () => false),
     shot: async (n) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, `${n}.png`) }); } },
     event: async (title) => { await page.waitForFunction((t) => document.querySelector(`.tv-event[title="${t}"]`), { timeout: 9_000 }, title); await page.evaluate((t) => document.querySelector(`.tv-event[title="${t}"]`).click(), title); await page.waitForSelector('.b-pop'); },
-    toast: () => page.waitForSelector('.wr-toast:not(.wr-wait)', { timeout: 9_000 }).then(() => ui.text('.wr-toast'), () => null),
+    toast: () => page.waitForSelector('.wr-toast', { timeout: 9_000 }).then(() => ui.text('.wr-toast'), () => null),
     pressed: () => page.evaluate(() => document.querySelector('.wr-btns [aria-pressed=true]')?.textContent ?? null),
   };
   await ui.click('week', '.b-seg button');
@@ -143,19 +142,11 @@ const scenarios = {
     await u.event('Board review');
     check('reply: three buttons, none chosen', [await u.all('.wr-btns button'), await u.pressed()], [['Yes', 'Maybe', 'No'], null]);
     const now = () => u.page.evaluate(() => [document.querySelector('.wr-btns [aria-pressed=true]')?.textContent ?? null, document.querySelectorAll('.tv-event.rsvp-needsaction[title="Board review"]').length, document.querySelectorAll('.wr-ir').length]);
-    const before = await now();
+    u.G.set((q) => (q.method === 'PATCH' ? { delay: 300 } : 'ok'));
     await u.click('Yes', '.wr-btns button');
     await sleep(60);
     check('reply: shown everywhere at once: button, calendar, left column', await now(), ['Yes', 0, 0]);
-    await sleep(1500);
-    check('reply: … while nothing is sent yet, and the bar says so', [u.G.writes.length, await u.pressed(), /Sending Yes · Board review/.test(await u.text('.wr-wait'))], [0, 'Yes', true]);
-    await u.shot('0-at-once');
-    await u.click('Undo', '.wr-wait button');
-    await sleep(60);
-    check('Undo: as it was, at once', [await now(), before.slice(0, 2)], [before, [null, 1]]);
-    await sleep(4500);
-    check('Undo: nothing was sent, still unanswered', [u.G.writes.length, await u.pressed(), await u.page.$('.wr-toast')], [0, null, null]);
-    await u.click('Yes', '.wr-btns button');
+    check('reply: … not yet called sent, and nothing to undo', [u.G.mine('a').responseStatus, await u.page.$('.wr-toast'), await u.click('Undo')], ['needsAction', null, false]);
     check('reply: then says it was sent', await u.toast(), 'Replied Yes · Board review');
     check('reply: shown, and kept at Google', [await u.pressed(), u.G.mine('a').responseStatus, u.G.writes.length], ['Yes', 'accepted', 1]);
     await sleep(700);
@@ -167,35 +158,19 @@ const scenarios = {
   async changedMind() {
     const u = await open({ seed: (G) => { G.invite('a', 'Board review', at(0, 13), 'tentative'); } });
     await u.event('Board review');
-    await u.click('Yes', '.wr-btns button');
-    await sleep(300);
-    await u.click('No', '.wr-btns button');
-    await sleep(60);
-    check('another answer while the first waits: shown at once', [await u.pressed(), /Sending No/.test(await u.text('.wr-wait'))], ['No', true]);
-    await u.toast();
-    check('… and only the last is ever sent', [u.G.writes.map((w) => w.body.attendees[0].responseStatus), await u.pressed()], [['declined'], 'No']);
-    await u.until(() => !document.querySelector('.wr-toast'));
-    await u.click('No', '.wr-btns button');
-    await sleep(100);
-    check('the answer it already has: nothing waits, nothing is said', [await u.page.$('.wr-toast'), await u.pressed(), u.G.writes.length], [null, 'No', 1]);
-    await u.click('Yes', '.wr-btns button');
-    await sleep(100);
-    await u.click('No', '.wr-btns button');
-    await sleep(5400);
-    check('back to the answer Google has: nothing waits, nothing is sent', [await u.page.$('.wr-wait'), u.G.writes.length, await u.pressed()], [null, 1, 'No']);
+    await u.click('Maybe', '.wr-btns button');
+    await sleep(500);
+    check('the answer it already has: nothing is sent, nothing is said', [await u.page.$('.wr-toast'), await u.pressed(), u.G.writes.length], [null, 'Maybe', 0]);
     // One is on its way, slowly, when another is given.
     let n = 0;
     u.G.set((q) => (q.method === 'PATCH' && ++n === 1 ? { delay: 300 } : 'ok'));
     await u.click('Yes', '.wr-btns button');
-    await u.until(() => !document.querySelector('.wr-wait'));
-    await sleep(60);
-    await u.click('Maybe', '.wr-btns button');
+    await sleep(80);
+    await u.click('No', '.wr-btns button');
     const seen = [];
-    for (let k = 0; k < 40; k++) { seen.push(await u.pressed()); await sleep(100); }
-    check('another answer while the first is on its way: shown, and stays when the first arrives', [[...new Set(seen)], u.G.mine('a').responseStatus, await u.page.$('.wr-err')], [['Maybe'], 'accepted', null]);
-    await u.until(() => !document.querySelector('.wr-wait'));
-    await u.toast();
-    check('… and Google ends with the last one', [u.G.mine('a').responseStatus, await u.pressed(), u.G.writes.length], ['tentative', 'Maybe', 3]);
+    for (let k = 0; k < 20; k++) { seen.push(await u.pressed()); await sleep(80); }
+    check('another answer while the first is on its way: shown, and stays when the first arrives', [[...new Set(seen)], await u.page.$('.wr-err')], [['No'], null]);
+    check('… and Google ends with the last one', [u.G.writes.map((w) => w.body.attendees[0].responseStatus), u.G.mine('a').responseStatus], [['accepted', 'declined'], 'declined']);
     check('changed mind: no errors', u.errors, []);
   },
 
@@ -204,7 +179,7 @@ const scenarios = {
     await u.event('Board review');
     u.G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden', delay: 250 } : 'ok'));
     await u.click('No', '.wr-btns button');
-    await u.until(() => !document.querySelector('.wr-wait'));
+    await sleep(80);
     check('on its way: still shown, not yet called sent', [await u.pressed(), await u.page.$('.wr-toast')], ['No', null]);
     await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
     check('refused: back to what Google has, and said', [await u.pressed(), await u.page.$$eval('.tv-event.rsvp-tentative[title="Board review"]', (x) => x.length), /^Not sent\..*Your reply is still Maybe\./.test(await u.text('.b-pop .wr-err')), await u.page.$('.wr-toast')], ['Maybe', 1, true, null]);
@@ -240,17 +215,42 @@ const scenarios = {
   async note() {
     const u = await open({ seed: (G) => G.invite('a', 'Board review', at(0, 13)) });
     await u.event('Board review');
+    const offered = () => u.all('.b-pop .wr-series button');
+    check('note: not offered before an answer', await offered(), []);
+    await u.click('Yes', '.wr-btns button');
+    await u.toast();
+    check('note: nor after a Yes', await offered(), []);
     await u.click('No', '.wr-btns button');
-    await u.page.waitForSelector('.wr-wait');
-    await u.click('Add a note', '.wr-wait button');
-    await u.page.waitForSelector('.wr-w2 input');
-    await u.page.type('.wr-w2 input', 'On leave, sorry');
-    await sleep(5500);
-    check('note: writing one stops the clock, and its keys do nothing else', [u.G.writes.length, await u.page.$eval('.b-seg .on', (e) => e.textContent)], [0, 'week']);
+    await u.until(() => /Replied No/.test(document.querySelector('.wr-toast')?.innerText));
+    check('note: offered after a No', await offered(), ['Add a note']);
+    await u.shot('2-note-offered');
+    await u.click('Add a note', '.b-pop button');
+    await u.page.waitForSelector('.wr-note input');
+    await u.page.keyboard.type('On leave, sorry');
+    check('note: its keys do nothing else, and nothing is sent yet', [u.G.writes.length, await u.page.$eval('.b-seg .on', (e) => e.textContent), !!(await u.page.$('.b-pop'))], [2, 'week', true]);
     await u.shot('2-note');
     await u.page.keyboard.press('Enter');
-    await u.toast();
-    check('note: sent with the reply', [u.G.mine('a').responseStatus, u.G.mine('a').comment, u.G.writes.length], ['declined', 'On leave, sorry', 1]);
+    await u.until(() => /Note sent/.test(document.querySelector('.wr-toast')?.innerText));
+    check('note: sent with the same answer', [await u.text('.wr-toast'), u.G.mine('a').responseStatus, u.G.mine('a').comment, u.G.writes.length], ['Note sent with No · Board review', 'declined', 'On leave, sorry', 3]);
+    check('note: the field is gone, another can be added', [await u.page.$('.wr-note'), await offered()], [null, ['Add a note']]);
+    await u.click('Add a note', '.b-pop button');
+    await u.page.waitForSelector('.wr-note input');
+    await u.page.keyboard.type('x');
+    await u.page.keyboard.press('Escape');
+    await sleep(100);
+    check('note: Esc puts away the field only, sending nothing', [await u.page.$('.wr-note'), !!(await u.page.$('.b-pop')), u.G.writes.length], [null, true, 3]);
+    u.G.set((q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok'));
+    await u.click('Add a note', '.b-pop button');
+    await u.page.waitForSelector('.wr-note input');
+    await u.page.keyboard.type('Second');
+    await u.click('Send', '.wr-note button');
+    await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+    check('note: refused, said so, the answer stands', [/^Not sent\..*Your reply is still No\./.test(await u.text('.b-pop .wr-err')), await u.pressed()], [true, 'No']);
+    u.G.set('ok');
+    await u.click('Try again', '.b-pop .wr-err button');
+    await u.until(() => !document.querySelector('.wr-err') && /Note sent/.test(document.querySelector('.wr-toast')?.innerText));
+    check('note: tried again, with its words', u.G.mine('a').comment, 'Second');
+    check('note: no errors', u.errors, []);
   },
 
   async series() {
@@ -260,11 +260,9 @@ const scenarios = {
     await u.shot('3-this-date');
     await u.page.evaluate(() => { window.__opened = []; window.open = (url) => { window.__opened.push(url); return null; }; });
     await u.click('Answer the whole series in Google Calendar', '.b-pop button');
-    check('… the link opens that date at Google, as that account, and sends nothing', [await u.page.evaluate(() => window.__opened), u.G.writes.length, await u.page.$('.wr-wait')], [['https://www.google.com/calendar/event?eid=s_0&authuser=work%40example.com'], 0, null]);
+    check('… the link opens that date at Google, as that account, and sends nothing', [await u.page.evaluate(() => window.__opened), u.G.writes.length, await u.page.$('.wr-toast')], [['https://www.google.com/calendar/event?eid=s_0&authuser=work%40example.com'], 0, null]);
     await u.click('Maybe', '.wr-btns button');
-    await u.page.waitForSelector('.wr-wait');
-    check('series: waits with an Undo at once, and says it is this date', [/Sending Maybe · Weekly sync · this date/.test(await u.text('.wr-wait')), u.G.writes.length], [true, 0]);
-    check('… said when it is sent', await u.toast(), 'Replied Maybe · Weekly sync · this date');
+    check('series: says it is this date', await u.toast(), 'Replied Maybe · Weekly sync · this date');
     check('series: only that date', [u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus), u.G.writes.map((x) => x.eventId)], [['tentative', ...Array(4).fill('needsAction')], ['s_0']]);
     check('series: no errors', u.errors, []);
   },
@@ -276,10 +274,9 @@ const scenarios = {
     await u.shot('4-list');
     await u.page.evaluate(() => document.querySelector('[aria-label="Yes: Weekly sync"]').click());
     await sleep(100);
-    // The next one while the first still waits: the first goes out at once.
     await u.page.evaluate(() => document.querySelector('[aria-label="No: Late review"]').click());
     await sleep(60);
-    check('list: an answered one leaves it at once', [await u.page.$('[aria-label="No: Late review"]'), u.G.mine('b').responseStatus], [null, 'needsAction']);
+    check('list: an answered one leaves it at once', await u.page.$('[aria-label="No: Late review"]'), null);
     await u.until(() => /Replied No/.test(document.querySelector('.wr-toast')?.innerText));
     check('list: both answered, of the series that date only', [u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus), u.G.mine('b').responseStatus], [['accepted', ...Array(4).fill('needsAction')], 'declined']);
     const next = new Date(at(8, 13));
@@ -313,31 +310,6 @@ const scenarios = {
     check('… and no reply buttons that could not work', [await u.page.$('.wr-btns'), await u.page.$('.wr-irb'), !!(await u.page.$('.b-pop .wr-perm'))], [null, null, true]);
   },
 
-  async noteHeld() {
-    const u = await open({ seed: (G) => { G.invite('a', 'Board review', at(1, 8)); G.invite('b', 'Late review', at(1, 10)); G.invite('c', 'Third review', at(1, 12)); } });
-    await u.page.waitForSelector('.wr-ir');
-    const press = (label) => u.page.evaluate((l) => document.querySelector(`[aria-label="${l}"]`).click(), label);
-    await press('No: Board review');
-    await u.page.waitForSelector('.wr-wait');
-    await u.click('Add a note', '.wr-wait button');
-    await u.page.waitForSelector('.wr-w2 input');
-    await u.page.type('.wr-w2 input', 'I can’t make');
-    await press('Yes: Late review');
-    await sleep(300);
-    check('another reply while a note is half written: held, nothing sent, the note kept', [u.G.writes.length, await u.page.$eval('.wr-w2 input', (e) => [e.value, document.activeElement === e]), /^Send or undo this one first: No · Board review/.test(await u.text('.wr-wait'))], [0, ['I can’t make', true], true]);
-    await u.shot('12-note-held');
-    await u.page.keyboard.type(' it');
-    await u.page.keyboard.press('Enter');
-    await u.toast();
-    check('… then the note goes out whole, and the other stays unanswered', [u.G.mine('a').comment, u.G.mine('b').responseStatus, u.G.writes.length], ['I can’t make it', 'needsAction', 1]);
-    await press('No: Late review');
-    await u.page.waitForSelector('.wr-wait');
-    await press('Yes: Third review');
-    await u.until(() => /Third review/.test(document.querySelector('.wr-wait')?.innerText));
-    await sleep(400);
-    check('no note being written: the first goes out at once, as asked for', [u.G.mine('b').responseStatus, u.G.mine('c').responseStatus], ['declined', 'needsAction']);
-  },
-
   async organizer() {
     const seed = (G) => G.invite('mine', 'My own review', at(0, 13), 'accepted', { attendees: [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted' }, { email: 'ann@example.com', displayName: 'Ann Lee', responseStatus: 'accepted' }] });
     const own = await open({ seed });
@@ -346,9 +318,8 @@ const scenarios = {
       ['Yes', 'You’re the organizer', null, 'Your own answer only: the meeting stays on, and no guest is emailed.']);
     await own.shot('13-organizer');
     await own.click('No', '.wr-btns button');
-    await own.page.waitForSelector('.wr-wait');
-    check('… No offers no note, there is nobody to read it', await own.page.$$eval('.wr-wait button', (b) => b.map((x) => x.textContent)), ['Undo']);
-    check('… and goes out without mail', [await own.toast(), own.G.mine('mine').responseStatus, own.G.writes.map((w) => w.sendUpdates), await own.pressed()], ['Replied No · My own review', 'declined', ['none'], 'No']);
+    check('… No goes out without mail', [await own.toast(), own.G.mine('mine').responseStatus, own.G.writes.map((w) => w.sendUpdates), await own.pressed()], ['Replied No · My own review', 'declined', ['none'], 'No']);
+    check('… and offers no note, there is nobody to read it', (await own.all('.b-pop button')).includes('Add a note'), false);
     const u = await open({ scopes: () => ['openid'], seed });
     await u.event('My own review');
     check('not allowed on this Mac: the note and the answer', [await u.page.$('.wr-btns'), await u.text('.wr-org'), await u.text('.b-rsvp')], [null, 'You’re the organizer', 'Accepted']);

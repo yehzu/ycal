@@ -194,6 +194,12 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
   check('Google has that answer already: a success, and no second mail', [r.ok, r.events?.[0].rsvp, G.writes.length], [true, 'accepted', 0]);
   check('… unless there is a note to add', [(await reply('a', 'accepted', 'Late')).ok, G.writes.length, G.mine('a').comment], [true, 1, 'Late']);
   check('… once', [(await reply('a', 'accepted', 'Late')).ok, G.writes.length], [true, 1]);
+  check('… another note is another reply', [(await reply('a', 'accepted', 'Very late')).ok, G.writes.length, G.mine('a').comment], [true, 2, 'Very late']);
+  G.set((q) => (q.method === 'PATCH' ? 503 : 'ok'));
+  const lost = await reply('a', 'accepted', 'Not coming before noon');
+  check('a note that never arrived is not called sent, though the answer is there', [lost.ok, lost.reason, G.mine('a').comment], [false, 'unknown', 'Very late']);
+  G.set((q) => (q.method === 'PATCH' ? { lost: true } : 'ok'));
+  check('… one that did arrive, unheard, is', [(await reply('a', 'accepted', 'At noon')).ok, G.mine('a').comment], [true, 'At noon']);
 }
 
 // ── shown as given, and the window or yCal goes away ────────────────────
@@ -208,47 +214,42 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
       const told = [];
       const heard = { sent: 0, missed: 0 };
       main.onReplies({ sent: () => { heard.sent++; }, unheard: (_t, body) => told.push(body), missed: () => { heard.missed++; } });
-      return { main, told, heard };
+      return { main, told, heard, userData: mac.userData };
     };
     const ask = (id, answer = 'accepted') => ({ accountId: 'work-acct', eventId: id, answer, note: '', event: { id, accountId: 'work-acct', calendarId: WORK, title: `Review ${id}`, rsvp: 'needsAction' } });
     const file = path.join(mac.userData, 'reply-outbox.json');
     return { G, run, ask, kept: () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).map((r) => r.eventId) : null), ...o };
   };
+  /** What a yCal that was killed leaves on disk. */
+  const leave = (run, ...reqs) => fs.writeFileSync(path.join(run.userData, 'reply-outbox.json'), JSON.stringify(reqs));
   const until = async (fn) => { for (let k = 0; k < 100 && !fn(); k++) await sleep(20); };
   const refuse = (q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok');
   {
     const w = await start();
     const { main, told, heard } = await w.run();
     check('nothing given: a quit waits for nothing', main.repliesBeforeQuit(), null);
-    main.replyWaits(w.ask('a'));
-    check('waiting for its Undo: on disk, not sent', [w.kept(), w.G.writes.length], [['a'], 0]);
-    main.replyWaits(null);
-    main.replyWindowGone();
-    check('undone, then the window closes: nothing is sent, nothing kept', [main.repliesBeforeQuit(), w.kept(), w.G.writes.length], [null, null, 0]);
-    main.replyWaits(w.ask('a', 'declined'));
-    main.replyWaits(w.ask('a', 'accepted'));
+    const sent = main.sendReply(w.ask('a'));
+    check('on its way: on disk', w.kept(), ['a']);
     main.replyWindowGone();
     main.replyWindowGone();
-    await main.repliesBeforeQuit();
-    check('the window closes while one waits: the last answer goes out, once', [w.G.writes.map((x) => x.body.attendees[0].responseStatus), w.kept(), told], [['accepted'], null, []]);
-    check('… and whoever follows the calendar hears of it, as of one a window sent', heard, { sent: 1, missed: 0 });
+    await sent;
+    check('the window closes meanwhile: it arrives, once, and nothing is kept', [w.G.writes.map((x) => x.body.attendees[0].responseStatus), w.kept(), told], [['accepted'], null, []]);
+    check('… and whoever follows the calendar hears of it', heard, { sent: 1, missed: 0 });
   }
   {
     const w = await start();
     const { main } = await w.run();
-    main.replyWaits(w.ask('a'));
-    const sent = main.sendReply(w.ask('a'));
-    main.replyWaits(w.ask('b', 'declined'));
+    const sent = [main.sendReply(w.ask('a')), main.sendReply(w.ask('b', 'accepted')), main.sendReply(w.ask('b', 'declined'))];
     const quit = main.repliesBeforeQuit();
-    check('a quit with one on its way and one waiting: both are waited for', [!!quit, w.G.writes.length], [true, 0]);
+    check('a quit with several on their way: it waits', [!!quit, w.G.writes.length], [true, 0]);
     await quit;
-    check('… both are at Google, each sent once', [(await sent).ok, w.G.mine('a').responseStatus, w.G.mine('b').responseStatus, w.G.writes.length, w.kept()], [true, 'accepted', 'declined', 2, null]);
+    check('… all are at Google, in order, and nothing is kept', [(await Promise.all(sent)).map((r) => r.ok), w.G.writes.map((x) => x.eventId), w.G.mine('a').responseStatus, w.G.mine('b').responseStatus, w.kept()], [[true, true, true], ['a', 'b', 'b'], 'accepted', 'declined', null]);
   }
   {
     const w = await start();
     const { main, told, heard: hooks } = await w.run();
     w.G.set(refuse);
-    main.replyWaits(w.ask('a'));
+    void main.sendReply(w.ask('a'));
     main.replyWindowGone();
     await until(() => told.length);
     check('refused with no window open: a notification says so, and it is kept', [told.length, /Review a/.test(told[0]), w.kept()], [1, true, ['a']]);
@@ -261,22 +262,23 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
   {
     const w = await start();
     const first = await w.run();
-    first.main.replyWaits(w.ask('a'));
+    leave(first, w.ask('a'));
     const { main } = await w.run();
-    check('killed while one waits: the next start says it never went out, and sends nothing by itself', [(await main.missedReplies()).map((x) => [x.req.eventId, x.result.reason]), w.G.writes.length, w.kept()], [[['a', 'offline']], 0, null]);
+    check('killed with one on its way: the next start says it never went out, and sends nothing by itself', [(await main.missedReplies()).map((x) => [x.req.eventId, x.result.reason]), w.G.writes.length, w.kept()], [[['a', 'offline']], 0, null]);
   }
   {
     const w = await start();
     const first = await w.run();
-    first.main.replyWaits(w.ask('b'));
+    leave(first, w.ask('b'), { ...w.ask('a', 'declined'), note: 'On leave' });
     w.G.mine('b').responseStatus = 'accepted';
+    w.G.mine('a').responseStatus = 'declined';
     const { main } = await w.run();
-    check('killed, but Google has the answer: nothing to say', await main.missedReplies(), []);
+    check('killed, but Google has the answer: nothing to say, unless the note is missing', (await main.missedReplies()).map((x) => [x.req.eventId, x.req.note]), [['a', 'On leave']]);
   }
   {
     const w = await start();
     const first = await w.run();
-    first.main.replyWaits(w.ask('a'));
+    leave(first, w.ask('a'));
     w.G.set(() => 'reset');
     const { main } = await w.run();
     check('killed, and Google can’t be asked: says it can’t tell', (await main.missedReplies()).map((x) => x.result.reason), ['unknown']);
@@ -286,7 +288,7 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
     const { main, heard } = await w.run();
     let patched = false;
     w.G.set((q) => { if (q.method === 'PATCH') patched = true; return patched ? 'hang' : 'ok'; });      // the write, then the look at what became of it
-    main.replyWaits(w.ask('a'));
+    void main.sendReply(w.ask('a'));
     const t = Date.now();
     await main.repliesBeforeQuit();
     const took = Date.now() - t;
