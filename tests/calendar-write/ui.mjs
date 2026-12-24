@@ -299,7 +299,8 @@ const scenarios = {
     await sleep(200);
     u.G.writes.length = 0;
     let n = 0;
-    u.G.set((q) => (q.method === 'PATCH' && ++n > 2 ? { status: 403, reason: 'forbidden' } : 'ok'));
+    // The calendar is read again only later: what is shown until then is what Google said to the reply.
+    u.G.set((q) => (q.method === 'PATCH' && ++n > 2 ? { status: 403, reason: 'forbidden' } : q.path.endsWith('/events') ? { delay: 1500 } : 'ok'));
     await u.click('No', '.wr-btns button');
     await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
     check('half-way: says how many have it and which not', /^2 of 6 dates have your reply\. Not yet: .+ and 1 more\. Google refused it.*Try again$/.test(await u.text('.b-pop .wr-err')), true);
@@ -362,6 +363,86 @@ const scenarios = {
     await o.page.keyboard.press('Escape');
     await o.event('Board review');
     check('one event: as before, no choice', [await o.page.$('.b-pop .wr-scope'), await o.page.$('.b-pop .wr-series'), (await o.all('.wr-btns button'))], [null, null, ['Yes', 'Maybe', 'No']]);
+  },
+
+  async followingAgain() {
+    const start = async (stop = 0) => {
+      const u = await open({ seed: (G) => G.weekly('s', 'Weekly sync', at(-6, 13), 9) });
+      u.of = () => u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus[0]).join('');
+      u.mails = () => u.G.writes.filter((w) => w.sendUpdates === 'all').length;
+      u.said = (what) => u.until((t) => document.querySelector('.wr-toast')?.innerText.startsWith(t), what);
+      await u.event('Weekly sync');
+      await u.click('This and following', '.b-pop button');
+      await u.says();
+      let n = 0;
+      if (stop) u.G.set((q) => (q.method === 'PATCH' && ++n > stop ? { status: 403, reason: 'forbidden' } : 'ok'));
+      return u;
+    };
+    const scenes = [async () => {
+      const u = await start(3);
+      await u.click('Yes', '.wr-btns button');
+      await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+      u.G.set('ok');
+      await u.click('Yes', '.wr-btns button');
+      await u.said('Replied Yes');
+      check('half-way, then Yes again instead of Try again: the rest, and no second mail', [u.of(), u.mails(), await u.page.$('.wr-err')], ['naaaaaaaa', 1, null]);
+    }, async () => {
+      const u = await start();
+      u.G.set((q) => (q.method === 'GET' ? { delay: 300 } : 'ok'));
+      await u.click('Yes', '.wr-btns button');
+      await u.said('Replied Yes');
+      await u.click('No', '.wr-btns button');
+      await u.said('Replied No');
+      check('a slip, corrected the moment it was through: all of them again', [await u.text('.wr-toast'), u.of()], ['Replied No · Weekly sync · this date and 7 after it', 'ndddddddd']);
+    }, async () => {
+      const u = await start();
+      u.G.set((q) => (q.method === 'PATCH' ? { delay: 80 } : 'ok'));
+      await u.click('Yes', '.wr-btns button');
+      await sleep(40);
+      await u.click('No', '.wr-btns button');
+      check('another answer while the first is on its way: shown at once', await u.pressed(), 'No');
+      await u.said('Replied No');
+      check('… and all of them have it', [u.of(), await u.page.$('.wr-err')], ['ndddddddd', null]);
+    }, async () => {
+      const u = await start();
+      u.G.set((q) => (q.method === 'PATCH' ? (/s_[4-8]$/.test(q.path) ? { status: 403, reason: 'forbidden' } : { delay: 200 }) : 'ok'));
+      await u.click('Yes', '.wr-btns button');
+      await sleep(50);
+      await u.click('This event', '.b-pop button');
+      await u.click('No', '.wr-btns button');
+      await u.said('Replied No');
+      check('this date answered by itself meanwhile, and the others stop half-way: that is still said', [await u.text('.wr-toast'), /dates have your reply\. Not yet/.test(await u.text('.b-pop .wr-err')), u.of().slice(0, 2), await u.pressed()], ['Replied No · Weekly sync · this date', true, 'nd', 'No']);
+      u.G.set('ok');
+      await u.click('Try again', '.b-pop .wr-err button');
+      await u.said('Replied Yes');
+      check('… the others tried again: this date keeps its own', [u.of(), await u.page.$('.wr-err')], ['ndaaaaaaa', null]);
+    }, async () => {
+      const u = await start(3);
+      await u.click('No', '.wr-btns button');
+      await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+      u.G.set('ok');
+      await u.click('Add a note', '.b-pop button');
+      await u.page.type('.wr-note input', 'On leave');
+      await u.click('Send', '.wr-note button');
+      await u.said('Note sent');
+      await sleep(200);
+      check('half-way, then a note: what is missing is still said, and nothing yCal wrote is called the user’s own', [/3 of 8 dates/.test(await u.text('.b-pop .wr-err')), / stay/.test((await u.says()).replace('Dates before this one stay', ''))], [true, false]);
+      check('… no errors', u.errors, []);
+    }, async () => {
+      // A series without end, and one of its dates answered elsewhere since.
+      const u = await open({ seed: (G) => G.weekly('s', 'Weekly sync', at(1, 13), 80) });
+      await u.event('Weekly sync');
+      await u.click('This and following', '.b-pop button');
+      check('no end in sight: says every date, and how many in 12 months', await u.says(), 'Answers every date from here on, 53 in the next 12 months.');
+      u.G.mine('s_2').responseStatus = 'declined';
+      await u.click('Yes', '.wr-btns button');
+      await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+      check('… not so any more: nothing is sent, and it is not offered to try the same again', [/^Not sent\. One of its dates.*Dismiss$/.test(await u.text('.b-pop .wr-err')), u.G.writes.length], [true, 0]);
+      await u.until(() => /until/.test(document.querySelector('.b-pop .wr-scope')?.innerText));
+      check('… what is said now is what can be done', /^Answers 52 dates, until .+ Later ones are left as they are\. 1 date you answered by itself stays: .+ \(No\)\.$/.test(await u.says()), true);
+      await u.shot('35-following-left');
+    }];
+    await Promise.all(scenes.map((f) => f()));
   },
 
   async list() {

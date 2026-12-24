@@ -3,22 +3,21 @@
 import { useEffect, useState } from 'react';
 import type { CalendarEvent } from '@shared/types';
 import { ANSWER_WORD, asAccount, type FollowingAnswer, type InviteAnswer } from '@shared/calendarWrite';
-import { eventKey, useWrite, type ReplyError } from '../calendarWrite';
+import { eventKey, keyOf, useWrite, type ReplyError } from '../calendarWrite';
 import { DOW_SHORT, MONTH_SHORT, formatTime } from '../dates';
 
 const ANSWERS: InviteAnswer[] = ['accepted', 'tentative', 'declined'];
 const MARK: Record<InviteAnswer, string> = { accepted: '✓', tentative: '?', declined: '✕' };
 
-function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?: boolean }) {
+function ReplyProblem({ err, dismiss }: { err: ReplyError; dismiss?: boolean }) {
   const w = useWrite()!;
-  if (!err) return null;
   return (
     <div className="wr-err" role="alert">
       <span>{err.text}</span>
       {err.permission
         ? <button onClick={w.signInAgain}>Sign in again</button>
-        : <button onClick={() => w.tryAgain(err)}>Try again</button>}
-      {dismiss && <button onClick={() => w.dismiss(err)}>Dismiss</button>}
+        : !err.stale && <button onClick={() => w.tryAgain(err)}>Try again</button>}
+      {(dismiss || err.stale) && <button onClick={() => w.dismiss(err)}>Dismiss</button>}
     </div>
   );
 }
@@ -49,15 +48,14 @@ function useScope(event: CalendarEvent): Scope {
   const [following, setFollowing] = useState(false);
   const [asked, ask] = useState(0);
   const [plan, setPlan] = useState<FollowingAnswer | null>(null);
-  const { planFollowing } = w;
-  const failed = w.errors.get(eventKey(event));
-  // Looked at again once an answer is through or has failed; until then what was said stays.
+  const { planFollowing, round } = w;
+  // Looked at again with every answer; until then what was said stays.
   useEffect(() => {
     if (!following) { setPlan(null); return undefined; }
     let gone = false;
     void planFollowing(event).then((p) => { if (!gone) setPlan(p); });
     return () => { gone = true; };
-  }, [following, planFollowing, event.accountId, event.id, event.rsvp, failed, asked]);
+  }, [following, planFollowing, event.accountId, event.id, round, asked]);
   return { following, plan, choose: (f) => { setFollowing(f); ask((n) => n + 1); } };
 }
 
@@ -84,10 +82,10 @@ function ScopeChoice({ event, scope }: { event: CalendarEvent; scope: Scope }) {
         )
           : (
             <p role="status">
-              {plan.more === 'set' ? `Answers every date from here on, ${plan.ids.length} in the next 12 months.`
-                : plan.ids.length === 1 ? 'Answers this date: no other goes with it.'
-                  : `Answers ${plan.ids.length} dates, until ${day(plan.last, true)}.`}
-              {plan.more === 'left' && ' Later ones are left as they are.'}
+              {plan.more && plan.whole ? `Answers every date from here on, ${plan.dates.length} in the next 12 months.`
+                : plan.dates.length === 1 ? 'Answers this date: no other goes with it.'
+                  : `Answers ${plan.dates.length} dates, until ${day(plan.last, true)}.`}
+              {plan.more && !plan.whole && ' Later ones are left as they are.'}
               {plan.kept.length > 0 && ` ${plan.kept.length === 1 ? '1 date you answered by itself stays' : `${plan.kept.length} dates you answered by themselves stay`}: ${
                 plan.kept.slice(0, 3).map((k) => `${day(k)} (${k.rsvp && k.rsvp !== 'needsAction' ? REPLIED[k.rsvp] : 'no reply'})`).join(', ')}${plan.kept.length > 3 ? ` and ${plan.kept.length - 3} more` : ''}.`}
               {plan.before && ' Dates before this one stay as they are.'}
@@ -119,7 +117,7 @@ function Reply({ event }: { event: CalendarEvent }) {
   const scope = useScope(event);
   return (
     <div className="wr-reply">
-      <ReplyProblem err={w.errors.get(eventKey(event))} />
+      {w.problems(event).map((x) => <ReplyProblem key={keyOf(x)} err={x} />)}
       <div className="wr-btns" role="group" aria-label="Your reply">
         {ANSWERS.map((a) => (
           <button
@@ -149,7 +147,7 @@ export function InviteList({ onOpen }: { onOpen: (e: CalendarEvent) => void }) {
     <section className="wr-inv" aria-label="Needs your reply">
       <div className="wr-inv-h">Needs your reply <span>{w.invites.length + others.length}</span></div>
       {others.map((x) => (
-        <div key={`err ${eventKey(x.event)}`} className="wr-ir">
+        <div key={`err ${keyOf(x)}`} className="wr-ir">
           <button className="wr-irt" onClick={() => onOpen(x.event)}><span>{x.event.title}</span></button>
           <ReplyProblem err={x} dismiss />
         </div>
@@ -183,7 +181,7 @@ function Invite({ e, onOpen }: { e: CalendarEvent; onOpen: (e: CalendarEvent) =>
         )}
       </div>
       {w.mayWrite(e.accountId) && w.canAnswerFollowing(e) ? <ScopeChoice event={e} scope={scope} /> : <WholeSeries event={e} />}
-      <ReplyProblem err={w.errors.get(eventKey(e))} />
+      {w.problems(e).map((x) => <ReplyProblem key={keyOf(x)} err={x} />)}
     </div>
   );
 }

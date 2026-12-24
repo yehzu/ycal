@@ -37,7 +37,9 @@ function all(): Entry[] {
     try { kept = JSON.parse(fs.readFileSync(file(), 'utf-8')) as AskedReply[]; } catch { /* none */ }
     // Left by a yCal that was killed, or quit before Google answered.
     entries = (Array.isArray(kept) ? kept : []).filter((r) => r?.event && r.eventId && r.accountId)
-      .map((req) => ({ req, heard: false, failed: { ok: false, reason: 'offline', message: 'yCal was closed before it went out.' } }));
+      .map((req) => ({ req, heard: false, failed: req.following
+        ? { ok: false, reason: 'partial', message: 'yCal was closed before every date had your reply. Trying again answers only the rest.' }
+        : { ok: false, reason: 'offline', message: 'yCal was closed before it went out.' } }));
   }
   return entries;
 }

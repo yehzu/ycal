@@ -4,7 +4,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AccountSummary, CalendarEvent, CalendarSummary } from '@shared/types';
 import {
-  ANSWER_WORD, canAnswer, canAnswerFollowing, organizes, unansweredInvites, whyNotEdit, withAnswer,
+  ANSWER_WORD, afterwards, alsoHaving, canAnswer, canAnswerFollowing, leaveOut, organizes, unansweredInvites, whyNotEdit, withAnswer,
   type AskedReply, type CreateRequest, type EditRequest, type Following, type FollowingAnswer, type FollowingPlan, type GuestSuggestion, type InviteAnswer, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import { fmtDate } from './dates';
@@ -38,6 +38,10 @@ export interface ReplyError {
   answer: InviteAnswer;
   note: string;
   following?: Following;
+  /** Some of it may be at Google. */
+  some: boolean;
+  /** Its dates have changed: the same again would fail again. */
+  stale: boolean;
   permission: boolean;
 }
 
@@ -56,6 +60,10 @@ export interface CalendarWrite {
   /** `plan`: the dates after it too, as was shown. */
   reply: (e: CalendarEvent, answer: InviteAnswer, plan?: FollowingPlan) => void;
   canAnswerFollowing: (e: CalendarEvent) => boolean;
+  /** Changes with every reply that starts or ends. */
+  round: unknown;
+  /** What went wrong with this event, answered by itself or with the dates after it. */
+  problems: (e: CalendarEvent) => ReplyError[];
   /** What answering the dates after it too would change. Sends nothing. */
   planFollowing: (e: CalendarEvent) => Promise<FollowingAnswer>;
   tryAgain: (x: ReplyError) => void;
@@ -89,6 +97,19 @@ const label = (x: Reply, dates: number): string => {
 };
 const request = (x: Reply, note: string): AskedReply =>
   ({ accountId: x.event.accountId, eventId: x.event.id, answer: x.answer, note, event: x.event, ...(x.following ? { following: x.following } : {}) });
+
+// An answer to one date and one from it on are two things: each has its own
+// place among what is on its way and what failed.
+const GROUP = '|following';
+export const keyOf = (x: Reply): string => `${eventKey(x.event)}${x.following ? GROUP : ''}`;
+const covers = (x: Reply, e: CalendarEvent): boolean => x.event.accountId === e.accountId && x.event.calendarId === e.calendarId
+  && (x.following ? e.id in x.following.dates : x.event.id === e.id);
+/** The last answer from a date on, kept as long as the window: what yCal gave its dates is no answer of their own. */
+interface Group extends Reply {
+  following: Following;
+  /** On its way. */
+  by: Reply | null;
+}
 const failed = (message: string): WriteResult & { ok: false } => ({ ok: false, reason: 'unknown', message });
 
 export function useCalendarWrite(p: {
@@ -110,6 +131,7 @@ export function useCalendarWrite(p: {
   const [draft, setDraftState] = useState<Draft | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const going = useRef(sending);
+  const groups = useRef<Map<string, Group>>(new Map());
   const held = useRef(false);
   const google = useRef(events);
   google.current = events;
@@ -138,20 +160,27 @@ export function useCalendarWrite(p: {
     if (!r.ok && r.reason === 'permission') void readStatus();
   }, [applyWritten, refreshEvents, readStatus]);
 
-  const failures = useRef(errors);
-  failures.current = errors;
-  const explain = useCallback(({ event, answer, following }: Reply, note: string, r: WriteResult & { ok: false }) => {
-    const { rsvp } = atGoogle(event);
+  const explain = useCallback((x: Reply, note: string, r: WriteResult & { ok: false }) => {
+    const { rsvp } = atGoogle(x.event);
     const still = rsvp && rsvp !== 'needsAction' ? `Your reply is still ${ANSWER_WORD[rsvp]}.` : 'You haven’t replied yet.';
-    change(setErrors, eventKey(event), {
-      text: r.reason === 'unknown' || r.reason === 'partial' ? r.message : `Not sent. ${r.message} ${still}`,
-      event, answer, note, permission: r.reason === 'permission', ...(following ? { following } : {}),
+    const some = r.reason === 'unknown' || r.reason === 'partial';
+    change(setErrors, keyOf(x), {
+      text: some ? r.message : `Not sent. ${r.message} ${still}`,
+      event: x.event, answer: x.answer, note, some, stale: r.reason === 'changed', permission: r.reason === 'permission', ...(x.following ? { following: x.following } : {}),
     });
   }, [atGoogle]);
   // What failed with no window to hear it: before this one opened, or since.
   useEffect(() => {
     if (!enabled) return undefined;
-    const ask = (): void => { void window.ycal.calendarRepliesMissed().then((l) => { for (const m of l) explain(m.req, m.req.note ?? '', m.result); }); };
+    const ask = (): void => {
+      void window.ycal.calendarRepliesMissed().then((l) => {
+        for (const { req, result } of l) {
+          const x: Reply = { event: req.event, answer: req.answer, ...(req.following ? { following: afterwards(req.following, req.answer, result) } : {}) };
+          if (x.following) groups.current.set(eventKey(x.event), { ...x, following: x.following, by: null });
+          explain(x, req.note ?? '', result);
+        }
+      });
+    };
     ask();
     return window.ycal.onCalendarReplyMissed(ask);
   }, [enabled, explain]);
@@ -164,48 +193,84 @@ export function useCalendarWrite(p: {
     setSending(n);
   }, []);
   const send = useCallback(async (x: Reply, note: string) => {
-    const k = eventKey(x.event);
+    const k = keyOf(x);
+    const group = eventKey(x.event);
+    if (x.following) groups.current.set(group, { ...x, following: x.following, by: x });
     setGoing(k, x);
     const r = await window.ycal.calendarReply(request(x, note))
       .catch((e: unknown) => failed(e instanceof Error ? e.message : String(e)));
     // Another answer for the same event may have followed it.
     if (going.current.get(k) === x) setGoing(k, null);
     settle(r, false);
-    if (!r.ok) { explain(x, note, r); return; }
+    let now = x;
+    const g = groups.current.get(group);
+    if (x.following && g?.by === x) {
+      // From `g`: a date answered by itself since is not in there any more.
+      now = { ...x, following: afterwards(g.following, x.answer, r) };
+      groups.current.set(group, { ...now, following: now.following!, by: null });
+    }
+    if (!r.ok) { explain(now, note, r); return; }
     change(setErrors, k, null);
     say(`${note ? 'Note sent with' : 'Replied'} ${label(x, r.events.length)}`);
   }, [say, settle, explain, setGoing]);
 
-  /** An answer to these dates that is on its way or stopped half-way: they have two answers now, and still go together. */
-  const given = useCallback((k: string): Following | undefined => {
-    const x = going.current.get(k)?.following ? going.current.get(k) : failures.current.get(k);
-    return x?.following && { ...x.following, was: [...x.following.was, x.answer] };
+  /** What is on screen for this event: Google's answer, or the last one on its way. */
+  const shownAnswer = useCallback((e: CalendarEvent): CalendarEvent['rsvp'] =>
+    [...going.current.values()].filter((x) => covers(x, e)).pop()?.answer ?? e.rsvp, []);
+  /** The dates answered from this one on before: they still go together. */
+  const given = useCallback((e: CalendarEvent): Following | undefined => {
+    const g = groups.current.get(eventKey(e));
+    return g && (g.by ? { ...g.following, dates: alsoHaving(g.following.dates, g.answer) } : g.following);
   }, []);
-  const planFollowing = useCallback((e: CalendarEvent): Promise<FollowingAnswer> =>
-    window.ycal.calendarFollowing({ accountId: e.accountId, eventId: e.id, given: given(eventKey(e)) })
-      .catch((x: unknown) => failed(x instanceof Error ? x.message : String(x))), [given]);
+  const planFollowing = useCallback((e: CalendarEvent): Promise<FollowingAnswer> => {
+    const g = given(e);
+    return window.ycal.calendarFollowing({ accountId: e.accountId, eventId: e.id, ...(g ? { given: { dates: g.dates, keep: g.keep } } : {}) })
+      .catch((x: unknown) => failed(x instanceof Error ? x.message : String(x)));
+  }, [given]);
+
+  const replyFollowing = useCallback((event: CalendarEvent, answer: InviteAnswer, plan: FollowingPlan) => {
+    const g = groups.current.get(eventKey(event));
+    if (g?.by && g.answer === answer && event.id in g.following.dates) return;      // pressed twice
+    const before = given(event);
+    // Answered by itself, or just now being so.
+    const keep = new Set([...plan.kept.map((x) => x.id), ...(before?.keep ?? []),
+      ...[...going.current.values()].filter((x) => !x.following && x.event.accountId === event.accountId).map((x) => x.event.id)]);
+    keep.delete(event.id);
+    const dates = Object.fromEntries(plan.dates.filter((x) => !keep.has(x.id))
+      .map((x) => [x.id, [...new Set([x.rsvp, ...(before?.dates[x.id] ?? [])])]]));
+    change(setErrors, eventKey(event), null);
+    change(setErrors, `${eventKey(event)}${GROUP}`, null);
+    void send({
+      event, answer,
+      following: { dates, keep: [...keep], whole: plan.whole, first: shownAnswer(event), ...(g && !g.by && g.answer === answer && g.following.told ? { told: true } : {}) },
+    }, '');
+  }, [send, given, shownAnswer]);
+
+  /** Answered by itself now: an answer to several dates that stopped half-way, or is tried again, leaves it alone. */
+  const setApart = useCallback((e: CalendarEvent, answer: InviteAnswer) => {
+    const without = <T extends Reply>(x: T): T => (x.following && x.answer !== answer && x.event.accountId === e.accountId && e.id in x.following.dates
+      ? { ...x, following: leaveOut(x.following, e.id) } : x);
+    for (const [k, g] of groups.current) groups.current.set(k, without(g));
+    // One of which nothing was sent is replaced by this answer.
+    const k = `${eventKey(e)}${GROUP}`;
+    setErrors((m) => new Map([...m].filter(([at, x]) => at !== k || x.some).map(([at, x]) => [at, without(x)])));
+  }, []);
   const reply = useCallback((shown: CalendarEvent, answer: InviteAnswer, plan?: FollowingPlan) => {
     const event = atGoogle(shown);
-    const k = eventKey(event);
-    if (plan) {
-      const on = going.current.get(k);
-      if (on?.following && on.answer === answer) return;
-      const was = [...plan.was, ...(given(k)?.was ?? [])];
-      change(setErrors, k, null);
-      void send({ event, answer, following: { ids: plan.ids, was: [...new Set(was)], keep: plan.kept.map((x) => x.id), first: on?.answer ?? event.rsvp } }, '');
-      return;
-    }
-    change(setErrors, k, null);
+    if (plan) { replyFollowing(event, answer, plan); return; }
+    change(setErrors, eventKey(event), null);
     // Already the answer: nothing to send.
-    if ((going.current.get(k)?.answer ?? event.rsvp) !== answer) void send({ event, answer }, '');
-  }, [send, atGoogle, given]);
+    if (shownAnswer(event) === answer) return;
+    setApart(event, answer);
+    void send({ event, answer }, '');
+  }, [send, atGoogle, replyFollowing, shownAnswer, setApart]);
   const addNote = useCallback((shown: CalendarEvent, note: string) => {
     if (!shown.rsvp || shown.rsvp === 'needsAction' || !note.trim()) return;
     change(setErrors, eventKey(shown), null);
     void send({ event: atGoogle(shown), answer: shown.rsvp }, note);
   }, [send, atGoogle]);
 
-  const dismiss = useCallback((x: ReplyError) => change(setErrors, eventKey(x.event), null), []);
+  const dismiss = useCallback((x: ReplyError) => change(setErrors, keyOf(x), null), []);
   const tryAgain = useCallback((x: ReplyError) => { dismiss(x); void send({ event: x.event, answer: x.answer, ...(x.following ? { following: x.following } : {}) }, x.note); }, [dismiss, send]);
 
   const create = useCallback(async (req: CreateRequest) => {
@@ -238,9 +303,8 @@ export function useCalendarWrite(p: {
   const minute = Math.floor(p.now.getTime() / 60_000);
   const shown = useMemo(() => {
     if (sending.size === 0) return events;
-    const over = new Map<string, Reply>();
-    for (const x of sending.values()) for (const id of x.following?.ids ?? [x.event.id]) over.set(eventKey({ accountId: x.event.accountId, id }), x);
-    return events.map((e) => { const x = over.get(eventKey(e)); return x && x.event.calendarId === e.calendarId ? withAnswer(e, x.answer) : e; });
+    const all = [...sending.values()].reverse();
+    return events.map((e) => { const x = all.find((y) => covers(y, e)); return x ? withAnswer(e, x.answer) : e; });
   }, [events, sending]);
   const invites = useMemo(() => (enabled ? unansweredInvites(shown, calendars, minute * 60_000) : []), [enabled, shown, calendars, minute]);
 
@@ -251,6 +315,7 @@ export function useCalendarWrite(p: {
     organizes: (e) => organizes(e, calendars),
     signInAgain: () => { void signIn().then(readStatus); },
     canAnswerFollowing: (e) => canAnswerFollowing(e, calendars, minute * 60_000),
+    round: sending, problems: (e) => [errors.get(eventKey(e)), errors.get(`${eventKey(e)}${GROUP}`)].filter((x) => !!x),
     errors, reply, planFollowing, tryAgain, dismiss, addNote,
     invites, toast, draft,
     whyNotEdit: (e) => whyNotEdit(e, calendars, minute * 60_000),
@@ -260,7 +325,7 @@ export function useCalendarWrite(p: {
     closeDraft: () => setDraftState(null),
     create, edit,
     guests: () => window.ycal.calendarGuests(),
-  }), [enabled, shown, calendars, accounts, status, signIn, readStatus, errors, reply, planFollowing, tryAgain, dismiss, addNote, invites, toast, draft, create, edit, open, openEdit, holdDraft, minute]);
+  }), [enabled, shown, sending, calendars, accounts, status, signIn, readStatus, errors, reply, planFollowing, tryAgain, dismiss, addNote, invites, toast, draft, create, edit, open, openEdit, holdDraft, minute]);
 }
 
 /** A new event on `day`: at the next full hour today, else 9:00. */

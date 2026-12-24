@@ -155,12 +155,14 @@ for (const [name, rule, want, sent] of [
 // ── this date and the ones after it ─────────────────────────────────────
 {
   const PLAN = (main, eventId, given) => main.planFollowing({ accountId: 'work-acct', eventId, given });
-  /** As the window asks for it: what the plan said goes along. */
-  const following = async (main, eventId, answer, { first = 'needsAction', plan } = {}) => {
+  /** As the window asks for it: what the plan said, and what is known of an earlier try. */
+  const as = (p, first = 'needsAction', more = {}) => ({ dates: Object.fromEntries(p.dates.map((d) => [d.id, [d.rsvp]])), keep: p.kept.map((k) => k.id), whole: p.whole, first, ...more });
+  const following = async (main, eventId, answer, { first, plan, more } = {}) => {
     const p = plan ?? await PLAN(main, eventId);
-    const f = { ids: p.ids, was: p.was, keep: p.kept.map((k) => k.id), first };
-    const ask = () => main.replyToInvite({ accountId: 'work-acct', eventId, answer, following: f });
-    return { plan: p, f, ask, r: await ask() };
+    const f = as(p, first, more);
+    const ask = (g = f) => main.replyToInvite({ accountId: 'work-acct', eventId, answer, following: g });
+    const r = await ask();
+    return { plan: p, f, ask, r, then: main.afterwards(f, answer, r) };
   };
   const all_ = (G) => G.data.events.filter((e) => e.recurringEventId === 's').map((e) => G.mine(e.id).responseStatus[0]).join('');
   const sent = (G) => G.writes.map((x) => [x.eventId, x.sendUpdates]);
@@ -169,7 +171,7 @@ for (const [name, rule, want, sent] of [
     const { G, main, shown } = await world();
     G.weekly('s', 'Weekly', T0, 5);
     const plan = await PLAN(main, 's_0');
-    check('following, a series nothing was said to yet: the plan', plan, { ok: true, ids: ['s_0', 's_1', 's_2', 's_3', 's_4'], was: ['needsAction'], last: { start: new Date(T0 + 4 * W).toISOString(), allDay: false }, kept: [], more: 'none', before: false });
+    check('following, a series nothing was said to yet: the plan', plan, { ok: true, dates: [0, 1, 2, 3, 4].map((k) => ({ id: `s_${k}`, rsvp: 'needsAction' })), last: { start: new Date(T0 + 4 * W).toISOString(), allDay: false }, kept: [], whole: true, more: false, before: false });
     check('… looking at it writes nothing', G.writes.length, 0);
     const { r } = await following(main, 's_0', 'accepted');
     check('… one write, to the series, one mail', [r.ok, r.events.length, sent(G), all_(G)], [true, 5, [['s', 'all']], 'aaaaa']);
@@ -180,7 +182,7 @@ for (const [name, rule, want, sent] of [
     const { G, main } = await world();
     G.weekly('s', 'Weekly', T0 - 2 * W, 7, (k) => (k === 0 ? 'accepted' : 'needsAction'));
     const { r, plan } = await following(main, 's_2', 'declined');
-    check('dates before it, answered or not, stay as they are', [r.ok, all_(G), plan.ids.length, plan.before], [true, 'anddddd', 5, true]);
+    check('dates before it, answered or not, stay as they are', [r.ok, all_(G), plan.dates.length, plan.before], [true, 'anddddd', 5, true]);
     check('… so date by date, never to the series, and the organizer is mailed once', [G.writes.some((x) => x.eventId === 's'), sent(G)[0], sent(G).slice(1).map((x) => x[1])], [false, ['s_2', 'all'], ['none', 'none', 'none', 'none']]);
   }
   {
@@ -189,7 +191,7 @@ for (const [name, rule, want, sent] of [
     G.mine('s_3').responseStatus = 'declined'; G.mine('s_3').comment = 'On leave';
     G.mine('s_4').responseStatus = 'needsAction'; G.mine('s_4').comment = 'Not sure yet';
     const { r, plan } = await following(main, 's_0', 'accepted');
-    check('a date answered by itself, or with a note, is named and kept', [plan.kept.map((k) => [k.id, k.rsvp]), plan.ids], [[['s_3', 'declined'], ['s_4', 'needsAction']], ['s_0', 's_1', 's_2', 's_5']]);
+    check('a date answered by itself, or with a note, is named and kept', [plan.kept.map((k) => [k.id, k.rsvp]), plan.dates.map((x) => x.id)], [[['s_3', 'declined'], ['s_4', 'needsAction']], ['s_0', 's_1', 's_2', 's_5']]);
     check('… answer and note, and the series itself is not written', [r.ok, all_(G), G.mine('s_3').comment, G.mine('s_4').comment, G.writes.some((x) => x.eventId === 's')], [true, 'aaadna', 'On leave', 'Not sure yet', false]);
   }
   {
@@ -230,23 +232,23 @@ for (const [name, rule, want, sent] of [
     check('a date the organizer moved: goes along, date by date', [r.ok, all_(G), G.writes.map((x) => x.eventId).includes('s')], [true, 'aaaa', false]);
   }
   for (const [name, n, every, start, want] of [
-    ['weekly for years, new', 80, 7, T0, { ids: 53, more: 'set', writes: [['s', 'all']] }],
-    ['weekly for years, begun', 80, 7, T0 - 14 * DAY, { ids: 53, more: 'left', writes: 53 }],
-    ['every day, new', 400, 1, T0, { ids: 366, more: 'set', writes: [['s', 'all']] }],
+    ['weekly for years, new', 80, 7, T0, { ids: 53, more: [true, true], writes: [['s', 'all']] }],
+    ['weekly for years, begun', 80, 7, T0 - 14 * DAY, { ids: 53, more: [true, false], writes: 53 }],
+    ['every day, new', 400, 1, T0, { ids: 366, more: [true, true], writes: [['s', 'all']] }],
   ]) {
     const { G, main } = await world();
     G.pages(100);
     G.weekly('s', 'Long', start, n, () => 'needsAction', every);
     const id = `s_${Math.round((T0 - start) / DAY / every)}`;
     const { plan, r } = await following(main, id, 'accepted');
-    check(`${name}: 12 months, and what becomes of the rest is said`, [plan.ids.length, plan.more, r.ok, r.events.length, typeof want.writes === 'number' ? G.writes.length : sent(G)], [want.ids, want.more, true, want.ids, want.writes]);
-    if (want.more === 'left') check('… and is so', [G.mine('s_54').responseStatus, G.mine('s_55').responseStatus, G.mine('s_1').responseStatus], ['accepted', 'needsAction', 'needsAction']);
+    check(`${name}: 12 months, and what becomes of the rest is said`, [plan.dates.length, [plan.more, plan.whole], r.ok, r.events.length, typeof want.writes === 'number' ? G.writes.length : sent(G)], [want.ids, want.more, true, want.ids, want.writes]);
+    if (!want.more[1]) check('… and is so', [G.mine('s_54').responseStatus, G.mine('s_55').responseStatus, G.mine('s_1').responseStatus], ['accepted', 'needsAction', 'needsAction']);
   }
   {
     const { G, main } = await world();
     G.weekly('s', 'Daily', T0 - DAY, 100, () => 'needsAction', 1);
     const plan = await PLAN(main, 's_1');
-    const r = await main.replyToInvite({ accountId: 'work-acct', eventId: 's_1', answer: 'accepted', following: { ids: [], was: [], keep: [], first: 'needsAction' } });
+    const r = await main.replyToInvite({ accountId: 'work-acct', eventId: 's_1', answer: 'accepted', following: { dates: Object.fromEntries(Array.from({ length: 99 }, (_, k) => [`s_${k + 1}`, ['needsAction']])), keep: [], whole: false, first: 'needsAction' } });
     check('too many to write one by one: said before, refused after, nothing written', [plan.ok, plan.reason, /99 dates/.test(plan.message), r.reason, G.writes.length], [false, 'refused', true, 'refused', 0]);
   }
   {
@@ -266,6 +268,94 @@ for (const [name, rule, want, sent] of [
     const { r } = await following(main, 's_0', 'accepted', { plan });
     check('answered elsewhere since it was shown: kept', [r.ok, all_(G), G.writes.some((x) => x.eventId === 's')], [true, 'aada', false]);
   }
+  // What was said is what is done, whatever happened since it was said.
+  {
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0, 5, () => 'accepted');
+    G.mine('s_3').responseStatus = 'tentative';
+    const plan = await PLAN(main, 's_0');
+    G.mine('s_3').responseStatus = 'accepted';
+    const { r } = await following(main, 's_0', 'declined', { plan, first: 'accepted' });
+    check('said to stay, and by now like all the others: stays', [plan.kept.map((k) => k.id), r.ok, all_(G), G.writes.some((x) => x.eventId === 's')], [['s_3'], true, 'dddad', false]);
+  }
+  {
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0, 5);
+    const plan = await PLAN(main, 's_0');
+    for (const id of ['s', 's_0', 's_1', 's_2', 's_3', 's_4']) G.mine(id).responseStatus = 'accepted';
+    const { r } = await following(main, 's_0', 'declined', { plan });
+    check('the whole series answered elsewhere since: only the clicked date changes', [r.ok, all_(G)], [true, 'daaaa']);
+  }
+  {
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0 - W, 7);
+    G.mine('s_1').responseStatus = 'declined';
+    const plan = await PLAN(main, 's_1');
+    G.mine('s_3').responseStatus = 'declined';
+    await following(main, 's_1', 'accepted', { plan, first: 'declined' });
+    check('answered elsewhere, and as the clicked date was: still its own answer', all_(G), 'naadaaa');
+  }
+  for (const [n, own] of [[2, ['s_5']], [3, ['s_5', 's_6']], [4, ['s_5', 's_6']]]) {
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0 - 4 * W, 4 + n, () => 'accepted');
+    for (const id of own) G.mine(id).responseStatus = 'declined';
+    const { plan, r } = await following(main, 's_4', 'tentative', { first: 'accepted' });
+    check(`near its end, ${own.length} of the last ${n} answered by themselves: named and kept`, [plan.kept.map((k) => k.id), r.ok, own.every((id) => G.mine(id).responseStatus === 'declined')], [own, true, true]);
+  }
+  {
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0, 80);
+    const plan = await PLAN(main, 's_0');
+    G.mine('s_2').responseStatus = 'declined';
+    const { r } = await following(main, 's_0', 'accepted', { plan });
+    check('it said every date for good, which is not possible any more: nothing is written', [plan.whole, r.ok, r.reason, G.writes.length], [true, false, 'changed', 0]);
+  }
+  {
+    const { G, main } = await world();
+    const s = G.weekly('s', 'Weekly', T0, 80);
+    const was = structuredClone(s[2].start);
+    s[2].start = { dateTime: new Date(T0 + 2 * W + HOUR / 4).toISOString() };
+    const plan = await PLAN(main, 's_0');
+    s[2].start = was;
+    const { r } = await following(main, 's_0', 'accepted', { plan });
+    check('it said 12 months: no more than that, though the series could be answered by now', [plan.whole, plan.more, r.ok, G.mine('s_60').responseStatus], [false, true, true, 'needsAction']);
+  }
+  {
+    // Five days long, and one of them lies across the end of the 12 months.
+    const { G, main } = await world();
+    const d = (ms) => ({ date: new Date(ms).toISOString().slice(0, 10) });
+    G.weekly('s', 'Trip', T0 - W, 80).forEach((e, k) => { const ms = T0 - W + k * W; Object.assign(e, { start: d(ms), end: d(ms + 5 * DAY), originalStartTime: d(ms) }); });
+    G.pages(1);
+    const plan = await PLAN(main, 's_1');
+    check('all-day dates, one across the end of the 12 months: later ones are not forgotten', [plan.ok, plan.more, plan.last.allDay], [true, true, true]);
+  }
+  {
+    const { G, main } = await world();
+    const s = G.weekly('s', 'Weekly', T0, 6);
+    const plan = await PLAN(main, 's_2');
+    Object.assign(s[2], { start: { dateTime: new Date(T0 + W - DAY).toISOString() }, end: { dateTime: new Date(T0 + W - DAY + HOUR).toISOString() } });
+    await following(main, 's_2', 'accepted', { plan });
+    check('the clicked date was moved before an earlier one: that one was never mentioned, and stays', all_(G), 'nnaaaa');
+  }
+  {
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0, 4);
+    for (const id of ['s', 's_0', 's_1', 's_2', 's_3']) G.mine(id).comment = 'From my phone';
+    const { plan, r } = await following(main, 's_0', 'accepted');
+    check('a note on the series: its dates go along, and keep it', [plan.dates.length, r.ok, all_(G), G.writes.some((x) => x.eventId === 's'), G.mine('s_2').comment], [4, true, 'aaaa', false, 'From my phone']);
+  }
+  {
+    // Told apart after it stopped: answered by itself.
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0 - W, 9);
+    let n = 0;
+    G.set((q) => (q.method === 'PATCH' && ++n > 3 ? { status: 403, reason: 'forbidden' } : 'ok'));
+    const { ask, then } = await following(main, 's_1', 'accepted');
+    G.set('ok');
+    await main.replyToInvite({ accountId: 'work-acct', eventId: 's_1', answer: 'declined' });
+    const again = await ask(main.leaveOut(then, 's_1'));
+    check('the clicked date answered by itself, then the rest tried again: it stays', [again.ok, all_(G), G.writes.filter((x) => x.sendUpdates === 'all').length], [true, 'ndaaaaaaa', 2]);
+  }
   // Half-way: every way it can stop.
   for (const [name, rule, why] of [
     ['Google refuses', { status: 403, reason: 'forbidden' }, /Google refused it/], ['the network goes', 'reset', /Google didn’t answer/], ['no answer', 'hang', /./],
@@ -276,15 +366,15 @@ for (const [name, rule, want, sent] of [
     const plan = await PLAN(main, 's_1');
     let n = 0;
     G.set((q) => (q.method === 'PATCH' && ++n > 3 ? rule : 'ok'));
-    const { r, ask, f } = await following(main, 's_1', 'accepted', { plan });
+    const { r, ask, then } = await following(main, 's_1', 'accepted', { plan });
     const got = [...all_(G)].filter((x) => x === 'a').length;
     check(`half-way, ${name}: says how many, which not, and why`, [r.ok, r.reason, got === r.events.length && got === 3, r.message.startsWith(`${got} of 8 dates have your reply. Not yet: `), / and 2 more\. /.test(r.message), why.test(r.message)], [false, 'partial', true, true, true, true]);
     check('… those that have it are shown so, the others not', [(await shown('s_1'))?.rsvp, (await shown('s_8'))?.rsvp], ['accepted', 'needsAction']);
     G.set('ok');
-    const seen = await PLAN(main, 's_1', { ...f, was: [...f.was, 'accepted'] });
-    check('… looked at again: still the same dates', [seen.ids.length, seen.kept], [8, []]);
+    const seen = await PLAN(main, 's_1', then);
+    check('… looked at again: still the same dates', [seen.dates.length, seen.kept], [8, []]);
     const before = G.writes.length;
-    const again = await ask();
+    const again = await ask(then);
     check('… tried again: only the rest, no second mail', [again.ok, all_(G), G.writes.length - before, G.writes.filter((x) => x.sendUpdates === 'all').length], [true, 'naaaaaaaa', 5, 1]);
   }
   {
@@ -294,9 +384,9 @@ for (const [name, rule, want, sent] of [
     G.mine('s').responseStatus = 'needsAction'; G.mine('s_5').responseStatus = 'tentative';
     let n = 0;
     G.set((q) => (q.method === 'PATCH' && ++n > 4 ? 503 : 'ok'));
-    const { f } = await following(main, 's_1', 'declined', { first: 'accepted' });
+    const { then } = await following(main, 's_1', 'declined', { first: 'accepted' });
     G.set('ok');
-    const plan = await PLAN(main, 's_1', { ...f, was: [...f.was, 'declined'] });
+    const plan = await PLAN(main, 's_1', then);
     const { r } = await following(main, 's_1', 'accepted', { plan, first: 'declined' });
     check('stopped half-way, then another answer: all of them get it, the one kept stays kept', [plan.kept.map((k) => k.id), r.ok, all_(G)], [['s_5'], true, 'naaaataa']);
   }
@@ -327,10 +417,10 @@ for (const [name, rule, want, sent] of [
     G.weekly('s', 'Weekly', T0, 4);
     const plan = await PLAN(main, 's_0');
     G.set((q) => (q.method === 'PATCH' ? { slow: true } : 'ok'));
-    const { r, ask } = await following(main, 's_0', 'accepted', { plan });
+    const { r, ask, then } = await following(main, 's_0', 'accepted', { plan });
     check('taken for the series, not shown on its dates: not called done', [r.ok, r.reason, all_(G)], [false, 'unknown', 'nnnn']);
     G.set('ok');
-    check('… tried again: done', [(await ask()).ok, all_(G)], [true, 'aaaa']);
+    check('… tried again: done, and no second mail, whether the window knew or not', [(await ask(then)).ok, all_(G), G.writes.filter((x) => x.sendUpdates === 'all').length], [true, 'aaaa', 1]);
   }
   {
     const { G, main } = await world();
@@ -339,7 +429,7 @@ for (const [name, rule, want, sent] of [
     G.weekly('p', 'Past', T0 - 3 * W, 6);
     G.invite('one', 'One date only', T0, 'needsAction', { recurringEventId: 'not-mine' });
     G.invite('a', 'Review', T0);
-    const none = { ids: [], was: [], keep: [], first: 'needsAction' };
+    const none = { dates: {}, keep: [], whole: false, first: 'needsAction' };
     const ask = (eventId) => main.replyToInvite({ accountId: 'work-acct', eventId, answer: 'declined', following: none });
     check('not for the user’s own series, a date that is over, one date of a series they are not in, or one event', [
       (await ask('s_0')).message, (await ask('p_0')).message, (await ask('one')).message, G.writes.length, (await ask('s')).message, (await ask('a')).ok, G.writes.length,
@@ -368,7 +458,7 @@ for (const [name, rule, want, sent] of [
     let sentTo = 0;
     main.onReplies({ sent: () => { sentTo++; }, unheard: (_t, x) => told.push(x), missed: () => {} });
     const plan = await PLAN(main, 's_1');
-    const f = { ids: plan.ids, was: plan.was, keep: [], first: 'needsAction' };
+    const f = as(plan);
     const req = { accountId: 'work-acct', eventId: 's_1', answer: 'accepted', note: '', following: f, event: { id: 's_1', accountId: 'work-acct', calendarId: WORK, title: 'Weekly', rsvp: 'needsAction', recurringEventId: 's' } };
     let n = 0;
     G.set((q) => (q.method === 'PATCH' && ++n > 2 ? { status: 403, reason: 'forbidden' } : 'ok'));
@@ -377,9 +467,15 @@ for (const [name, rule, want, sent] of [
     await going;
     check('stopped half-way with no window open: a notification says how far it got', [told.length, /2 of 5 dates have your reply/.test(told[0]), sentTo], [1, true, 1]);
     const m = await main.missedReplies();
-    check('… and the next window is told, with its dates', [m.length, m[0].result.reason, m[0].req.following.ids.length], [1, 'partial', 5]);
+    check('… and the next window is told, with its dates', [m.length, m[0].result.reason, Object.keys(m[0].req.following.dates).length], [1, 'partial', 5]);
     G.set('ok');
     check('… and can try again', [(await main.sendReply(m[0].req)).ok, all_(G)], [true, 'naaaaa']);
+    fs.writeFileSync(path.join(globalThis.__offline.userData, 'reply-outbox.json'), JSON.stringify([req]));
+    G.mine('s_4').responseStatus = 'needsAction';
+    const next = await launch(globalThis.__offline, bundle);
+    const left = await next.missedReplies();
+    check('killed half-way: the next start says it is not all there, and sends nothing by itself', [left.length, left[0]?.result.reason, /only the rest/.test(left[0]?.result.message), all_(G)], [1, 'partial', true, 'naaana']);
+    G.mine('s_4').responseStatus = 'accepted';
     check('asked whether Google has it: every date counts', [await main.hasReply(req), (G.mine('s_4').responseStatus = 'needsAction', await main.hasReply(req))], [true, false]);
   }
 }
