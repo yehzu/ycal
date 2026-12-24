@@ -31,7 +31,7 @@ const built = await esbuild.build({
 const {
   blocksNewRecording, takeStillInPipeline, sessionRoomCodes, judgeMeetSwitch,
   switchWorthProbing, judgeMicOverrun, judgeCodeAdoption, pickSelectedRoomCode,
-  eventForMeetTitle, eventNamedByTitle, judgeTitleSwitch, meetTitleSubject, titleSwitchSince, TITLE_UNSEEN_MAX_MS,
+  eventForMeetTitle, eventNamedByTitle, judgeTitleSwitch, meetTitleSubject, titleSwitchSince, TITLE_LOOK_GAP_MAX_MS,
   mayResumeQuitTake, mayStartAfterPick, settleWithin, pickEventForRoom, createSerialQueue,
   MEET_SWITCH_DEBOUNCE_MS, MEET_SWITCH_BACK_TTL_MS,
 } = await import(
@@ -221,8 +221,8 @@ const CASES = [
   ['which event a recording starts as: the one its title names, before its start too',
     () => [eventNamedByTitle([event({ start: iso(NOW + 14 * MIN) })], 'Meet - Meeting B', NOW)?.id ?? null, eventNamedByTitle([event({ start: iso(NOW + 16 * MIN) })], 'Meet - Meeting B', NOW)],
     ['evB', null]],
-  ['a title out of sight: the wait goes on after a missed look, starts again after a longer gap',
-    () => [TITLE_UNSEEN_MAX_MS, TITLE_UNSEEN_MAX_MS + 1].map((gap) => titleSwitchSince({ since: NOW - 5 * MIN, lastSeenAt: NOW - gap }, NOW)).concat(titleSwitchSince(null, NOW)),
+  ['looks at a title: one wait while they follow each other, a new one after a long time without any',
+    () => [TITLE_LOOK_GAP_MAX_MS, TITLE_LOOK_GAP_MAX_MS + 1].map((gap) => titleSwitchSince({ since: NOW - 5 * MIN, lastSeenAt: NOW - gap }, NOW)).concat(titleSwitchSince(null, NOW)),
     [NOW - 5 * MIN, null, null]],
   ['declined, all-day, without a Meet link, or long over → none',
     () => [{ rsvp: 'declined' }, { allDay: true }, { meetUrl: null }, { start: iso(NOW - 120 * MIN), end: iso(NOW - 61 * MIN) }].map((o) => named([event(o)])),

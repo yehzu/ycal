@@ -34,7 +34,9 @@ const MOVED = 'a:meet-room-changed', GONE = 'inMeet-false-targetedProbe-confirme
 //   windows — the Meet windows on screen (default: the signal's own)
 //   code / tabs — what Chrome or Arc says; mic — the browser holds the mic
 //   tick — the recorder's own look instead of a detector signal
+//   then — the title a moment later, while the old recording is being stopped
 //   unanswered — Chrome or Arc timed out
+// slow: stopping takes a second, and the transcription after it goes on.
 // ev: the calendar, [id, title, from, to], instead of the one above.
 // chrome: the first meeting was joined there, so its room code is known.
 // first: the title the recording starts from.
@@ -57,9 +59,17 @@ const SCENARIOS = {
     name: 'two glances at the next meeting, twenty minutes apart: not twenty minutes there',
     steps: [[32, B, 'a'], [32.2, B, 'a', { windows: [] }], [34, null, 'a'], [40, null, 'a'], [52, B, 'a']], stops: [],
   },
-  blink: {
-    name: 'one look that misses the title does not start the minute again',
-    steps: [[32, B, 'a'], [32.3, B, 'a', { windows: [] }], [32.6, B, 'a'], [33.2, B, 'b']], stops: [MOVED],
+  peeks: {
+    name: 'three peeks at the next meeting within the minute, another tab in between: not cut; staying there is',
+    steps: [[32, B, 'a'], [32.3, B, 'a', { windows: [] }], [32.6, B, 'a'], [32.9, B, 'a', { windows: [] }], [33.2, B, 'a'], [33.8, B, 'a'], [34.3, B, 'b']], stops: [MOVED],
+  },
+  blindPeeks: {
+    name: 'the same with looks that could not see in between',
+    steps: [[32, B, 'a'], [32.3, B, 'a', { windows: null }], [32.6, B, 'a'], [32.9, B, 'a', { windows: null }], [33.2, B, 'a']], stops: [], logs: ['the windows of Some App could not be read (-1719)'],
+  },
+  backMidStop: {
+    name: 'back at the first meeting while its recording is being ended: the next one starts all the same, nothing goes unrecorded',
+    slow: true, steps: [[32, B, 'a'], [32.6, B, 'a'], [33.2, B, 'b', { tick: true, then: A }], [33.6, A, 'b'], [34, B, 'b']], stops: [MOVED],
   },
   leftEarly: {
     name: 'the meeting left early, its tab in front again during this one: not cut',
@@ -110,8 +120,13 @@ const SCENARIOS = {
     first: 'Meet - aaa-aaaa-aaa', steps: [[3, A, 'a'], ...hold(32, 34, B, 'a', { windows: [B, A] }), [35, B, 'a'], [35.6, B, 'a'], [36.2, B, 'b']], stops: [MOVED],
   },
   blind: {
-    name: 'the windows can\'t be listed: not cut',
-    steps: hold(32, 35, B, 'a', { windows: null }), stops: [], logs: ['the windows could not be listed'],
+    name: 'the windows can\'t be listed: not cut, and the log says whose',
+    steps: hold(32, 35, B, 'a', { windows: null }), stops: [], logs: ['the windows of Some App could not be read (-1719)'],
+  },
+  blindLong: {
+    name: '…and says so again after five minutes',
+    steps: [...hold(32, 33, B, 'a', { windows: null }), [37.5, B, 'a', { windows: null }]], stops: [],
+    logs: ['the windows of Some App could not be read (-1719)', 'the windows of Some App could not be read (-1719)'],
   },
   unknown: {
     name: 'a title the calendar doesn\'t have (renamed, presenting): same recording',
@@ -190,7 +205,7 @@ async function parent() {
     const { name, steps, stops, logs = [] } = SCENARIOS[sc];
     const want = { running: ['a', ...steps.map((s) => s[2])], stops, starts: stops.includes(MOVED) ? ['a', 'b'] : ['a'] };
     const ok = !err && res && same({ running: res.running, stops: res.stops, starts: res.starts }, want)
-      && same(res.log.filter((l) => l.includes('not splitting')).map((l) => l.split('not splitting: ')[1]), logs);   // said once
+      && same(res.log.filter((l) => l.includes('not splitting')).map((l) => l.split('not splitting: ')[1]), logs);
     if (ok) { pass++; console.log(`ok       ${name}`); }
     else { fail++; console.error(`FAIL     ${name}\n  want ${JSON.stringify(want)}\n  got  ${err || JSON.stringify(res)}`); }
   }
@@ -205,7 +220,7 @@ async function child(sc) {
     console.error(`STOP: HOME not switched (${HOME})`);
     process.exit(2);
   }
-  const { steps, twins, chrome, ev, first = A } = SCENARIOS[sc];
+  const { steps, twins, chrome, slow, ev, first = A } = SCENARIOS[sc];
   const USERDATA = path.join(HOME, 'userData'), STATE = path.join(HOME, '.ycal', 'recordings');
   const BIN = path.join(HOME, 'bin'), STUB = path.join(HOME, 'stub'), CALLS = path.join(HOME, 'starts');
   for (const d of [USERDATA, REC, STATE, path.join(HOME, '.ycal', 'bin'), BIN, STUB]) fs.mkdirSync(d, { recursive: true });
@@ -219,7 +234,7 @@ async function child(sc) {
 case "$1" in
   start)
     f='${REC}'/"$(date +%Y-%m-%d_%H%M)__Meeting__$2.m4a"
-    printf 'audio' > "$f"
+    ${slow ? 'head -c 3000000 /dev/zero' : "printf 'audio'"} > "$f"
     echo "$2" >> '${CALLS}'
     nohup sleep 100 >/dev/null 2>&1 &
     echo $! > '${HOME}'/"$2.capture"
@@ -227,12 +242,13 @@ case "$1" in
     echo "$f" > '${STATE}'/"$2.file"
     echo "$f" ;;
   stop)
+    ${slow ? 'sleep 1' : ':'}
     kill "$(cat '${HOME}'/"$2.capture")" 2>/dev/null
     rm -f '${STATE}'/"$2.pid" ;;
 esac
 exit 0
 `, { mode: 0o755 });
-  fs.writeFileSync(path.join(HOME, '.ycal', 'post-meet.sh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(HOME, '.ycal', 'post-meet.sh'), `#!/bin/sh\n${slow ? 'sleep 15' : ''}\nexit 1\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(BIN, 'ffmpeg'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 
   const now = Date.now();
@@ -271,7 +287,7 @@ export async function diagnoseDetection() { return {}; }
 export function extractMeetCode(url) { return meetCodeOf(url); }
 export async function probeMeetCodeOpen() { return false; }
 export async function probeRoomTabs() { return globalThis.__tabs; }
-export async function probeMeetWindowTitles() { return globalThis.__windows; }
+export async function probeMeetWindowTitles() { return globalThis.__windows ? { titles: globalThis.__windows } : { titles: null, failed: 'the windows of Some App could not be read (-1719)' }; }
 globalThis.__set = (s) => { current = { lastProbedAt: Date.now(), roomCode: null, roomTab: null, ...s }; };
 globalThis.__fire = (s) => { globalThis.__set(s); for (const cb of subs) cb(current); };
 `),
@@ -322,7 +338,7 @@ export function findEventAccount() { return 'acc-1'; }
   MR.startMeetRecorder({ isDestroyed: () => true, webContents: { send() {} } });
   globalThis.setTimeout = later;
   const ticks = [...timers];
-  const send = (title, { windows, code, tabs, unanswered = false, mic = true, tick = false } = {}) => {
+  const send = (title, { windows, code, tabs, unanswered = false, mic = true, tick = false, then } = {}) => {
     globalThis.__mic = mic;
     globalThis.__windows = windows === undefined ? (title ? [title] : []) : windows;
     globalThis.__tabs = tabs ? { codes: tabs.map((t) => ROOM[t]), activeCodes: tabs.map((t) => ROOM[t]), frontCodes: null, unanswered } : null;
@@ -332,6 +348,7 @@ export function findEventAccount() { return 'acc-1'; }
     if (!tick) return globalThis.__fire(signal);
     globalThis.__set(signal);
     for (const fn of ticks) fn();
+    if (then) setTimeout(() => send(then), 400);
   };
   send(first, chrome ? { code: 'a', tabs: ['a'] } : {});
   await until(live, 300);

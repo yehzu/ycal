@@ -31,8 +31,8 @@ import { LEFT_ROOM_TTL_MS, meetCodeOf } from './roomMode';
 
 /** How long a different room must stay detected before the recording is split. */
 export const MEET_SWITCH_DEBOUNCE_MS = 60_000;
-/** A window title out of sight for longer than this starts that wait again (titleSwitchSince). */
-export const TITLE_UNSEEN_MAX_MS = 45_000;
+/** Two looks at a window title further apart than this say nothing about the time between (titleSwitchSince). */
+export const TITLE_LOOK_GAP_MAX_MS = 45_000;
 /** A room that was switched away from is not switched back to for this long. */
 export const MEET_SWITCH_BACK_TTL_MS = LEFT_ROOM_TTL_MS;
 
@@ -331,24 +331,24 @@ export function eventForMeetTitle(
 }
 
 /**
- * Since when the new title has been on screen without a real break. Looks at
- * which it was out of sight say nothing ('unseen'), so without this two glances
- * twenty minutes apart would count as twenty minutes there. null = from now on.
+ * Since when every look has seen the new title. A look that didn't ('unseen')
+ * ends the wait, so peeks don't add up to a minute; this is for the time with
+ * no look at all (the signal lost, a probe hanging). null = from now on.
  */
 export function titleSwitchSince(
   pending: { since: number; lastSeenAt: number } | null,
   now: number,
 ): number | null {
-  return pending && now - pending.lastSeenAt <= TITLE_UNSEEN_MAX_MS ? pending.since : null;
+  return pending && now - pending.lastSeenAt <= TITLE_LOOK_GAP_MAX_MS ? pending.since : null;
 }
 
 /**
  * judgeMeetSwitch for a signal that is only a window title. `signalCode` is
  * the room of the event that title names (eventForMeetTitle).
- *   'unseen' — the new title is not on screen right now: no evidence either
- *              way, so a switch being confirmed is neither advanced nor
- *              dropped. (The detector repeats its last title for up to 90 s
- *              after the window is gone, and another tab in front hides it.)
+ *   'unseen' — the new title is not on screen right now, or the look failed:
+ *              its minute starts again. (The detector repeats its last title
+ *              for up to 90 s after the window is gone, and another tab in
+ *              front hides it.)
  */
 export function judgeTitleSwitch(input: MeetSwitchInput & {
   signalTitle: string | null | undefined;

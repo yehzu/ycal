@@ -433,17 +433,19 @@ export async function probeRoomTabs(): Promise<{
 // Every "Meet - …" window title on screen, in any browser. The detector's own
 // pass stops at the first one; before a recording is ended on a title alone,
 // the recorder has to know that its own meeting isn't in another window.
-// null = couldn't look, at one app's windows included: the missing one may be
-// this meeting's. Names are asked for an app at a time; one window at a time
+// titles null = couldn't look, at one app's windows included (`failed` says
+// which): the missing one may be this meeting's. Names are asked for an app at a time; one window at a time
 // takes seconds.
 const MEET_WINDOWS_PROBE = `tell application "System Events"
   set output to ""
   repeat with proc in (processes whose visible is true)
     set wnames to {}
+    set pname to "?"
     try
+      set pname to name of proc
       set wnames to name of every window of proc
     on error msg number num
-      if exists proc then error msg number num
+      if exists proc then error "the windows of " & pname & " could not be read (" & num & "): " & msg
     end try
     repeat with nameRef in wnames
       set wname to contents of nameRef
@@ -452,12 +454,12 @@ const MEET_WINDOWS_PROBE = `tell application "System Events"
   end repeat
   return output
 end tell`;
-export async function probeMeetWindowTitles(): Promise<string[] | null> {
+export async function probeMeetWindowTitles(): Promise<{ titles: string[] | null; failed?: string }> {
   try {
-    return (await runScript(MEET_WINDOWS_PROBE)).split(/[\r\n]+/).map((t) => t.trim()).filter(isMeetingTitle);
+    return { titles: (await runScript(MEET_WINDOWS_PROBE)).split(/[\r\n]+/).map((t) => t.trim()).filter(isMeetingTitle) };
   } catch (e) {
-    console.error('[meetDetector] listing the Meet windows failed:', (e as Error).message);
-    return null;
+    const msg = (e as Error).message;
+    return { titles: null, failed: (/the windows of .*?(?= \(-2700\)|$)/.exec(msg)?.[0] ?? `the windows could not be listed: ${msg}`).slice(0, 200) };
   }
 }
 

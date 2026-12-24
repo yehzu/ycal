@@ -973,18 +973,15 @@ export function judgeGraceReturn(sessionCodes: readonly string[], signalCode: st
  *    back as another meeting: the code that split decided on (from the URL,
  *    or a title that is a code even when the URL gave none) — "nearest
  *    event" could hand back the meeting just left;
- *  - tick()'s hand-over: its code, only while the signal is still that room
- *    (a signal with no code: still the window title that named the room);
+ *  - tick()'s hand-over: its code, only while the signal is still that room;
  *  - otherwise none.
  */
 export function resolveHandOffCode(input: {
   graceSplitCode: string | null | undefined;
   optsCode: string | undefined;
   signalCode: string | undefined;
-  titleHolds?: boolean;
 }): string | undefined {
   if (input.graceSplitCode) return input.graceSplitCode;
-  if (input.signalCode === undefined && input.titleHolds) return input.optsCode;
   return input.optsCode !== undefined && input.optsCode === input.signalCode ? input.signalCode : undefined;
 }
 
