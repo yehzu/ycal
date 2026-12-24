@@ -31,7 +31,7 @@ const built = await esbuild.build({
 const {
   blocksNewRecording, takeStillInPipeline, sessionRoomCodes, judgeMeetSwitch,
   switchWorthProbing, judgeMicOverrun, judgeCodeAdoption, pickSelectedRoomCode,
-  eventForMeetTitle, judgeTitleSwitch, meetTitleSubject,
+  eventForMeetTitle, eventNamedByTitle, judgeTitleSwitch, meetTitleSubject, titleSwitchSince, TITLE_UNSEEN_MAX_MS,
   mayResumeQuitTake, mayStartAfterPick, settleWithin, pickEventForRoom, createSerialQueue,
   MEET_SWITCH_DEBOUNCE_MS, MEET_SWITCH_BACK_TTL_MS,
 } = await import(
@@ -82,7 +82,8 @@ const tsw = (over = {}) => judgeTitleSwitch({
   tabs: null, differsSince: NOW - MEET_SWITCH_DEBOUNCE_MS, leftCodes: new Map(), now: NOW,
   ...over,
 });
-const named = (events, title = 'Meet - Meeting B', now = NOW) => eventForMeetTitle(events, title, now)?.event.id ?? null;
+const RECORDING = { eventId: 'evA', startedAt: NOW - 60 * MIN };
+const named = (events, title = 'Meet - Meeting B', now = NOW, current = RECORDING) => eventForMeetTitle(events, title, now, current)?.event.id ?? null;
 const pick = (events, code = B) => pickEventForRoom(events, code, NOW)?.id ?? null;
 
 // tick() at a mic-held recording's scheduled end, as wired: the switch
@@ -204,7 +205,7 @@ const CASES = [
     () => ['Meet - Weekly  sync', 'Meet – 週會', 'Meet - a - b', 'Meet', 'Meet - ', 'Weekly - Meet', null].map(meetTitleSubject),
     ['Weekly sync', '週會', 'a - b', null, null, null, null]],
   ['a title that is exactly one running event\'s → that event',
-    () => named([event({ id: 'evA', title: 'Meeting A', meetUrl: `meet.google.com/${A}` }), event()]), 'evB'],
+    () => named([event({ id: 'evA', title: 'Meeting A', meetUrl: `meet.google.com/${A}`, start: iso(NOW - 30 * MIN) }), event()]), 'evB'],
   ['a title only close to an event\'s → none',
     () => ['Meet - Meeting', 'Meet - Meeting B2', 'Meet - meeting b', 'Meeting B', null].map((t) => named([event()], t)), [null, null, null, null, null]],
   ['two meetings of that name, or its room used by a nearer event → none',
@@ -212,6 +213,17 @@ const CASES = [
       named([event({ start: iso(NOW - 20 * MIN) }), event({ id: 'near', title: 'Other', start: iso(NOW) })])], [null, null]],
   ['not before the event begins; from its start on',
     () => [named([event({ start: iso(NOW + 1) })]), named([event({ start: iso(NOW) })])], [null, 'evB']],
+  ['only a meeting that starts after the one being recorded: an earlier one, or one at the same time, is not moved on to',
+    () => [NOW - 2 * MIN, NOW - MIN, NOW].map((start) => named([event(), event({ id: 'evA', title: 'Meeting A', meetUrl: `meet.google.com/${A}`, start: iso(start) })])),
+    ['evB', null, null]],
+  ['…and with no event for the recording, after it began',
+    () => [NOW - 2 * MIN, NOW - MIN].map((startedAt) => named([event()], undefined, NOW, { eventId: 'meet-x', startedAt })), ['evB', null]],
+  ['which event a recording starts as: the one its title names, before its start too',
+    () => [eventNamedByTitle([event({ start: iso(NOW + 14 * MIN) })], 'Meet - Meeting B', NOW)?.id ?? null, eventNamedByTitle([event({ start: iso(NOW + 16 * MIN) })], 'Meet - Meeting B', NOW)],
+    ['evB', null]],
+  ['a title out of sight: the wait goes on after a missed look, starts again after a longer gap',
+    () => [TITLE_UNSEEN_MAX_MS, TITLE_UNSEEN_MAX_MS + 1].map((gap) => titleSwitchSince({ since: NOW - 5 * MIN, lastSeenAt: NOW - gap }, NOW)).concat(titleSwitchSince(null, NOW)),
+    [NOW - 5 * MIN, null, null]],
   ['declined, all-day, without a Meet link, or long over → none',
     () => [{ rsvp: 'declined' }, { allDay: true }, { meetUrl: null }, { start: iso(NOW - 120 * MIN), end: iso(NOW - 61 * MIN) }].map((o) => named([event(o)])),
     [null, null, null, null]],
@@ -224,6 +236,8 @@ const CASES = [
   ['a room open in Chrome or Arc ⇒ left to the room codes; those browsers empty → the title decides',
     () => [tsw({ tabs: { codes: [A], activeCodes: [A] } }), tsw({ tabs: { codes: [B], activeCodes: [B] } }), tsw({ tabs: { codes: [], activeCodes: [] } })],
     ['keep', 'keep', 'split']],
+  ['Chrome or Arc didn\'t answer → no evidence either way',
+    () => tsw({ tabs: { codes: [], activeCodes: [], unanswered: true } }), 'unseen'],
   ['every guard of a split by room code holds for a title too',
     () => [{ signalCode: null }, { signalCode: A }, { micInCall: null }, { micInCall: false }, { latched: true }, { startFailed: true }, { manual: true },
       { sessionCodes: [] }, { leftCodes: new Map([[B, NOW - MIN]]) }].map(tsw), Array(9).fill('keep')],

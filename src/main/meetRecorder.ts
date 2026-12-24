@@ -87,9 +87,9 @@ import {
   stopLeaves, trackTabAbsence, unknownProbeLeftToTick, ROOM_AUTO_START_MAX,
 } from '@shared/roomMode';
 import {
-  blocksNewRecording, createSerialQueue, eventForMeetTitle, judgeCodeAdoption, judgeMeetSwitch, judgeTitleSwitch, mayResumeQuitTake, meetTitleSubject,
+  blocksNewRecording, createSerialQueue, eventForMeetTitle, eventNamedByTitle, judgeCodeAdoption, judgeMeetSwitch, judgeTitleSwitch, mayResumeQuitTake, meetTitleSubject,
   judgeMicOverrun, mayStartAfterPick, pickEventForRoom, sessionRoomCodes,
-  settleWithin, switchWorthProbing, takeStillInPipeline,
+  settleWithin, switchWorthProbing, takeStillInPipeline, titleSwitchSince,
   leftRecently,
 } from '@shared/backToBack';
 import { loadRecorderMemory, saveRecorderMemory } from './recorderMemory';
@@ -424,8 +424,8 @@ function logMeetSkip(meetKey: string, reason: string, detail: string): void {
 // Back-to-back meetings (@shared/backToBack).
 // A different room detected under a running recording, and since when — the
 // split waits out MEET_SWITCH_DEBOUNCE_MS so a glance at the next meeting's
-// tab doesn't cut this one.
-let meetSwitchPending: { eventId: string; code: string; since: number } | null = null;
+// tab doesn't cut this one. lastSeenAt: the last look that saw it.
+let meetSwitchPending: { eventId: string; code: string; since: number; lastSeenAt: number } | null = null;
 // room code → when a recording was split away from it; never split back.
 const meetSwitchLeftCodes = new Map<string, number>();
 // A start is under way — mic-held or room mode, or a hand-over leading to
@@ -2120,10 +2120,12 @@ async function evaluateMeetSwitch(
   // No room code, only a window title (Zen, Firefox): the calendar says which
   // room that title is. Asked only here, so a call that stays in its own
   // meeting costs no calendar read; roomCandidates keeps one for a minute.
+  // Not for a recording whose room a browser's URL confirmed: Chrome and Arc
+  // are judged by room code, and a signal without one decides nothing.
   let target = signalCode;
   let sessionRooms = sessionCodes;
-  if (!signalCode && signal.source === 'title' && signal.micInCall === true && s.manual !== true) {
-    try { target = eventForMeetTitle(await roomCandidates(getUiSettings()), signal.title, Date.now())?.code; }
+  if (!signalCode && signal.source === 'title' && signal.micInCall === true && s.manual !== true && roomUnconfirmed.has(s.eventId)) {
+    try { target = eventForMeetTitle(await roomCandidates(getUiSettings()), signal.title, Date.now(), s)?.code; }
     catch (e) { console.error('[yCal recorder] calendar lookup for a window title failed', e); }
     if (s.state !== 'recording') return { verdict: 'keep' };
     // "Meet - abc-defg-hij" before the meeting's name appears is this room too.
@@ -2149,14 +2151,18 @@ async function evaluateMeetSwitch(
   if (s.state !== 'recording') return { verdict: 'keep' };   // stopped while the probe ran
   const pending = meetSwitchPending?.eventId === s.eventId && meetSwitchPending.code === target
     ? meetSwitchPending : null;
-  const input = { ...base, now: Date.now(), tabs, differsSince: pending?.since ?? null };
+  const now = Date.now();
+  const since = signalCode ? pending?.since ?? null : titleSwitchSince(pending, now);
+  const input = { ...base, now, tabs, differsSince: since };
   const verdict = signalCode
     ? judgeMeetSwitch(input)
     // Its event's title too: it may have started as "Meet - abc-defg-hij".
     : judgeTitleSwitch({ ...input, signalTitle: signal.title, sessionTitles: [...sessionTitles, `Meet - ${s.title}`], windowTitles });
   if (verdict === 'unseen') return { verdict: 'keep' };
-  if (verdict === 'wait' && !pending) {
-    meetSwitchPending = { eventId: s.eventId, code: target, since: input.now };
+  if (verdict === 'wait' && pending && since !== null) {
+    pending.lastSeenAt = now;
+  } else if (verdict === 'wait') {
+    meetSwitchPending = { eventId: s.eventId, code: target, since: now, lastSeenAt: now };
     rlog(`Meet room ${target}${signalCode ? '' : ' (by its window title)'} on screen while ${s.eventId} records ${sessionRooms.join(',')} — confirming before splitting`);
   } else if (verdict === 'keep') {
     clearPending();
@@ -2453,17 +2459,17 @@ async function pickEventForActiveMeet(
   // start" would hand back the meeting that was just left.
   roomCode?: string,
 ): Promise<CalendarEvent> {
-  const now = await matchActiveMeet(ui, roomCode, false);
+  const now = await matchActiveMeet(ui, signal, roomCode, false);
   if (now) return now;
   // Nothing the calendar says now fits. An event from before a calendar could
   // not be read any more may have been cancelled since, so it comes second,
   // and only for its own room when the room is known.
   const inTitle = (signal.title ?? '').replace(/^.*Meet\s*-\s*/, '');
   const known = roomCode ?? signalRoomCode(signal) ?? (isCanonicalMeetCode(inTitle) ? inTitle.trim() : undefined);
-  return await matchActiveMeet(ui, known, true) ?? synthesizeMeetEvent(signal);
+  return await matchActiveMeet(ui, signal, known, true) ?? synthesizeMeetEvent(signal);
 }
 
-async function matchActiveMeet(ui: UiSettings, roomCode: string | undefined, lastKnown: boolean): Promise<CalendarEvent | null> {
+async function matchActiveMeet(ui: UiSettings, signal: MeetSignal, roomCode: string | undefined, lastKnown: boolean): Promise<CalendarEvent | null> {
   if (roomCode) {
     try {
       return pickEventForRoom(await fetchCandidates(ui, lastKnown), roomCode, Date.now());
@@ -2477,10 +2483,13 @@ async function matchActiveMeet(ui: UiSettings, roomCode: string | undefined, las
   // end+60min] window containing now. Picks the event with the
   // closest absolute distance from now to ev.start — typically the
   // one the user is "in", even if it's delayed by 10 min or running
-  // 20 min over.
+  // 20 min over. Unless the window title is exactly one event's name: then
+  // it is that one, however much nearer the next meeting's start is.
   try {
     const candidates = await fetchCandidates(ui, lastKnown);
     const now = Date.now();
+    const named = eventNamedByTitle(candidates, signal.title, now);
+    if (named) return named;
     let best: CalendarEvent | null = null;
     let bestDist = Infinity;
     for (const ev of candidates) {

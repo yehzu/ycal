@@ -25,8 +25,8 @@ import { fileURLToPath } from 'node:url';
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SELF), '../..');
 const MIN = 60_000;
-const ROOM = { a: 'aaa-aaaa-aaa', b: 'bbb-bbbb-bbb' };
-const A = 'Meet - Alpha weekly', B = 'Meet - Beta weekly';
+const ROOM = { a: 'aaa-aaaa-aaa', b: 'bbb-bbbb-bbb', c: 'ccc-cccc-ccc' };
+const A = 'Meet - Alpha weekly', B = 'Meet - Beta weekly', C = 'Meet - Gamma weekly';
 const MOVED = 'a:meet-room-changed', GONE = 'inMeet-false-targetedProbe-confirmed-gone';
 
 // Minutes from the start of the recording. A runs 1.4 → 26.4, B 31.4 → 91.4.
@@ -34,8 +34,13 @@ const MOVED = 'a:meet-room-changed', GONE = 'inMeet-false-targetedProbe-confirme
 //   windows — the Meet windows on screen (default: the signal's own)
 //   code / tabs — what Chrome or Arc says; mic — the browser holds the mic
 //   tick — the recorder's own look instead of a detector signal
+//   unanswered — Chrome or Arc timed out
+// ev: the calendar, [id, title, from, to], instead of the one above.
 // chrome: the first meeting was joined there, so its room code is known.
 // first: the title the recording starts from.
+// The detector looks every 10 s; every half minute is enough to be "all along".
+const hold = (from, to, title, want, opts) =>
+  Array.from({ length: Math.round((to - from) * 2) + 1 }, (_, i) => [from + i / 2, title, want, opts]);
 const SCENARIOS = {
   day: {
     name: 'the day itself: the title gone for 11 min, then the next meeting, gone again for 7 min, then left — two recordings, each its own event',
@@ -45,12 +50,40 @@ const SCENARIOS = {
     stops: [MOVED, `b:${GONE}`],
   },
   hidden: {
-    name: 'the next meeting\'s tab out of sight in between: the split comes when it is seen again',
-    steps: [[32, B, 'a'], [32.4, B, 'a', { windows: [] }], [36, null, 'a'], [40, B, 'b']], stops: [MOVED],
+    name: 'the next meeting\'s tab out of sight in between: the split comes a minute after it is back',
+    steps: [[32, B, 'a'], [32.4, B, 'a', { windows: [] }], [36, null, 'a'], [40, B, 'a'], [40.6, B, 'a'], [41.2, B, 'b']], stops: [MOVED],
+  },
+  twoGlances: {
+    name: 'two glances at the next meeting, twenty minutes apart: not twenty minutes there',
+    steps: [[32, B, 'a'], [32.2, B, 'a', { windows: [] }], [34, null, 'a'], [40, null, 'a'], [52, B, 'a']], stops: [],
+  },
+  blink: {
+    name: 'one look that misses the title does not start the minute again',
+    steps: [[32, B, 'a'], [32.3, B, 'a', { windows: [] }], [32.6, B, 'a'], [33.2, B, 'b']], stops: [MOVED],
+  },
+  leftEarly: {
+    name: 'the meeting left early, its tab in front again during this one: not cut',
+    ev: [['a', 'Alpha weekly', 0.5, 60], ['c', 'Gamma weekly', -30, 30]],
+    steps: [[1, A, 'a'], ...hold(10, 13, C, 'a'), [14, A, 'a']], stops: [],
+  },
+  lateStart: {
+    name: 'started nearer to the next meeting\'s start than its own: the title says which it is, and the next one still splits',
+    ev: [['a', 'Alpha weekly', -20, 10], ['b', 'Beta weekly', 10, 70]],
+    steps: [[1, A, 'a'], [9, A, 'a'], [11, B, 'a'], [11.6, B, 'a'], [12.2, B, 'b']], stops: [MOVED],
+  },
+  overlap: {
+    name: 'a third meeting starting nearer to the split: the second recording is still the one on screen',
+    ev: [['a', 'Alpha weekly', 1, 26], ['b', 'Beta weekly', 20, 80], ['c', 'Gamma weekly', 35, 60]],
+    steps: [[32, B, 'a'], [32.6, B, 'a'], [33.2, B, 'b']], stops: [MOVED],
+  },
+  overlapTick: {
+    name: 'the same, handed over at the scheduled end',
+    ev: [['a', 'Alpha weekly', 1, 26], ['b', 'Beta weekly', 20, 80], ['c', 'Gamma weekly', 35, 60]],
+    steps: [[32, B, 'a'], [32.6, B, 'a'], [33.2, B, 'b', { tick: true }]], stops: [MOVED],
   },
   tick: {
     name: 'the scheduled end finds the next meeting on screen: handed over to its own event',
-    steps: [[32, B, 'a'], [33.2, B, 'b', { tick: true }]], stops: [MOVED],
+    steps: [[32, B, 'a'], [32.6, B, 'a'], [33.2, B, 'b', { tick: true }]], stops: [MOVED],
   },
   tickSame: {
     name: 'the scheduled end in the same meeting: extended',
@@ -58,7 +91,7 @@ const SCENARIOS = {
   },
   early: {
     name: 'the next meeting\'s room opened minutes early, then back: nothing is cut',
-    steps: [[26, B, 'a'], [27.5, B, 'a'], [31.3, B, 'a'], [31.5, A, 'a'], [35, A, 'a']], stops: [],
+    steps: [...hold(26, 31, B, 'a'), [31.3, B, 'a'], [31.5, A, 'a'], [35, A, 'a']], stops: [],
   },
   earlyStay: {
     name: 'gone over early for good: split a minute after the next meeting begins',
@@ -70,31 +103,31 @@ const SCENARIOS = {
   },
   windows: {
     name: 'both meetings in windows of their own: not cut while this one\'s is there',
-    steps: [[32, B, 'a', { windows: [B, A] }], [34, B, 'a', { windows: [B, A] }], [40, B, 'a', { windows: [B, A] }]], stops: [],
+    steps: hold(32, 35, B, 'a', { windows: [B, A] }), stops: [],
   },
   codeFirst: {
     name: 'joined under its room code, its name only later: known by both',
-    first: 'Meet - aaa-aaaa-aaa', steps: [[3, A, 'a'], [32, B, 'a', { windows: [B, A] }], [34, B, 'a', { windows: [B, A] }], [35, B, 'a'], [36.2, B, 'b']], stops: [MOVED],
+    first: 'Meet - aaa-aaaa-aaa', steps: [[3, A, 'a'], ...hold(32, 34, B, 'a', { windows: [B, A] }), [35, B, 'a'], [35.6, B, 'a'], [36.2, B, 'b']], stops: [MOVED],
   },
   blind: {
     name: 'the windows can\'t be listed: not cut',
-    steps: [[32, B, 'a', { windows: null }], [34, B, 'a', { windows: null }]], stops: [],
+    steps: hold(32, 35, B, 'a', { windows: null }), stops: [],
   },
   unknown: {
     name: 'a title the calendar doesn\'t have (renamed, presenting): same recording',
-    steps: [[32, 'Meet - Something else', 'a'], [34, 'Meet - Something else', 'a'], [35, 'Meet - aaa-aaaa-aaa', 'a'], [37, 'Meet - aaa-aaaa-aaa', 'a']], stops: [],
+    steps: [...hold(32, 34, 'Meet - Something else', 'a'), ...hold(35, 37, 'Meet - aaa-aaaa-aaa', 'a')], stops: [],
   },
   twins: {
     name: 'two events of that name: can\'t tell, not cut',
-    twins: true, steps: [[32, B, 'a'], [34, B, 'a']], stops: [],
+    twins: true, steps: hold(32, 34, B, 'a'), stops: [],
   },
   back: {
     name: 'back at the first meeting\'s window after the split: not cut again',
-    steps: [[32, B, 'a'], [33.2, B, 'b'], [34, A, 'b'], [36, A, 'b'], [40, A, 'b']], stops: [MOVED],
+    steps: [[32, B, 'a'], [32.6, B, 'a'], [33.2, B, 'b'], ...hold(34, 37, A, 'b')], stops: [MOVED],
   },
   released: {
     name: 'the mic not known to be held: a title alone cuts nothing',
-    steps: [[32, B, 'a', { mic: null }], [34, B, 'a', { mic: null }]], stops: [],
+    steps: hold(32, 34, B, 'a', { mic: null }), stops: [],
   },
   chrome: {
     name: 'Chrome / Arc: split by room code as before',
@@ -106,7 +139,19 @@ const SCENARIOS = {
   },
   chromeTwo: {
     name: 'Chrome / Arc with both rooms open and no answer which is in front: not cut, as before',
-    chrome: true, steps: [[32, B, 'a', { tabs: ['a', 'b'] }], [34, B, 'a', { tabs: ['a', 'b'] }]], stops: [],
+    chrome: true, steps: hold(32, 34, B, 'a', { tabs: ['a', 'b'] }), stops: [],
+  },
+  chromeTimeout: {
+    name: 'Chrome / Arc, the question for its tabs timing out: a title does not decide instead',
+    chrome: true, steps: hold(32, 34, B, 'a', { tabs: [], unanswered: true }), stops: [],
+  },
+  chromeAway: {
+    name: 'joined in Chrome, no room open there any more: still not decided by a title',
+    chrome: true, steps: hold(32, 34, B, 'a', { tabs: [] }), stops: [],
+  },
+  otherTimeout: {
+    name: 'Zen, with Chrome open and not answering: not cut until it does',
+    steps: [...hold(32, 34, B, 'a', { tabs: [], unanswered: true }), [34.5, B, 'a'], [35, B, 'a'], [35.6, B, 'b']], stops: [MOVED],
   },
 };
 
@@ -154,7 +199,7 @@ async function child(sc) {
     console.error(`STOP: HOME not switched (${HOME})`);
     process.exit(2);
   }
-  const { steps, twins, chrome, first = A } = SCENARIOS[sc];
+  const { steps, twins, chrome, ev, first = A } = SCENARIOS[sc];
   const USERDATA = path.join(HOME, 'userData'), STATE = path.join(HOME, '.ycal', 'recordings');
   const BIN = path.join(HOME, 'bin'), STUB = path.join(HOME, 'stub'), CALLS = path.join(HOME, 'starts');
   for (const d of [USERDATA, REC, STATE, path.join(HOME, '.ycal', 'bin'), BIN, STUB]) fs.mkdirSync(d, { recursive: true });
@@ -190,8 +235,8 @@ exit 0
     allDay: false, title, location: null, description: null, color: '#000', colorId: null, htmlLink: null,
     status: 'confirmed', eventType: 'default', rsvp: 'accepted', meetUrl: `https://meet.google.com/${room}`, attendees: [],
   });
-  const events = [event('a', 'Alpha weekly', 1.4, 26.4, ROOM.a), event('b', 'Beta weekly', 31.4, 91.4, ROOM.b)];
-  if (twins) events.push(event('b2', 'Beta weekly', 30, 60, 'ccc-cccc-ccc'));
+  const events = (ev ?? [['a', 'Alpha weekly', 1.4, 26.4], ['b', 'Beta weekly', 31.4, 91.4]]).map(([id, ...e]) => event(id, ...e, ROOM[id]));
+  if (twins) events.push(event('b2', 'Beta weekly', 30, 60, ROOM.c));
 
   const stub = (name, text) => { const f = path.join(STUB, name); fs.writeFileSync(f, text); return f; };
   const electron = stub('electron.mjs', `
@@ -266,10 +311,10 @@ export function findEventAccount() { return 'acc-1'; }
 
   MR.startMeetRecorder({ isDestroyed: () => true, webContents: { send() {} } });
   const ticks = [...timers];
-  const send = (title, { windows, code, tabs, mic = true, tick = false } = {}) => {
+  const send = (title, { windows, code, tabs, unanswered = false, mic = true, tick = false } = {}) => {
     globalThis.__mic = mic;
     globalThis.__windows = windows === undefined ? (title ? [title] : []) : windows;
-    globalThis.__tabs = tabs ? { codes: tabs.map((t) => ROOM[t]), activeCodes: tabs.map((t) => ROOM[t]), frontCodes: null } : null;
+    globalThis.__tabs = tabs ? { codes: tabs.map((t) => ROOM[t]), activeCodes: tabs.map((t) => ROOM[t]), frontCodes: null, unanswered } : null;
     const signal = title
       ? { inMeet: true, title, source: 'title', micInCall: mic, micHeldSince: now - MIN, roomCode: code ? ROOM[code] : null, tabProbe: 'ok' }
       : { inMeet: false, title: null, source: null, micInCall: null, tabProbe: 'ok' };
