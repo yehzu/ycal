@@ -264,6 +264,14 @@ const scenarios = {
       return [Math.abs((o.top + o.bottom) - (r.top + r.bottom)) < 3, o.right <= r.left, r.right <= p.right];
     }), [true, true, true]);
     await u.shot('13-organizer');
+    // A past meeting has up to three icons on the same line.
+    check('… also with minutes, a transcript and the Google link beside it', await u.page.evaluate(() => {
+      const bar = document.querySelector('.b-pop .b-pa');
+      bar.querySelectorAll('.b-ico').forEach((b) => b.remove());
+      for (let i = 0; i < 3; i++) { const b = document.createElement('button'); b.className = 'b-ico'; b.innerHTML = '<svg width="15" height="15"></svg>'; bar.prepend(b); }
+      return [bar.scrollWidth <= bar.clientWidth, document.querySelector('.b-rsvp').getBoundingClientRect().right <= bar.getBoundingClientRect().right + 0.5];
+    }), [true, true]);
+    await u.shot('14-organizer-icons');
     const off = await open({ write: { enabled: false }, seed });
     await off.event('My own review');
     check('… and nothing of it with the setting off', [await off.page.$('.wr-org'), await off.text('.b-rsvp')], [null, 'Accepted']);
