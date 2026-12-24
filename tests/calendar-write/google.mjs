@@ -3,7 +3,8 @@
 // It keeps what Google keeps apart: a series and its dates, the mail each write
 // asks for. As seen at the real one (2026-12-24): answering a series replaces
 // the answer AND the note of every date, one answered by itself too. yCal may
-// do that only where no date has either. A new start clears the guests' answers and notes, a new end
+// do that only where no date has either. An answer without a note takes
+// the old note away (2026-12-25). A new start clears the guests' answers and notes, a new end
 // doesn't; a guest sent back by address only loses theirs. (If-Match for one
 // event: as documented, not seen.)
 import { buildMain, startGoogle } from '../offline/backend.mjs';
@@ -54,7 +55,7 @@ export async function writableGoogle() {
       const apply = (e) => {
         e.etag = `"${++version}"`;
         if (json.attendeesOmitted) {
-          for (const a of json.attendees) { const t = e.attendees.find((x) => x.email === a.email); if (t && !what.ignore) Object.assign(t, a); }
+          for (const a of json.attendees) { const t = e.attendees.find((x) => x.email === a.email); if (t && !what.ignore) { delete t.comment; Object.assign(t, a); } }
         } else {
           const { attendees, ...rest } = structuredClone(json);
           const moved = rest.start && Date.parse(rest.start.dateTime) !== startOf(e);

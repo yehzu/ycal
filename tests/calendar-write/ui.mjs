@@ -428,7 +428,7 @@ const scenarios = {
       check('… no errors', u.errors, []);
     }, async () => {
       const u = await start(0, 40);
-      u.G.set((q) => (q.method === 'PATCH' ? { delay: 300 } : 'ok'));
+      u.G.set((q) => (q.method === 'PATCH' ? { delay: 60 } : 'ok'));
       await u.click('Yes', '.wr-btns button');
       await u.page.keyboard.press('Escape');
       await u.page.evaluate(() => document.querySelector('[aria-label^="Next"]').click());

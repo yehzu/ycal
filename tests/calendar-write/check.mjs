@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
-import { ROOT, TIMEOUT_MS, launch, newMac, sleep } from '../offline/backend.mjs';
+import { ROOT, TIMEOUT_MS, clock, launch, newMac, sleep } from '../offline/backend.mjs';
 import { HOME, SCOPE, WORK, buildWriter, writableGoogle } from './google.mjs';
 
 let pass = 0;
@@ -342,14 +342,14 @@ for (const [name, rule, want, sent] of [
     G.weekly('s', 'Weekly', T0, 4);
     for (const id of ['s', 's_0', 's_1', 's_2', 's_3']) G.mine(id).comment = 'From my phone';
     const { plan, r } = await following(main, 's_0', 'accepted');
-    check('a note on the series: its dates go along, and keep it', [plan.dates.length, r.ok, all_(G), G.writes.some((x) => x.eventId === 's'), G.mine('s_2').comment], [4, true, 'aaaa', false, 'From my phone']);
+    check('a note on the series: its dates go along, date by date; Google drops the note with the old answer', [plan.dates.length, r.ok, all_(G), G.writes.some((x) => x.eventId === 's'), G.mine('s_2').comment], [4, true, 'aaaa', false, undefined]);
   }
   {
     const { G, main } = await world();
     G.weekly('s', 'Weekly', T0, 4);
     G.mine('s_0').comment = 'Back at noon';
     const { r } = await following(main, 's_0', 'accepted');
-    check('a note on the clicked date itself: it stays, so the series is not written', [r.ok, all_(G), G.mine('s_0').comment, G.writes.some((x) => x.eventId === 's')], [true, 'aaaa', 'Back at noon', false]);
+    check('a note on the clicked date itself: the series is not written; Google drops the note with the old answer', [r.ok, all_(G), G.mine('s_0').comment, G.writes.some((x) => x.eventId === 's')], [true, 'aaaa', undefined, false]);
   }
   {
     // Google may send fewer at a time than it was asked for.
@@ -448,6 +448,37 @@ for (const [name, rule, want, sent] of [
     const before = G.writes.length;
     const again = await ask(then);
     check('… tried again: only the rest, no second mail', [again.ok, all_(G), G.writes.length - before, G.writes.filter((x) => x.sendUpdates === 'all').length], [true, 'naaaaaaaa', 5, 1]);
+  }
+  {
+    // Google turns many writes in a row away, as the real one does: every tenth date four times over.
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0 - W, 60);
+    const turnedAway = new Map();
+    let starts = 0; let most = 0; let refused = 0;
+    G.set((q) => {
+      if (q.method !== 'PATCH') return 'ok';
+      most = Math.max(most, ++starts - refused - G.writes.length);
+      const k = Number(q.path.split('_').pop());
+      const n = turnedAway.get(k) ?? 0;
+      if (k % 10 || n >= 4) return { delay: 2 };
+      turnedAway.set(k, n + 1); refused++;
+      return { status: 403, reason: 'rateLimitExceeded' };
+    });
+    const { plan, r } = await following(main, 's_1', 'accepted');
+    check('a year of a weekly series, turned away again and again: all of them in one go', [plan.dates.length, r.ok, all_(G)], [53, true, `n${'a'.repeat(53)}${'n'.repeat(6)}`]);
+    check('… each written once, one at a time, one mail', [G.writes.length, new Set(G.writes.map((x) => x.eventId)).size, most, G.writes.filter((x) => x.sendUpdates === 'all').length, refused], [53, 53, 1, 1, 20]);
+  }
+  {
+    // It doesn't go on for ever: three minutes for all of them.
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0 - W, 9);
+    let n = 0;
+    G.set((q) => { if (q.method !== 'PATCH' || ++n < 4) return 'ok'; clock.ahead += 60_000; return 429; });
+    const { r, ask, then } = await following(main, 's_1', 'accepted');
+    check('turned away for minutes: it stops, and says how far it got', [r.reason, n, /^3 of 8 dates have your reply\. .*too many requests/.test(r.message)], ['partial', 6, true]);
+    clock.ahead = 0;
+    G.set('ok');
+    check('… tried again: the rest, no second mail', [(await ask(then)).ok, all_(G), G.writes.filter((x) => x.sendUpdates === 'all').length], [true, 'naaaaaaaa', 1]);
   }
   {
     // Changed their mind after it stopped: the old answer is no answer of a date's own.

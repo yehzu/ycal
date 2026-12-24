@@ -21,6 +21,14 @@ type GEvent = calendar_v3.Schema$Event;
 
 /** Waits before a write Google turned away for coming too fast is sent again. */
 const BACKOFF_MS = [1_000, 2_000, 4_000];
+// Many dates at once are always too fast for Google (53 took it 77 s, seen
+// 2026-12-25): each may wait longer, all of them together no longer than this.
+const PATIENT_MS = [...BACKOFF_MS, 8_000, 16_000];
+const PATIENCE_MS = 180_000;
+/** Between two writes, once one was turned away. */
+const GAP_MS = 1_000;
+interface Pace { waits: number[]; gap: number; until: number }
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 // The library tries a request again by itself; a write is ours to repeat.
 const ONCE = { retry: false };
@@ -94,7 +102,7 @@ const selfOf = (ev: GEvent) => (ev.attendees ?? []).find((a) => a.self);
 const getEvent = async (accountId: string, eventId: string): Promise<GEvent> =>
   (await onCalendar(accountId, 'events.get', (c, o) => c.events.get({ calendarId: 'primary', eventId }, o))).data;
 
-async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, note: string, mail = true): Promise<GEvent> {
+async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, note: string, mail = true, pace: Pace = { waits: BACKOFF_MS, gap: 0, until: Infinity }): Promise<GEvent> {
   const self = selfOf(ev);
   // The organizer's own answer has nobody to go to, and no note.
   const own = !!(self?.organizer || ev.organizer?.self);
@@ -113,10 +121,13 @@ async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, no
     }, { ...o, ...ONCE }))).data;
   let sent: GEvent;
   try {
+    if (pace.gap) await pause(pace.gap);
     for (let n = 0; ; n++) {
       try { sent = await send(); break; } catch (e) {
-        if (n >= BACKOFF_MS.length || !failure(e).tooFast) throw e;
-        await new Promise((r) => setTimeout(r, BACKOFF_MS[n] * (1 + Math.random() / 2)));
+        const wait = pace.waits[n] * (1 + Math.random() / 2);
+        if (n >= pace.waits.length || !failure(e).tooFast || Date.now() + wait > pace.until) throw e;
+        pace.gap = GAP_MS;
+        await pause(wait);
       }
     }
   } catch (e) {
@@ -160,7 +171,6 @@ function inTurn<T>(fn: () => Promise<T>): Promise<T> {
 const FOLLOWING_MS = 366 * 86_400_000;
 /** More are not written one by one. */
 const MAX_DATES = 60;
-const AT_ONCE = 4;
 const PAGE = 2500;                                                          // Google's largest
 
 type When = GEvent['start'];
@@ -305,10 +315,11 @@ async function answerFollowing(accountId: string, first: GEvent, answer: InviteA
     failed = new Failed('unknown', 'Google took it for the whole series, but doesn’t show it on every date yet. Try again in a minute.');
   } else if (todo.length > 0) {
     if (todo.length > MAX_DATES) throw tooMany(todo.length);
+    const pace: Pace = { waits: PATIENT_MS, gap: 0, until: Date.now() + PATIENCE_MS };
     const one = async (e: GEvent): Promise<void> => {
       try {
         if (!calendarWriteEnabled()) throw new Failed('off', 'Replying was switched off in Settings.');
-        done.push(await answerOne(accountId, e, answer, '', !told));
+        done.push(await answerOne(accountId, e, answer, '', !told, pace));
         told = true;
       } catch (x) {
         const why = failure(x);
@@ -316,9 +327,7 @@ async function answerFollowing(accountId: string, first: GEvent, answer: InviteA
         if (why.reason !== 'gone' || e.id === first.id) failed ??= why;
       }
     };
-    do await one(todo.shift()!); while (!told && !failed && todo.length > 0);
-    const worker = async (): Promise<void> => { while (!failed && todo.length > 0) await one(todo.shift()!); };
-    await Promise.all(Array.from({ length: AT_ONCE }, worker));
+    while (!failed && todo.length > 0) await one(todo.shift()!);
   }
 
   const events = done.flatMap((e) => shapeEvent(accountId, 'primary', e) ?? []);
