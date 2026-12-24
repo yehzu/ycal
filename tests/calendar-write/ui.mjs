@@ -366,8 +366,8 @@ const scenarios = {
   },
 
   async followingAgain() {
-    const start = async (stop = 0) => {
-      const u = await open({ seed: (G) => G.weekly('s', 'Weekly sync', at(-6, 13), 9) });
+    const start = async (stop = 0, dates = 9) => {
+      const u = await open({ seed: (G) => G.weekly('s', 'Weekly sync', at(-6, 13), dates) });
       u.of = () => u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus[0]).join('');
       u.mails = () => u.G.writes.filter((w) => w.sendUpdates === 'all').length;
       u.said = (what) => u.until((t) => document.querySelector('.wr-toast')?.innerText.startsWith(t), what);
@@ -428,6 +428,55 @@ const scenarios = {
       await sleep(200);
       check('half-way, then a note: what is missing is still said, and nothing yCal wrote is called the user’s own', [/3 of 8 dates/.test(await u.text('.b-pop .wr-err')), / stay/.test((await u.says()).replace('Dates before this one stay', ''))], [true, false]);
       check('… no errors', u.errors, []);
+    }, async () => {
+      const u = await start(0, 40);
+      u.G.set((q) => (q.method === 'PATCH' ? { delay: 300 } : 'ok'));
+      await u.click('Yes', '.wr-btns button');
+      await u.page.keyboard.press('Escape');
+      await u.page.evaluate(() => document.querySelector('[aria-label^="Next"]').click());
+      await u.event('Weekly sync');
+      for (let k = 0; k < 200 && u.G.writes.length < 5; k++) await sleep(20);
+      await u.click('This and following', '.b-pop button');
+      check('from the next date on, while the first is half written: what yCal wrote so far is not the user’s own', [/^Answers 38 dates/.test(await u.says()), / by (itself|themselves) /.test(await u.says()), /a+n+$/.test(u.of().slice(1))], [true, false, true]);
+      await u.click('No', '.wr-btns button');
+      await u.said('Replied No');
+      check('from the next date on, while the first is still being written: all of those', [u.of(), await u.page.$('.wr-err')], [`na${'d'.repeat(38)}`, null]);
+    }, async () => {
+      const u = await start();
+      // On the phone; the calendar on screen hasn't heard.
+      u.G.mine('s_1').responseStatus = 'accepted';
+      await u.click('This event', '.b-pop button');
+      await u.click('This and following', '.b-pop button');
+      await u.says();
+      await u.click('Yes', '.wr-btns button');
+      await u.said('Replied Yes');
+      check('the clicked date had the answer already, unseen: the organizer hears of the others', [u.of(), u.mails()], ['naaaaaaaa', 1]);
+      const v = await start(3);
+      await v.click('Yes', '.wr-btns button');
+      await v.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+      v.G.set('ok');
+      await v.click('This event', '.b-pop button');
+      await v.click('No', '.wr-btns button');
+      await v.said('Replied No');
+      await v.click('This and following', '.b-pop button');
+      await v.says();
+      await v.click('Yes', '.wr-btns button');
+      await v.said('Replied Yes');
+      const last = v.G.writes.filter((w) => w.sendUpdates === 'all').pop();
+      check('Yes from here on, this one No, and Yes again: the last the organizer hears is Yes', [v.of(), last.body.attendees[0].responseStatus, v.mails()], ['naaaaaaaa', 'accepted', 3]);
+    }, async () => {
+      const u = await start(3);
+      await u.click('Yes', '.wr-btns button');
+      await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+      u.G.set(() => 'reset');
+      await u.click('Try again', '.b-pop .wr-err button');
+      await u.until(() => /offline|reached/.test(document.querySelector('.b-pop .wr-err')?.innerText));
+      check('half-way, then tried again offline: it is not said that nothing was sent', /^Some of its dates have your reply, others don’t yet\. /.test(await u.text('.b-pop .wr-err')), true);
+      u.G.set('ok');
+      await u.click('This event', '.b-pop button');
+      await u.click('No', '.wr-btns button');
+      await u.said('Replied No');
+      check('… and it stays when this date gets an answer of its own', /^Some of its dates/.test(await u.text('.b-pop .wr-err')), true);
     }, async () => {
       // A series without end, and one of its dates answered elsewhere since.
       const u = await open({ seed: (G) => G.weekly('s', 'Weekly sync', at(1, 13), 80) });

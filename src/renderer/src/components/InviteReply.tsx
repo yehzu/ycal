@@ -63,7 +63,14 @@ const day = (x: { start: string }, year = false): string => {
   const d = new Date(x.start);
   return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}${year ? `, ${d.getFullYear()}` : ''}`;
 };
-const REPLIED = { accepted: 'Yes', tentative: 'Maybe', declined: 'No' } as const;
+
+/** The answers these dates have now, if any has one: they are replaced. */
+function nowHave(dates: ReadonlyArray<{ rsvp: CalendarEvent['rsvp'] }>): string {
+  const n = (r: CalendarEvent['rsvp']): number => dates.filter((x) => x.rsvp === r).length;
+  const parts = ANSWERS.filter((a) => n(a) > 0).map((a) => `${n(a)} ${ANSWER_WORD[a]}`);
+  const none = dates.length - ANSWERS.reduce((k, a) => k + n(a), 0);
+  return parts.length === 0 || dates.length === 1 ? '' : ` (now ${[...parts, ...(none ? [`${none} no reply`] : [])].join(', ')})`;
+}
 
 function ScopeChoice({ event, scope }: { event: CalendarEvent; scope: Scope }) {
   const { following, plan, choose } = scope;
@@ -82,12 +89,12 @@ function ScopeChoice({ event, scope }: { event: CalendarEvent; scope: Scope }) {
         )
           : (
             <p role="status">
-              {plan.more && plan.whole ? `Answers every date from here on, ${plan.dates.length} in the next 12 months.`
+              {plan.more && plan.whole ? `Answers every date from here on, ${plan.dates.length} in the next 12 months${nowHave(plan.dates)}.`
                 : plan.dates.length === 1 ? 'Answers this date: no other goes with it.'
-                  : `Answers ${plan.dates.length} dates, until ${day(plan.last, true)}.`}
+                  : `Answers ${plan.dates.length} dates, until ${day(plan.last, true)}${nowHave(plan.dates)}.`}
               {plan.more && !plan.whole && ' Later ones are left as they are.'}
               {plan.kept.length > 0 && ` ${plan.kept.length === 1 ? '1 date you answered by itself stays' : `${plan.kept.length} dates you answered by themselves stay`}: ${
-                plan.kept.slice(0, 3).map((k) => `${day(k)} (${k.rsvp && k.rsvp !== 'needsAction' ? REPLIED[k.rsvp] : 'no reply'})`).join(', ')}${plan.kept.length > 3 ? ` and ${plan.kept.length - 3} more` : ''}.`}
+                plan.kept.slice(0, 3).map((k) => `${day(k)} (${k.rsvp && k.rsvp !== 'needsAction' ? ANSWER_WORD[k.rsvp] : 'no reply'})`).join(', ')}${plan.kept.length > 3 ? ` and ${plan.kept.length - 3} more` : ''}.`}
               {plan.before && ' Dates before this one stay as they are.'}
             </p>
           ))}

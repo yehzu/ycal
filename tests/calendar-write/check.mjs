@@ -345,6 +345,54 @@ for (const [name, rule, want, sent] of [
     check('a note on the series: its dates go along, and keep it', [plan.dates.length, r.ok, all_(G), G.writes.some((x) => x.eventId === 's'), G.mine('s_2').comment], [4, true, 'aaaa', false, 'From my phone']);
   }
   {
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0, 4);
+    G.mine('s_0').comment = 'Back at noon';
+    const { r } = await following(main, 's_0', 'accepted');
+    check('a note on the clicked date itself: it stays, so the series is not written', [r.ok, all_(G), G.mine('s_0').comment, G.writes.some((x) => x.eventId === 's')], [true, 'aaaa', 'Back at noon', false]);
+  }
+  {
+    // As a yCal that was killed would try again: it doesn't know who was told.
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0, 4);
+    G.set((q) => (q.method === 'PATCH' ? { slow: true } : 'ok'));
+    const { ask } = await following(main, 's_0', 'accepted');
+    G.set('ok');
+    check('the series has it, its dates not yet, tried again by one who doesn’t know: no second mail', [(await ask()).ok, all_(G), G.writes.filter((x) => x.sendUpdates === 'all').length], [true, 'aaaa', 1]);
+  }
+  {
+    const { G, main } = await world();
+    G.weekly('s', 'Daily', T0, 100, () => 'needsAction', 1);
+    G.set((q) => (q.method === 'PATCH' ? { slow: true } : 'ok'));
+    const { r, ask, then } = await following(main, 's_0', 'accepted');
+    const again = await ask(then);
+    check('… too many to write one by one meanwhile: not called refused, nothing more is written', [r.reason, again.reason, G.writes.length], ['unknown', 'unknown', 1]);
+  }
+  {
+    // Answered from here on, then the organizer moves the series: Google clears the answers.
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0 - W, 6);
+    G.mine('s_4').responseStatus = 'declined';
+    const { then } = await following(main, 's_1', 'accepted');
+    for (let k = 0; k < 6; k++) G.mine(`s_${k}`).responseStatus = 'needsAction';
+    const plan = await PLAN(main, 's_1', then);
+    check('the answers are gone since: they are unanswered dates like any other', [plan.dates.length, plan.kept], [5, []]);
+  }
+  {
+    const { G, main } = await world();
+    G.weekly('s', 'Weekly', T0 - W, 6);
+    G.mine('s_4').responseStatus = 'declined';
+    const one = await following(main, 's_1', 'declined');
+    check('said to stay, though it has the same answer as the others by now: still its own', (await PLAN(main, 's_1', one.then)).kept.map((k) => k.id), ['s_4']);
+    const dates = { x: ['needsAction'], y: ['needsAction'], z: ['accepted'] };
+    const f = { dates, keep: [], whole: false, first: 'needsAction' };
+    check('what is known of the dates afterwards', [
+      main.afterwards(f, 'declined', { ok: true, events: [{ id: 'x' }, { id: 'z' }] }).dates,
+      main.afterwards(f, 'declined', { ok: false, reason: 'partial', told: true, events: [{ id: 'x' }] }),
+      main.afterwards(f, 'declined', { ok: false, reason: 'offline' }).dates,
+    ], [{ x: ['declined'], z: ['declined'] }, { dates: { x: ['declined'], y: ['needsAction', 'declined'], z: ['accepted', 'declined'] }, keep: [], whole: false, first: 'needsAction', told: true }, dates]);
+  }
+  {
     // Told apart after it stopped: answered by itself.
     const { G, main } = await world();
     G.weekly('s', 'Weekly', T0 - W, 9);

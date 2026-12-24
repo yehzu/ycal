@@ -226,9 +226,11 @@ async function readSeries(accountId: string, first: GEvent, f?: Pick<Following, 
     || (answerOf(e) === answerOf(first) && others.filter((x) => answerOf(x) === answerOf(e)).length * 2 > others.length);
   const goes = (e: GEvent): boolean => {
     if (e.id === first.id) return !answer || !f?.keep.includes(e.id!);
-    if (f?.keep.includes(e.id!) || (noteThere(e) !== '' && noteThere(e) !== noteThere(master))) return false;
+    if (noteThere(e) !== '' && noteThere(e) !== noteThere(master)) return false;
+    // Its answer may be gone since: the organizer moved the series.
+    if (f?.keep.includes(e.id!) && (answer || answerOf(e) !== 'needsAction')) return false;
     const known = f?.dates[e.id!];
-    if (known) return answerOf(e) === answer || known.includes(rsvpOf(e));
+    if (known && (answerOf(e) === answer || known.includes(rsvpOf(e)))) return true;
     return !answer && together(e);
   };
   // The first one first, also beside another at the same time.
@@ -297,6 +299,8 @@ async function answerFollowing(accountId: string, first: GEvent, answer: InviteA
     const ids = new Set(s.dates.map((e) => e.id));
     done = (now ?? []).filter((e) => ids.has(e.id) && has(e));
     if (done.length < s.dates.length) failed = new Failed('unknown', `Google took it for the whole series, but ${now ? 'doesn’t show it on every date yet' : 'didn’t say for which dates'}. Sending it again is safe.`);
+  } else if (f.whole && has(s.master) && todo.length > MAX_DATES) {
+    failed = new Failed('unknown', 'Google took it for the whole series, but doesn’t show it on every date yet. Try again in a minute.');
   } else if (todo.length > 0) {
     if (todo.length > MAX_DATES) throw tooMany(todo.length);
     const one = async (e: GEvent): Promise<void> => {
