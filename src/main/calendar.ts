@@ -8,6 +8,7 @@ import { listAccounts, getAccount } from './tokenStore';
 import { NETWORK_TIMEOUT_MS, withNetworkTimeout } from './networkTimeout';
 import { findMeetRecordings, type MeetRecordingRef } from '@shared/meetImport';
 import { resolveEventAccount } from '@shared/eventAccount';
+import { withAnswer } from '@shared/calendarWrite';
 import {
   forgetAccount, keptEvents, parseSnapshot, putCalendars, putEvents, serializeSnapshot,
   type EventsSnapshot,
@@ -545,6 +546,107 @@ function isoFromGoogleDate(g: calendar_v3.Schema$EventDateTime | undefined): {
   return { iso: g.dateTime ?? new Date(0).toISOString(), allDay: false };
 }
 
+function eventRow(
+  ev: calendar_v3.Schema$Event, cal: Pick<CalendarSummary, 'id' | 'accountId' | 'color'>, colors: GoogleColors,
+): CalendarEvent {
+  const { iso: start, allDay } = isoFromGoogleDate(ev.start);
+  const { iso: end } = isoFromGoogleDate(ev.end);
+  const eventType = ev.eventType ?? 'default';
+  const workingLocation = resolveWorkingLocation(ev, eventType);
+  const meet = resolveMeet(ev);
+  const attendees = resolveAttendees(ev);
+  return {
+    id: ev.id!,
+    ...(ev.recurringEventId ? { recurringEventId: ev.recurringEventId } : {}),
+    calendarId: cal.id,
+    accountId: cal.accountId,
+    start,
+    end,
+    allDay,
+    title: ev.summary ?? '(no title)',
+    location: ev.location ?? null,
+    description: ev.description ?? null,
+    // Per-event override → per-calendar default.
+    color: ev.colorId ? colors.event[ev.colorId]?.background ?? cal.color : cal.color,
+    colorId: ev.colorId ?? null,
+    htmlLink: ev.htmlLink ?? null,
+    status: ev.status ?? 'confirmed',
+    eventType,
+    rsvp: resolveRsvp(ev),
+    ...(workingLocation ? { workingLocation } : {}),
+    ...(meet.meetUrl ? { meetUrl: meet.meetUrl } : {}),
+    ...(meet.meetLabel ? { meetLabel: meet.meetLabel } : {}),
+    ...(attendees ? { attendees } : {}),
+  };
+}
+
+// ── what src/main/calendarWrite.ts needs of this file ───────────────────
+
+/** One Google Calendar call for an account, under the usual timeout. */
+export function onCalendar<T>(
+  accountId: string, label: string, fn: (c: calendar_v3.Calendar, opts: { timeout: number }) => Promise<T>,
+): Promise<T> {
+  const acc = getAccount(accountId);
+  if (!acc) throw new Error(`Unknown account: ${accountId}`);
+  return askGoogle(acc, label, (c) => fn(c, { timeout: NETWORK_TIMEOUT_MS }));
+}
+
+export async function ownedCalendars(accountId: string): Promise<CalendarSummary[]> {
+  const lists = await readCalendarLists();
+  const why = lists.unanswered.get(accountId);
+  if (why) throw why;
+  return lists.rows.filter((c) => c.accountId === accountId && c.accessRole === 'owner');
+}
+
+/** Google's answer as the window knows events. `calendarId` may be 'primary'. */
+export function shapeEvent(accountId: string, calendarId: string, ev: calendar_v3.Schema$Event): CalendarEvent | null {
+  const mine = lastKnown().lists[accountId] ?? [];
+  const cal = mine.find((c) => (calendarId === 'primary' ? c.primary : c.id === calendarId));
+  if (!cal || !ev.id || !ev.start || !ev.end) return null;
+  return eventRow(ev, cal, colorsCache ?? lastKnown().colors ?? { event: {}, calendar: {} });
+}
+
+/** Every event kept of the accounts' own calendars (400 days). */
+export function ownEventsKept(): CalendarEvent[] {
+  const { cals, lists } = lastKnown();
+  const own = new Set(Object.values(lists).flat().filter((c) => c.primary).map((c) => `${c.accountId}|${c.id}`));
+  return Object.values(cals).filter((c) => own.has(`${c.accountId}|${c.calendarId}`)).flatMap((c) => c.events);
+}
+
+// A fetch that was already on its way when something was written answers with
+// what was there before, and would take the reply or the new event off the
+// screen again. What was written lately is laid over it.
+const WRITE_SETTLE_MS = 5_000;
+const WRITES_KEPT_MS = 60_000;
+let writes: Array<{ at: number; row: CalendarEvent; created: boolean }> = [];
+
+function recordWrites(rows: CalendarEvent[], created: boolean): void {
+  const at = Date.now();
+  const ids = new Set(rows.map((r) => r.id));
+  writes = [...writes.filter((w) => at - w.at < WRITES_KEPT_MS && !ids.has(w.row.id)), ...rows.map((row) => ({ at, row, created }))];
+  eventsCache.clear();
+  for (const row of rows) {
+    const kept = lastKnown().cals[`${row.accountId}|${row.calendarId}`];
+    if (!kept) continue;
+    if (created && !kept.events.some((e) => e.id === row.id)) kept.events = [...kept.events, row];
+    else kept.events = kept.events.map((e) => (e.id === row.id ? withAnswer(e, row.rsvp) : e));
+  }
+  saveLastKnown(true);
+}
+export const recordReplies = (rows: CalendarEvent[]): void => recordWrites(rows, false);
+export const recordCreated = (row: CalendarEvent): void => recordWrites([row], true);
+
+function withWrites(rows: CalendarEvent[], cal: CalendarSummary, askedAt: number, min: number, max: number): CalendarEvent[] {
+  const late = writes.filter((w) => w.row.accountId === cal.accountId && w.row.calendarId === cal.id && w.at + WRITE_SETTLE_MS > askedAt);
+  if (late.length === 0) return rows;
+  const by = new Map(late.map((w) => [w.row.id, w]));
+  const ids = new Set(rows.map((r) => r.id));
+  return [
+    ...rows.map((r) => { const w = by.get(r.id); return w && !w.created ? withAnswer(r, w.row.rsvp) : r; }),
+    ...late.filter((w) => w.created && !ids.has(w.row.id) && Date.parse(w.row.end) > min && Date.parse(w.row.start) < max).map((w) => w.row),
+  ];
+}
+
 export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {}): Promise<ListEventsResult> {
   // Dev-only demo data (YCAL_DEMO_DATA, unpackaged only) — never Google.
   if (isDemoMode()) {
@@ -661,6 +763,7 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
       const perCal = await Promise.allSettled(
         calList.map(async (cal) => {
           const localRows: FlatEventRow[] = [];
+          const askedAt = Date.now();
           let pageToken: string | undefined;
           do {
             const pt = pageToken;
@@ -683,42 +786,11 @@ export async function listEvents(req: ListEventsRequest, opts: ReadOptions = {})
             for (const ev of res.data.items ?? []) {
               if (!ev.id || !ev.start || !ev.end) continue;
               if (ev.status === 'cancelled') continue;
-              const { iso: startIso, allDay } = isoFromGoogleDate(ev.start);
-              const { iso: endIso } = isoFromGoogleDate(ev.end);
-              // Resolve color: per-event override → per-calendar default.
-              const eventColor = ev.colorId
-                ? colors.event[ev.colorId]?.background ?? cal.color
-                : cal.color;
-              const eventType = ev.eventType ?? 'default';
-              const workingLocation = resolveWorkingLocation(ev, eventType);
-              const meet = resolveMeet(ev);
-              const attendees = resolveAttendees(ev);
-              localRows.push({
-                id: ev.id,
-                ...(ev.recurringEventId ? { recurringEventId: ev.recurringEventId } : {}),
-                calendarId: cal.id,
-                accountId: cal.accountId,
-                start: startIso,
-                end: endIso,
-                allDay,
-                title: ev.summary ?? '(no title)',
-                location: ev.location ?? null,
-                description: ev.description ?? null,
-                color: eventColor,
-                colorId: ev.colorId ?? null,
-                htmlLink: ev.htmlLink ?? null,
-                status: ev.status ?? 'confirmed',
-                eventType,
-                rsvp: resolveRsvp(ev),
-                ...(workingLocation ? { workingLocation } : {}),
-                ...(meet.meetUrl ? { meetUrl: meet.meetUrl } : {}),
-                ...(meet.meetLabel ? { meetLabel: meet.meetLabel } : {}),
-                ...(attendees ? { attendees } : {}),
-              });
+              localRows.push(eventRow(ev, cal, colors));
             }
             pageToken = res.data.nextPageToken ?? undefined;
           } while (pageToken);
-          return localRows;
+          return withWrites(localRows, cal, askedAt, min, max);
         }),
       );
 

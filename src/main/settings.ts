@@ -207,6 +207,9 @@ export function setUiSettings(patch: Partial<UiSettings>): void {
   if (patch.recorderVoiceprint !== undefined) {
     next.recorderVoiceprint = { enabled: patch.recorderVoiceprint.enabled === true };
   }
+  if (patch.calendarWrite !== undefined) {
+    next.calendarWrite = { enabled: patch.calendarWrite.enabled === true };
+  }
   if (patch.recorderRoomSpeakers !== undefined) {
     next.recorderRoomSpeakers = { enabled: patch.recorderRoomSpeakers.enabled !== false };
   }

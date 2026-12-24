@@ -233,6 +233,14 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     patch: (_s, v) => ({ ui: { recorderVoiceprint: { enabled: v as boolean } } }),
   },
   {
+    key: 'calendarWrite.enabled',
+    type: 'boolean',
+    default: false,
+    description: 'Reply to invites and create events from yCal. Each Google account has to sign in again on each Mac (Settings → Accounts).',
+    read: (s) => s.ui.calendarWrite?.enabled,
+    patch: (_s, v) => ({ ui: { calendarWrite: { enabled: v as boolean } } }),
+  },
+  {
     key: 'recorderRoomSpeakers.enabled',
     type: 'boolean',
     default: true,

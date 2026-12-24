@@ -308,6 +308,12 @@ export interface UiSettings {
   recorderVoiceprint?: {
     enabled: boolean;
   };
+  // Replying to invites and creating events (src/main/calendarWrite.ts), the
+  // only thing that changes a Google calendar. Default off; needs a sign-in
+  // on each Mac with one more Google permission.
+  calendarWrite?: {
+    enabled: boolean;
+  };
   // Online meetings with somebody else in the user's room: tell the voices
   // on the mic apart ([Room·n] / [Unsure] beside [Me]). On unless switched
   // off (`ycal config set recorderRoomSpeakers.enabled false`); works only
@@ -958,6 +964,10 @@ export const IPC = {
   ListAccounts: 'ycal:listAccounts',
   ListCalendars: 'ycal:listCalendars',
   ListEvents: 'ycal:listEvents',
+  CalendarWriteStatus: 'ycal:calendarWriteStatus',
+  CalendarReply: 'ycal:calendarReply',
+  CalendarCreate: 'ycal:calendarCreate',
+  CalendarGuests: 'ycal:calendarGuests',
   GetColors: 'ycal:getColors',
   IsConfigured: 'ycal:isConfigured',
   GetWeatherUrl: 'ycal:getWeatherUrl',

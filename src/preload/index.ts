@@ -61,6 +61,8 @@ import type {
 } from '@shared/connectors';
 type IntentResult = { ok: true; state: IntentState; id?: string; notice?: string; unrecorded?: true } | { ok: false; error: string };
 
+import type { CreateRequest, GuestSuggestion, ReplyRequest, WriteResult, WriteStatus } from '@shared/calendarWrite';
+
 type Result<T> = { ok: true } & T | { ok: false; error: string };
 
 const api = {
@@ -74,6 +76,10 @@ const api = {
     ipcRenderer.invoke(IPC.ListCalendars),
   listEvents: (req: ListEventsRequest): Promise<Result<ListEventsResult>> =>
     ipcRenderer.invoke(IPC.ListEvents, req),
+  calendarWriteStatus: (): Promise<WriteStatus> => ipcRenderer.invoke(IPC.CalendarWriteStatus),
+  calendarReply: (req: ReplyRequest): Promise<WriteResult> => ipcRenderer.invoke(IPC.CalendarReply, req),
+  calendarCreate: (req: CreateRequest): Promise<WriteResult> => ipcRenderer.invoke(IPC.CalendarCreate, req),
+  calendarGuests: (): Promise<GuestSuggestion[]> => ipcRenderer.invoke(IPC.CalendarGuests),
   getColors: (): Promise<Result<{ colors: GoogleColors }>> =>
     ipcRenderer.invoke(IPC.GetColors),
   getWeatherUrl: (): Promise<string | null> => ipcRenderer.invoke(IPC.GetWeatherUrl),

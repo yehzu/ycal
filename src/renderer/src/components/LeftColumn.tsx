@@ -11,6 +11,7 @@ import { type CalRole, type CalRoles, ROLE_OPTIONS } from '../calRoles';
 import type { NotesStore } from '../notes';
 import { avatarBg, initials } from './MacTitleBar';
 import { CalListPrefsMenu } from './CalListPrefsMenu';
+import { InviteList } from './InviteReply';
 import { Icon } from './Icon';
 import { NoteDigest, effectiveNote } from './NotesView';
 import { toggleShown } from '@shared/noteActions';
@@ -57,6 +58,8 @@ interface Props {
   intents?: IntentsStore;
   // A modal / popover is open: the inbox must not take keys.
   keysSuspended?: boolean;
+  /** Opens an invite from "Needs your reply" (calendarWrite.enabled). */
+  onOpenInvite?: (e: CalendarEvent) => void;
 }
 
 export function LeftColumn(p: Props) {
@@ -73,6 +76,7 @@ export function LeftColumn(p: Props) {
         />
         <Legend {...p} />
       </div>
+      {p.mode !== 'notes' && p.onOpenInvite && <InviteList onOpen={p.onOpenInvite} />}
       <div className="b-notes">
         {p.intents && !p.intents.hasIntents && !(p.mode !== 'notes' && p.selectedEvent) && (
           <AddIntentEntry store={p.intents} />

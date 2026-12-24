@@ -53,6 +53,7 @@ async function open(mac, { online = true } = {}) {
   await page.setViewport({ width: 1280, height: 860 });
   await page.exposeFunction('__ycalBackend', async (method, req) => {
     if (method === 'ui') return ui;
+    if (method === 'setUiSettings') return null;
     if (method === 'listAccounts') return main.listAccountSummaries();
     // As in src/main/index.ts.
     try {
