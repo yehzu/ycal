@@ -276,7 +276,7 @@ before every meeting.
 | -------------------- | ---------------------------------------- | -------------------------------------------- |
 | `YCAL_RECORDING_DIR` | `~/Recordings/yCal`                      | Where m4a + transcript + summary land        |
 | `YCAL_MIC_NAME`      | the macOS default input device           | Mic selection (substring match)              |
-| `YCAL_MIC_FEEDER`    | unset                                    | `1` = opt-in layout that survives the mic going away (see below). Not yet proven on real devices |
+| `YCAL_MIC_FEEDER`    | unset                                    | `1` = layout that survives the mic going away (see below). yCal sets it when *Switch microphones when one disappears* is on |
 | `YCAL_COREAUDIO_TAP` | `~/.ycal/bin/coreaudio-tap`              | Path to the ScreenCaptureKit helper          |
 | `YCAL_WHISPER_MODEL` | `~/.ycal/models/ggml-large-v3-turbo.bin` | Whisper ggml model path                      |
 | `YCAL_WHISPER_BIN`   | `whisper-cli` (on PATH)                  | Alternative whisper binary                   |
@@ -313,14 +313,17 @@ before every meeting.
   means the default could not be read (the line says why).
 - **Mic changed or disconnected mid-meeting** — by default the recording
   stalls and ends about four minutes later, with everything up to the
-  stall saved. `YCAL_MIC_FEEDER=1` switches on a layout that keeps
-  recording: a separate feeder process opens the mic, a pump between it
-  and ffmpeg fills any gap with silence at wall-clock rate (so the two
-  channels stay aligned and the timeline stays whole), and the watcher
-  starts a new feeder on whatever the input device is at that moment
-  (`mic: feeder exited|stalled …` in the same log). It is off by default
-  because it has only been run against stand-in devices, never a real
-  meeting. Needs `perl` (ships with macOS).
+  stall saved. Settings → Recording → *Switch microphones when one
+  disappears* (per Mac, off by default; `YCAL_MIC_FEEDER=1` here) switches
+  on a layout that keeps recording: a separate feeder process opens the
+  mic, a pump between it and ffmpeg fills any gap with silence at
+  wall-clock rate (so the two channels stay aligned and the timeline stays
+  whole), and the watcher starts a new feeder on whatever the input device
+  is at that moment (`mic: feeder exited|stalled …`, then `mic: audio again
+  after Ns` in the same log). It does not go back when the first mic
+  returns. 10 s or more without any mic is marked in the transcript and
+  above the note, and yCal says so while it lasts. Needs `perl` (ships
+  with macOS).
 - **Silent recording** — confirm the m4a has audio at all. If both sides
   are silent, screen-recording permission is granted but the meeting app
   may be using a route that ScreenCaptureKit can't see (rare, mostly old

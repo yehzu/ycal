@@ -29,6 +29,7 @@ import { refreshTraySoon, startTray, stopTray } from './tray';
 import { runCli, extractCliArgs, isCliInvocation } from './cli';
 import { startCliServer } from './cliServer';
 import { getLoginItemStatus, setOpenAtLogin, syncLoginItemAtLaunch, wasOpenedAtLogin } from './loginItem';
+import { getMicSwitch, setMicSwitch } from './device';
 import {
   getRhythm, setOverride, clearOverride, setDefault,
 } from './rhythm';
@@ -638,6 +639,8 @@ function registerIpc() {
   // ── Drive sync (cross-device with iOS) ────────────────────────────
   ipcMain.handle(IPC.LoginItemGetStatus, () => getLoginItemStatus());
   ipcMain.handle(IPC.LoginItemSetEnabled, (_e, enabled: boolean) => setOpenAtLogin(!!enabled));
+  ipcMain.handle(IPC.MicSwitchGet, () => getMicSwitch());
+  ipcMain.handle(IPC.MicSwitchSet, (_e, on: boolean) => { setMicSwitch(!!on); return getMicSwitch(); });
 
   ipcMain.handle(IPC.DriveSyncGetStatus, () => driveSyncGetStatus());
   ipcMain.handle(IPC.DriveSyncSetEnabled, (_e, enabled: boolean) =>

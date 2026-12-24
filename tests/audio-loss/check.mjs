@@ -8,6 +8,9 @@
 //       bundled ycal-ffmpeg, in a scratch HOME, with a stand-in for the
 //       system-audio tap that beeps every second. Run it before a release on a
 //       Mac with a working microphone. The recording is deleted at the end.
+//       It records twice at once: the default layout, and the one that may
+//       switch microphones (YCAL_MIC_FEEDER=1). That one fills holes with
+//       silence, so there the microphone's own samples are counted instead.
 //       --ffmpeg <path> records with another ffmpeg, to compare.
 import { spawnSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -38,7 +41,7 @@ if (sh('/bin/bash', ['-c', 'command -v ffmpeg && command -v ffprobe']).status !=
   console.error('ffmpeg and ffprobe must be on PATH');
   process.exit(2);
 }
-if (args.includes('--live')) await live(Number(opt('--live')) || 45, opt('--ffmpeg') || BUNDLED);
+if (args.includes('--live')) await Promise.all([false, true].map((feeder) => live(Number(opt('--live')) || 45, opt('--ffmpeg') || BUNDLED, feeder)));
 else await offline();
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);
@@ -187,15 +190,22 @@ async function offline() {
 }
 
 // ── A real microphone ───────────────────────────────────────────────────
-async function live(seconds, ffmpeg) {
-  const home = path.join(SCRATCH, 'live');
+async function live(seconds, ffmpeg, feeder) {
+  const home = path.join(SCRATCH, feeder ? 'live-feeder' : 'live');
+  const lines = [];
+  const say = (text) => lines.push(text);
+  const check = (name, ok, detail = '') => { say(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || !detail ? '' : `\n     ${detail}`}`); if (!ok) failed++; };
+  try { await liveRun(seconds, ffmpeg, feeder, home, say, check); }
+  finally { console.log(`\n${feeder ? 'may switch microphones (YCAL_MIC_FEEDER=1)' : 'default layout'}\n${lines.join('\n')}`); }
+}
+async function liveRun(seconds, ffmpeg, feeder, home, say, check) {
   fs.mkdirSync(home, { recursive: true });
   const tap = path.join(home, 'tap');
   const stats = path.join(home, 'tap.stats');
   fs.writeFileSync(tap, `#!/bin/bash\nexec /usr/bin/env python3 "${path.join(HERE, 'fake-tap.py')}"\n`);
   fs.chmodSync(tap, 0o755);
   const env = { ...process.env, HOME: home, YCAL_COREAUDIO_TAP: tap, YCAL_FAKE_TAP_STATS: stats, YCAL_RECORDER_FFMPEG: ffmpeg,
-    YCAL_RECORDING_DIR: path.join(home, 'out'), YCAL_RECORDER_LOG: path.join(home, 'recorder.log'), YCAL_MIC_FEEDER: '', YCAL_MIC_VPIO: '' };
+    YCAL_RECORDING_DIR: path.join(home, 'out'), YCAL_RECORDER_LOG: path.join(home, 'recorder.log'), YCAL_MIC_FEEDER: feeder ? '1' : '', YCAL_MIC_VPIO: '' };
   // To a file, not a pipe: the recording's processes inherit it and live on.
   const rec = (...a) => new Promise((done) => {
     const log = path.join(home, `${a[0]}.log`);
@@ -204,11 +214,14 @@ async function live(seconds, ffmpeg) {
   });
   const started = await rec('start', 'live', 'live', String(seconds + 600));
   const line = (re) => started.log.split('\n').find((l) => re.test(l)) ?? '';
-  console.log(line(/recording with/).replace(home, '~')); console.log(line(/mic:/));
+  say(line(/recording with/).replace(home, '~')); say(line(/mic:/));
   if (started.code !== 0) { check('the recording starts', false, started.log); return; }
   const stopIt = () => rec('stop', 'live');
   process.once('SIGINT', () => { void stopIt().then(() => process.exit(130)); });
+  const counted = () => { const [last, real] = fs.readFileSync(path.join(home, '.ycal/recordings/live.mic.state'), 'utf8').split(' ').map(Number); return { last, real }; };
+  const from = feeder ? counted() : null;
   await new Promise((r) => setTimeout(r, seconds * 1000));
+  const to = feeder ? counted() : null;
   const [made, written, dropped] = fs.readFileSync(stats, 'utf8').split(' ').map(Number);
   const pid = Number(fs.readFileSync(path.join(home, '.ycal/recordings/live.pid'), 'utf8'));
   await stopIt();
@@ -216,12 +229,18 @@ async function live(seconds, ffmpeg) {
   check('nothing is left running after stop', gone);
   const file = path.join(home, 'out', fs.readdirSync(path.join(home, 'out')).find((f) => f.endsWith('.m4a')));
 
+  if (feeder) {
+    // The counter is written once a second: up to one second either way.
+    const got = (to.real - from.real) / 4 / 48000;
+    say(`microphone: ${got.toFixed(1)}s of its own sound in ${seconds}s`);
+    check('microphone: nothing lost beyond what the counter can tell', got > seconds * 0.99 - 1.1, `${got.toFixed(2)}s`);
+  }
   const m = sh('/bin/bash', [MEASURE, file]);
-  console.log(`microphone: ${m.stdout.trim().replace(/^[^:]*: /, '')}`);
+  say(`${feeder ? 'file' : 'microphone'}: ${m.stdout.trim().replace(/^[^:]*: /, '')}`);
   const audio = Number(/audio=([\d.]+)/.exec(m.stdout)?.[1]);
-  console.log(`            ${Math.round(audio * 48000)} samples received, ${Math.round(Number(/wall=([\d.]+)/.exec(m.stdout)?.[1]) * 48000)} expected`);
-  check('microphone: under 1% lost', m.status === 0, m.stdout + m.stderr);
-  console.log(`system audio: ${made}s made, ${written}s taken by ffmpeg, ${dropped}s thrown away`);
+  say(`            ${Math.round(audio * 48000)} samples received, ${Math.round(Number(/wall=([\d.]+)/.exec(m.stdout)?.[1]) * 48000)} expected`);
+  check(`${feeder ? 'file: no holes' : 'microphone: under 1% lost'}`, m.status === 0, m.stdout + m.stderr);
+  say(`system audio: ${made}s made, ${written}s taken by ffmpeg, ${dropped}s thrown away`);
   check('system audio: under 1% lost', (made - written) / made < 0.01 && dropped / made < 0.01);
 
   // Decode the way post-meet.sh does (holes close up) and read the clock.
@@ -252,6 +271,6 @@ async function live(seconds, ffmpeg) {
     err = (beeps[i].at - beeps[0].at) - (k - beeps[0].f);
     if (Math.abs(err) > Math.abs(worst)) worst = err;
   }
-  console.log(`time at the end: off by ${err.toFixed(2)}s after ${(k - (beeps[0]?.f ?? 0))}s (worst ${worst.toFixed(2)}s, ${beeps.length} beeps)`);
+  say(`time at the end: off by ${err.toFixed(2)}s after ${(k - (beeps[0]?.f ?? 0))}s (worst ${worst.toFixed(2)}s, ${beeps.length} beeps)`);
   check('time in the transcript: within 5 s an hour at the end', beeps.length > seconds * 0.7 && Math.abs(err) < Math.max(0.2, 5 * seconds / 3600));
 }

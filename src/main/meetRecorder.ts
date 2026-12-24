@@ -36,7 +36,7 @@ import { IPC, DEFAULT_MERGE_CRITERIA } from '@shared/types';
 import type { CalendarEvent, RecentRecording, RecorderRoomTab, RecordingStatus, UiSettings } from '@shared/types';
 import { dedupEvents } from '@shared/dedup';
 import { getUiSettings } from './settings';
-import { getCaptureMic, getCaptureVoiceProcessing, getDeviceId, peekDeviceId } from './device';
+import { getCaptureMic, getCaptureVoiceProcessing, getDeviceId, getMicSwitch, peekDeviceId } from './device';
 import { claimMerge, markGoingUp, mergedNoteOfAnother, otherMacsMerge, syncMerges } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
 import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
@@ -102,7 +102,7 @@ import { isAdHocId,
   silenceStopEligible, skipSilenceGates, titleFromSafeName,
 } from '@shared/continuousRecording';
 import {
-  MIC_ONLY_MEAN_DB_THRESHOLD, STOPPED_NOTICE_MS, SYSTEM_AUDIO_GAP_MIN_MS, gapsOfRecording, judgeMicOnlyNotice, parseSystemAudioLog, systemAudioMarks, systemAudioMissingWithin, type AudioGap,
+  MIC_GAP_MIN_MS, MIC_ONLY_MEAN_DB_THRESHOLD, STOPPED_NOTICE_MS, SYSTEM_AUDIO_GAP_MIN_MS, gapsOfRecording, judgeMicOnlyNotice, micLostToTell, parseSystemAudioLog, startedOnAnotherMic, systemAudioMarks, systemAudioMissingWithin, type AudioGap,
 } from '@shared/systemAudioGap';
 import { remapCutTranscriptFile } from './gapCutFiles';
 import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, keepsOffOthers, localMerges, noteMergeAccount, ownTranscripts, rememberSent, replacesOthers, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedNoteIsUp, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
@@ -269,7 +269,7 @@ function ensureHelpersInstalled(): void {
 
 // Per-recording scratch lives in STATE_DIR. record-meet.sh deletes the
 // live runtime files (.pid/.fifo/.stdin/.meta.json/.file) on stop, but the
-// diagnostic logs (.ffmpeg.log/.tap.log/.vpio.log/.system-audio.log) are
+// diagnostic logs (.ffmpeg.log/.tap.log/.vpio.log/.system-audio.log/.mic-gap.log) are
 // deliberately KEPT — they're the forensic trail when a recording comes
 // back silent / cut / garbled, which you only notice AFTER it finishes
 // (so deleting on stop would destroy the evidence at the worst moment).
@@ -665,6 +665,9 @@ async function checkSilence(eventId: string, audioFile: string): Promise<void> {
     const { micDb, sysDb } = await measureTailLevels(audioFile);
     const status = recordings.get(eventId);
     if (!status || status.state !== 'recording') return;
+    // Without the microphone nobody can tell a silent meeting from the user
+    // talking: this minute counts neither way.
+    if (status.micLostSince !== undefined) return;
     // While system audio is missing the microphone is all there is: a quiet
     // one is not a silent meeting (the floor the finished file gets, too).
     const cfg = status.systemAudioLostSince === undefined ? settings
@@ -1314,7 +1317,7 @@ function recoverInFlightRecordings(): void {
       // isn't confused by it.
       for (const ext of ['pid', 'tap.pid', 'keep.pid', 'vpio.pid', 'file', 'fifo', 'stdin', 'mic.fifo', 'meta.json',
         // record-meet.sh's watcher, and its opt-in feeder layout.
-        'watch.pid', 'mic.pid', 'mic.pump.pid', 'mic.state', 'micsrc.fifo']) {
+        'watch.pid', 'mic.pid', 'mic.pump.pid', 'mic.state', 'tap.began', 'micsrc.fifo', 'starting']) {
         try { fs.unlinkSync(path.join(STATE_DIR, `${eventId}.${ext}`)); } catch { /* */ }
       }
       continue;
@@ -2833,6 +2836,9 @@ async function startRecording(
   // inherits a non-suspended scheduler context. We pair with a release
   // in stopRecording (and in the catch below if start fails).
   acquirePowerSaveBlocker();
+  // Another microphone takes over when this one disappears (Settings, off
+  // by default): off, record-meet.sh records exactly as it always has.
+  const micSwitch = getMicSwitch();
   try {
     // Per-device capture config (set from the menubar Capture menu).
     //   * Voice-Processing (Apple AEC): per-device toggle, falling back to
@@ -2852,7 +2858,8 @@ async function startRecording(
     if (useVoiceProc) startEnv.YCAL_MIC_VPIO = '1';
     const captureMic = getCaptureMic();
     if (captureMic) startEnv.YCAL_MIC_NAME = captureMic;
-    rlog(`startRecording capture: mic=${captureMic ?? 'system-default'} voiceProc=${useVoiceProc}`);
+    if (micSwitch) startEnv.YCAL_MIC_FEEDER = '1';
+    rlog(`startRecording capture: mic=${captureMic ?? 'system-default'} voiceProc=${useVoiceProc}${micSwitch ? ' micSwitch=true' : ''}`);
     let startStderr = '';
     const stdout = await execScript(
       [RECORD_SH, 'start', ev.id, ev.title, String(maxSecs)],
@@ -2879,8 +2886,16 @@ async function startRecording(
     if (opts.room === 'tab') notifyRoomMode(status);
     else notify('yCal · recording', ev.title || 'Meeting');
     noteStartedFfmpeg(startStderr);
+    const other = startedOnAnotherMic(startStderr);
+    if (other) notify('yCal · recording with another microphone', `No sound from ${other.silent}, so yCal is recording ${other.used}.`, undefined, true);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
+    // Stopped while the script was still trying microphones: stopRecording
+    // ended it, has released the blocker and deals with what there is.
+    if (micSwitch && status.state !== 'recording') {
+      rlog(`startRecording(${ev.id}) ended by a stop`);
+      return;
+    }
     console.error('[yCal recorder] start failed', message);
     status.state = 'failed';
     status.error = message;
@@ -2982,22 +2997,34 @@ function stopActiveRecordingsSync(): void {
 function readSystemAudioLog(eventId: string): string {
   try { return fs.readFileSync(path.join(STATE_DIR, `${eventId}.system-audio.log`), 'utf8'); } catch { return ''; }
 }
+// The microphone's own (@shared/systemAudioGap): only written when yCal may
+// switch microphones. Kept in the same file next to the audio.
+const micGapLogPath = (eventId: string): string => path.join(STATE_DIR, `${eventId}.mic-gap.log`);
+function readMicGapLog(eventId: string): string {
+  try { return fs.readFileSync(micGapLogPath(eventId), 'utf8'); } catch { return ''; }
+}
 const systemAudioGapsPath = (audioFile: string): string => audioFile.replace(/\.m4a$/, '.system-audio.json');
 
 function keepSystemAudioGaps(eventId: string, audioFile: string, startedAt: number, stoppedAt: number): void {
   const gaps = gapsOfRecording(readSystemAudioLog(eventId), startedAt, stoppedAt);
-  if (gaps.length === 0) return;
-  rlog(`systemAudio(${eventId}) missing for ${gaps.map((g) => `${Math.round((g.to - g.from) / 1000)}s`).join(', ')} — only the microphone was recorded then`);
-  try { fs.writeFileSync(systemAudioGapsPath(audioFile), JSON.stringify({ version: 1, startedAt, gaps }, null, 2)); }
+  const micGaps = gapsOfRecording(readMicGapLog(eventId), startedAt, stoppedAt, MIC_GAP_MIN_MS);
+  if (gaps.length === 0 && micGaps.length === 0) return;
+  const secs = (gs: AudioGap[]): string => gs.map((g) => `${Math.round((g.to - g.from) / 1000)}s`).join(', ');
+  if (gaps.length > 0) rlog(`systemAudio(${eventId}) missing for ${secs(gaps)} — only the microphone was recorded then`);
+  if (micGaps.length > 0) rlog(`microphone(${eventId}) missing for ${secs(micGaps)} — only system audio was recorded then`);
+  try { fs.writeFileSync(systemAudioGapsPath(audioFile), JSON.stringify({ version: 1, startedAt, gaps, ...(micGaps.length > 0 ? { micGaps } : {}) }, null, 2)); }
   catch (e) { rlog(`systemAudio(${eventId}) could not be noted: ${e instanceof Error ? e.message : String(e)}`); }
 }
 
-function systemAudioGapsOf(audioFile: string): { startedAt: number; gaps: AudioGap[] } | null {
+function audioGapsOf(audioFile: string): { startedAt: number; gaps: AudioGap[]; micGaps: AudioGap[] } | null {
   try {
-    const d = JSON.parse(fs.readFileSync(systemAudioGapsPath(audioFile), 'utf8')) as { startedAt: number; gaps: AudioGap[] };
-    return Array.isArray(d.gaps) && d.gaps.length > 0 ? d : null;
+    const d = JSON.parse(fs.readFileSync(systemAudioGapsPath(audioFile), 'utf8')) as { startedAt: number; gaps?: AudioGap[]; micGaps?: AudioGap[] };
+    const list = (x: AudioGap[] | undefined): AudioGap[] => (Array.isArray(x) ? x : []);
+    const [gaps, micGaps] = [list(d.gaps), list(d.micGaps)];
+    return gaps.length + micGaps.length > 0 ? { startedAt: d.startedAt, gaps, micGaps } : null;
   } catch { return null; }
 }
+const systemAudioWasMissing = (audioFile: string): boolean => (audioGapsOf(audioFile)?.gaps.length ?? 0) > 0;
 
 const screenLocked = (): boolean => {
   try { return powerMonitor.getSystemIdleState(ACTIVE_MEET_IDLE_THRESHOLD_SECS) === 'locked'; } catch { return false; }
@@ -3056,7 +3083,7 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
       if (avgBps < SILENT_BPS_THRESHOLD) {
         // Distinguish "system audio was missing" from a generic silent
         // recording: a concrete cause instead of just "your file is silent".
-        const micOnly = systemAudioGapsOf(audioFile) !== null;
+        const micOnly = systemAudioWasMissing(audioFile);
         rlog(`silenceGate(${eventId}) avgBytesPerSec=${Math.round(avgBps)} sizeBytes=${st.size} elapsedSec=${Math.round(elapsedMs / 1000)} systemAudioMissing=${micOnly} → marking failed`);
         status.state = 'failed';
         status.error = micOnly
@@ -3082,7 +3109,7 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
       const meanDb = offThread ? await meanVolumeDbAsync(audioFile) : meanVolumeDb(audioFile);
       // With system audio missing the microphone may be all there is, and
       // -53 dB of it was a readable meeting (2026-12-23).
-      const floorDb = systemAudioGapsOf(audioFile) ? MIC_ONLY_MEAN_DB_THRESHOLD : SILENT_MEAN_DB_THRESHOLD;
+      const floorDb = systemAudioWasMissing(audioFile) ? MIC_ONLY_MEAN_DB_THRESHOLD : SILENT_MEAN_DB_THRESHOLD;
       if (meanDb !== null && meanDb < floorDb) {
         rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb} threshold=${floorDb} → marking failed`);
         status.state = 'failed';
@@ -3152,6 +3179,7 @@ async function stopRecording(
   status.state = 'processing';
   status.silentSeconds = undefined;
   status.systemAudioLostSince = undefined;
+  status.micLostSince = undefined;
   if (reason === 'ffmpeg-exited') {
     const at = Date.now();
     status.stoppedItselfAt = at;
@@ -3832,12 +3860,13 @@ async function postProcess(
         transcribeCopy = (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
           () => prepareTranscribeCopy(eventId, audioFile))) ?? null;
         if (transcribeCopy) envExtras.YCAL_TRANSCRIBE_AUDIO = transcribeCopy.file;
-        // Stretches where only the microphone was recorded: marked in the
-        // transcript and above the note. None → no file, nothing changes.
-        const missing = summaryOnly ? null : systemAudioGapsOf(audioFile);
+        // Stretches where only the microphone, or only system audio, was
+        // recorded: marked in the transcript and above the note. None → no
+        // file, nothing changes.
+        const missing = summaryOnly ? null : audioGapsOf(audioFile);
         if (missing) {
           systemAudioFile = `${audioFile.replace(/\.m4a$/, '')}.system-audio.txt`;
-          fs.writeFileSync(systemAudioFile, systemAudioMarks(missing.gaps, missing.startedAt, -new Date().getTimezoneOffset(), transcribeCopy?.cuts));
+          fs.writeFileSync(systemAudioFile, systemAudioMarks(missing.gaps, missing.startedAt, -new Date().getTimezoneOffset(), transcribeCopy?.cuts, missing.micGaps));
           envExtras.YCAL_SYSTEM_AUDIO_GAPS = systemAudioFile;
         }
         // Intents: the user's intent list for the summary to guess from
@@ -4250,6 +4279,19 @@ function startHealthMonitor(eventId: string): void {
       try { fs.appendFileSync(path.join(STATE_DIR, `${eventId}.system-audio.log`), 'told\n'); } catch { /* told again at worst */ }
       rlog(`systemAudio(${eventId}) missing since ${clockTime(lostSince)} — telling the user`);
       notify('yCal · recording the microphone only', `${status.title || 'Meeting'} — no system audio since ${clockTime(lostSince)}. Your microphone is still being recorded.`, undefined, true);
+    }
+    const micLog = readMicGapLog(eventId);
+    const { lostSince: micLost } = parseSystemAudioLog(micLog);
+    const micMissingSince = micLost !== null && Date.now() - micLost >= MIC_GAP_MIN_MS ? micLost : undefined;
+    if (status.micLostSince !== micMissingSince) {
+      status.micLostSince = micMissingSince;
+      pushStatus();
+    }
+    const micToTell = micLostToTell(micLog, Date.now(), screenLocked());
+    if (micToTell !== null) {
+      try { fs.appendFileSync(micGapLogPath(eventId), 'told\n'); } catch { /* told again at worst */ }
+      rlog(`microphone(${eventId}) missing since ${clockTime(micToTell)} — telling the user`);
+      notify('yCal · your microphone is not being recorded', `${status.title || 'Meeting'} — no microphone since ${clockTime(micToTell)}. The others are still being recorded. Check your microphone or connect another one.`, undefined, true);
     }
     let size: number;
     try { size = fs.statSync(status.audioFile).size; }

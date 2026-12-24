@@ -39,7 +39,7 @@ import { getUiSettings } from './settings';
 import { dedupEvents } from '@shared/dedup';
 import { DEFAULT_MERGE_CRITERIA } from '@shared/types';
 import type { CalendarEvent, RecordingStatus } from '@shared/types';
-import { menuBarRecording } from '@shared/systemAudioGap';
+import { menuBarRecording, missingNow } from '@shared/systemAudioGap';
 import { getRecordings, onRecordingsChanged } from './recorderBus';
 import {
   getCaptureMic, setCaptureMic, getCaptureVoiceProcessing, setCaptureVoiceProcessing,
@@ -280,6 +280,13 @@ function formatTime(iso: string): string {
   });
 }
 
+function recordingWords(rec: RecordingStatus): string {
+  const missing = missingNow(rec)?.short;
+  if (!missing) return '● Recording';
+  if (missing === 'mic only') return '⚠ Recording the microphone only';
+  return missing === 'no mic' ? '⚠ Recording without your microphone' : '⚠ Recording, but no sound comes in';
+}
+
 function truncate(s: string, n: number): string {
   if (s.length <= n) return s;
   return s.slice(0, n - 1).trimEnd() + '…';
@@ -371,7 +378,7 @@ function buildMenu(
       if (rec.state === 'recording') {
         const mins = Math.max(0, Math.round((Date.now() - rec.startedAt) / 60_000));
         items.push({
-          label: `${rec.systemAudioLostSince === undefined ? '● Recording' : '⚠ Recording the microphone only'} — ${t} · ${mins}m`,
+          label: `${recordingWords(rec)} — ${t} · ${mins}m`,
           enabled: false,
         });
         items.push({

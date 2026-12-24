@@ -573,6 +573,9 @@ export interface RecordingStatus {
   // recording; the microphone keeps recording (@shared/systemAudioGap).
   // Absent = it is fine, or gone for under 20 s. Set only while state === 'recording'.
   systemAudioLostSince?: number;
+  // The same for the microphone, gone for 10 s or more with no other to take
+  // over. Only a recording that may switch microphones can lose it and go on.
+  micLostSince?: number;
   // When a recording ended although nobody asked it to (ffmpeg exited):
   // the menu bar says so for a while instead of just dropping the dot.
   stoppedItselfAt?: number;
@@ -1021,6 +1024,9 @@ export const IPC = {
   // Open-at-login: per-Mac pref + the macOS login item. See main/loginItem.ts.
   LoginItemGetStatus: 'ycal:loginItemGetStatus',
   LoginItemSetEnabled: 'ycal:loginItemSetEnabled',
+  // Switch microphones when one disappears mid-recording: per-Mac (main/device.ts).
+  MicSwitchGet: 'ycal:micSwitchGet',
+  MicSwitchSet: 'ycal:micSwitchSet',
   // Cross-device sync via Google Drive's appdata folder. Layered on top
   // of cloudStore so users can keep iCloud (Mac↔Mac) AND Drive (Mac↔
   // iPhone) sync at once. See main/driveSync.ts.

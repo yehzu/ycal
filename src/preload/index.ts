@@ -157,6 +157,10 @@ const api = {
   loginItemSetEnabled: (enabled: boolean): Promise<LoginItemStatus> =>
     ipcRenderer.invoke(IPC.LoginItemSetEnabled, enabled),
 
+  // Switch microphones when one disappears — per-Mac, never synced.
+  micSwitchGet: (): Promise<boolean> => ipcRenderer.invoke(IPC.MicSwitchGet),
+  micSwitchSet: (on: boolean): Promise<boolean> => ipcRenderer.invoke(IPC.MicSwitchSet, on),
+
   // Cross-device sync via Google Drive's appdata folder. Layered on
   // top of cloudStore — see main/driveSync.ts.
   driveSyncGetStatus: (): Promise<DriveSyncStatus> =>
