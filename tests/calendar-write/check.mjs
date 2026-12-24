@@ -1,0 +1,590 @@
+// Replying to invites and creating events: the real src/main/calendarWrite.ts
+// and calendar.ts (and googleapis) against a fake Google that can be written to.
+//
+//   npm run test:calendar-write
+//
+// The ways of being wrong: something written with the setting off; a reply
+// shown as sent that never was; an invitation sent twice; an answer that
+// changes other guests or dates that were not asked about.
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import * as esbuild from 'esbuild';
+import { ROOT, TIMEOUT_MS, launch, newMac, sleep } from '../offline/backend.mjs';
+import { HOME, SCOPE, WORK, buildWriter, writableGoogle } from './google.mjs';
+
+let pass = 0;
+let fail = 0;
+const truthy = (name, cond, detail = '') => {
+  if (cond) pass++; else fail++;
+  console.log(`${cond ? 'ok  ' : 'FAIL'} ${name}${cond || !detail ? '' : `\n       ${detail}`}`);
+};
+const check = (name, got, want) => truthy(name, JSON.stringify(got) === JSON.stringify(want), `got  ${JSON.stringify(got)}\n       want ${JSON.stringify(want)}`);
+console.error = () => {}; console.warn = () => {};
+
+const bundle = await buildWriter();
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const NOW = Date.now();
+const T0 = Math.floor(NOW / DAY) * DAY + 30 * HOUR;
+const RANGE = { timeMin: new Date(NOW - 60 * DAY).toISOString(), timeMax: new Date(NOW + 90 * DAY).toISOString(), force: true };
+const all = [];
+const answers = (G, n) => Array.from({ length: n }, (_, k) => G.mine(`s_${k}`).responseStatus[0]).join('');
+/** Its own Google and Mac each time. */
+async function world(o = {}) {
+  const G = await writableGoogle();
+  all.push(G);
+  const main = await launch({ ...newMac(G.base), write: { enabled: true }, scopes: () => [SCOPE], ...o }, bundle);
+  await main.listEvents(RANGE, { keep: 'events' });
+  G.requests.length = 0;
+  const reply = (eventId, answer, note) => main.replyToInvite({ accountId: 'work-acct', eventId, answer, note });
+  const create = (more = {}) => main.createCalendarEvent({ requestId: 'r1', accountId: 'work-acct', calendarId: WORK, title: 'Planning', start: new Date(T0).toISOString(), end: new Date(T0 + HOUR).toISOString(), timeZone: 'Asia/Taipei', guests: ['ann@example.com', 'Bob@Example.com'], ...more });
+  const shown = async (id, opts = RANGE) => (await main.listEvents(opts, { keep: 'events' })).events.find((e) => e.id === id);
+  return { G, main, reply, create, shown };
+}
+
+// ── off ─────────────────────────────────────────────────────────────────
+for (const [name, write] of [['never set', undefined], ['off', { enabled: false }]]) {
+  const { G, reply, create, main } = await world({ write });
+  G.invite('a', 'Review', T0);
+  G.requests.length = 0;
+  const r = [await reply('a', 'accepted'), await reply('s_0', 'accepted'), await create()];
+  check(`setting ${name}: refused`, r.map((x) => [x.ok, x.reason]), Array(3).fill([false, 'off']));
+  check(`setting ${name}: not one request`, G.requests.length + G.writes.length, 0);
+  check(`setting ${name}: status`, await main.calendarWriteStatus(), { enabled: false, accounts: {} });
+}
+{
+  // What a sign-in asks Google for, against the released version's list.
+  const out = path.join(ROOT, `node_modules/.cache/ycal-auth-${process.pid}.mjs`);
+  const stub = { electron: 'export const shell = {}; export const app = {};', './tokenStore': 'export const upsertAccount = 0;', './config': 'export const loadOAuthConfig = 0;' };
+  await esbuild.build({
+    entryPoints: [path.join(ROOT, 'src/main/auth.ts')], bundle: true, format: 'esm', platform: 'node', outfile: out, external: ['googleapis'], alias: { '@shared': path.join(ROOT, 'src/shared') },
+    plugins: [{ name: 's', setup(b) { b.onResolve({ filter: /.*/ }, (a) => (a.path in stub ? { path: a.path, namespace: 's' } : undefined)); b.onLoad({ filter: /.*/, namespace: 's' }, (a) => ({ contents: stub[a.path] })); } }],
+  });
+  const { scopesToAsk } = await import(pathToFileURL(out).href);
+  fs.rmSync(out);
+  const old = execFileSync('git', ['show', 'v0.8.80:src/main/auth.ts'], { cwd: ROOT, encoding: 'utf8' });
+  const drive = execFileSync('git', ['show', 'v0.8.80:src/shared/meetImport.ts'], { cwd: ROOT, encoding: 'utf8' }).match(/DRIVE_READONLY_SCOPE = '([^']+)'/)[1];
+  const block = old.slice(old.indexOf('const SCOPES = ['), old.indexOf('];')).replace(/\/\/.*$/gm, (m) => (m.startsWith('//www') ? m : ''));
+  const was = [...block.matchAll(/'([^']+)'|DRIVE_READONLY_SCOPE/g)].map((m) => m[1] ?? drive);
+  check('setting off: a sign-in asks for exactly what 0.8.80 did', scopesToAsk(false), was);
+  check('setting on: one permission more', scopesToAsk(true), [...was, SCOPE]);
+}
+
+// ── replying to one event ───────────────────────────────────────────────
+{
+  const { G, reply, shown } = await world();
+  G.invite('a', 'Review', T0);
+  G.invite('b', 'Other', T0 + HOUR);
+  const r = await reply('a', 'tentative', '  Might be late ');
+  check('reply: answers with the event as Google has it', [r.ok, r.events?.map((e) => [e.id, e.rsvp, e.calendarId])], [true, [['a', 'tentative', WORK]]]);
+  check('reply: kept at Google, with the note', G.mine('a'), { email: WORK, self: true, responseStatus: 'tentative', comment: 'Might be late' });
+  check('reply: sent as one guest’s own answer', G.writes, [{ method: 'PATCH', calendarId: 'primary', eventId: 'a', sendUpdates: 'all', body: { attendeesOmitted: true, attendees: [{ email: WORK, responseStatus: 'tentative', comment: 'Might be late' }] } }]);
+  check('reply: the other guests are as they were', G.data.events.find((e) => e.id === 'a').attendees.filter((a) => !a.self).map((a) => [a.email, a.responseStatus, a.comment ?? '']), [['ann@example.com', 'accepted', ''], ['bob@example.com', 'tentative', 'maybe late']]);
+  check('reply: read back the same', (await shown('a')).rsvp, 'tentative');
+  check('reply: another event is untouched', G.mine('b').responseStatus, 'needsAction');
+  check('reply: changed again', [(await reply('a', 'declined')).ok, G.mine('a').responseStatus], [true, 'declined']);
+}
+for (const [name, rule, want, sent] of [
+  ['Google refuses', (q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbiddenForNonOrganizer' } : 'ok'), 'refused', 0],
+  ['the sign-in may not write', (q) => (q.method === 'PATCH' ? { status: 403, reason: 'insufficientPermissions' } : 'ok'), 'permission', 0],
+  ['the sign-in has expired', (q) => (q.method === 'PATCH' ? 401 : 'ok'), 'permission', 0],
+  ['Google has a problem', (q) => (q.method === 'PATCH' ? 503 : 'ok'), 'unknown', 0],
+  ['no answer', (q) => (q.method === 'PATCH' ? 'hang' : 'ok'), 'unknown', 0],
+  ['no network', () => 'reset', 'offline', 0],
+  ['Google says yes and keeps the old answer', (q) => (q.method === 'PATCH' ? { ignore: true } : 'ok'), 'refused', 1],
+]) {
+  const { G, reply, shown } = await world();
+  G.invite('a', 'Review', T0);
+  G.set(rule);
+  const r = await reply('a', 'accepted');
+  G.set('ok');
+  check(`${name}: said, not shown as replied`, [r.ok, r.reason, !!r.message, (await shown('a')).rsvp, G.writes.length], [false, want, true, 'needsAction', sent]);
+}
+{
+  const { G, reply } = await world({ scopes: () => ['openid'] });
+  G.invite('a', 'Review', T0);
+  G.requests.length = 0;
+  const r = await reply('a', 'accepted');
+  check('known not to be allowed: nothing is even tried', [r.reason, G.requests.length], ['permission', 0]);
+}
+{
+  const { G, reply } = await world();
+  G.invite('a', 'Review', T0);
+  G.set((q) => (q.method === 'PATCH' ? { lost: true } : 'ok'));
+  const r = await reply('a', 'accepted');
+  check('it got through but the answer was lost: found out, not called failed', [r.ok, G.mine('a').responseStatus, G.writes.length], [true, 'accepted', 1]);
+  check('an event that is gone', (await reply('nope', 'accepted')).reason, 'gone');
+  G.invite('off-list', 'No longer invited', T0, 'needsAction', { attendees: [{ email: 'ann@example.com' }] });
+  check('no longer on the guest list', [(await reply('off-list', 'accepted')).reason, G.writes.length], ['gone', 1]);
+}
+{
+  // A refresh that was on its way before the reply answers after it.
+  const { G, main, reply, create } = await world();
+  G.invite('a', 'Review', T0);
+  await main.listEvents(RANGE, { keep: 'events' });
+  G.set((q) => (q.method === 'GET' && q.calendarId === WORK ? { late: 250 } : 'ok'));
+  const slow = main.listEvents(RANGE, { keep: 'events' });
+  await sleep(80);
+  G.set('ok');
+  await reply('a', 'accepted');
+  const made = await create();
+  const late = (await slow).events;
+  check('an older refresh arriving late takes neither the reply nor the new event away', [late.find((e) => e.id === 'a')?.rsvp, late.filter((e) => e.id === made.events[0].id).length], ['accepted', 1]);
+  const kept = await main.listEvents({ ...RANGE, force: false, cachedOnly: true }, { keep: 'events' });
+  check('… and both are in what is kept for offline', [kept.events.find((e) => e.id === 'a')?.rsvp, kept.events.some((e) => e.id === made.events[0].id)], ['accepted', true]);
+}
+
+// ── one date of a series ────────────────────────────────────────────────
+{
+  const { G, reply, shown } = await world();
+  G.weekly('s', 'Weekly', T0 - 14 * DAY, 6, (k) => (k < 2 ? 'accepted' : 'needsAction'));
+  const r = [await reply('s_2', 'accepted'), await reply('s_3', 'declined', 'On leave'), await reply('s_4', 'tentative')];
+  check('dates of a series: each answered by itself, no other date is touched', [r.map((x) => x.ok), answers(G, 6), G.mine('s_3').comment], [[true, true, true], 'aaadtn', 'On leave']);
+  check('… one write each, to that date, never to the series', G.writes.map((x) => [x.method, x.eventId, x.sendUpdates]), [['PATCH', 's_2', 'all'], ['PATCH', 's_3', 'all'], ['PATCH', 's_4', 'all']]);
+  check('… and on screen', [(await shown('s_3')).rsvp, (await shown('s_5')).rsvp], ['declined', 'needsAction']);
+  G.writes.length = 0;
+  const whole = await reply('s', 'accepted');
+  check('handed the series itself: refused, nothing written, every date as it was', [whole.ok, whole.reason, G.writes.length, answers(G, 6)], [false, 'refused', 0, 'aaadtn']);
+  // What an older or other caller might still send along changes nothing.
+  const extra = await (await launch({ ...newMac(G.base), write: { enabled: true }, scopes: () => [SCOPE] }, bundle)).replyToInvite({ accountId: 'work-acct', eventId: 's_5', answer: 'declined', scope: 'all', resume: { told: true, was: null, whole: true } });
+  check('… asked for all of them all the same: still that date only', [extra.ok, G.writes.map((x) => x.eventId), answers(G, 6)], [true, ['s_5'], 'aaadtd']);
+}
+{
+  // The first is slow: the second must not overtake it.
+  const { G, reply } = await world();
+  G.weekly('s', 'Weekly', T0, 3);
+  G.invite('a', 'Review', T0);
+  let n = 0;
+  G.set((q) => (q.method === 'PATCH' && ++n === 1 ? { delay: 250 } : 'ok'));
+  const r = await Promise.all([reply('s_1', 'accepted'), reply('a', 'accepted'), reply('s_1', 'declined'), reply('nope', 'accepted'), reply('s_2', 'tentative')]);
+  check('several at once: sent in the order they were asked for, one that fails holds up nobody', [r.map((x) => x.ok), G.writes.map((x) => x.eventId), answers(G, 3), G.mine('a').responseStatus], [[true, true, true, false, true], ['s_1', 'a', 's_1', 's_2'], 'ndt', 'accepted']);
+}
+{
+  const { G, reply } = await world();
+  G.invite('a', 'Review', T0);
+  let n = 0;
+  G.set((q) => (q.method === 'PATCH' && ++n === 1 ? { status: 403, reason: 'rateLimitExceeded' } : 'ok'));
+  const r = await reply('a', 'accepted');
+  check('Google asks to slow down: waited, then answered', [r.ok, G.mine('a').responseStatus, G.writes.length, n], [true, 'accepted', 1, 2]);
+}
+for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLimitExceeded every time', { status: 403, reason: 'userRateLimitExceeded' }, 4], ['the day’s quota used up', { status: 403, reason: 'quotaExceeded' }, 1]]) {
+  const { G, reply } = await world();
+  G.invite('a', 'Review', T0);
+  let n = 0;
+  G.set((q) => { if (q.method !== 'PATCH') return 'ok'; n++; return rule; });
+  const r = await reply('a', 'accepted');
+  check(`${name}: ${tries === 1 ? 'not tried again' : 'given up after three more tries'}`, [r.ok, r.reason, /too many requests/.test(r.message), n], [false, 'refused', true, tries]);
+}
+{
+  const { G, reply } = await world();
+  G.invite('mine', 'My own meeting', T0, 'accepted', { attendees: [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted', comment: 'mine' }, { email: 'ann@example.com', responseStatus: 'accepted', comment: 'hers' }] });
+  const r = await reply('mine', 'declined', 'a note');
+  check('an event the user organizes: their own answer changes, nobody is mailed', [r.ok, r.events?.[0].rsvp, G.writes.map((w) => [w.sendUpdates, w.body])],
+    [true, 'declined', [['none', { attendeesOmitted: true, attendees: [{ email: WORK, responseStatus: 'declined' }] }]]]);
+  check('… and the guests stay as they were', G.data.events.find((e) => e.id === 'mine').attendees.find((a) => a.email === 'ann@example.com'), { email: 'ann@example.com', responseStatus: 'accepted', comment: 'hers' });
+}
+
+// ── already so ──────────────────────────────────────────────────────────
+{
+  const { G, reply } = await world();
+  G.invite('a', 'Review', T0, 'accepted');
+  const r = await reply('a', 'accepted');
+  check('Google has that answer already: a success, and no second mail', [r.ok, r.events?.[0].rsvp, G.writes.length], [true, 'accepted', 0]);
+  check('… unless there is a note to add', [(await reply('a', 'accepted', 'Late')).ok, G.writes.length, G.mine('a').comment], [true, 1, 'Late']);
+  check('… once', [(await reply('a', 'accepted', 'Late')).ok, G.writes.length], [true, 1]);
+  check('… another note is another reply', [(await reply('a', 'accepted', 'Very late')).ok, G.writes.length, G.mine('a').comment], [true, 2, 'Very late']);
+  G.set((q) => (q.method === 'PATCH' ? 503 : 'ok'));
+  const lost = await reply('a', 'accepted', 'Not coming before noon');
+  check('a note that never arrived is not called sent, though the answer is there', [lost.ok, lost.reason, G.mine('a').comment], [false, 'unknown', 'Very late']);
+  G.set((q) => (q.method === 'PATCH' ? { lost: true } : 'ok'));
+  check('… one that did arrive, unheard, is', [(await reply('a', 'accepted', 'At noon')).ok, G.mine('a').comment], [true, 'At noon']);
+}
+
+// ── shown as given, and the window or yCal goes away ────────────────────
+{
+  const start = async (o = {}) => {
+    const G = await writableGoogle();
+    all.push(G);
+    const mac = { ...newMac(G.base), write: { enabled: true }, scopes: () => [SCOPE] };
+    for (const id of ['a', 'b']) G.invite(id, `Review ${id}`, T0);
+    const run = async () => {
+      const main = await launch(mac, bundle);
+      const told = [];
+      const heard = { sent: 0, missed: 0 };
+      main.onReplies({ sent: () => { heard.sent++; }, unheard: (_t, body) => told.push(body), missed: () => { heard.missed++; } });
+      return { main, told, heard, userData: mac.userData };
+    };
+    const ask = (id, answer = 'accepted') => ({ accountId: 'work-acct', eventId: id, answer, note: '', event: { id, accountId: 'work-acct', calendarId: WORK, title: `Review ${id}`, rsvp: 'needsAction' } });
+    const file = path.join(mac.userData, 'reply-outbox.json');
+    return { G, run, ask, kept: () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).map((r) => r.eventId) : null), ...o };
+  };
+  /** What a yCal that was killed leaves on disk. */
+  const leave = (run, ...reqs) => fs.writeFileSync(path.join(run.userData, 'reply-outbox.json'), JSON.stringify(reqs));
+  const until = async (fn) => { for (let k = 0; k < 100 && !fn(); k++) await sleep(20); };
+  const refuse = (q) => (q.method === 'PATCH' ? { status: 403, reason: 'forbidden' } : 'ok');
+  {
+    const w = await start();
+    const { main, told, heard } = await w.run();
+    check('nothing given: a quit waits for nothing', main.repliesBeforeQuit(), null);
+    const sent = main.sendReply(w.ask('a'));
+    check('on its way: on disk', w.kept(), ['a']);
+    main.replyWindowGone();
+    main.replyWindowGone();
+    await sent;
+    check('the window closes meanwhile: it arrives, once, and nothing is kept', [w.G.writes.map((x) => x.body.attendees[0].responseStatus), w.kept(), told], [['accepted'], null, []]);
+    check('… and whoever follows the calendar hears of it', heard, { sent: 1, missed: 0 });
+  }
+  {
+    const w = await start();
+    const { main } = await w.run();
+    const sent = [main.sendReply(w.ask('a')), main.sendReply(w.ask('b', 'accepted')), main.sendReply(w.ask('b', 'declined'))];
+    const quit = main.repliesBeforeQuit();
+    check('a quit with several on their way: it waits', [!!quit, w.G.writes.length], [true, 0]);
+    await quit;
+    check('… all are at Google, in order, and nothing is kept', [(await Promise.all(sent)).map((r) => r.ok), w.G.writes.map((x) => x.eventId), w.G.mine('a').responseStatus, w.G.mine('b').responseStatus, w.kept()], [[true, true, true], ['a', 'b', 'b'], 'accepted', 'declined', null]);
+  }
+  {
+    const w = await start();
+    const { main, told, heard: hooks } = await w.run();
+    w.G.set(refuse);
+    void main.sendReply(w.ask('a'));
+    main.replyWindowGone();
+    await until(() => told.length);
+    check('refused with no window open: a notification says so, and it is kept', [told.length, /Review a/.test(told[0]), w.kept()], [1, true, ['a']]);
+    const m = await main.missedReplies();
+    check('… and a window opened meanwhile is told to ask', hooks, { sent: 0, missed: 1 });
+    check('… the next window is told why, once', [m.map((x) => [x.req.eventId, x.result.reason]), await main.missedReplies(), w.kept()], [[['a', 'refused']], [], null]);
+    const heard = await main.sendReply(w.ask('a'));
+    check('refused with the window open: it says so itself', [heard.ok, told.length, w.kept()], [false, 1, null]);
+  }
+  {
+    const w = await start();
+    const first = await w.run();
+    leave(first, w.ask('a'));
+    const { main } = await w.run();
+    check('killed with one on its way: the next start says it never went out, and sends nothing by itself', [(await main.missedReplies()).map((x) => [x.req.eventId, x.result.reason]), w.G.writes.length, w.kept()], [[['a', 'offline']], 0, null]);
+  }
+  {
+    const w = await start();
+    const first = await w.run();
+    leave(first, w.ask('b'), { ...w.ask('a', 'declined'), note: 'On leave' });
+    w.G.mine('b').responseStatus = 'accepted';
+    w.G.mine('a').responseStatus = 'declined';
+    const { main } = await w.run();
+    check('killed, but Google has the answer: nothing to say, unless the note is missing', (await main.missedReplies()).map((x) => [x.req.eventId, x.req.note]), [['a', 'On leave']]);
+  }
+  {
+    const w = await start();
+    const first = await w.run();
+    leave(first, w.ask('a'));
+    w.G.set(() => 'reset');
+    const { main } = await w.run();
+    check('killed, and Google can’t be asked: says it can’t tell', (await main.missedReplies()).map((x) => x.result.reason), ['unknown']);
+  }
+  {
+    const w = await start();
+    const { main, heard } = await w.run();
+    let patched = false;
+    w.G.set((q) => { if (q.method === 'PATCH') patched = true; return patched ? 'hang' : 'ok'; });      // the write, then the look at what became of it
+    void main.sendReply(w.ask('a'));
+    const t = Date.now();
+    await main.repliesBeforeQuit();
+    const took = Date.now() - t;
+    truthy('Google keeps it waiting: a quit is held up for so long only', took > 450 && took < 700, `${took} ms`);
+    w.G.set('ok');
+    await sleep(500);
+    check('… no window about to go is told in its place', heard.missed, 0);
+    const next = await w.run();
+    check('… and the reply is not forgotten', (await next.main.missedReplies()).map((x) => x.req.eventId), ['a']);
+  }
+}
+
+// ── creating ────────────────────────────────────────────────────────────
+{
+  const { G, create, shown } = await world();
+  const r = await create();
+  const w = G.writes[0];
+  check('create: what is asked of Google', [w.method, w.calendarId, w.sendUpdates, w.body.summary, w.body.start, w.body.end.timeZone], ['POST', WORK, 'all', 'Planning', { dateTime: new Date(T0).toISOString(), timeZone: 'Asia/Taipei' }, 'Asia/Taipei']);
+  check('create: the user is on the guest list, going', w.body.attendees, [{ email: WORK, responseStatus: 'accepted' }, { email: 'ann@example.com' }, { email: 'bob@example.com' }]);
+  truthy('create: an id Google takes', /^[0-9a-v]{5,1024}$/.test(w.body.id), w.body.id);
+  const e = await shown(r.events[0].id);
+  check('create: read back the same', [e.title, Date.parse(e.start), Date.parse(e.end), e.rsvp, e.attendees.length], ['Planning', T0, T0 + HOUR, 'accepted', 3]);
+  check('create again with the same form: still one event, no second invitation', [(await create()).ok, G.data.events.filter((x) => x.summary === 'Planning').length, G.writes.filter((x) => x.method !== 'POST').length], [true, 1, 0]);
+}
+{
+  const { G, create } = await world();
+  await create({ guests: [] });
+  check('create without guests: no guest list, no mail', [G.writes[0].sendUpdates, 'attendees' in G.writes[0].body], ['none', false]);
+  await create({ requestId: 'r2', guests: [WORK, 'WORK@example.com '] });
+  check('create with only the user as guest: the same', [G.writes[1].sendUpdates, 'attendees' in G.writes[1].body], ['none', false]);
+}
+{
+  const { G, create } = await world();
+  G.set((q) => (q.method === 'POST' ? { lost: true } : 'ok'));
+  const r = await create();
+  check('created but the answer was lost: found out', [r.ok, G.data.events.filter((e) => e.summary === 'Planning').length], [true, 1]);
+}
+{
+  const { G, create } = await world();
+  let dead = false;
+  G.set((q) => { if (q.method === 'POST') { dead = true; return { lost: true }; } return dead ? 'reset' : 'ok'; });
+  const r = await create();
+  check('… and Google can’t be asked: says it can’t tell', [r.ok, r.reason, /can’t tell/.test(r.message)], [false, 'unknown', true]);
+  G.set('ok');
+  const again = await create({ title: 'Planning, longer', end: new Date(T0 + 2 * HOUR).toISOString() });
+  check('… tried again after a change: the one event, brought up to date', [again.ok, G.data.events.filter((e) => /^Planning/.test(e.summary)).map((e) => [e.summary, Date.parse(e.end.dateTime)])], [true, [['Planning, longer', T0 + 2 * HOUR]]]);
+}
+/** The first try got through, and nobody could tell. */
+const half = async (o) => {
+  const w = await world();
+  let dead = false;
+  w.G.set((q) => { if (q.method === 'POST') { dead = true; return { lost: true }; } return dead ? 'reset' : 'ok'; });
+  const first = await w.create(o);
+  w.G.writes.length = 0;
+  return { ...w, first };
+};
+for (const [name, rule, says] of [['refused', { status: 403, reason: 'forbidden' }, ', but without your latest changes. '], ['cut off', 'reset', '; yCal can’t tell whether your latest changes are in it. '], ['not allowed', { status: 403, reason: 'insufficientPermissions' }, ', but without your latest changes. ']]) {
+  const { G, create, first } = await half();
+  G.set((q) => (q.method === 'PATCH' ? rule : 'ok'));
+  const r = await create({ title: 'Planning, longer' });
+  check(`created before, and its update is ${name}: says it is there, and what of the changes`, [first.reason, r.ok, r.reason, r.message.startsWith(`The event was already created by an earlier try${says}`), G.data.events.filter((e) => /^Planning/.test(e.summary)).map((e) => e.summary)], ['unknown', false, 'created', true, ['Planning']]);
+  G.set('ok');
+  check('… tried again: up to date, still one event', [(await create({ title: 'Planning, longer' })).ok, G.data.events.filter((e) => /^Planning/.test(e.summary)).map((e) => e.summary)], [true, ['Planning, longer']]);
+}
+{
+  const { G, create } = await half();
+  G.set('ok');
+  const r = await create({ guests: [] });
+  const w = G.writes.find((x) => x.method === 'PATCH');
+  check('created before, then every guest taken off: they are off it, and told', [r.ok, w?.body.attendees, w?.sendUpdates, G.data.events.find((e) => e.summary === 'Planning').attendees], [true, [], 'all', []]);
+}
+{
+  const { G, create } = await half({ guests: [] });
+  G.set('ok');
+  const r = await create({ guests: [], title: 'Planning, longer' });
+  check('created before without guests, changed: nobody is mailed', [r.ok, G.writes.filter((x) => x.method === 'PATCH').map((x) => x.sendUpdates)], [true, ['none']]);
+}
+{
+  const { G, create } = await world();
+  const r = await Promise.all([create(), create(), create()]);
+  check('pressed three times at once: one event', [r.every((x) => x.ok), G.data.events.filter((e) => e.summary === 'Planning').length], [true, 1]);
+}
+for (const [name, rule, want] of [
+  ['no network', () => 'reset', 'unknown'],
+  ['Google refuses', (q) => (q.method === 'POST' ? { status: 403, reason: 'forbidden' } : 'ok'), 'refused'],
+  ['the sign-in may not write', (q) => (q.method === 'POST' ? { status: 403, reason: 'insufficientPermissions' } : 'ok'), 'permission'],
+  ['Google has a problem', (q) => (q.method === 'POST' ? 500 : 'ok'), 'unknown'],
+]) {
+  const { G, create } = await world();
+  G.set(rule);
+  const r = await create();
+  check(`create, ${name}: said, and no event`, [r.ok, r.reason, G.data.events.some((e) => e.summary === 'Planning')], [false, want, false]);
+}
+{
+  const { G, create } = await world();
+  check('create on a calendar that isn’t the user’s own', (await create({ calendarId: 'colleague@example.com' })).reason, 'refused');
+  check('create with something that isn’t an address', (await create({ guests: ['ann'] })).reason, 'refused');
+  check('create ending before it starts', (await create({ end: new Date(T0 - HOUR).toISOString() })).reason, 'refused');
+  check('… nothing was sent', G.writes.length, 0);
+}
+{
+  // Nothing listens there: the request never leaves the Mac.
+  const a = await world();
+  a.G.invite('a', 'Review', T0);
+  globalThis.__offline.base = 'http://127.0.0.1:1';
+  check('offline: a reply says so', (await a.reply('a', 'accepted')).reason, 'offline');
+  const b = await world();
+  globalThis.__offline.base = 'http://127.0.0.1:1';
+  check('offline: so does a new event', (await b.create()).reason, 'offline');
+}
+
+// ── changing ────────────────────────────────────────────────────────────
+{
+  const iso = (ms) => new Date(ms).toISOString();
+  const was = { title: 'Mine', start: iso(T0), end: iso(T0 + HOUR / 2) };
+  const own = async (more = {}, o = {}) => {
+    const x = await world(o);
+    x.G.own('m', 'Mine', T0, more);
+    await x.main.listEvents(RANGE, { keep: 'events' });
+    x.edit = (req = {}) => x.main.editCalendarEvent({ accountId: 'work-acct', calendarId: WORK, eventId: 'm', was, add: [], remove: [], timeZone: 'Asia/Taipei', ...req });
+    x.at = () => x.G.data.events.find((e) => e.id === 'm');
+    x.who = () => (x.at().attendees ?? []).map((a) => `${a.email.split('@')[0]}:${a.responseStatus}${a.comment ? `:${a.comment}` : ''}${a.optional ? ':optional' : ''}`).join(' ');
+    return x;
+  };
+  const ALL = 'work:accepted ann:accepted:see you bob:tentative:optional';
+  {
+    const { G, edit, who, shown } = await own();
+    const r = await edit({ title: ' Mine, renamed ' });
+    check('a new title: only the title is sent, and the guests are told', [r.ok, G.writes.map((w) => [w.sendUpdates, w.body])], [true, [['all', { summary: 'Mine, renamed' }]]]);
+    check('… everybody’s answer stays, and it is on screen', [who(), (await shown('m')).title], [ALL, 'Mine, renamed']);
+  }
+  {
+    const { G, edit, who, shown } = await own({ start: { dateTime: iso(T0), timeZone: 'America/New_York' }, end: { dateTime: iso(T0 + HOUR / 2), timeZone: 'America/New_York' } });
+    const time = { start: iso(T0 + DAY), end: iso(T0 + DAY + HOUR) };
+    const r = await edit({ time });
+    check('a new time: only the time, in the event’s own time zone', [r.ok, G.writes.map((w) => w.body)], [true, [{ start: { dateTime: time.start, timeZone: 'America/New_York' }, end: { dateTime: time.end, timeZone: 'America/New_York' } }]]);
+    check('… the row shows what Google made of the answers', [who(), r.events[0].attendees.map((a) => a.rsvp)], ['work:accepted ann:needsAction bob:needsAction:optional', ['accepted', 'needsAction', 'needsAction']]);
+    check('… and it moved on screen, once', [(await shown('m')).start, (await shown('m', { ...RANGE, timeMax: iso(T0 + DAY - 1) })) ?? null], [time.start, null]);
+  }
+  {
+    const { G, edit, who } = await own();
+    const r = await edit({ add: ['Carl@Example.com', 'ANN@example.com', WORK], remove: ['bob@example.com'] });
+    check('guests: one added, one taken off, nobody twice; who stays keeps answer and note', [r.ok, who(), G.writes.length, G.writes[0].sendUpdates], [true, 'work:accepted ann:accepted:see you carl:needsAction', 1, 'all']);
+    const all = await edit({ remove: ['ann@example.com', 'carl@example.com'] });
+    check('all of them taken off: they are told', [all.ok, G.writes[1].body, G.writes[1].sendUpdates], [true, { attendees: [] }, 'all']);
+  }
+  {
+    const { G, edit, who } = await own({ attendees: undefined });
+    const alone = await edit({ title: 'Quiet' });
+    const r = await edit({ was: { ...was, title: 'Quiet' }, add: ['ann@example.com'] });
+    check('an event without guests: no mail; the first guest brings the user onto the list', [alone.ok, r.ok, who(), G.writes.map((w) => w.sendUpdates)], [true, true, 'work:accepted ann:needsAction', ['none', 'all']]);
+  }
+  {
+    const { G, edit, at } = await own();
+    at().summary = 'Named by Bob'; at().attendees[2].responseStatus = 'accepted'; delete at().etag;
+    const r = await edit({ title: 'Mine 2' });
+    check('its title was changed elsewhere since the form opened: not written over', [r.reason, r.message, G.writes.length], ['changed', 'Its title was changed in Google Calendar meanwhile.', 0]);
+    const t = await edit({ time: { start: iso(T0), end: iso(T0 + HOUR) } });
+    check('… another part can still be changed, with the new title and answer left alone', [t.ok, at().summary, at().attendees[2].responseStatus], [true, 'Named by Bob', 'accepted']);
+    const late = await edit({ time: { start: iso(T0 + HOUR), end: iso(T0 + 2 * HOUR) } });
+    check('… and a time changed elsewhere is not written over either', [late.reason, G.writes.length], ['changed', 1]);
+  }
+  {
+    const { G, edit, at, who } = await own();
+    G.set((q) => { if (q.method === 'PATCH') { at().attendees[2].responseStatus = 'declined'; at().etag = '"other"'; } return 'ok'; });
+    const r = await edit({ remove: ['ann@example.com'] });
+    check('a guest answers between reading and writing: refused by Google, nothing lost', [r.reason, who()], ['changed', 'work:accepted ann:accepted:see you bob:declined:optional']);
+    G.set(() => 'ok');
+    check('… and saving again works', [(await edit({ remove: ['ann@example.com'] })).ok, who()], [true, 'work:accepted bob:declined:optional']);
+  }
+  {
+    const { G, edit } = await own();
+    G.set((q) => (q.method === 'PATCH' ? { lost: true } : 'ok'));
+    const r = await edit({ title: 'Mine 2', add: ['carl@example.com'] });
+    check('it got through but the answer was lost: found out', [r.ok, r.events?.[0].title, G.writes.length], [true, 'Mine 2', 1]);
+  }
+  {
+    const { G, edit } = await own();
+    let dead = false;
+    G.set((q) => { if (q.method === 'PATCH') { dead = true; return { lost: true }; } return dead ? 'reset' : 'ok'; });
+    const r = await edit({ title: 'Mine 2', add: ['carl@example.com'] });
+    check('nobody can tell: says so', [r.reason, /can’t tell whether your changes were saved/.test(r.message)], ['unknown', true]);
+    G.set(() => 'ok');
+    const again = await edit({ title: 'Mine 2', add: ['carl@example.com'] });
+    check('… saving again sends nothing: it is there already', [again.ok, again.events?.[0].title, G.writes.length], [true, 'Mine 2', 1]);
+  }
+  {
+    const { edit, G } = await own();
+    G.set((q) => (q.method === 'PATCH' ? { ignore: true } : 'ok'));
+    const r = await edit({ title: 'Mine 2' });
+    check('Google says yes and keeps something else: not called saved', [r.ok, r.reason], [false, 'unknown']);
+  }
+  for (const [name, more, req, want] of [
+    ['somebody else’s', { organizer: { email: 'ann@example.com' } }, {}, /organizer/],
+    ['a series', { recurrence: ['RRULE:FREQ=WEEKLY'] }, {}, /one date/],
+    ['an all-day event', { start: { date: '2030-01-01' }, end: { date: '2030-01-02' } }, {}, /Google Calendar/],
+    ['out of office', { eventType: 'outOfOffice' }, {}, /Google Calendar/],
+    ['not the whole guest list', { attendeesOmitted: true }, {}, /whole guest list/],
+    ['over', { start: { dateTime: iso(NOW - 2 * HOUR) }, end: { dateTime: iso(NOW - HOUR) } }, {}, /over/],
+    ['cancelled', { status: 'cancelled' }, {}, /any more/],
+    ['no title', {}, { title: ' ' }, /title/],
+    ['an end before its start', {}, { title: undefined, time: { start: iso(T0), end: iso(T0 - HOUR) } }, /end after/],
+    ['a guest without an address', {}, { title: undefined, add: ['carl'] }, /email address/],
+    ['a calendar of somebody else’s', {}, { calendarId: 'colleague@example.com' }, /you own/],
+  ]) {
+    const { G, edit } = await own(more);
+    const r = await edit({ title: 'X', ...req });
+    check(`not changed: ${name}`, [r.ok, want.test(r.message), G.writes.length], [false, true, 0]);
+  }
+  {
+    const room = { email: 'r1@resource.calendar.google.com', displayName: 'Room 1', resource: true, responseStatus: 'accepted' };
+    const { G, edit, at } = await own({});
+    at().attendees.push(room);
+    const r = await edit({ time: { start: iso(T0 + HOUR), end: iso(T0 + 2 * HOUR) } });
+    const g = await edit({ remove: ['ann@example.com'] });
+    check('a room is booked: not moved, but guests can change and the room stays', [r.reason, /room/.test(r.message), g.ok, at().attendees.map((a) => a.email.split('@')[0]), G.writes.length], ['refused', true, true, ['work', 'bob', 'r1'], 1]);
+  }
+  {
+    const { G, main } = await world();
+    const [, two] = G.weekly('s', 'Weekly', T0, 3);
+    Object.assign(two, { organizer: { email: WORK, self: true }, attendees: [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted' }, { email: 'ann@example.com', responseStatus: 'accepted' }] });
+    const r = await main.editCalendarEvent({ accountId: 'work-acct', calendarId: WORK, eventId: 's_1', was: { title: 'Weekly', start: two.start.dateTime, end: two.end.dateTime }, title: 'Weekly, long', add: [], remove: [], timeZone: 'Asia/Taipei' });
+    check('one date of a series: only that date', [r.ok, G.data.events.filter((e) => /^s_/.test(e.id)).map((e) => e.summary), G.series.get('s').summary], [true, ['Weekly', 'Weekly, long', 'Weekly'], 'Weekly']);
+  }
+  {
+    const { G, edit } = await own({}, { write: { enabled: false } });
+    const r = await edit({ title: 'X' });
+    check('switched off: nothing is changed', [r.reason, G.writes.length], ['off', 0]);
+  }
+  {
+    // An answer and a change in the same moment, then a fetch from before both.
+    const { G, edit, reply, shown } = await own();
+    const old = structuredClone(G.data.events);
+    await edit({ title: 'Mine 2' }); await reply('m', 'declined');
+    G.data.events.splice(0, G.data.events.length, ...old);
+    const e = await shown('m');
+    check('a fetch from before the change: the change and the answer both stay on screen', [e.title, e.rsvp], ['Mine 2', 'declined']);
+  }
+  {
+    const { G, create } = await world();
+    let dead = false;
+    G.set((q) => { if (q.method === 'POST') { dead = true; return { lost: true }; } return dead ? 'reset' : 'ok'; });
+    await create();
+    G.set(() => 'ok');
+    const made = G.data.events.at(-1);
+    Object.assign(made.attendees.find((a) => a.email === 'ann@example.com'), { responseStatus: 'accepted', comment: 'yes!' });
+    const r = await create({ title: 'Planning, longer' });
+    const ann = made.attendees.find((a) => a.email === 'ann@example.com');
+    check('a create tried again after a guest answered: the answer stays', [r.ok, made.summary, ann.responseStatus, ann.comment], [true, 'Planning, longer', 'accepted', 'yes!']);
+  }
+}
+
+// ── the pure parts ──────────────────────────────────────────────────────
+{
+  const { main } = await world();
+  const cals = [{ id: WORK, accountId: 'w', primary: true }, { id: 'colleague@example.com', accountId: 'w', primary: false }];
+  const ev = (o = {}) => ({ id: 'x', accountId: 'w', calendarId: WORK, status: 'confirmed', rsvp: 'needsAction', title: 'T', start: new Date(NOW + HOUR).toISOString(), end: new Date(NOW + 2 * HOUR).toISOString(), attendees: [{ email: WORK, self: true, rsvp: 'needsAction' }], ...o });
+  check('a colleague’s calendar shows the colleague’s answer: not the user’s to change', [main.canAnswer(ev(), cals), main.canAnswer(ev({ calendarId: 'colleague@example.com' }), cals)], [true, false]);
+  check('nor an event without an invitation; one the user organizes, yes', [main.canAnswer(ev({ rsvp: null }), cals), main.canAnswer(ev({ attendees: [{ self: true, organizer: true }] }), cals)], [false, true]);
+  const mine = { attendees: [{ self: true, organizer: true }, { email: 'ann@example.com' }] };
+  check('“you’re the organizer”: the user’s own meeting only, not a colleague’s, nor an invitation',
+    [main.organizes(ev(mine), cals), main.organizes(ev({ ...mine, calendarId: 'colleague@example.com' }), cals), main.organizes(ev(), cals)], [true, false, false]);
+  const list = main.unansweredInvites([
+    ev({ id: 'later', start: new Date(NOW + 9 * HOUR).toISOString(), end: new Date(NOW + 10 * HOUR).toISOString() }),
+    ev({ id: 's2', recurringEventId: 's', start: new Date(NOW + 30 * HOUR).toISOString(), end: new Date(NOW + 31 * HOUR).toISOString() }),
+    ev({ id: 's1', recurringEventId: 's' }), ev({ id: 'past', end: new Date(NOW - 1).toISOString() }), ev({ id: 'yes', rsvp: 'accepted' }), ev({ ...mine, id: 'mine' }),
+  ], cals, NOW);
+  check('needs a reply: ahead of now, soonest first, a series once, not one’s own meeting', list.map((e) => e.id), ['s1', 'later']);
+
+  const cal2 = [{ id: WORK, accountId: 'w', primary: true, accessRole: 'owner' }, { id: 'colleague@example.com', accountId: 'w', primary: false, accessRole: 'writer' }];
+  const m2 = (o = {}) => ev({ title: 'Mine', ...mine, ...o });
+  check('can be changed: the user’s own, with guests or none, also while it is on', [m2(), m2({ attendees: undefined }), m2({ start: new Date(NOW - HOUR).toISOString() })].map((e) => main.whyNotEdit(e, cal2, NOW)), [null, null, null]);
+  check('can’t, and why', [ev(), m2({ calendarId: 'colleague@example.com' }), m2({ allDay: true }), m2({ eventType: 'focusTime' }), m2({ guestsMissing: true }), m2({ status: 'cancelled' }), m2({ end: new Date(NOW).toISOString() })].map((e) => main.whyNotEdit(e, cal2, NOW)?.split(' ').slice(0, 3).join(' ')),
+    ['Only the organizer', 'yCal only changes', 'All-day events can', 'This kind of', 'Google didn’t give', 'This event was', 'This event is']);
+  const same = { title: 'Mine', start: m2().start, end: m2().end, guests: ['ann@example.com'] };
+  const later = new Date(NOW + 3 * HOUR).toISOString();
+  check('nothing changed; a new end asks nobody again; a new start does', [same, { ...same, end: later }, { ...same, start: new Date(NOW + 1.5 * HOUR).toISOString() }].map((f) => { const x = main.editChanges(m2(), f); return [x.any, x.asksAgain]; }), [[false, false], [true, false], [true, true]]);
+
+  const g = (email, name = null, o = {}) => ({ email, name, self: false, resource: false, ...o });
+  const on = (days, ...attendees) => ev({ rsvp: 'accepted', start: new Date(NOW - days * DAY).toISOString(), attendees });
+  const crowd = Array.from({ length: 40 }, (_, k) => g(`all${k}@example.com`));
+  const s = main.guestSuggestions([
+    on(1, g('Ann@example.com', 'Ann Lee'), g(WORK, null, { self: true })), on(2, g('ann@example.com')), on(3, ...crowd), on(4, ...crowd), on(5, ...crowd),
+    on(300, g('old.friend@example.com')), on(-3, g('soon@example.com')), on(1, g('room@resource.calendar.google.com', null, { resource: true }), g(HOME)),
+    { ...on(1, g('no@example.com')), rsvp: 'declined' },
+  ], [WORK, HOME], new Map([['soon@example.com', 'Sue Soon']]), NOW);
+  check('guests: small, recent meetings first; last the one from long ago', [s[0], s.at(-1).email].map((x) => x.email ?? x), ['ann@example.com', 'old.friend@example.com']);
+  check('guests: named from the invitation, the People directory, else the address', [s[0].name, s.find((x) => x.email.startsWith('soon')).name, s.at(-1).name], ['Ann Lee', 'Sue Soon', 'Old Friend']);
+  check('guests: past meetings counted', [s[0].meetings, s.find((x) => x.email.startsWith('soon')).meetings], [2, 0]);
+  truthy('guests: no rooms, no accounts of the user, nobody from a declined event', !s.some((x) => /calendar\.google|home@|work@|^no@/.test(x.email)));
+  check('typing: starts of either name, then anywhere', [main.matchGuests(s, 'fri', new Set())[0].email, main.matchGuests(s, 'LEE', new Set())[0].email, main.matchGuests(s, 'ann', new Set(['ann@example.com'])).length, main.matchGuests(s, '', new Set()).length], ['old.friend@example.com', 'ann@example.com', 0, 6]);
+  check('a link to Google Calendar names the account', [main.asAccount('https://www.google.com/calendar/event?eid=abc', 'a+b@example.com'), main.asAccount('not a link', 'a@b.co')], ['https://www.google.com/calendar/event?eid=abc&authuser=a%2Bb%40example.com', 'not a link']);
+  check('addresses', ['a@b.co', 'a.b+c@d-e.com', 'ann', 'a@b', 'a b@c.com', 'a@b.com,'].map(main.isEmail), [true, true, false, false, false, false]);
+}
+
+for (const G of all) G.close();
+void TIMEOUT_MS;
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

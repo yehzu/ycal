@@ -68,6 +68,8 @@ export interface CalendarEvent {
   // but the organizer is kept even when the user is the organizer so the
   // popover can show "you · organizer".
   attendees?: EventAttendee[];
+  // Google left guests out of the list above.
+  guestsMissing?: true;
   // When events with the same title + slot are duplicated across calendars,
   // we collapse them into one for rendering and stash the originals here.
   // Includes the kept event itself, so length ≥ 1 after merging.
@@ -306,6 +308,12 @@ export interface UiSettings {
   // recorderDiarize.enabled (it names [SPKn] labels). Off: no vectors are
   // computed and no voiceprint file is written (src/main/voiceprintStore.ts).
   recorderVoiceprint?: {
+    enabled: boolean;
+  };
+  // Replying to invites and creating events (src/main/calendarWrite.ts), the
+  // only thing that changes a Google calendar. Default off; needs a sign-in
+  // on each Mac with one more Google permission.
+  calendarWrite?: {
     enabled: boolean;
   };
   // Online meetings with somebody else in the user's room: tell the voices
@@ -961,6 +969,13 @@ export const IPC = {
   ListAccounts: 'ycal:listAccounts',
   ListCalendars: 'ycal:listCalendars',
   ListEvents: 'ycal:listEvents',
+  CalendarWriteStatus: 'ycal:calendarWriteStatus',
+  CalendarReply: 'ycal:calendarReply',
+  CalendarRepliesMissed: 'ycal:calendarRepliesMissed',
+  CalendarReplyMissed: 'ycal:calendarReplyMissed',  // main → renderer push
+  CalendarCreate: 'ycal:calendarCreate',
+  CalendarEdit: 'ycal:calendarEdit',
+  CalendarGuests: 'ycal:calendarGuests',
   GetColors: 'ycal:getColors',
   IsConfigured: 'ycal:isConfigured',
   GetWeatherUrl: 'ycal:getWeatherUrl',

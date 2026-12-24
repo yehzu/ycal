@@ -25,6 +25,9 @@ import type { Coverage } from '@shared/eventsSnapshot';
 import { MonthGrid } from './components/MonthGrid';
 import { TimeView } from './components/TimeView';
 import { EventPopover } from './components/EventPopover';
+import { NewEvent } from './components/NewEvent';
+import { WriteToast } from './components/InviteReply';
+import { CalendarWriteCtx, defaultSlot, useCalendarWrite } from './calendarWrite';
 import { DayEventsModal } from './components/DayEventsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { UpdateOverlay } from './components/UpdateOverlay';
@@ -177,6 +180,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   const [recorderVoiceprint, setRecorderVoiceprint] = useState<{ enabled: boolean } | undefined>(
     () => initialUi.recorderVoiceprint,
   );
+  // Replying to invites and creating events. Undefined until touched, like above.
+  const [calendarWrite, setCalendarWrite] = useState<{ enabled: boolean } | undefined>(() => initialUi.calendarWrite);
   // Names that mean me (@shared/noteOwner). Undefined until set, like above.
   const [myAliases, setMyAliases] = useState<string[] | undefined>(() => initialUi.myAliases);
   const [loadWindow, setLoadWindow] = useState<LoadWindowSettings>(
@@ -322,6 +327,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
         });
       }
       if (raw.recorderVoiceprint !== undefined) setRecorderVoiceprint({ enabled: raw.recorderVoiceprint.enabled === true });
+      if (raw.calendarWrite !== undefined) setCalendarWrite({ enabled: raw.calendarWrite.enabled === true });
       if (raw.myAliases !== undefined) setMyAliases(raw.myAliases);
       if (raw.loadWindow !== undefined) setLoadWindow({ ...DEFAULT_LOAD_WINDOW, ...raw.loadWindow });
       if (raw.loadBands !== undefined) setLoadBands({ ...DEFAULT_LOAD_BANDS, ...raw.loadBands });
@@ -429,6 +435,18 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     now: today,
   });
   const intentUi = useMemo(() => ({ store: intents, openIntent }), [intents, openIntent]);
+  const write = useCalendarWrite({
+    enabled: calendarWrite?.enabled === true,
+    accounts: store.accounts,
+    calendars: store.calendars,
+    events: visibleEvents,
+    now: today,
+    applyWritten: store.applyWritten,
+    refreshEvents: store.refreshEvents,
+    signIn: store.signIn,
+  });
+  // On screen an answer counts from the click; intents wait for Google's.
+  const shownEvents = write?.events ?? visibleEvents;
   const connectors = useConnectors();
   const intentSplit = useIntentSplit();
   // The intents tab is hidden with zero intents; leave it if the last one goes.
@@ -464,6 +482,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       recordingVoiceProcessing,
       recorderDiarize,
       ...(recorderVoiceprint !== undefined ? { recorderVoiceprint } : {}),
+      ...(calendarWrite !== undefined ? { calendarWrite } : {}),
       ...(myAliases !== undefined ? { myAliases } : {}),
       loadWindow,
       loadBands,
@@ -475,7 +494,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     mergeCriteria, showWeekNums, showWeather, units, hideReadOnly, hideDisabledCals, weekStartPref,
     autoRolloverPastTasks, autoRecordMeetings, recordingConfirmBeforeStart,
     recordingTrigger, recordingWhisperModel, recordingSummaryPrompt,
-    recordingUploadAudio, recordingVoiceProcessing, recorderDiarize, recorderVoiceprint, myAliases,
+    recordingUploadAudio, recordingVoiceProcessing, recorderDiarize, recorderVoiceprint, calendarWrite, myAliases,
     loadWindow, loadBands, customTagSuggestions, theme,
   ]);
 
@@ -773,6 +792,25 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     setPopover({ event, rect });
   }, [view]);
 
+  // From "Needs your reply": that week, with the event's popover beside it.
+  const openInvite = useCallback((event: CalendarEvent) => {
+    const d = new Date(event.start);
+    setIntentPage(null);
+    setAnchor(d);
+    setSelected(d);
+    setView('week');
+    setSelectedEvent(event);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const el = document.querySelector('.tv-event.sel');
+      el?.scrollIntoView({ block: 'nearest' });
+      setPopover({ event, rect: el?.getBoundingClientRect() ?? new DOMRect(window.innerWidth / 2 - 1, 96, 2, 2) });
+    }));
+  }, []);
+  // The popover holds the event as it was when opened; a reply changes it.
+  const popoverEvent = popover && write
+    ? shownEvents.find((e) => e.id === popover.event.id && e.accountId === popover.event.accountId) ?? popover.event
+    : popover?.event;
+
   const openDayModal = useCallback((d: Date) => setDayModal(d), []);
 
   const handleSignIn = async () => {
@@ -811,6 +849,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   return (
     <UnreadCtx.Provider value={unread}>
     <IntentCtx.Provider value={intentUi}>
+    <CalendarWriteCtx.Provider value={write}>
     <ConnectorsCtx.Provider value={connectors}>
     <SplitCtx.Provider value={intentSplit}>
     <FreshCtx.Provider value={intents.freshIds}>
@@ -837,6 +876,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenSearch={() => setSearchOpen(true)}
           showIntents={intents.hasIntents}
+          onNewEvent={write ? (rect) => { setPopover(null); write.openDraft({ ...defaultSlot(view === 'month' ? selected : anchor, today), rect }); } : undefined}
         />
 
         {store.configured === false && (
@@ -879,7 +919,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
             setHideReadOnly={setHideReadOnly}
             hideDisabledCals={hideDisabledCals}
             setHideDisabledCals={setHideDisabledCals}
-            events={visibleEvents}
+            events={shownEvents}
             weekStart={weekStart}
             notes={notesStore}
             mode={view === 'notes' ? 'notes' : 'calendar'}
@@ -890,7 +930,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
             onOpenNotes={openNotesFor}
             intents={intents}
             me={me}
-            keysSuspended={!!popover || settingsOpen || searchOpen || !!dayModal}
+            onOpenInvite={write ? openInvite : undefined}
+            keysSuspended={!!popover || !!write?.draft || settingsOpen || searchOpen || !!dayModal}
           />
 
           <main className="main">
@@ -939,7 +980,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
                 selected={selected}
                 setSelected={setSelected}
                 setAnchor={setAnchor}
-                events={visibleEvents}
+                events={shownEvents}
                 calRoles={calRoles}
                 goToDayView={goToDayView}
                 onEventClick={onEventClick}
@@ -958,7 +999,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
               <TimeView
                 today={today}
                 days={view === 'week' ? weekDays : [anchor]}
-                events={visibleEvents}
+                events={shownEvents}
                 calRoles={calRoles}
                 onEventClick={onEventClick}
                 showWeekNums={showWeekNums}
@@ -989,7 +1030,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
 
       {popover && (
         <EventPopover
-          event={popover.event}
+          event={popoverEvent ?? popover.event}
           anchorRect={popover.rect}
           accounts={store.accounts}
           calendars={store.calendars}
@@ -1002,7 +1043,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       <SearchPalette
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
-        events={visibleEvents}
+        events={shownEvents}
         calendars={store.calendars}
         today={today}
         onPickEvent={onPickSearchEvent}
@@ -1061,6 +1102,10 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
           setRecorderDiarize={setRecorderDiarize}
           recorderVoiceprint={recorderVoiceprint?.enabled === true}
           setRecorderVoiceprint={(v: boolean) => setRecorderVoiceprint({ enabled: v })}
+          calendarWrite={calendarWrite?.enabled === true}
+          // Saved first: the window then asks main what each sign-in may do, and
+          // main answers nothing while the setting it holds is off.
+          setCalendarWrite={(v: boolean) => { void window.ycal.setUiSettings({ calendarWrite: { enabled: v } }).catch(() => undefined).then(() => setCalendarWrite({ enabled: v })); }}
           myAliases={myAliases ?? NO_ALIASES}
           setMyAliases={setMyAliases}
           loadWindow={loadWindow}
@@ -1085,7 +1130,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       {dayModal && (
         <DayEventsModal
           date={dayModal}
-          events={visibleEvents}
+          events={shownEvents}
           calendars={store.calendars}
           calRoles={calRoles}
           onClose={() => setDayModal(null)}
@@ -1104,11 +1149,14 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
         />
       )}
 
+      <NewEvent />
+      <WriteToast />
       <UpdateOverlay />
     </div>
     </FreshCtx.Provider>
     </SplitCtx.Provider>
     </ConnectorsCtx.Provider>
+    </CalendarWriteCtx.Provider>
     </IntentCtx.Provider>
     </UnreadCtx.Provider>
   );

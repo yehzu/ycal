@@ -15,7 +15,7 @@ import { meetImportRequest, meetImportScanNow, meetImportStatus, startMeetImport
 import { removeAccount } from './tokenStore';
 import {
   fetchColors, forgetAccountEvents, listAccountSummaries, listAllCalendars, listEvents,
-  invalidateCalendarCache, invalidateEventsCache,
+  invalidateCalendarCache, invalidateEventsCache, ownEventsKept,
 } from './calendar';
 import {
   getWeatherUrl, setWeatherUrl, getUiSettings, setUiSettings, getTaskProviderId,
@@ -83,7 +83,10 @@ import {
 import {
   bindRecorderSetup, getRecorderSetupStatus, runDiarizeSetup, runRecorderSetup,
 } from './recorderSetup';
-import { loadPeopleText, savePeopleText } from './peopleStore';
+import { loadPeopleText, parsePeople, savePeopleText } from './peopleStore';
+import { calendarWriteEnabled, calendarWriteStatus, createCalendarEvent, editCalendarEvent } from './calendarWrite';
+import { missedReplies, onReplies, repliesBeforeQuit, replyWindowGone, sendReply } from './replyOutbox';
+import { guestSuggestions, type AskedReply, type CreateRequest, type EditRequest, type WriteResult } from '@shared/calendarWrite';
 import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
   listMeetingArchive, uploadEventGlossarySidecar,
@@ -189,6 +192,11 @@ function createWindow(): BrowserWindow {
       void shell.openExternal(url);
     }
   });
+
+  // How a reply went is said elsewhere once its window is gone (or reloaded).
+  win.webContents.on('destroyed', replyWindowGone);
+  win.webContents.on('render-process-gone', replyWindowGone);
+  win.webContents.on('did-navigate', replyWindowGone);
 
   if (process.env.ELECTRON_RENDERER_URL) {
     win.loadURL(process.env.ELECTRON_RENDERER_URL);
@@ -323,12 +331,20 @@ async function openQuickAdd(): Promise<void> {
   quickAddWindow = win;
 }
 
+function afterWrite(r: WriteResult): WriteResult {
+  if (r.ok && r.events.length) { refreshTraySoon(); scheduleAppleCalendarAutoSync(); }
+  return r;
+}
+
+const peopleNames = (): Map<string, string> => new Map(
+  [...parsePeople(loadPeopleText())].flatMap(([email, p]) => (p.name ? [[email, p.name] as const] : [])));
+
 function registerIpc() {
   ipcMain.handle(IPC.IsConfigured, () => isConfigured());
 
   ipcMain.handle(IPC.AddAccount, async () => {
     try {
-      const stored = await startAddAccount();
+      const stored = await startAddAccount(calendarWriteEnabled());
       invalidateCalendarCache();
       invalidateEventsCache();
       refreshTraySoon();
@@ -378,6 +394,21 @@ function registerIpc() {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
   });
+
+  // The only channels that change a Google calendar (off by default).
+  ipcMain.handle(IPC.CalendarWriteStatus, () => calendarWriteStatus());
+  ipcMain.handle(IPC.CalendarReply, (_e, req: AskedReply) => sendReply(req));
+  ipcMain.handle(IPC.CalendarRepliesMissed, () => missedReplies());
+  onReplies({
+    sent: afterWrite,
+    unheard: (title, body) => { if (Notification.isSupported()) new Notification({ title, body }).show(); },
+    missed: () => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(IPC.CalendarReplyMissed); },
+  });
+  ipcMain.handle(IPC.CalendarCreate, async (_e, req: CreateRequest) => afterWrite(await createCalendarEvent(req)));
+  ipcMain.handle(IPC.CalendarEdit, async (_e, req: EditRequest) => afterWrite(await editCalendarEvent(req)));
+  ipcMain.handle(IPC.CalendarGuests, () => (calendarWriteEnabled()
+    ? guestSuggestions(ownEventsKept(), listAccountSummaries().map((a) => a.email), peopleNames(), Date.now())
+    : []));
 
   ipcMain.handle(IPC.GetColors, async () => {
     try {
@@ -1297,6 +1328,18 @@ if (isCliInvocation(process.argv)) {
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
+  });
+
+  // Quitting waits (seconds at most) for a reply that is shown as given.
+  let repliesSeenTo = false;
+  app.on('before-quit', (e) => {
+    const sent = repliesSeenTo ? null : repliesBeforeQuit();
+    if (!sent) return;
+    e.preventDefault();
+    repliesSeenTo = true;
+    for (const w of BrowserWindow.getAllWindows()) w.hide();
+    // Never from inside this event: a quit asked for there is lost.
+    void sent.finally(() => setTimeout(() => app.quit(), 50));
   });
 
   app.on('will-quit', () => {
