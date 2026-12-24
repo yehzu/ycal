@@ -200,6 +200,9 @@ const next = async (m, old, ms = 9000) => {
   return up && await m.until(() => +m.read(path.join(m.state, `${m.id}.mic.state`)).split(' ')[0] > t + 1, 9000);
 };
 
+// How often a device was opened. (The pid of a feeder is there before it notes what it opens.)
+const count = (m, n) => m.opened().filter((x) => x.endsWith(` ${n}`)).length;
+
 const SCENARIOS = {
   // The AirPods case: the feeder stays alive and silent, its device is gone.
   async vanished() {
@@ -364,7 +367,7 @@ const SCENARIOS = {
   // A closed MacBook: its microphone is listed and never opens. Once is enough.
   async lidClosed() {
     const m = mac('lid', ['Built-in', 'AirPods'], 'AirPods'); m.set('mute', 0); await m.start();
-    for (let i = 0; i < 4; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); await m.until(() => m.opened().at(-1) === 'own 1' && Number.isFinite(m.pid('mic.pid')) && m.pid('mic.pid') !== p, 40_000); await next(m, p); }
+    for (let i = 0; i < 4; i++) { const p = m.pid('mic.pid'), n = count(m, 1); await drop(m, 3000); await m.until(() => count(m, 1) > n, 40_000); await next(m, p); }
     // Tried again only in the waits there are anyway (3 s of 10 and of 20).
     same('one that does not open: the one that drops takes over at once, and later only what it had to wait goes on the other',
       [m.opened(), waits(m)], [['own 1', 'own 1', 'own 0', 'own 1', 'own 0', 'own 1', 'own 0', 'own 1'], [0, 0, 10, 20]]);
@@ -391,10 +394,19 @@ const SCENARIOS = {
     };
     await Promise.all([go('onceslow', { YCAL_MIC_MAX_RESTARTS: '8', YCAL_MIC_HEALTHY_SECS: '4' }, 5500), go('oncefast', undefined, 2500)]);
   },
+  // The other one gives only zeros, and that is known before the wait is over.
+  async dropsAndZeros() {
+    const m = mac('dropzero', ['AirPods', 'X'], 'AirPods'); m.set('zero', 1); await m.start({ YCAL_MIC_ZERO_SECS: '3' });
+    const at = [];
+    for (let i = 0; i < 4; i++) { const p = m.pid('mic.pid'), n = count(m, 0); await drop(m, 2500); at.push(Date.now()); await m.until(() => count(m, 0) > n, 60_000); at.push(Date.now()); if (i < 3) await next(m, p); }
+    const took = [4, 6].map((i) => (at[i + 1] - at[i]) / 1000);
+    check('the other one gives only zeros: the one that drops is still not opened before its wait is over', waits(m).join() === '0,0,10,20' && took[0] > 8 && took[1] > 18, `${waits(m)} took ${took}\n${m.log()}`);
+    await m.stop();
+  },
   // Two that failed: each gets its turn.
   async failedTurns() {
     const m = mac('turns', ['A', 'B', 'AirPods'], 'AirPods'); m.set('mute', 0); m.set('mute', 1); await m.start();
-    for (let i = 0; i < 4; i++) { const p = m.pid('mic.pid'); await drop(m, 2500); await m.until(() => m.opened().at(-1) === 'own 2' && Number.isFinite(m.pid('mic.pid')) && m.pid('mic.pid') !== p, 60_000); await next(m, p); }
+    for (let i = 0; i < 4; i++) { const p = m.pid('mic.pid'), n = count(m, 2); await drop(m, 2500); await m.until(() => count(m, 2) > n, 60_000); await next(m, p); }
     same('two that do not open: one after the other', m.opened().join(' ').replaceAll('own ', ''), '2 2 0 1 2 0 2 1 2');
     await m.stop();
   },

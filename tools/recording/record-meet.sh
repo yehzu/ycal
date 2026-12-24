@@ -1190,7 +1190,9 @@ watch_recording() {
               zeros_told=1
               rec_log "$event_id" "mic: \"${FEED_NAME}\" has given nothing but silence for $(( now - feed_started ))s — taken for no microphone"
             fi
-            if (( now >= mic_next_try )); then
+            # Not before the one that drops is due again (probe_until): going back
+            # to it sooner would use up the restarts.
+            if (( now >= mic_next_try && now >= probe_until )); then
               mic_next_try=$(( now + MIC_RETRY_SECS ))
               others="$(MIC_SKIP="$FEED_NAME"; other_mics sound)"
               if [[ -n "$others" ]]; then
