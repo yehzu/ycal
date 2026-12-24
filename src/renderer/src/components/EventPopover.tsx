@@ -40,6 +40,7 @@ export function EventPopover({
   const ref = useRef<HTMLDivElement | null>(null);
   const write = useWrite();
   const answerable = !!write?.canAnswer(event);
+  const noEdit = write?.whyNotEdit(event) ?? null;
   // The reply part grows (which dates? an error): keep the popover on screen.
   const [height, setHeight] = useState(0);
   useEffect(() => {
@@ -262,6 +263,14 @@ export function EventPopover({
           {transcriptReq && (
             <button className="b-ico tip" data-tip="Transcript" onClick={() => setTranscript(transcriptReq)} aria-label="Transcript">
               <Icon name="lines" />
+            </button>
+          )}
+          {write?.mayWrite(event.accountId) && (
+            <button
+              className={`b-ico tip${noEdit ? ' wr-noedit' : ''}`} data-tip={noEdit ?? 'Edit'} aria-disabled={!!noEdit} aria-label={noEdit ? `Edit: ${noEdit}` : 'Edit'}
+              onClick={() => { if (!noEdit) { onClose(); write.openEdit(event, anchorRect); } }}
+            >
+              <Icon name="note" />
             </button>
           )}
           {event.htmlLink && (

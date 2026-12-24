@@ -285,6 +285,147 @@ for (const [name, rule, want] of [
   check('offline: so does a new event', (await b.create()).reason, 'offline');
 }
 
+// ── changing ────────────────────────────────────────────────────────────
+{
+  const iso = (ms) => new Date(ms).toISOString();
+  const was = { title: 'Mine', start: iso(T0), end: iso(T0 + HOUR / 2) };
+  const own = async (more = {}, o = {}) => {
+    const x = await world(o);
+    x.G.own('m', 'Mine', T0, more);
+    await x.main.listEvents(RANGE, { keep: 'events' });
+    x.edit = (req = {}) => x.main.editCalendarEvent({ accountId: 'work-acct', calendarId: WORK, eventId: 'm', was, add: [], remove: [], timeZone: 'Asia/Taipei', ...req });
+    x.at = () => x.G.data.events.find((e) => e.id === 'm');
+    x.who = () => (x.at().attendees ?? []).map((a) => `${a.email.split('@')[0]}:${a.responseStatus}${a.comment ? `:${a.comment}` : ''}${a.optional ? ':optional' : ''}`).join(' ');
+    return x;
+  };
+  const ALL = 'work:accepted ann:accepted:see you bob:tentative:optional';
+  {
+    const { G, edit, who, shown } = await own();
+    const r = await edit({ title: ' Mine, renamed ' });
+    check('a new title: only the title is sent, and the guests are told', [r.ok, G.writes.map((w) => [w.sendUpdates, w.body])], [true, [['all', { summary: 'Mine, renamed' }]]]);
+    check('… everybody’s answer stays, and it is on screen', [who(), (await shown('m')).title], [ALL, 'Mine, renamed']);
+  }
+  {
+    const { G, edit, who, shown } = await own({ start: { dateTime: iso(T0), timeZone: 'America/New_York' }, end: { dateTime: iso(T0 + HOUR / 2), timeZone: 'America/New_York' } });
+    const time = { start: iso(T0 + DAY), end: iso(T0 + DAY + HOUR) };
+    const r = await edit({ time });
+    check('a new time: only the time, in the event’s own time zone', [r.ok, G.writes.map((w) => w.body)], [true, [{ start: { dateTime: time.start, timeZone: 'America/New_York' }, end: { dateTime: time.end, timeZone: 'America/New_York' } }]]);
+    check('… the row shows what Google made of the answers', [who(), r.events[0].attendees.map((a) => a.rsvp)], ['work:accepted ann:needsAction bob:needsAction:optional', ['accepted', 'needsAction', 'needsAction']]);
+    check('… and it moved on screen, once', [(await shown('m')).start, (await shown('m', { ...RANGE, timeMax: iso(T0 + DAY - 1) })) ?? null], [time.start, null]);
+  }
+  {
+    const { G, edit, who } = await own();
+    const r = await edit({ add: ['Carl@Example.com', 'ANN@example.com', WORK], remove: ['bob@example.com'] });
+    check('guests: one added, one taken off, nobody twice; who stays keeps answer and note', [r.ok, who(), G.writes.length, G.writes[0].sendUpdates], [true, 'work:accepted ann:accepted:see you carl:needsAction', 1, 'all']);
+    const all = await edit({ remove: ['ann@example.com', 'carl@example.com'] });
+    check('all of them taken off: they are told', [all.ok, G.writes[1].body, G.writes[1].sendUpdates], [true, { attendees: [] }, 'all']);
+  }
+  {
+    const { G, edit, who } = await own({ attendees: undefined });
+    const alone = await edit({ title: 'Quiet' });
+    const r = await edit({ was: { ...was, title: 'Quiet' }, add: ['ann@example.com'] });
+    check('an event without guests: no mail; the first guest brings the user onto the list', [alone.ok, r.ok, who(), G.writes.map((w) => w.sendUpdates)], [true, true, 'work:accepted ann:needsAction', ['none', 'all']]);
+  }
+  {
+    const { G, edit, at } = await own();
+    at().summary = 'Named by Bob'; at().attendees[2].responseStatus = 'accepted'; delete at().etag;
+    const r = await edit({ title: 'Mine 2' });
+    check('its title was changed elsewhere since the form opened: not written over', [r.reason, r.message, G.writes.length], ['changed', 'Its title was changed in Google Calendar meanwhile.', 0]);
+    const t = await edit({ time: { start: iso(T0), end: iso(T0 + HOUR) } });
+    check('… another part can still be changed, with the new title and answer left alone', [t.ok, at().summary, at().attendees[2].responseStatus], [true, 'Named by Bob', 'accepted']);
+    const late = await edit({ time: { start: iso(T0 + HOUR), end: iso(T0 + 2 * HOUR) } });
+    check('… and a time changed elsewhere is not written over either', [late.reason, G.writes.length], ['changed', 1]);
+  }
+  {
+    const { G, edit, at, who } = await own();
+    G.set((q) => { if (q.method === 'PATCH') { at().attendees[2].responseStatus = 'declined'; at().etag = '"other"'; } return 'ok'; });
+    const r = await edit({ remove: ['ann@example.com'] });
+    check('a guest answers between reading and writing: refused by Google, nothing lost', [r.reason, who()], ['changed', 'work:accepted ann:accepted:see you bob:declined:optional']);
+    G.set(() => 'ok');
+    check('… and saving again works', [(await edit({ remove: ['ann@example.com'] })).ok, who()], [true, 'work:accepted bob:declined:optional']);
+  }
+  {
+    const { G, edit } = await own();
+    G.set((q) => (q.method === 'PATCH' ? { lost: true } : 'ok'));
+    const r = await edit({ title: 'Mine 2', add: ['carl@example.com'] });
+    check('it got through but the answer was lost: found out', [r.ok, r.events?.[0].title, G.writes.length], [true, 'Mine 2', 1]);
+  }
+  {
+    const { G, edit } = await own();
+    let dead = false;
+    G.set((q) => { if (q.method === 'PATCH') { dead = true; return { lost: true }; } return dead ? 'reset' : 'ok'; });
+    const r = await edit({ title: 'Mine 2', add: ['carl@example.com'] });
+    check('nobody can tell: says so', [r.reason, /can’t tell whether your changes were saved/.test(r.message)], ['unknown', true]);
+    G.set(() => 'ok');
+    const again = await edit({ title: 'Mine 2', add: ['carl@example.com'] });
+    check('… saving again sends nothing: it is there already', [again.ok, again.events?.[0].title, G.writes.length], [true, 'Mine 2', 1]);
+  }
+  {
+    const { edit, G } = await own();
+    G.set((q) => (q.method === 'PATCH' ? { ignore: true } : 'ok'));
+    const r = await edit({ title: 'Mine 2' });
+    check('Google says yes and keeps something else: not called saved', [r.ok, r.reason], [false, 'unknown']);
+  }
+  for (const [name, more, req, want] of [
+    ['somebody else’s', { organizer: { email: 'ann@example.com' } }, {}, /organizer/],
+    ['a series', { recurrence: ['RRULE:FREQ=WEEKLY'] }, {}, /one date/],
+    ['an all-day event', { start: { date: '2030-01-01' }, end: { date: '2030-01-02' } }, {}, /Google Calendar/],
+    ['out of office', { eventType: 'outOfOffice' }, {}, /Google Calendar/],
+    ['not the whole guest list', { attendeesOmitted: true }, {}, /whole guest list/],
+    ['over', { start: { dateTime: iso(NOW - 2 * HOUR) }, end: { dateTime: iso(NOW - HOUR) } }, {}, /over/],
+    ['cancelled', { status: 'cancelled' }, {}, /any more/],
+    ['no title', {}, { title: ' ' }, /title/],
+    ['an end before its start', {}, { title: undefined, time: { start: iso(T0), end: iso(T0 - HOUR) } }, /end after/],
+    ['a guest without an address', {}, { title: undefined, add: ['carl'] }, /email address/],
+    ['a calendar of somebody else’s', {}, { calendarId: 'colleague@example.com' }, /you own/],
+  ]) {
+    const { G, edit } = await own(more);
+    const r = await edit({ title: 'X', ...req });
+    check(`not changed: ${name}`, [r.ok, want.test(r.message), G.writes.length], [false, true, 0]);
+  }
+  {
+    const room = { email: 'r1@resource.calendar.google.com', displayName: 'Room 1', resource: true, responseStatus: 'accepted' };
+    const { G, edit, at } = await own({});
+    at().attendees.push(room);
+    const r = await edit({ time: { start: iso(T0 + HOUR), end: iso(T0 + 2 * HOUR) } });
+    const g = await edit({ remove: ['ann@example.com'] });
+    check('a room is booked: not moved, but guests can change and the room stays', [r.reason, /room/.test(r.message), g.ok, at().attendees.map((a) => a.email.split('@')[0]), G.writes.length], ['refused', true, true, ['work', 'bob', 'r1'], 1]);
+  }
+  {
+    const { G, main } = await world();
+    const [, two] = G.weekly('s', 'Weekly', T0, 3);
+    Object.assign(two, { organizer: { email: WORK, self: true }, attendees: [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted' }, { email: 'ann@example.com', responseStatus: 'accepted' }] });
+    const r = await main.editCalendarEvent({ accountId: 'work-acct', calendarId: WORK, eventId: 's_1', was: { title: 'Weekly', start: two.start.dateTime, end: two.end.dateTime }, title: 'Weekly, long', add: [], remove: [], timeZone: 'Asia/Taipei' });
+    check('one date of a series: only that date', [r.ok, G.data.events.filter((e) => /^s_/.test(e.id)).map((e) => e.summary), G.series.get('s').summary], [true, ['Weekly', 'Weekly, long', 'Weekly'], 'Weekly']);
+  }
+  {
+    const { G, edit } = await own({}, { write: { enabled: false } });
+    const r = await edit({ title: 'X' });
+    check('switched off: nothing is changed', [r.reason, G.writes.length], ['off', 0]);
+  }
+  {
+    // An answer and a change in the same moment, then a fetch from before both.
+    const { G, edit, reply, shown } = await own();
+    const old = structuredClone(G.data.events);
+    await edit({ title: 'Mine 2' }); await reply('m', 'declined');
+    G.data.events.splice(0, G.data.events.length, ...old);
+    const e = await shown('m');
+    check('a fetch from before the change: the change and the answer both stay on screen', [e.title, e.rsvp], ['Mine 2', 'declined']);
+  }
+  {
+    const { G, create } = await world();
+    let dead = false;
+    G.set((q) => { if (q.method === 'POST') { dead = true; return { lost: true }; } return dead ? 'reset' : 'ok'; });
+    await create();
+    G.set(() => 'ok');
+    const made = G.data.events.at(-1);
+    Object.assign(made.attendees.find((a) => a.email === 'ann@example.com'), { responseStatus: 'accepted', comment: 'yes!' });
+    const r = await create({ title: 'Planning, longer' });
+    const ann = made.attendees.find((a) => a.email === 'ann@example.com');
+    check('a create tried again after a guest answered: the answer stays', [r.ok, made.summary, ann.responseStatus, ann.comment], [true, 'Planning, longer', 'accepted', 'yes!']);
+  }
+}
+
 // ── the pure parts ──────────────────────────────────────────────────────
 {
   const { main } = await world();
@@ -301,6 +442,15 @@ for (const [name, rule, want] of [
     ev({ id: 's1', recurringEventId: 's' }), ev({ id: 'past', end: new Date(NOW - 1).toISOString() }), ev({ id: 'yes', rsvp: 'accepted' }), ev({ ...mine, id: 'mine' }),
   ], cals, NOW);
   check('needs a reply: ahead of now, soonest first, a series once, not one’s own meeting', list.map((e) => e.id), ['s1', 'later']);
+
+  const cal2 = [{ id: WORK, accountId: 'w', primary: true, accessRole: 'owner' }, { id: 'colleague@example.com', accountId: 'w', primary: false, accessRole: 'writer' }];
+  const m2 = (o = {}) => ev({ title: 'Mine', ...mine, ...o });
+  check('can be changed: the user’s own, with guests or none, also while it is on', [m2(), m2({ attendees: undefined }), m2({ start: new Date(NOW - HOUR).toISOString() })].map((e) => main.whyNotEdit(e, cal2, NOW)), [null, null, null]);
+  check('can’t, and why', [ev(), m2({ calendarId: 'colleague@example.com' }), m2({ allDay: true }), m2({ eventType: 'focusTime' }), m2({ guestsMissing: true }), m2({ status: 'cancelled' }), m2({ end: new Date(NOW).toISOString() })].map((e) => main.whyNotEdit(e, cal2, NOW)?.split(' ').slice(0, 3).join(' ')),
+    ['Only the organizer', 'yCal only changes', 'All-day events can', 'This kind of', 'Google didn’t give', 'This event was', 'This event is']);
+  const same = { title: 'Mine', start: m2().start, end: m2().end, guests: ['ann@example.com'] };
+  const later = new Date(NOW + 3 * HOUR).toISOString();
+  check('nothing changed; a new end asks nobody again; a new start does', [same, { ...same, end: later }, { ...same, start: new Date(NOW + 1.5 * HOUR).toISOString() }].map((f) => { const x = main.editChanges(m2(), f); return [x.any, x.asksAgain]; }), [[false, false], [true, false], [true, true]]);
 
   const g = (email, name = null, o = {}) => ({ email, name, self: false, resource: false, ...o });
   const on = (days, ...attendees) => ev({ rsvp: 'accepted', start: new Date(NOW - days * DAY).toISOString(), attendees });

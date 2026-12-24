@@ -1,7 +1,7 @@
 // Replying to invites and creating events: what main and the window agree on.
 // Pure. The only writer is src/main/calendarWrite.ts; off by default
 // (`calendarWrite.enabled`).
-import type { CalendarEvent, CalendarSummary } from './types';
+import type { CalendarEvent, CalendarSummary, EventAttendee } from './types';
 
 // Only calendars the user owns: enough to answer an invite (the user's own
 // copy) and to create events, and nothing on anybody else's calendar.
@@ -32,6 +32,20 @@ export interface CreateRequest {
   guests: string[];
 }
 
+/** One event, or one date of a series, that the user organizes. Only what was changed is in it. */
+export interface EditRequest {
+  accountId: string;
+  calendarId: string;
+  eventId: string;
+  /** As the form showed it: what somebody changed since is not written over. */
+  was: { title: string; start: string; end: string };
+  title?: string;
+  time?: { start: string; end: string };
+  add: string[];
+  remove: string[];
+  timeZone: string;
+}
+
 // off         the setting is off
 // permission  this Mac's sign-in may not write (or has expired)
 // offline     never left this Mac
@@ -39,7 +53,8 @@ export interface CreateRequest {
 // gone        the event is not there any more
 // unknown     no answer: it may or may not have gone through
 // created     an earlier try had made the event; what was changed since is not in it
-export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown' | 'created';
+// changed     somebody else changed it meanwhile; nothing was written
+export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown' | 'created' | 'changed';
 
 export type WriteResult =
   | { ok: true; events: CalendarEvent[] }
@@ -72,6 +87,41 @@ export function canAnswer(e: CalendarEvent, calendars: readonly CalendarSummary[
 /** The user's own meeting. On a colleague's calendar `self` is the colleague. */
 export function organizes(e: CalendarEvent, calendars: readonly CalendarSummary[]): boolean {
   return !!e.attendees?.some((a) => a.self && a.organizer) && isOwnCopy(e, calendars);
+}
+
+/** Why the user can't change this event from yCal; null = they can. Main looks again at what Google has. */
+export function whyNotEdit(e: CalendarEvent, calendars: readonly CalendarSummary[], now: number): string | null {
+  const cal = calendars.find((c) => c.id === e.calendarId && c.accountId === e.accountId);
+  if (cal?.accessRole !== 'owner') return 'yCal only changes events on calendars you own.';
+  if (e.attendees?.length && !e.attendees.some((a) => a.self && a.organizer)) return 'Only the organizer can change this event.';
+  if (e.status === 'cancelled') return 'This event was cancelled.';
+  if ((e.eventType ?? 'default') !== 'default') return 'This kind of event can only be changed in Google Calendar.';
+  if (e.allDay) return 'All-day events can only be changed in Google Calendar.';
+  if (e.guestsMissing) return 'Google didn’t give yCal the whole guest list. Change it in Google Calendar.';
+  if (Date.parse(e.end) <= now) return 'This event is over.';
+  return null;
+}
+
+/** A room answers for itself, and moving its event may lose it. */
+export const hasRoom = (e: CalendarEvent): boolean => !!e.attendees?.some((a) => a.resource);
+/** The guests a form lists: neither the user nor the rooms. */
+export const guestsOf = (e: CalendarEvent): EventAttendee[] => (e.attendees ?? []).filter((a) => !a.self && !a.resource && a.email);
+
+/** What a filled-in form changes. */
+export function editChanges(e: CalendarEvent, f: { title: string; start: string; end: string; guests: readonly string[] }): Pick<EditRequest, 'title' | 'time' | 'add' | 'remove'> & { any: boolean; asksAgain: boolean } {
+  const had = guestsOf(e).map((a) => a.email.toLowerCase());
+  const want = f.guests.map((g) => g.toLowerCase());
+  const add = want.filter((g) => !had.includes(g));
+  const remove = had.filter((g) => !want.includes(g));
+  const title = f.title.trim() !== e.title.trim() ? f.title.trim() : undefined;
+  const moved = Date.parse(f.start) !== Date.parse(e.start);
+  const time = moved || Date.parse(f.end) !== Date.parse(e.end) ? { start: f.start, end: f.end } : undefined;
+  return {
+    ...(title !== undefined ? { title } : {}), ...(time ? { time } : {}), add, remove,
+    any: title !== undefined || !!time || add.length + remove.length > 0,
+    // Google clears the guests' answers when the start moves, not for a new end (seen 2026-12-24).
+    asksAgain: moved && had.some((g) => want.includes(g)),
+  };
 }
 
 /** Invites still to be answered, soonest first; a series once, at its next unanswered date. */

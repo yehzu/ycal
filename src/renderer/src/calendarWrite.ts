@@ -4,8 +4,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AccountSummary, CalendarEvent, CalendarSummary } from '@shared/types';
 import {
-  ANSWER_WORD, canAnswer, organizes, unansweredInvites,
-  type CreateRequest, type GuestSuggestion, type InviteAnswer, type WriteResult, type WriteStatus,
+  ANSWER_WORD, canAnswer, organizes, unansweredInvites, whyNotEdit,
+  type CreateRequest, type EditRequest, type GuestSuggestion, type InviteAnswer, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import { fmtDate } from './dates';
 
@@ -17,10 +17,12 @@ export interface Draft {
   requestId: string;
   date: string;          // YYYY-MM-DD
   startMin: number;
-  endMin: number;        // up to 1440
+  endMin: number;        // over 1440: ends on a later day
   title: string;
   /** Where it was started from; null = no place of its own. */
   rect: DOMRect | null;
+  /** The event being changed, as it was when the form opened; null = a new one. */
+  edit: CalendarEvent | null;
 }
 export interface PendingReply {
   event: CalendarEvent;
@@ -60,10 +62,16 @@ export interface CalendarWrite {
   invites: CalendarEvent[];
   toast: string | null;
   draft: Draft | null;
-  openDraft: (d: Omit<Draft, 'requestId' | 'title'>) => void;
+  /** Why this event can't be changed here; null = it can. */
+  whyNotEdit: (e: CalendarEvent) => string | null;
+  openDraft: (d: Omit<Draft, 'requestId' | 'title' | 'edit'>) => void;
+  openEdit: (e: CalendarEvent, rect: DOMRect | null) => void;
+  /** The form is waiting or sending: another one would throw it away. */
+  holdDraft: (on: boolean) => void;
   setDraft: (patch: Partial<Draft>) => void;
   closeDraft: () => void;
   create: (req: CreateRequest) => Promise<WriteResult>;
+  edit: (req: EditRequest) => Promise<WriteResult>;
   guests: () => Promise<GuestSuggestion[]>;
 }
 
@@ -82,7 +90,7 @@ export function useCalendarWrite(p: {
   calendars: CalendarSummary[];
   events: CalendarEvent[];
   now: Date;
-  applyWritten: (rows: CalendarEvent[], created: boolean) => void;
+  applyWritten: (rows: CalendarEvent[], whole: boolean) => void;
   refreshEvents: () => Promise<void>;
   signIn: () => Promise<unknown>;
 }): CalendarWrite | null {
@@ -96,6 +104,7 @@ export function useCalendarWrite(p: {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingRef = useRef<PendingReply | null>(null);
+  const held = useRef(false);
 
   const readStatus = useCallback(async () => { setStatus(await window.ycal.calendarWriteStatus()); }, []);
   useEffect(() => {
@@ -116,9 +125,9 @@ export function useCalendarWrite(p: {
   const change = <V,>(set: (f: (m: ReadonlyMap<string, V>) => ReadonlyMap<string, V>) => void, k: string, v: V | null): void =>
     set((m) => { const n = new Map(m); if (v === null) n.delete(k); else n.set(k, v); return n; });
 
-  const settle = useCallback((r: WriteResult, created: boolean) => {
-    if (r.ok && r.events.length) applyWritten(r.events, created);
-    if (r.ok || r.reason === 'unknown' || r.reason === 'gone' || r.reason === 'created') void refreshEvents();
+  const settle = useCallback((r: WriteResult, whole: boolean) => {
+    if (r.ok && r.events.length) applyWritten(r.events, whole);
+    if (r.ok || r.reason === 'unknown' || r.reason === 'gone' || r.reason === 'created' || r.reason === 'changed') void refreshEvents();
     if (!r.ok && r.reason === 'permission') void readStatus();
   }, [applyWritten, refreshEvents, readStatus]);
 
@@ -187,6 +196,23 @@ export function useCalendarWrite(p: {
     return r;
   }, [say, settle]);
 
+  const edit = useCallback(async (req: EditRequest) => {
+    const r = await window.ycal.calendarEdit(req).catch((e: unknown) => failed(e instanceof Error ? e.message : String(e)));
+    settle(r, true);
+    if (r.ok) { setDraftState(null); say('Saved'); }
+    return r;
+  }, [say, settle]);
+  const holdDraft = useCallback((on: boolean) => { held.current = on; }, []);
+  const open = useCallback((d: Omit<Draft, 'requestId'>) => {
+    if (held.current) say('One event is still being sent. Undo it or wait a moment.');
+    else setDraftState({ ...d, requestId: crypto.randomUUID() });
+  }, [say]);
+  const openEdit = useCallback((e: CalendarEvent, rect: DOMRect | null) => {
+    const s = new Date(e.start);
+    const startMin = s.getHours() * 60 + s.getMinutes();
+    open({ date: fmtDate(s), startMin, endMin: startMin + Math.round((Date.parse(e.end) - s.getTime()) / 60_000), title: e.title, rect, edit: e });
+  }, [open]);
+
   const minute = Math.floor(p.now.getTime() / 60_000);
   const invites = useMemo(() => (enabled ? unansweredInvites(events, calendars, minute * 60_000) : []), [enabled, events, calendars, minute]);
 
@@ -199,12 +225,14 @@ export function useCalendarWrite(p: {
     pending, sending, errors, reply, tryAgain, dismiss,
     undoReply: () => { take(); }, startNote, sendReply,
     invites, toast, draft,
-    openDraft: (d) => setDraftState({ ...d, title: '', requestId: crypto.randomUUID() }),
+    whyNotEdit: (e) => whyNotEdit(e, calendars, minute * 60_000),
+    openDraft: (d) => open({ ...d, title: '', edit: null }),
+    openEdit, holdDraft,
     setDraft: (patch) => setDraftState((d) => (d ? { ...d, ...patch } : d)),
     closeDraft: () => setDraftState(null),
-    create,
+    create, edit,
     guests: () => window.ycal.calendarGuests(),
-  }), [enabled, calendars, accounts, status, signIn, readStatus, pending, sending, errors, reply, tryAgain, dismiss, take, startNote, sendReply, invites, toast, draft, create]);
+  }), [enabled, calendars, accounts, status, signIn, readStatus, pending, sending, errors, reply, tryAgain, dismiss, take, startNote, sendReply, invites, toast, draft, create, edit, open, openEdit, holdDraft, minute]);
 }
 
 /** A new event on `day`: at the next full hour today, else 9:00. */

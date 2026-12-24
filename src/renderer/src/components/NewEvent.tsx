@@ -1,13 +1,20 @@
 // Creating an event: drag on an empty part of the week or day grid, or the +
-// in the toolbar; a small form beside it.
+// in the toolbar; a small form beside it. The same form changes an event the
+// user organizes (the pencil in its popover).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { isEmail, matchGuests, type GuestSuggestion } from '@shared/calendarWrite';
+import { editChanges, guestsOf, hasRoom, isEmail, matchGuests, type GuestSuggestion } from '@shared/calendarWrite';
 import { UNDO_MS, useWrite, type CalendarWrite, type Draft } from '../calendarWrite';
 import { DOW_SHORT, MONTH_SHORT, addDays, fmtDate, formatTime } from '../dates';
 import { Icon } from './Icon';
+import { WholeSeries } from './InviteReply';
 
 const hm = (min: number): string => formatTime(new Date(2000, 0, 1, Math.floor(min / 60), min % 60));
-const lengthText = (m: number): string => (m < 60 ? `${m} min` : `${m / 60} h`);
+const lengthText = (m: number): string => (m < 60 ? `${m} min` : m % 15 === 0 ? `${m / 60} h` : `${Math.floor(m / 60)} h ${m % 60} min`);
+/** “Ann, Bob and 3 others” */
+const people = (names: string[]): string => {
+  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} others`] : names;
+  return shown.length < 2 ? shown.join('') : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
+};
 const dayOf = (date: string): Date => { const [y, m, d] = date.split('-').map(Number); return new Date(y, m - 1, d); };
 const at = (date: string, min: number): string => { const d = dayOf(date); return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, min).toISOString(); };
 
@@ -19,6 +26,7 @@ export function NewEvent() {
 }
 
 function Form({ w, draft }: { w: CalendarWrite; draft: Draft }) {
+  const was = draft.edit;
   const own = useMemo(() => {
     // The account whose meetings have guests comes first.
     const meets = (id: string): number => w.accounts.findIndex((a) => a.id === id);
@@ -33,14 +41,17 @@ function Form({ w, draft }: { w: CalendarWrite; draft: Draft }) {
   // Once a try may have got through, the event stays on that calendar: its id
   // keeps it from being made twice there, not on another one.
   const [sentTo, setSentTo] = useState<string | null>(null);
-  const chosen = own.find((c) => `${c.accountId}|${c.id}` === (sentTo ?? picked));
-  const cal = chosen ?? (sentTo ? undefined : first);
+  const fixed = was ? `${was.accountId}|${was.calendarId}` : sentTo;
+  const chosen = own.find((c) => `${c.accountId}|${c.id}` === (fixed ?? picked));
+  const cal = chosen ?? (fixed ? undefined : first);
   const me = w.accounts.find((a) => a.id === cal?.accountId)?.email ?? '';
-  const [guests, setGuests] = useState<Guest[]>([]);
+  const [guests, setGuests] = useState<Guest[]>(() => (was ? guestsOf(was).map((a) => ({ email: a.email.toLowerCase(), name: a.name ?? a.email })) : []));
   const [phase, setPhase] = useState<'edit' | 'wait' | 'busy'>('edit');
   const [error, setError] = useState<{ text: string; permission: boolean } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
+  const { holdDraft } = w;
+  useEffect(() => { holdDraft(phase !== 'edit'); return () => holdDraft(false); }, [phase, holdDraft]);
 
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState({ left: 0, top: 0 });
@@ -60,13 +71,36 @@ function Form({ w, draft }: { w: CalendarWrite; draft: Draft }) {
 
   const title = draft.title.trim();
   const locked = phase !== 'edit';
-  const ready = !!title && !!cal;
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // Left as it was, the time stays to the second what Google has.
+  const [opened] = useState(draft);
+  const moved = draft.date !== opened.date || draft.startMin !== opened.startMin || draft.endMin !== opened.endMin;
+  const start = was && !moved ? was.start : at(draft.date, draft.startMin);
+  const end = was && !moved ? was.end : at(draft.date, draft.endMin);
+  const change = was && editChanges(was, { title, start, end, guests: guests.map((g) => g.email) });
+  const room = !!was && hasRoom(was);
+  const ready = !!title && !!cal && (!change || change.any);
+  const stay = change ? guests.filter((g) => !change.add.includes(g.email)) : [];
+  const gone = change ? guestsOf(was!).filter((a) => change.remove.includes(a.email.toLowerCase())) : [];
+  const mailed = change?.any ? guests.length + gone.length : 0;
+  const save = async (): Promise<void> => {
+    setPhase('busy');
+    const { any: _any, asksAgain: _asks, ...what } = change!;
+    const r = await w.edit({ accountId: was!.accountId, calendarId: was!.calendarId, eventId: was!.id, was: { title: was!.title, start: was!.start, end: was!.end }, timeZone, ...what });
+    if (r.ok) return;                                                       // the form is gone
+    setPhase('edit');
+    setError({
+      text: r.reason === 'unknown' ? r.message
+        : `Not saved. ${r.message}${r.reason === 'changed' ? ' Close this and open the event again to see it, or press Save to try once more.' : mailed ? ' Nobody was emailed.' : ''}`,
+      permission: r.reason === 'permission',
+    });
+  };
   const send = async (): Promise<void> => {
+    if (was) { await save(); return; }
     setPhase('busy');
     const r = await w.create({
       requestId: draft.requestId, accountId: cal!.accountId, calendarId: cal!.id, title,
-      start: at(draft.date, draft.startMin), end: at(draft.date, draft.endMin),
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, guests: guests.map((g) => g.email),
+      start, end, timeZone, guests: guests.map((g) => g.email),
     });
     if (r.ok) return;                                                       // the form is gone
     setPhase('edit');
@@ -80,7 +114,7 @@ function Form({ w, draft }: { w: CalendarWrite; draft: Draft }) {
   const create = (): void => {
     if (!ready || locked) return;
     setError(null);
-    if (guests.length === 0) { void send(); return; }
+    if (!was && guests.length === 0) { void send(); return; }
     setPhase('wait');
     timer.current = setTimeout(() => { void send(); }, UNDO_MS);
   };
@@ -92,48 +126,53 @@ function Form({ w, draft }: { w: CalendarWrite; draft: Draft }) {
     return list.some((d) => fmtDate(d) === draft.date) ? list : [dayOf(draft.date), ...list];
   }, [draft.date]);
   const quarters = Array.from({ length: 96 }, (_, i) => i * 15);
+  // An event that is there already may start or end at any minute, or on a later day.
+  const withOwn = (l: number[], m: number): number[] => (l.includes(m) ? l : [...l, m].sort((a, b) => a - b));
 
   return (
     <div
-      ref={ref} className="wr-new" style={pos} role="dialog" aria-label="New event"
+      ref={ref} className="wr-new" style={pos} role="dialog" aria-label={was ? 'Edit event' : 'New event'}
       onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape' && !e.nativeEvent.isComposing) { if (phase === 'wait') undo(); else close(); } }}
     >
       <div className="wr-nh">
         <input
           autoFocus className="wr-title" placeholder="Event title" aria-label="Event title" value={draft.title} disabled={locked}
           onChange={(e) => w.setDraft({ title: e.target.value })}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) create(); }}
+          // Undo takes the focus: the same key press would push it.
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); create(); } }}
         />
         <button className="b-ico sm" onClick={close} disabled={phase === 'busy'} aria-label="Close"><Icon name="x" size={13} /></button>
       </div>
       {!cal ? (
-        <div className="wr-perm in"><span>To create events from yCal, sign in to Google again.</span><button onClick={w.signInAgain}>Sign in again</button></div>
+        <div className="wr-perm in"><span>To {was ? 'change' : 'create'} events from yCal, sign in to Google again.</span><button onClick={w.signInAgain}>Sign in again</button></div>
       ) : (
         <fieldset className="wr-nb" disabled={locked}>
           <div className="wr-row"><Icon name="clock" size={14} />
-            <select aria-label="Date" value={draft.date} onChange={(e) => w.setDraft({ date: e.target.value })}>
+            <select aria-label="Date" value={draft.date} disabled={room} onChange={(e) => w.setDraft({ date: e.target.value })}>
               {days.map((d) => <option key={fmtDate(d)} value={fmtDate(d)}>{DOW_SHORT[d.getDay()]}, {MONTH_SHORT[d.getMonth()]} {d.getDate()}</option>)}
             </select>
             <select
-              aria-label="Starts" value={draft.startMin}
-              onChange={(e) => { const s = Number(e.target.value); w.setDraft({ startMin: s, endMin: Math.min(1440, s + draft.endMin - draft.startMin) }); }}
+              aria-label="Starts" value={draft.startMin} disabled={room}
+              onChange={(e) => { const s = Number(e.target.value); w.setDraft({ startMin: s, endMin: Math.min(Math.max(1440, was ? s + draft.endMin - draft.startMin : 0), s + draft.endMin - draft.startMin) }); }}
             >
-              {quarters.map((m) => <option key={m} value={m}>{hm(m)}</option>)}
+              {withOwn(quarters, draft.startMin).map((m) => <option key={m} value={m}>{hm(m)}</option>)}
             </select>
             <span>–</span>
-            <select aria-label="Ends" value={draft.endMin} onChange={(e) => w.setDraft({ endMin: Number(e.target.value) })}>
-              {quarters.map((m) => m + 15).filter((m) => m > draft.startMin).map((m) => <option key={m} value={m}>{hm(m % 1440)} ({lengthText(m - draft.startMin)})</option>)}
+            <select aria-label="Ends" value={draft.endMin} disabled={room} onChange={(e) => w.setDraft({ endMin: Number(e.target.value) })}>
+              {withOwn(quarters.map((m) => m + 15).filter((m) => m > draft.startMin), draft.endMin).map((m) => <option key={m} value={m}>{hm(m % 1440)} ({lengthText(m - draft.startMin)})</option>)}
             </select>
           </div>
+          {room && <div className="wr-kept">A room is booked, so the time can only be changed in Google Calendar.</div>}
+          {was?.recurringEventId && <WholeSeries event={was} text="Changes this date only." link="Change the whole series in Google Calendar" />}
           <div className="wr-row"><Icon name="cal" size={14} />
             <i style={{ background: cal.color }} />
-            <select className="wide" aria-label="Calendar" value={`${cal.accountId}|${cal.id}`} disabled={!!sentTo} onChange={(e) => setPicked(e.target.value)}>
+            {was ? <span>{cal.name}</span> : <select className="wide" aria-label="Calendar" value={`${cal.accountId}|${cal.id}`} disabled={!!sentTo} onChange={(e) => setPicked(e.target.value)}>
               {w.accounts.filter((a) => own.some((c) => c.accountId === a.id)).map((a) => (
                 <optgroup key={a.id} label={a.email}>
                   {own.filter((c) => c.accountId === a.id).map((c) => <option key={c.id} value={`${c.accountId}|${c.id}`}>{c.name}</option>)}
                 </optgroup>
               ))}
-            </select>
+            </select>}
           </div>
           {sentTo && <div className="wr-kept">The event may already be on this calendar.</div>}
           <div className="wr-row top"><Icon name="ppl" size={14} />
@@ -141,17 +180,26 @@ function Form({ w, draft }: { w: CalendarWrite; draft: Draft }) {
           </div>
         </fieldset>
       )}
+      {mailed > 0 && (
+        <div className="wr-hear">
+          {stay.length > 0 && <div>{people(stay.map((g) => g.name))} {stay.length === 1 ? 'gets' : 'get'} an email about the change.</div>}
+          {change!.asksAgain && <div>A new start clears the replies given so far: Google asks for them again.</div>}
+          {change!.add.length > 0 && <div>{people(guests.filter((g) => change!.add.includes(g.email)).map((g) => g.name))} {change!.add.length === 1 ? 'gets an invitation' : 'get invitations'}.</div>}
+          {gone.length > 0 && <div>{people(gone.map((a) => a.name ?? a.email))} {gone.length === 1 ? 'gets' : 'get'} a cancellation.</div>}
+        </div>
+      )}
       {error && (
         <div className="wr-err in" role="alert"><span>{error.text}</span>
           {error.permission && <button onClick={w.signInAgain}>Sign in again</button>}</div>
       )}
       {phase === 'wait' ? (
-        <div className="wr-nf wait"><i style={{ animationDuration: `${UNDO_MS}ms` }} /><span>Inviting {guests.length}…</span><button className="wr-go" autoFocus onClick={undo}>Undo</button></div>
+        <div className="wr-nf wait"><i style={{ animationDuration: `${UNDO_MS}ms` }} /><span>{!was ? `Inviting ${guests.length}…` : mailed ? `Saving and emailing ${mailed}…` : 'Saving…'}</span><button className="wr-go" autoFocus onClick={undo}>Undo</button></div>
       ) : (
         <div className="wr-nf">
           <button className="wr-cancel" onClick={close} disabled={locked}>Cancel</button>
           <button className="wr-go" disabled={!ready || locked} onClick={create}>
-            {phase === 'busy' ? 'Creating…' : guests.length ? `Create and invite ${guests.length}` : 'Create'}
+            {was ? (phase === 'busy' ? 'Saving…' : mailed ? `Save and email ${mailed}` : 'Save')
+              : phase === 'busy' ? 'Creating…' : guests.length ? `Create and invite ${guests.length}` : 'Create'}
           </button>
         </div>
       )}
@@ -257,8 +305,8 @@ export function useDragToCreate(col: React.RefObject<HTMLDivElement | null>, dat
   };
   const d = drag ?? (w.draft?.date === date ? { a: w.draft.startMin, b: w.draft.endMin } : null);
   const block = d && (
-    <div className="wr-draft" style={{ top: (d.a / 60) * hourHeight, height: Math.max(14, ((d.b - d.a) / 60) * hourHeight - 2) }}>
-      <b>{(!drag && w.draft?.title.trim()) || 'New event'}</b> {hm(d.a)} – {hm(d.b % 1440)}
+    <div className="wr-draft" style={{ top: (d.a / 60) * hourHeight, height: Math.max(14, ((Math.min(1440, d.b) - d.a) / 60) * hourHeight - 2) }}>
+      <b>{(!drag && w.draft?.title.trim()) || w.draft?.edit?.title || 'New event'}</b> {hm(d.a)} – {hm(d.b % 1440)}
     </div>
   );
   return { onPointerDown, block };
