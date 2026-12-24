@@ -445,6 +445,8 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
     refreshEvents: store.refreshEvents,
     signIn: store.signIn,
   });
+  // On screen an answer counts from the click; intents wait for Google's.
+  const shownEvents = write?.events ?? visibleEvents;
   const connectors = useConnectors();
   const intentSplit = useIntentSplit();
   // The intents tab is hidden with zero intents; leave it if the last one goes.
@@ -806,7 +808,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
   }, []);
   // The popover holds the event as it was when opened; a reply changes it.
   const popoverEvent = popover && write
-    ? visibleEvents.find((e) => e.id === popover.event.id && e.accountId === popover.event.accountId) ?? popover.event
+    ? shownEvents.find((e) => e.id === popover.event.id && e.accountId === popover.event.accountId) ?? popover.event
     : popover?.event;
 
   const openDayModal = useCallback((d: Date) => setDayModal(d), []);
@@ -917,7 +919,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
             setHideReadOnly={setHideReadOnly}
             hideDisabledCals={hideDisabledCals}
             setHideDisabledCals={setHideDisabledCals}
-            events={visibleEvents}
+            events={shownEvents}
             weekStart={weekStart}
             notes={notesStore}
             mode={view === 'notes' ? 'notes' : 'calendar'}
@@ -978,7 +980,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
                 selected={selected}
                 setSelected={setSelected}
                 setAnchor={setAnchor}
-                events={visibleEvents}
+                events={shownEvents}
                 calRoles={calRoles}
                 goToDayView={goToDayView}
                 onEventClick={onEventClick}
@@ -997,7 +999,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
               <TimeView
                 today={today}
                 days={view === 'week' ? weekDays : [anchor]}
-                events={visibleEvents}
+                events={shownEvents}
                 calRoles={calRoles}
                 onEventClick={onEventClick}
                 showWeekNums={showWeekNums}
@@ -1041,7 +1043,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       <SearchPalette
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
-        events={visibleEvents}
+        events={shownEvents}
         calendars={store.calendars}
         today={today}
         onPickEvent={onPickSearchEvent}
@@ -1128,7 +1130,7 @@ function AppShell({ initialUi }: { initialUi: UiSettings }) {
       {dayModal && (
         <DayEventsModal
           date={dayModal}
-          events={visibleEvents}
+          events={shownEvents}
           calendars={store.calendars}
           calRoles={calRoles}
           onClose={() => setDayModal(null)}

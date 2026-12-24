@@ -4,8 +4,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AccountSummary, CalendarEvent, CalendarSummary } from '@shared/types';
 import {
-  ANSWER_WORD, canAnswer, organizes, unansweredInvites, whyNotEdit,
-  type CreateRequest, type EditRequest, type GuestSuggestion, type InviteAnswer, type WriteResult, type WriteStatus,
+  ANSWER_WORD, canAnswer, organizes, unansweredInvites, whyNotEdit, withAnswer,
+  type AskedReply, type CreateRequest, type EditRequest, type GuestSuggestion, type InviteAnswer, type WriteResult, type WriteStatus,
 } from '@shared/calendarWrite';
 import { fmtDate } from './dates';
 
@@ -25,6 +25,7 @@ export interface Draft {
   edit: CalendarEvent | null;
 }
 export interface PendingReply {
+  /** As Google has it: without the answer that is only shown so far. */
   event: CalendarEvent;
   answer: InviteAnswer;
   label: string;
@@ -43,6 +44,9 @@ export interface ReplyError {
 }
 
 export interface CalendarWrite {
+  /** The events with the answers just given in them. Only shown: nothing is
+   * kept as answered before Google says so, so a failure needs no undoing. */
+  events: CalendarEvent[];
   calendars: CalendarSummary[];
   accounts: AccountSummary[];
   /** false = this Mac's sign-in may not write; unknown counts as yes. */
@@ -51,7 +55,6 @@ export interface CalendarWrite {
   organizes: (e: CalendarEvent) => boolean;
   signInAgain: () => void;
   pending: PendingReply | null;
-  sending: ReadonlyMap<string, InviteAnswer>;
   errors: ReadonlyMap<string, ReplyError>;
   reply: (e: CalendarEvent, answer: InviteAnswer) => void;
   tryAgain: (x: ReplyError) => void;
@@ -82,7 +85,9 @@ export const eventKey = (e: Pick<CalendarEvent, 'accountId' | 'id'>): string => 
 /** A date of a series says so: the others are not answered with it. */
 const asked = (event: CalendarEvent, answer: InviteAnswer): PendingReply =>
   ({ event, answer, label: `${ANSWER_WORD[answer]} · ${event.title}${event.recurringEventId ? ' · this date' : ''}`, noting: false, held: 0 });
-const failed = (message: string): WriteResult => ({ ok: false, reason: 'unknown', message });
+const request = (x: PendingReply, note = ''): AskedReply =>
+  ({ accountId: x.event.accountId, eventId: x.event.id, answer: x.answer, note, event: x.event });
+const failed = (message: string): WriteResult & { ok: false } => ({ ok: false, reason: 'unknown', message });
 
 export function useCalendarWrite(p: {
   enabled: boolean;
@@ -97,20 +102,26 @@ export function useCalendarWrite(p: {
   const { enabled, accounts, calendars, events, applyWritten, refreshEvents, signIn } = p;
   const [status, setStatus] = useState<WriteStatus | null>(null);
   const [pending, setPending] = useState<PendingReply | null>(null);
-  const [sending, setSending] = useState<ReadonlyMap<string, InviteAnswer>>(new Map());
+  /** On their way to Google; the newest of each event. */
+  const [sending, setSending] = useState<ReadonlyMap<string, PendingReply>>(new Map());
   const [errors, setErrors] = useState<ReadonlyMap<string, ReplyError>>(new Map());
   const [toast, setToast] = useState<string | null>(null);
   const [draft, setDraftState] = useState<Draft | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingRef = useRef<PendingReply | null>(null);
+  const going = useRef(sending);
   const held = useRef(false);
+  const google = useRef(events);
+  google.current = events;
+  const atGoogle = useCallback((e: CalendarEvent) => google.current.find((x) => eventKey(x) === eventKey(e) && x.calendarId === e.calendarId) ?? e, []);
 
   const readStatus = useCallback(async () => { setStatus(await window.ycal.calendarWriteStatus()); }, []);
   useEffect(() => {
     if (enabled) { void readStatus(); return; }
     // Switched off (here or on another Mac): what is waiting is not sent.
     clearTimeout(timer.current);
+    if (pendingRef.current) void window.ycal.calendarReplyWaits(null);
     pendingRef.current = null;
     setPending(null); setErrors(new Map()); setDraftState(null); setStatus(null); setToast(null);
   }, [enabled, accounts, readStatus]);
@@ -131,23 +142,40 @@ export function useCalendarWrite(p: {
     if (!r.ok && r.reason === 'permission') void readStatus();
   }, [applyWritten, refreshEvents, readStatus]);
 
+  const explain = useCallback((event: CalendarEvent, answer: InviteAnswer, note: string, r: WriteResult & { ok: false }) => {
+    const { rsvp } = atGoogle(event);
+    const still = rsvp && rsvp !== 'needsAction' ? `Your reply is still ${ANSWER_WORD[rsvp]}.` : 'You haven’t replied yet.';
+    change(setErrors, eventKey(event), {
+      text: r.reason === 'unknown' ? r.message : `Not sent. ${r.message} ${still}`,
+      event, answer, note, permission: r.reason === 'permission',
+    });
+  }, [atGoogle]);
+  // What failed with no window to hear it: before this one opened, or since.
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const ask = (): void => { void window.ycal.calendarRepliesMissed().then((l) => { for (const m of l) explain(m.req.event, m.req.answer, m.req.note ?? '', m.result); }); };
+    ask();
+    return window.ycal.onCalendarReplyMissed(ask);
+  }, [enabled, explain]);
+
+  const setGoing = useCallback((k: string, x: PendingReply | null) => {
+    const n = new Map(going.current);
+    if (x) n.set(k, x); else n.delete(k);
+    going.current = n;
+    setSending(n);
+  }, []);
   const send = useCallback(async (x: PendingReply, note: string) => {
     const k = eventKey(x.event);
-    change(setSending, k, x.answer);
-    const r = await window.ycal.calendarReply({ accountId: x.event.accountId, eventId: x.event.id, answer: x.answer, note })
+    setGoing(k, x);
+    const r = await window.ycal.calendarReply(request(x, note))
       .catch((e: unknown) => failed(e instanceof Error ? e.message : String(e)));
-    change(setSending, k, null);
+    // Another answer for the same event may have followed it.
+    if (going.current.get(k) === x) setGoing(k, null);
     settle(r, false);
-    if (r.ok) {
-      say(`Replied ${x.label}`);
-      return;
-    }
-    const still = x.event.rsvp && x.event.rsvp !== 'needsAction' ? `Your reply is still ${ANSWER_WORD[x.event.rsvp]}.` : 'You haven’t replied yet.';
-    change(setErrors, k, {
-      text: r.reason === 'unknown' ? r.message : `Not sent. ${r.message} ${still}`,
-      event: x.event, answer: x.answer, note, permission: r.reason === 'permission',
-    });
-  }, [say, settle]);
+    if (!r.ok) { explain(x.event, x.answer, note, r); return; }
+    change(setErrors, k, null);
+    say(`Replied ${x.label}`);
+  }, [say, settle, explain, setGoing]);
 
   const take = useCallback((): PendingReply | null => {
     clearTimeout(timer.current);
@@ -158,7 +186,7 @@ export function useCalendarWrite(p: {
   }, []);
   const sendReply = useCallback((note: string) => { const x = take(); if (x) void send(x, note); }, [send, take]);
 
-  const reply = useCallback((event: CalendarEvent, answer: InviteAnswer) => {
+  const reply = useCallback((shown: CalendarEvent, answer: InviteAnswer) => {
     // One waits at a time; the one before it goes out now, as it was asked for.
     // Not with a note half written: that can't be taken back from the organizer.
     if (pendingRef.current?.noting) {
@@ -166,14 +194,28 @@ export function useCalendarWrite(p: {
       setPending(pendingRef.current);
       return;
     }
-    sendReply('');
-    change(setErrors, eventKey(event), null);
+    const k = eventKey(shown);
+    const onItsWay = going.current.get(k)?.answer;
+    const before = pendingRef.current && eventKey(pendingRef.current.event) === k ? pendingRef.current : null;
+    const event = atGoogle(before?.event ?? shown);
+    if (before) {
+      // Another answer for the one that waits: only the last is ever sent.
+      if (before.answer === answer) return;
+      take();
+      if ((onItsWay ?? event.rsvp) === answer) { void window.ycal.calendarReplyWaits(null); return; }
+    } else {
+      // Already the answer: nothing to send.
+      if ((onItsWay ?? event.rsvp) === answer) { change(setErrors, k, null); return; }
+      sendReply('');
+    }
+    change(setErrors, k, null);
     const x = asked(event, answer);
     pendingRef.current = x;
     setPending(x);
+    void window.ycal.calendarReplyWaits(request(x));
     setToast(null);
     timer.current = setTimeout(() => sendReply(''), UNDO_MS);
-  }, [sendReply]);
+  }, [sendReply, take, atGoogle]);
 
   const dismiss = useCallback((x: ReplyError) => change(setErrors, eventKey(x.event), null), []);
   // Already thought over: no wait.
@@ -214,16 +256,22 @@ export function useCalendarWrite(p: {
   }, [open]);
 
   const minute = Math.floor(p.now.getTime() / 60_000);
-  const invites = useMemo(() => (enabled ? unansweredInvites(events, calendars, minute * 60_000) : []), [enabled, events, calendars, minute]);
+  const shown = useMemo(() => {
+    const given = new Map(sending);
+    if (pending) given.set(eventKey(pending.event), pending);
+    if (given.size === 0) return events;
+    return events.map((e) => { const x = given.get(eventKey(e)); return x && x.event.calendarId === e.calendarId ? withAnswer(e, x.answer) : e; });
+  }, [events, sending, pending]);
+  const invites = useMemo(() => (enabled ? unansweredInvites(shown, calendars, minute * 60_000) : []), [enabled, shown, calendars, minute]);
 
   return useMemo(() => (!enabled ? null : {
-    calendars, accounts,
+    events: shown, calendars, accounts,
     mayWrite: (id) => status?.accounts[id] !== false,
     canAnswer: (e) => canAnswer(e, calendars),
     organizes: (e) => organizes(e, calendars),
     signInAgain: () => { void signIn().then(readStatus); },
-    pending, sending, errors, reply, tryAgain, dismiss,
-    undoReply: () => { take(); }, startNote, sendReply,
+    pending, errors, reply, tryAgain, dismiss,
+    undoReply: () => { if (take()) void window.ycal.calendarReplyWaits(null); }, startNote, sendReply,
     invites, toast, draft,
     whyNotEdit: (e) => whyNotEdit(e, calendars, minute * 60_000),
     openDraft: (d) => open({ ...d, title: '', edit: null }),
@@ -232,7 +280,7 @@ export function useCalendarWrite(p: {
     closeDraft: () => setDraftState(null),
     create, edit,
     guests: () => window.ycal.calendarGuests(),
-  }), [enabled, calendars, accounts, status, signIn, readStatus, pending, sending, errors, reply, tryAgain, dismiss, take, startNote, sendReply, invites, toast, draft, create, edit, open, openEdit, holdDraft, minute]);
+  }), [enabled, shown, calendars, accounts, status, signIn, readStatus, pending, errors, reply, tryAgain, dismiss, take, startNote, sendReply, invites, toast, draft, create, edit, open, openEdit, holdDraft, minute]);
 }
 
 /** A new event on `day`: at the next full hour today, else 9:00. */

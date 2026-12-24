@@ -61,7 +61,7 @@ import type {
 } from '@shared/connectors';
 type IntentResult = { ok: true; state: IntentState; id?: string; notice?: string; unrecorded?: true } | { ok: false; error: string };
 
-import type { CreateRequest, EditRequest, GuestSuggestion, ReplyRequest, WriteResult, WriteStatus } from '@shared/calendarWrite';
+import type { AskedReply, CreateRequest, EditRequest, GuestSuggestion, MissedReply, WriteResult, WriteStatus } from '@shared/calendarWrite';
 
 type Result<T> = { ok: true } & T | { ok: false; error: string };
 
@@ -77,7 +77,14 @@ const api = {
   listEvents: (req: ListEventsRequest): Promise<Result<ListEventsResult>> =>
     ipcRenderer.invoke(IPC.ListEvents, req),
   calendarWriteStatus: (): Promise<WriteStatus> => ipcRenderer.invoke(IPC.CalendarWriteStatus),
-  calendarReply: (req: ReplyRequest): Promise<WriteResult> => ipcRenderer.invoke(IPC.CalendarReply, req),
+  calendarReply: (req: AskedReply): Promise<WriteResult> => ipcRenderer.invoke(IPC.CalendarReply, req),
+  calendarReplyWaits: (req: AskedReply | null): Promise<void> => ipcRenderer.invoke(IPC.CalendarReplyWaits, req),
+  calendarRepliesMissed: (): Promise<MissedReply[]> => ipcRenderer.invoke(IPC.CalendarRepliesMissed),
+  onCalendarReplyMissed: (handler: () => void): (() => void) => {
+    const listener = (): void => handler();
+    ipcRenderer.on(IPC.CalendarReplyMissed, listener);
+    return () => ipcRenderer.removeListener(IPC.CalendarReplyMissed, listener);
+  },
   calendarCreate: (req: CreateRequest): Promise<WriteResult> => ipcRenderer.invoke(IPC.CalendarCreate, req),
   calendarEdit: (req: EditRequest): Promise<WriteResult> => ipcRenderer.invoke(IPC.CalendarEdit, req),
   calendarGuests: (): Promise<GuestSuggestion[]> => ipcRenderer.invoke(IPC.CalendarGuests),

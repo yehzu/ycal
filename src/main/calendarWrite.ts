@@ -100,6 +100,8 @@ async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, no
   if (!ev.id || !self?.email || ev.status === 'cancelled') throw new Failed('gone', 'You’re not on this event’s guest list any more.');
   const id = ev.id;
   const took = (x: GEvent): boolean => selfOf(x)?.responseStatus === answer;
+  // Already so (an earlier try got through after all): a second write is a second mail.
+  if (took(ev) && (own || !note || note === self.comment)) return ev;
   const send = async (): Promise<GEvent> => (await onCalendar(accountId, 'events.patch', (c, o) => c.events.patch({
       calendarId: 'primary', eventId: id, sendUpdates: own ? 'none' : 'all',
       // attendeesOmitted: this is one guest's own answer, not the guest list.
@@ -125,6 +127,14 @@ async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, no
   const now = await getEvent(accountId, id);
   if (!took(now)) throw new Failed('refused', 'Google didn’t keep the reply.');
   return now;
+}
+
+/** What Google has as the user's answer now; '' = not on the event any more. */
+export async function answerAtGoogle(accountId: string, eventId: string): Promise<string> {
+  try { return selfOf(await getEvent(accountId, eventId))?.responseStatus ?? ''; } catch (e) {
+    if (failure(e).reason === 'gone') return '';
+    throw e;
+  }
 }
 
 // One reply at a time, in the order they were asked for.

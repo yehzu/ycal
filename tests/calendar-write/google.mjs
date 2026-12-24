@@ -109,6 +109,6 @@ export async function writableGoogle() {
 
 /** calendar.ts + calendarWrite.ts; the setting is `globalThis.__write`. */
 export const buildWriter = () => buildMain({
-  also: "export * from './calendarWrite'; export * from '@shared/calendarWrite';",
+  also: "export * from './calendarWrite'; export * from './replyOutbox'; export * from '@shared/calendarWrite';",
   extra: { './settings': 'const o = globalThis.__offline; export const getUiSettings = () => ({ calendarWrite: o.write });' },
 });
