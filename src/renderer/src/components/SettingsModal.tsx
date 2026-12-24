@@ -511,7 +511,7 @@ function PrefMicSwitch() {
     <PrefRow
       label="Switch microphones when one disappears"
       hint={on
-        ? 'If the microphone goes away during a recording (AirPods disconnect, a cable comes out), yCal continues on another one within a few seconds. It does not switch back by itself. With no other microphone, the others are still recorded and you are told. This Mac only; applies from the next recording.'
+        ? 'If the microphone goes away during a recording (AirPods disconnect, a cable comes out), yCal goes on with the Mac’s default microphone, usually within a few seconds. If that one drops again, it moves to another. It does not switch back by itself. With no other microphone, the others are still recorded and you are told. This Mac only; applies from the next recording.'
         : 'If the microphone goes away during a recording, the recording stalls and ends a few minutes later. Switch on to continue on another microphone instead. New: try it on a meeting you can afford to lose first. This Mac only.'}
     >
       <PrefSwitch value={on} onChange={(next) => { void window.ycal.micSwitchSet(next).then(setOn); }} />

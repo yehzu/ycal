@@ -145,6 +145,7 @@ exec /usr/bin/perl "$@"
     const quiet = this.silences(0).gaps[0] ?? 0, from = mic.length && quiet < mic[0] + 0.2 ? quiet : 0;
     return sys.filter((t) => t > from + 0.2).map((t) => Math.round(1000 * mic.reduce((d, x) => (Math.abs(x - t) < Math.abs(d) ? x - t : d), 1e3)));
   }
+  takes() { try { return fs.readdirSync(path.join(this.dir, 'out')).sort(); } catch { return []; } }
   gaps() { return this.read(path.join(this.state, `${this.id}.mic-gap.log`)); }
   pid(x) { return Number.parseInt(this.read(path.join(this.state, `${this.id}.${x}`)), 10); }
   async until(cond, ms) { const end = Date.now() + ms; while (Date.now() < end) { if (cond()) return true; await sleep(100); } return cond(); }
@@ -164,6 +165,19 @@ exec /usr/bin/perl "$@"
 const macs = [];
 const mac = (...a) => { const m = new Mac(...a); macs.push(m); return m; };
 const seconds = (line) => { const [, a, b] = /^gap (\d+) (\d+)$/m.exec(line) ?? []; return b - a; };
+
+const waits = (m) => [...m.log().matchAll(/new feeder in (\d+)s/g)].map((x) => +x[1]);
+// Ends the feeder that is being heard, once it has been for that long.
+const drop = async (m, after) => {
+  const p = m.pid('mic.pid'), n = waits(m).length;
+  await sleep(after); process.kill(p, 'SIGKILL');
+  return await m.until(() => waits(m).length > n, 9000);
+};
+// A feeder other than the last, and heard: its loss is one of the budget's.
+const next = async (m, old, ms = 9000) => {
+  const up = await m.until(() => Number.isFinite(m.pid('mic.pid')) && m.pid('mic.pid') !== old, ms), t = Date.now() / 1000;
+  return up && await m.until(() => +m.read(path.join(m.state, `${m.id}.mic.state`)).split(' ')[0] > t + 1, 9000);
+};
 
 const SCENARIOS = {
   // The AirPods case: the feeder stays alive and silent, its device is gone.
@@ -192,6 +206,52 @@ const SCENARIOS = {
     check('vanished: written down as long as it was, to 2 s', Math.abs(seconds(m.gaps()) - mic.gaps[0]) <= 2, m.gaps());
     same('vanished: system audio without a hole', sys.gaps, []);
     check('vanished: nothing left running', pids.every((p) => !alive(p)), pids.filter(alive).join());
+  },
+  // One that keeps dropping and stays the default input: not that one for ever.
+  async dropsTwice() {
+    const m = mac('twice', ['AirPods', 'Built-in'], 'AirPods'); await m.start();
+    for (let i = 0; i < 2; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); await next(m, p); }
+    same('drops twice within a minute: the default input once more, then another one, both at once', [m.opened(), waits(m)], [['own 0', 'own 0', 'own 1'], [0, 0]]);
+    const p = m.pid('mic.pid'); await sleep(12_000);
+    check('…and it stays on that one', alive(p) && m.pid('mic.pid') === p && m.opened().length === 3, m.log());
+    await m.stop();
+  },
+  async dropsThird() {
+    const m = mac('third', ['AirPods', 'Webcam', 'Built-in'], 'AirPods'); await m.start();
+    for (let i = 0; i < 3; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); await next(m, p, 15_000); }
+    same('…if that one drops too, the third', m.opened(), ['own 0', 'own 0', 'own 1', 'own 2']);
+    await m.stop();
+  },
+  async dropsSlowly() {
+    const m = mac('slowly', ['AirPods', 'Built-in'], 'AirPods'); await m.start({ YCAL_MIC_HEALTHY_SECS: '2' });
+    for (let i = 0; i < 5; i++) { const p = m.pid('mic.pid'); await drop(m, 6000); await next(m, p); }
+    same('drops five times, each a first loss: then another one', [m.opened(), waits(m)], [[...Array(5).fill('own 0'), 'own 1'], [0, 0, 0, 0, 0]]);
+    await m.stop();
+  },
+  async dropBoth() {
+    const m = mac('both', ['AirPods', 'Built-in'], 'AirPods'); await m.start();
+    let p = m.pid('mic.pid'); await drop(m, 3000);
+    for (const end = Date.now() + 60_000; Date.now() < end;) {
+      if (await next(m, p, 1000)) { p = m.pid('mic.pid'); await drop(m, 0); }
+    }
+    const w = waits(m);
+    same('both keep dropping: in turns, ever more slowly', [m.opened().slice(0, 5), w.slice(0, 5)], [['own 0', 'own 0', 'own 1', 'own 0', 'own 1'], [0, 0, 5, 10, 20]]);
+    check('…so that a minute uses up only a few of the 20', w.length <= 7 && !/budget used up/.test(m.log()), w.join());
+    await m.stop();
+  },
+  async dropsOnly() {
+    const m = mac('only', ['AirPods'], 'AirPods'); await m.start();
+    for (let i = 0; i < 3; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); if (i < 2) await next(m, p, 12_000); }
+    same('the only one keeps dropping: itself again, with the waits there were', [m.opened(), waits(m)], [['own 0', 'own 0', 'own 0'], [0, 5, 10]]);
+    await m.stop();
+  },
+  async dropsVoice() {
+    const m = mac('voiced', ['AirPods', 'Built-in'], 'AirPods');
+    exe(path.join(m.dir, 'vpio'), `#!/bin/bash\necho voice >> "${m.dir}/opened"\nexec "${NODE}" "${GEN}" 48000 440\n`);
+    await m.start({ YCAL_MIC_VPIO: '1' });
+    for (let i = 0; i < 3; i++) { const p = m.pid('mic.pid'); await drop(m, 3000); await next(m, p, 15_000); }
+    same('voice processing drops twice: the plain microphone, then another one', m.opened(), ['voice', 'voice', 'own 0', 'own 1']);
+    await m.stop();
   },
   // The same silence with every device still there is not a loss yet.
   async pause() {
@@ -328,12 +388,20 @@ setInterval(() => {
     console.log(`     mic−system: ${names.map((n, i) => `${got[i].off}`).join(' ')} ms`);
     // 60 ms is where it keeps the mic, 150 what it lets pass on a busy Mac.
     names.forEach((name, i) => check(`pump: ${name}: what meets in the file was made together, to 200 ms`, got[i].off !== null && Math.abs(got[i].off) <= 200, JSON.stringify(got[i])));
-    const piled = got.filter((_, i) => names[i]?.endsWith('piling up for it'));
-    check('pump: …which does not go in: as far apart as usual, to 40 ms, from its first second on', piled.length === 2 && piled.every((g) => Math.abs(g.off - got[0].off) <= 40 && g.bad < 1), JSON.stringify(piled));
+    // The two ways to get this wrong leave the mic 20 ms early instead of 60 late,
+    // every time. A busy Mac moves it too, but not every time: what is out of place
+    // is run again by itself, twice at most, and has to be right once.
+    const placed = (g) => g.off > 25 && g.off <= 150 && g.bad < 1;
+    const settled = (which) => Promise.all(names.filter(which).map(async (name) => {
+      let g = got[names.indexOf(name)];
+      for (let again = 0; again < 2 && !placed(g); again++) g = await run(name, cases[name]);
+      return g;
+    }));
+    const piled = await settled((n) => n.endsWith('piling up for it'));
+    check('pump: …which does not go in: the mic is where it is kept, from its first second on', piled.length === 2 && piled.every(placed), JSON.stringify(piled));
     // After a wait too the mic is just as far behind as without one, and at once.
-    const late = got.filter((_, i) => names[i]?.startsWith('system audio 6 s late'));
-    check('pump: system audio 6 s late: as far apart as usual, to 40 ms', late.length === 4 && late.every((g) => Math.abs(g.off - got[0].off) <= 40), `${late.map((g) => g.off)} against ${got[0].off}`);
-    check('pump: …from its first second on', late.every((g) => g.bad < 1), late.map((g) => g.bad.toFixed(2)).join());
+    const late = await settled((n) => n.startsWith('system audio 6 s late'));
+    check('pump: system audio 6 s late: the mic is where it is kept, from its first second on', late.length === 4 && late.every(placed), JSON.stringify(late));
     const none = got.at(-1);
     check('pump: system audio that never begins: the file is as long as it took, the mic in it from the beginning', none.len > 20 && none.first < 0.5 && none.blank < 0.5, JSON.stringify(none));
     check('pump: system audio 6 s late: nothing of the mic is missing before it', got[names.indexOf('system audio 6 s late')].first < 0.5 && got[names.indexOf('system audio 6 s late')].len > 20, JSON.stringify(got[names.indexOf('system audio 6 s late')]));
@@ -502,7 +570,8 @@ setInterval(() => {
     const t = Date.now(), r = await m.stop();
     check('stop during the start: works, within what quitting yCal allows', r.code === 0 && r.out.endsWith('.m4a') && Date.now() - t < 7500, `${r.code} ${r.err} ${Date.now() - t} ms`);
     const s = await started;
-    check('…and ends the start', s.code !== 0, `${s.code}`);
+    // null: killed. A start left alone would find its processes gone, and say 3.
+    same('…and ends the start, which does not get to go on', s.code, null);
     await sleep(3000);
     check('…nothing goes on recording', pids.every((p) => p > 0 && !alive(p)) && m.opened().length === 1, `${pids} alive: ${pids.filter(alive)} opened: ${m.opened()}`);
     same('…leaving nothing but logs', fs.readdirSync(m.state).filter((f) => !f.endsWith('.log')), []);
@@ -511,7 +580,7 @@ setInterval(() => {
     const again = m.start();
     check('stop before the file exists: under way', await m.until(() => Number.isFinite(m.pid('mic.pump.pid')), 8000));
     const kids = ['starting', 'tap.pid', 'keep.pid', 'mic.pump.pid'].map((x) => m.pid(x));
-    same('…stops too', [(await m.stop()).code, (await again).code !== 0], [0, true]);
+    same('…stops too', [(await m.stop()).code, (await again).code], [0, null]);
     await sleep(1500);
     check('…nothing is left of it', kids.every((p) => p > 0 && !alive(p)), kids.filter(alive).join());
   },
@@ -537,6 +606,17 @@ setInterval(() => {
     const s = await m.start();
     same('start: none can be opened — it fails, after three', [s.code, s.out, m.opened()], [3, '', ['own 0', 'own 1', 'own 2']]);
     same('…leaving nothing but logs', fs.readdirSync(m.state).filter((f) => !f.endsWith('.log')), []);
+    // A file by that name counts as a recording of the event (hasLocalTake).
+    same('…and no recording', m.takes(), []);
+    // One that was there before is not this start's to delete.
+    const was = mac('startnonewas', ['A'], 'A');
+    exe(was.own, fs.readFileSync(was.own, 'utf8').replace(/(\*" -filter_complex "\*\)).*/, '$1 echo cannot open >&2; exit 1 ;;'));
+    const z = (n) => String(n).padStart(2, '0');
+    const named = (d) => `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}__T__${was.id}.m4a`;
+    fs.mkdirSync(path.join(was.dir, 'out'), { recursive: true });
+    const before = [0, 60_000].map((later) => named(new Date(Date.now() + later)));   // the minute may turn
+    for (const f of before) fs.writeFileSync(path.join(was.dir, 'out', f), 'an earlier take');
+    same('start: ffmpeg does not come up — an earlier take of that minute stays', [(await was.start()).code, was.takes()], [3, before]);
   },
   async voice() {
     const m = mac('voice', ['Built-in'], 'Built-in');

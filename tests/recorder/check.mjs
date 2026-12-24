@@ -641,14 +641,15 @@ exec "${REAL_FFMPEG}" "$@"
     //        the recording outlives it ─────────────────────────────────────
     {
       const ID = 'ev-cap';
-      const s = run(['start', ID, 'cap', '300'], { ...FEEDER, YCAL_MIC_MAX_RESTARTS: '2', YT_MIC_LIFETIME: '3' });
+      const s = run(['start', ID, 'cap', '300'], { ...FEEDER, YCAL_MIC_MAX_RESTARTS: '3', YT_MIC_LIFETIME: '3' });
       started.push(ID);
       const file = s.stdout.trim();
       check('start (budget case): exits 0', s.status, 0);
-      truthy('budget: used up after two feeders that worked and died',
-        await until(() => logFor(ID).some((l) => /restart budget used up \(2\)/.test(l)), 40_000), logFor(ID).join('\n'));
+      truthy('budget: used up after three feeders that worked and died',
+        await until(() => logFor(ID).some((l) => /restart budget used up \(3\)/.test(l)), 40_000), logFor(ID).join('\n'));
       const waits = logFor(ID).filter((l) => /of the restart budget/.test(l)).map((l) => /new feeder in (\d+)s/.exec(l)?.[1]);
-      check('budget: the second death waited longer than the first', waits, ['0', '5']);
+      // The second goes to another microphone, at once (switch.mjs); that one died too.
+      check('budget: the third death waited longer than the first two', waits, ['0', '0', '5']);
       const mark = size(file);
       truthy('budget used up: the recording carries on without the mic',
         await until(() => size(file) > mark + 5_000, 15_000) && alive(pidOf(ID, 'pid')));

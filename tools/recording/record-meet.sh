@@ -892,6 +892,8 @@ MIC_FREEZE_SECS="${YCAL_MIC_FREEZE_SECS:-20}"
 MIC_OPEN_SECS="${YCAL_MIC_OPEN_SECS:-8}"
 MIC_MAX_RESTARTS="${YCAL_MIC_MAX_RESTARTS:-20}"
 MIC_RETRY_SECS="${YCAL_MIC_RETRY_SECS:-10}"
+MIC_HEALTHY_SECS="${YCAL_MIC_HEALTHY_SECS:-60}"   # after that long a loss is a first one again
+MIC_MAX_DROPS=5                                   # …but from this one on in a recording, none is
 
 watch_recording() {
   local event_id="$1"
@@ -919,7 +921,7 @@ watch_recording() {
   # Trigger 3 state. feed_pid is "" while there is no feeder to supervise.
   local feed_pid="" feed_started=0 mic_restarts=0 mic_streak=0 mic_next_try=0
   local mic_gave_up=0 mic_absent_logged=0 now last_real delivered quiet_for alive verdict wait_s patience without sys_late=0 began clock_told=0 early ahead_told=0
-  local gap_log="${STATE_DIR}/${event_id}.mic-gap.log" mic_lost=0 mic_what
+  local gap_log="${STATE_DIR}/${event_id}.mic-gap.log" mic_lost=0 mic_what mic_dropped="" others
   if [[ -f "$pump_pid_file" ]]; then
     LIST_LIMIT=5
     feed_started="$(date +%s)"; began="$feed_started"
@@ -1013,6 +1015,27 @@ watch_recording() {
               mic_what=" after ${quiet_for}s without audio, every device still listed"
               (( patience < MIC_FREEZE_SECS )) && mic_what=" after ${quiet_for}s without audio, it has left the device list"
             fi
+            # The first loss opens the default input again. One that keeps
+            # dropping is still that default, so from the second on it is passed
+            # over, with any other that dropped since: AirPods with a bad
+            # connection must not cost the user the built-in mic. With nothing
+            # else to open it is the same one again, as before.
+            MIC_SKIP=""
+            if (( mic_streak >= 2 || mic_restarts >= MIC_MAX_DROPS )); then
+              if [[ -z "$FEED_NAME" ]]; then
+                skip_this_mic; others="the plain microphone"   # it was voiceproc-mic
+              else
+                others="$(list_devices)"
+                mic_dropped="${mic_dropped:+$mic_dropped$'\n'}$FEED_NAME"
+                [[ -n "$(printf '%s\n' "$others" | drop_devices "$mic_dropped" | device_names)" ]] || mic_dropped="$FEED_NAME"
+                others="$(printf '%s\n' "$others" | drop_devices "$mic_dropped" | device_names)"
+              fi
+              if [[ -n "$others" ]]; then
+                MIC_SKIP="$mic_dropped"
+                wait_s="$(feeder_backoff_secs $(( mic_streak - 1 )))"; mic_next_try=$(( now + wait_s ))
+                mic_what="${mic_what}, it keeps dropping: another microphone next"
+              fi
+            fi
             rec_log "$event_id" "mic: feeder ${verdict}${mic_what} (${mic_restarts}/${MIC_MAX_RESTARTS} of the restart budget) — silence on the mic channel, new feeder in ${wait_s}s"
             kill_feeder "$feed_pid"; feed_pid=""; rm -f "$mic_pid_file" "${STATE_DIR}/${event_id}.vpio.pid"
             ;;
@@ -1027,7 +1050,7 @@ watch_recording() {
             ;;
           *)
             # Healthy for a minute: the next death is a first one again.
-            if (( delivered == 1 && now - feed_started >= 60 )); then mic_streak=0; fi
+            if (( delivered == 1 && now - feed_started >= MIC_HEALTHY_SECS )); then mic_streak=0; mic_dropped=""; fi
             if (( delivered == 1 && quiet_for < MIC_GONE_SECS )); then
               mic_absent_logged=0; MIC_SKIP=""
               if (( mic_lost > 0 )); then
@@ -1096,9 +1119,10 @@ watch_recording() {
 # own start check, and VPIO does not go through the lookup.
 START_FAILED_AT=""
 FORCE_FIRST_MIC=0
+NEW_FILE=""   # what this start records into, unless it was there before
 start() {
   local rc=0 first
-  START_FAILED_AT=""; FORCE_FIRST_MIC=0
+  START_FAILED_AT=""; FORCE_FIRST_MIC=0; NEW_FILE=""
   start_once "$@" || rc=$?
   if [[ $rc -eq 3 && "$START_FAILED_AT" == "mux" && "$MIC_HOW" == "system-default" ]]; then
     first="$(first_mic_index)"
@@ -1109,9 +1133,16 @@ start() {
     fi
   fi
   # Feeder layout only, see start_once.
-  local base="${STATE_DIR}/${1:-}"
+  local base="${STATE_DIR}/${1:-}" mux
   if [[ "$(cat "${base}.starting" 2>/dev/null)" == "$$" ]]; then
     if [[ $rc -ne 0 ]]; then
+      # The file it had begun is no recording, and yCal would take it for one
+      # (hasLocalTake). Not before ffmpeg is gone: it may be about to make it.
+      if [[ -n "$NEW_FILE" ]]; then
+        mux="$(cat "${base}.pid" 2>/dev/null)" || true
+        if [[ -n "$mux" ]]; then wait_gone "$mux" 5; kill -KILL "$mux" 2>/dev/null || true; fi
+        rm -f "$NEW_FILE"
+      fi
       rm -f "${base}.pid" "${base}.tap.pid" "${base}.keep.pid" "${base}.mic.pump.pid" "${base}.mic.pid" \
         "${base}.vpio.pid" "${base}.file" "${base}.mic.state" "${base}.tap.began"
     fi
@@ -1198,6 +1229,7 @@ start_once() {
   safe="$(printf '%s' "$title" | LC_ALL=C tr -c 'A-Za-z0-9_\-' '-' | tr -s '-' | sed -e 's/^-//' -e 's/-$//')"
   [[ -z "$safe" ]] && safe="meeting"
   file="${OUT_DIR}/${stamp}__${safe}__${event_id}.m4a"
+  [[ -e "$file" ]] || NEW_FILE="$file"
 
   # Named pipe carries 16 kHz mono float32 PCM from coreaudio-tap to ffmpeg.
   # Recreate fresh in case a previous run left a stale node. The feeder
