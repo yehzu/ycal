@@ -1039,7 +1039,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3e tripwire: the auto-start gate and the hand-over read one failure gate; the hand-over asks startHeldByFailures',
     (SRC.match(/meetFailureGate\(signal, signalCode\)/g) || []).length === 2
     && /const fGate = meetFailureGate\(signal, signalCode\);/.test(SRC)
-    && /startFailed: startHeldByFailures\(signalCode !== undefined && failedMeetCodes\.has\(signalCode\), meetFailureGate\(signal, signalCode\)\),/.test(SRC)
+    && /startFailed: startHeldByFailures\(target !== undefined && failedMeetCodes\.has\(target\), meetFailureGate\(signal, signalCode\)\),/.test(SRC)
     && /return failureBook\.gate\(meetFailureKey\(signal, signalCode\), Date\.now\(\)\);/.test(SRC) && !/startFailureGate\(/.test(SRC));
   check('L3e tripwire: a manual start clears the meeting\'s start-failure record as well as the room block',
     /if \(manualCode\) failedMeetCodes\.delete\(manualCode\);\n  failureBook\.manualDoOver\(event\.id, failureKey\(manualCode, event\.title\)\);/.test(SRC));
@@ -1084,10 +1084,13 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('M: grace split on a title-only code → handoff = the split\'s code, not dropped for signalCode === undefined',
     C.judgeGraceReturn(['tcb-hwaf-dzn'], titleBack) === 'split' && R({ graceSplitCode: titleBack, signalCode: undefined }) === 'xyz-abcd-efg');
   check('M: tick hand-over still needs the signal to be that room', R({ optsCode: 'abc-defg-hij', signalCode: 'abc-defg-hij' }) === 'abc-defg-hij' && R({ optsCode: 'abc-defg-hij', signalCode: 'zzz-zzzz-zzz' }) === undefined);
+  check('M: …or, with no code on it, still the window title that named the room; a code on it decides again',
+    R({ optsCode: 'abc-defg-hij', titleHolds: true }) === 'abc-defg-hij' && R({ optsCode: 'abc-defg-hij', titleHolds: false }) === undefined
+    && R({ optsCode: 'abc-defg-hij', signalCode: 'zzz-zzzz-zzz', titleHolds: true }) === undefined);
   check('M: no split, no hand-over → none (nearest-event lookup as before)', R({ signalCode: 'abc-defg-hij' }) === undefined);
   check('M tripwire: the split records its code and the start uses resolveHandOffCode',
     /await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;\s*graceSplitCode = backCode;/.test(SRC)
-    && /let handOffCode = resolveHandOffCode\(\{ graceSplitCode, optsCode: opts\.handOffCode, signalCode \}\);/.test(SRC)
+    && /let handOffCode = resolveHandOffCode\(\{ graceSplitCode, optsCode: opts\.handOffCode, signalCode, titleHolds: !!opts\.handOffTitle && opts\.handOffTitle === signal\.title \}\);/.test(SRC)
     && /event = await pickEventForActiveMeet\(ui, signal, handOffCode\);/.test(SRC));
   const B2B = await load('src/shared/backToBack.ts');
   check('M: the stopped segment (processing / uploading) is not a live capture — the switch loop skips it',

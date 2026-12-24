@@ -31,6 +31,7 @@ const built = await esbuild.build({
 const {
   blocksNewRecording, takeStillInPipeline, sessionRoomCodes, judgeMeetSwitch,
   switchWorthProbing, judgeMicOverrun, judgeCodeAdoption, pickSelectedRoomCode,
+  eventForMeetTitle, judgeTitleSwitch, meetTitleSubject,
   mayResumeQuitTake, mayStartAfterPick, settleWithin, pickEventForRoom, createSerialQueue,
   MEET_SWITCH_DEBOUNCE_MS, MEET_SWITCH_BACK_TTL_MS,
 } = await import(
@@ -69,6 +70,19 @@ const event = (over = {}) => ({
   meetUrl: `meet.google.com/${B}`,
   ...over,
 });
+// The same walk-over in a browser that can't be asked for its tabs (Zen):
+// recording "Meeting A", the window now says "Meet - Meeting B", which the
+// calendar knows as room B.
+const tsw = (over = {}) => judgeTitleSwitch({
+  signalCode: B,
+  signalTitle: 'Meet - Meeting B',
+  sessionTitles: ['Meet - Meeting A'],
+  windowTitles: ['Meet - Meeting B'],
+  micInCall: true, latched: false, startFailed: false, sessionCodes: [A], manual: false,
+  tabs: null, differsSince: NOW - MEET_SWITCH_DEBOUNCE_MS, leftCodes: new Map(), now: NOW,
+  ...over,
+});
+const named = (events, title = 'Meet - Meeting B', now = NOW) => eventForMeetTitle(events, title, now)?.event.id ?? null;
 const pick = (events, code = B) => pickEventForRoom(events, code, NOW)?.id ?? null;
 
 // tick() at a mic-held recording's scheduled end, as wired: the switch
@@ -184,6 +198,35 @@ const CASES = [
     ], ['keep', 'split']],
   ['having left some other room does not stop this split',
     () => sw({ leftCodes: new Map([[C, NOW - MIN]]) }), 'split'],
+
+  // ── D: a browser that names no room — the window title and the calendar ─
+  ['a window title\'s meeting name; other titles name none',
+    () => ['Meet - Weekly  sync', 'Meet – 週會', 'Meet - a - b', 'Meet', 'Meet - ', 'Weekly - Meet', null].map(meetTitleSubject),
+    ['Weekly sync', '週會', 'a - b', null, null, null, null]],
+  ['a title that is exactly one running event\'s → that event',
+    () => named([event({ id: 'evA', title: 'Meeting A', meetUrl: `meet.google.com/${A}` }), event()]), 'evB'],
+  ['a title only close to an event\'s → none',
+    () => ['Meet - Meeting', 'Meet - Meeting B2', 'Meet - meeting b', 'Meeting B', null].map((t) => named([event()], t)), [null, null, null, null, null]],
+  ['two meetings of that name, or its room used by a nearer event → none',
+    () => [named([event(), event({ id: 'twin', meetUrl: `meet.google.com/${C}` })]),
+      named([event({ start: iso(NOW - 20 * MIN) }), event({ id: 'near', title: 'Other', start: iso(NOW) })])], [null, null]],
+  ['not before the event begins; from its start on',
+    () => [named([event({ start: iso(NOW + 1) })]), named([event({ start: iso(NOW) })])], [null, 'evB']],
+  ['declined, all-day, without a Meet link, or long over → none',
+    () => [{ rsvp: 'declined' }, { allDay: true }, { meetUrl: null }, { start: iso(NOW - 120 * MIN), end: iso(NOW - 61 * MIN) }].map((o) => named([event(o)])),
+    [null, null, null, null]],
+  ['another event\'s title on screen for the debounce → split; seen just now → wait',
+    () => [tsw(), tsw({ differsSince: NOW - MEET_SWITCH_DEBOUNCE_MS + 1 }), tsw({ differsSince: null })], ['split', 'wait', 'wait']],
+  ['this meeting\'s own window still on screen beside it ⇒ no split',
+    () => tsw({ windowTitles: ['Meet - Meeting B', 'Meet - Meeting A'] }), 'keep'],
+  ['the new title not on screen right now, or the windows couldn\'t be listed → no evidence either way',
+    () => [tsw({ windowTitles: [] }), tsw({ windowTitles: ['Meet - Something else'] }), tsw({ windowTitles: null })], ['unseen', 'unseen', 'unseen']],
+  ['a room open in Chrome or Arc ⇒ left to the room codes; those browsers empty → the title decides',
+    () => [tsw({ tabs: { codes: [A], activeCodes: [A] } }), tsw({ tabs: { codes: [B], activeCodes: [B] } }), tsw({ tabs: { codes: [], activeCodes: [] } })],
+    ['keep', 'keep', 'split']],
+  ['every guard of a split by room code holds for a title too',
+    () => [{ signalCode: null }, { signalCode: A }, { micInCall: null }, { micInCall: false }, { latched: true }, { startFailed: true }, { manual: true },
+      { sessionCodes: [] }, { leftCodes: new Map([[B, NOW - MIN]]) }].map(tsw), Array(9).fill('keep')],
 
   // ── R3: the scheduled end goes through the same guard as a split ─────
   ['scheduled end, detector still in the same room → extend as before',
@@ -408,10 +451,11 @@ const CASES = [
   ['both callers of the switch rules go through evaluateMeetSwitch — the signal and the scheduled end',
     () => [
       REC.split('judgeMeetSwitch(').length - 1,                       // one call site
+      REC.split('judgeTitleSwitch(').length - 1,
       IN_MEET.includes('await evaluateMeetSwitch(s, signal, signalCode, startKeys)'),
       before(TICK, 'await evaluateMeetSwitch(s, sig, sigCode', 'judgeMicOverrun({'),
-      before(TICK, "if (overrun === 'handover' && sigCode) {", 'await handOverRecording(s, sigCode);'),
-    ], [1, true, true, true]],
+      before(TICK, "if (overrun === 'handover' && toCode) {", 'await handOverRecording(s, toCode);'),
+    ], [1, 1, true, true, true]],
   ['a hand-over waits only for the stop script, bounded, and always clears the flag',
     () => {
       const HAND = bodyOf('async function handOverRecording(');

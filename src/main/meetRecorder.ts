@@ -65,7 +65,7 @@ import { intentPromptBlockForEvent, seriesIdFromEventId, seriesRule } from '@sha
 import { createResummarizeBatch, type ResummarizeItem } from '@shared/resummarizeBatch';
 import {
   type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
-  onMeetChange, probeMeetCodeOpen, probeRoomTabs, startMeetDetector, stopMeetDetector,
+  onMeetChange, probeMeetCodeOpen, probeMeetWindowTitles, probeRoomTabs, startMeetDetector, stopMeetDetector,
 } from './meetDetector';
 import { rlog, rtrace } from './recorderLog';
 import { MIC_USAGE_BIN, probeBrowserMic } from './micUsage';
@@ -87,7 +87,7 @@ import {
   stopLeaves, trackTabAbsence, unknownProbeLeftToTick, ROOM_AUTO_START_MAX,
 } from '@shared/roomMode';
 import {
-  blocksNewRecording, createSerialQueue, judgeCodeAdoption, judgeMeetSwitch, mayResumeQuitTake,
+  blocksNewRecording, createSerialQueue, eventForMeetTitle, judgeCodeAdoption, judgeMeetSwitch, judgeTitleSwitch, mayResumeQuitTake, meetTitleSubject,
   judgeMicOverrun, mayStartAfterPick, pickEventForRoom, sessionRoomCodes,
   settleWithin, switchWorthProbing, takeStillInPipeline,
   leftRecently,
@@ -1484,9 +1484,9 @@ async function tick(): Promise<void> {
         // to cut on a room code alone, or opening the next meeting's link
         // early would end this one.
         const sigCode = signalRoomCode(sig);
-        const switchVerdict = sig.inMeet && sig.micInCall
+        const { verdict: switchVerdict, toCode } = sig.inMeet && sig.micInCall
           ? await evaluateMeetSwitch(s, sig, sigCode, resumeKeys(sigCode, sig.title, sig.source))
-          : 'keep';
+          : { verdict: 'keep' as const, toCode: undefined };
         if (s.state !== 'recording') continue;   // stopped while the probe ran
         const overrun = judgeMicOverrun({
           inMeet: sig.inMeet,
@@ -1494,9 +1494,9 @@ async function tick(): Promise<void> {
           underCeiling: s.endsAt + OVERRUN_EXTEND_MS <= ceiling,
           switchVerdict: switchVerdict === 'same' ? 'keep' : switchVerdict,
         });
-        if (overrun === 'handover' && sigCode) {
-          await handOverRecording(s, sigCode);
-          void handleMeetSignal(getMeetSignal(), { handOffCode: sigCode });
+        if (overrun === 'handover' && toCode) {
+          await handOverRecording(s, toCode);
+          void handleMeetSignal(getMeetSignal(), { handOffCode: toCode, handOffTitle: sigCode ? undefined : sig.title });
           continue;
         }
         if (overrun === 'extend') {
@@ -1602,7 +1602,8 @@ async function handleMeetSignal(
   signal: MeetSignal,
   // Set by tick() when it ended a recording because the detector had moved
   // to this room: the start below is that room's, attributed by its code.
-  opts: { handOffCode?: string } = {},
+  // handOffTitle: the window title that named it, when the browser gave no code.
+  opts: { handOffCode?: string; handOffTitle?: string | null } = {},
 ): Promise<void> {
   // Release the latch on ANY drop of the signal, before the trigger and
   // toggle checks below can return — a latch set in calendar mode must not
@@ -1716,20 +1717,20 @@ async function handleMeetSignal(
     // (A grace split's code is taken as is, even when it came from the title
     // and the URL gave no code.) The segment it stopped is 'processing' now,
     // so blocksNewRecording skips it in the loop below.
-    let handOffCode = resolveHandOffCode({ graceSplitCode, optsCode: opts.handOffCode, signalCode });
+    let handOffCode = resolveHandOffCode({ graceSplitCode, optsCode: opts.handOffCode, signalCode, titleHolds: !!opts.handOffTitle && opts.handOffTitle === signal.title });
     for (const s of recordings.values()) {
       if (!blocksNewRecording(s.state)) continue;
-      const verdict = await evaluateMeetSwitch(s, signal, signalCode, startKeys);
+      const { verdict, toCode } = await evaluateMeetSwitch(s, signal, signalCode, startKeys);
       if (recordingStartInFlight) return;   // another start got going while the probe ran
       if (verdict === 'same') return;
-      if (verdict !== 'split' || !signalCode) {
+      if (verdict !== 'split' || !toCode) {
         // A line when this Meet is going unrecorded behind another recording.
         logMeetSkip(meetKey, 'another recording is running',
           `blockedBy=${s.eventId} "${s.title}" room=${signalCode ?? 'n/a'} source=${signal.source ?? 'n/a'}`);
         return;
       }
-      await handOverRecording(s, signalCode);
-      handOffCode = signalCode;
+      await handOverRecording(s, toCode);
+      handOffCode = toCode;
       break;
     }
     // Per-room block. If the previous attempt at THIS exact room failed
@@ -2083,13 +2084,13 @@ function signalRoomCode(signal: MeetSignal): string | undefined {
 //   'same'  — this recording's meeting.
 //   'keep'  — not known to be another (or not safe to act on).
 //   'wait'  — looks like the next meeting, not for long enough yet.
-//   'split' — hand over.
+//   'split' — hand over, to the room `toCode`.
 async function evaluateMeetSwitch(
   s: RecordingStatus,
   signal: MeetSignal,
   signalCode: string | undefined,
   signalKeys: string[],
-): Promise<'same' | 'keep' | 'wait' | 'split'> {
+): Promise<{ verdict: 'same' | 'keep' | 'wait' | 'split'; toCode?: string }> {
   const sessionKeys = activeMeetKeysByEventId.get(s.eventId) ?? [];
   // Started from a title-only signal: the first room code seen with the mic
   // held throughout is this recording's own room, not a move.
@@ -2107,42 +2108,60 @@ async function evaluateMeetSwitch(
     rlog(`${s.eventId} started from a window title; room ${signalCode} is now known to be its room`);
   }
   const sessionCodes = sessionRoomCodes(s.meetCode, sessionKeys);
+  const sessionTitles = sessionKeys.filter((k) => k.startsWith('title:')).map((k) => k.slice('title:'.length));
   const clearPending = (): void => {
     if (meetSwitchPending?.eventId === s.eventId) meetSwitchPending = null;
   };
   if ((signalCode !== undefined && sessionCodes.includes(signalCode))
     || sessionKeys.some((k) => signalKeys.includes(k))) {
     clearPending();
-    return 'same';
+    return { verdict: 'same' };
+  }
+  // No room code, only a window title (Zen, Firefox): the calendar says which
+  // room that title is. Asked only here, so a call that stays in its own
+  // meeting costs no calendar read; roomCandidates keeps one for a minute.
+  let target = signalCode;
+  let sessionRooms = sessionCodes;
+  if (!signalCode && signal.source === 'title' && signal.micInCall === true && s.manual !== true) {
+    try { target = eventForMeetTitle(await roomCandidates(getUiSettings()), signal.title, Date.now())?.code; }
+    catch (e) { console.error('[yCal recorder] calendar lookup for a window title failed', e); }
+    if (s.state !== 'recording') return { verdict: 'keep' };
+    // "Meet - abc-defg-hij" before the meeting's name appears is this room too.
+    sessionRooms = [...sessionCodes, ...sessionTitles.map((t) => bareMeetCode(meetTitleSubject(t))).filter((c): c is string => c !== null)];
   }
   const base = {
-    signalCode,
+    signalCode: target,
     micInCall: signal.micInCall,
     latched: activeMeetLatched,
     // An ad-hoc Meet's failed starts live in failureBook, not
     // failedMeetCodes: both hold a hand-over back (startHeldByFailures).
-    startFailed: startHeldByFailures(signalCode !== undefined && failedMeetCodes.has(signalCode), meetFailureGate(signal, signalCode)),
-    sessionCodes,
+    startFailed: startHeldByFailures(target !== undefined && failedMeetCodes.has(target), meetFailureGate(signal, signalCode)),
+    sessionCodes: sessionRooms,
     manual: s.manual === true,
     leftCodes: meetSwitchLeftCodes,
   };
-  if (!signalCode || !switchWorthProbing({ ...base, now: Date.now() })) {
+  if (!target || !switchWorthProbing({ ...base, now: Date.now() })) {
     clearPending();
-    return 'keep';
+    return { verdict: 'keep' };
   }
-  const pending = meetSwitchPending?.eventId === s.eventId && meetSwitchPending.code === signalCode
-    ? meetSwitchPending : null;
   const tabs = await probeRoomTabs();
-  if (s.state !== 'recording') return 'keep';   // stopped while the probe ran
-  const now = Date.now();
-  const verdict = judgeMeetSwitch({ ...base, now, tabs, differsSince: pending?.since ?? null });
+  const windowTitles = signalCode ? null : await probeMeetWindowTitles();
+  if (s.state !== 'recording') return { verdict: 'keep' };   // stopped while the probe ran
+  const pending = meetSwitchPending?.eventId === s.eventId && meetSwitchPending.code === target
+    ? meetSwitchPending : null;
+  const input = { ...base, now: Date.now(), tabs, differsSince: pending?.since ?? null };
+  const verdict = signalCode
+    ? judgeMeetSwitch(input)
+    // Its event's title too: it may have started as "Meet - abc-defg-hij".
+    : judgeTitleSwitch({ ...input, signalTitle: signal.title, sessionTitles: [...sessionTitles, `Meet - ${s.title}`], windowTitles });
+  if (verdict === 'unseen') return { verdict: 'keep' };
   if (verdict === 'wait' && !pending) {
-    meetSwitchPending = { eventId: s.eventId, code: signalCode, since: now };
-    rlog(`Meet room ${signalCode} on screen while ${s.eventId} records ${sessionCodes.join(',')} — confirming before splitting`);
+    meetSwitchPending = { eventId: s.eventId, code: target, since: input.now };
+    rlog(`Meet room ${target}${signalCode ? '' : ' (by its window title)'} on screen while ${s.eventId} records ${sessionRooms.join(',')} — confirming before splitting`);
   } else if (verdict === 'keep') {
     clearPending();
   }
-  return verdict;
+  return { verdict, toCode: target };
 }
 
 // End a recording because the call moved to another room. Its audio tap

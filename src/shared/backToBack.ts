@@ -267,6 +267,75 @@ export function pickEventForRoom(
   return best;
 }
 
+// ── A browser that names no room (Zen, Firefox) ─────────────────────────
+//
+// Only Chrome and Arc can be asked for their tabs. In any other browser the
+// window title ("Meet - <the event's title>") is all there is, so the rules
+// above never see a second room and two meetings became one recording. The
+// calendar supplies what the browser can't: a title that is exactly one
+// event's stands for that event's room.
+
+/** What a "Meet - …" window title says the meeting is called; null for any other title. */
+export function meetTitleSubject(title: string | null | undefined): string | null {
+  const m = /^Meet\s*[-–]\s*(.+)$/s.exec((title ?? '').normalize('NFC').trim());
+  return m ? m[1].replace(/\s+/g, ' ').trim() || null : null;
+}
+
+/**
+ * The one calendar event a window title names, once it has begun. null when
+ * nothing on the calendar has that title, when two meetings share it, or when
+ * the event's room would be attributed to another event (pickEventForRoom,
+ * which is how the next recording finds its event).
+ *
+ * Not before its start: in these browsers a room opened early to wait in looks
+ * exactly like having moved there, while this meeting may still be going on.
+ */
+export function eventForMeetTitle(
+  events: readonly CalendarEvent[],
+  title: string | null | undefined,
+  now: number,
+): { event: CalendarEvent; code: string } | null {
+  const subject = meetTitleSubject(title);
+  if (!subject) return null;
+  const named = events.filter((ev) => {
+    if (ev.rsvp === 'declined' || ev.allDay || !meetCodeOf(ev.meetUrl)) return false;
+    if (ev.title.normalize('NFC').replace(/\s+/g, ' ').trim() !== subject) return false;
+    return now >= Date.parse(ev.start) - 15 * 60_000 && now <= Date.parse(ev.end) + 60 * 60_000;
+  });
+  if (named.length !== 1) return null;
+  const event = named[0];
+  const code = meetCodeOf(event.meetUrl)!;
+  if (now < Date.parse(event.start)) return null;
+  return pickEventForRoom(events, code, now)?.id === event.id ? { event, code } : null;
+}
+
+/**
+ * judgeMeetSwitch for a signal that is only a window title. `signalCode` is
+ * the room of the event that title names (eventForMeetTitle).
+ *   'unseen' — the new title is not on screen right now: no evidence either
+ *              way, so a switch being confirmed is neither advanced nor
+ *              dropped. (The detector repeats its last title for up to 90 s
+ *              after the window is gone, and another tab in front hides it.)
+ */
+export function judgeTitleSwitch(input: MeetSwitchInput & {
+  signalTitle: string | null | undefined;
+  /** The titles this recording has been seen under. */
+  sessionTitles: readonly string[];
+  /** Every "Meet - …" window on screen — a fresh probe; null = couldn't look. */
+  windowTitles: readonly string[] | null;
+}): 'keep' | 'wait' | 'split' | 'unseen' {
+  const { signalTitle, sessionTitles, windowTitles, tabs, differsSince, now } = input;
+  if (!switchWorthProbing(input)) return 'keep';
+  // A room is open in Chrome or Arc: those are judged by room code, and a
+  // signal they left without one is not decided here.
+  if (tabs && tabs.codes.length > 0) return 'keep';
+  if (!windowTitles) return 'unseen';
+  const onScreen = windowTitles.map(meetTitleSubject);
+  if (sessionTitles.some((t) => onScreen.includes(meetTitleSubject(t)))) return 'keep';
+  if (!onScreen.includes(meetTitleSubject(signalTitle))) return 'unseen';
+  return differsSince === null || now - differsSince < MEET_SWITCH_DEBOUNCE_MS ? 'wait' : 'split';
+}
+
 export interface SerialQueue {
   /** Run `job` after every job queued before it has settled. */
   run<T>(job: () => Promise<T>): Promise<T>;

@@ -107,7 +107,7 @@ exit 0
       './meetDetector': `const s = { inMeet: false, title: null, source: null, lastProbedAt: 0 };
         export const getMeetSignal = () => s; const subs = []; export const onMeetChange = (cb) => { subs.push(cb); return () => {}; };
         globalThis.__fire = (x) => { Object.assign(s, { roomCode: null, roomTab: null }, x); for (const cb of subs) cb({ ...s }); }; export const startMeetDetector = () => {}; export const stopMeetDetector = () => {};
-        export const diagnoseDetection = async () => ({}); export { meetCodeOf as extractMeetCode } from '@shared/roomMode'; export const probeMeetCodeOpen = async () => null; export const probeRoomTabs = async () => null;`,
+        export const diagnoseDetection = async () => ({}); export { meetCodeOf as extractMeetCode } from '@shared/roomMode'; export const probeMeetCodeOpen = async () => null; export const probeRoomTabs = async () => null; export const probeMeetWindowTitles = async () => null;`,
       './micUsage': "export const MIC_USAGE_BIN = '/nonexistent'; export const listAudioProcesses = async () => null; export const probeBrowserMic = async () => globalThis.__mic ?? null;",
     },
   });

@@ -426,6 +426,28 @@ export async function probeRoomTabs(): Promise<{
   return { codes: [...codes], activeCodes: [...activeCodes], frontCodes };
 }
 
+// Every "Meet - …" window title on screen, in any browser. The detector's own
+// pass stops at the first one; before a recording is ended on a title alone,
+// the recorder has to know that its own meeting isn't in another window.
+// null = couldn't look.
+const MEET_WINDOWS_PROBE = `tell application "System Events"
+  set output to ""
+  repeat with proc in (processes whose visible is true)
+    try
+      repeat with winRef in (every window of proc)
+        set wname to (name of winRef) as text
+        if wname starts with "Meet - " then set output to output & wname & linefeed
+      end repeat
+    end try
+  end repeat
+  return output
+end tell`;
+export async function probeMeetWindowTitles(): Promise<string[] | null> {
+  try {
+    return (await runScript(MEET_WINDOWS_PROBE)).split(/[\r\n]+/).map((t) => t.trim()).filter(isMeetingTitle);
+  } catch { return null; }
+}
+
 async function probeTabs(): Promise<MeetSignal> {
   const now = Date.now();
   // Did every pass get to look? A pass that failed for any reason other

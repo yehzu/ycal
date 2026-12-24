@@ -97,7 +97,7 @@ export default { app, Notification, powerSaveBlocker, powerMonitor, shell, Brows
 export function getMeetSignal() { return { inMeet: false, title: null, source: null, lastProbedAt: 0 }; }
 export function onMeetChange() { return () => {}; } export function startMeetDetector() {} export function stopMeetDetector() {}
 export async function diagnoseDetection() { return {}; } export function extractMeetCode() { return null; }
-export async function probeMeetCodeOpen() { return false; } export async function probeRoomTabs() { return null; }
+export async function probeMeetCodeOpen() { return false; } export async function probeRoomTabs() { return null; } export async function probeMeetWindowTitles() { return null; }
 `),
     './calendar': stub('calendar', `
 export function listAccountSummaries() { return [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }]; }
