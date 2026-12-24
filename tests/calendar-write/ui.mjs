@@ -254,16 +254,23 @@ const scenarios = {
   },
 
   async organizer() {
-    const attendees = [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted' }, { email: 'ann@example.com', displayName: 'Ann Lee', responseStatus: 'accepted' }];
-    const seed = (G) => G.invite('mine', 'My own review', at(0, 13), 'accepted', { attendees });
-    const u = await open({ seed });
+    const seed = (G) => G.invite('mine', 'My own review', at(0, 13), 'accepted', { attendees: [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted' }, { email: 'ann@example.com', displayName: 'Ann Lee', responseStatus: 'accepted' }] });
+    const own = await open({ seed });
+    await own.event('My own review');
+    check('the user’s own meeting: buttons, and what they do', [await own.pressed(), await own.text('.wr-org'), await own.page.$('.b-rsvp'), await own.text('.b-pop .wr-series')],
+      ['Yes', 'You’re the organizer', null, 'Your own answer only: the meeting stays on, and no guest is emailed.']);
+    await own.shot('13-organizer');
+    await own.click('No', '.wr-btns button');
+    await own.page.waitForSelector('.wr-wait');
+    check('… No offers no note, there is nobody to read it', await own.page.$$eval('.wr-wait button', (b) => b.map((x) => x.textContent)), ['Undo']);
+    check('… and goes out without mail', [await own.toast(), own.G.mine('mine').responseStatus, own.G.writes.map((w) => w.sendUpdates), await own.pressed()], ['Replied No · My own review', 'declined', ['none'], 'No']);
+    const u = await open({ scopes: () => ['openid'], seed });
     await u.event('My own review');
-    check('the user’s own meeting: no buttons, and why', [await u.page.$('.wr-btns'), await u.text('.wr-org'), await u.text('.b-rsvp')], [null, 'You’re the organizer', 'Accepted']);
+    check('not allowed on this Mac: the note and the answer', [await u.page.$('.wr-btns'), await u.text('.wr-org'), await u.text('.b-rsvp')], [null, 'You’re the organizer', 'Accepted']);
     check('… on one line with the answer, inside the popover', await u.page.evaluate(() => {
       const [o, r, p] = ['.wr-org', '.b-rsvp', '.b-pop'].map((s) => document.querySelector(s).getBoundingClientRect());
       return [Math.abs((o.top + o.bottom) - (r.top + r.bottom)) < 3, o.right <= r.left, r.right <= p.right];
     }), [true, true, true]);
-    await u.shot('13-organizer');
     // A past meeting has up to three icons on the same line.
     check('… also with minutes, a transcript and the Google link beside it', await u.page.evaluate(() => {
       const bar = document.querySelector('.b-pop .b-pa');

@@ -94,13 +94,15 @@ const getEvent = async (accountId: string, eventId: string): Promise<GEvent> =>
 
 async function answerOne(accountId: string, ev: GEvent, answer: InviteAnswer, note: string): Promise<GEvent> {
   const self = selfOf(ev);
+  // The organizer's own answer has nobody to go to, and no note.
+  const own = !!(self?.organizer || ev.organizer?.self);
   if (!ev.id || !self?.email || ev.status === 'cancelled') throw new Failed('gone', 'You’re not on this event’s guest list any more.');
   const id = ev.id;
   const took = (x: GEvent): boolean => selfOf(x)?.responseStatus === answer;
   const send = async (): Promise<GEvent> => (await onCalendar(accountId, 'events.patch', (c, o) => c.events.patch({
-      calendarId: 'primary', eventId: id, sendUpdates: 'all',
+      calendarId: 'primary', eventId: id, sendUpdates: own ? 'none' : 'all',
       // attendeesOmitted: this is one guest's own answer, not the guest list.
-      requestBody: { attendeesOmitted: true, attendees: [{ email: self.email, responseStatus: answer, ...(note ? { comment: note } : {}) }] },
+      requestBody: { attendeesOmitted: true, attendees: [{ email: self.email, responseStatus: answer, ...(note && !own ? { comment: note } : {}) }] },
     }, { ...o, ...ONCE }))).data;
   let sent: GEvent;
   try {
@@ -146,7 +148,6 @@ export function replyToInvite(req: ReplyRequest): Promise<WriteResult> {
       throw f.reason === 'unknown' ? new Failed('offline', 'Google can’t be reached.') : f;     // nothing was sent yet
     });
     if (ev.recurrence) throw new Failed('refused', 'yCal answers one date of a series at a time.');
-    if (selfOf(ev)?.organizer || ev.organizer?.self) throw new Failed('refused', 'You’re the organizer of this event.');
     const row = shapeEvent(req.accountId, 'primary', await answerOne(req.accountId, ev, req.answer, note));
     const events = row ? [row] : [];
     recordReplies(events);

@@ -66,6 +66,7 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
           >{waiting !== a ? ANSWER_WORD[a] : w.sending.has(eventKey(event)) ? 'Sending…' : 'Waiting…'}</button>
         ))}
       </div>
+      {w.organizes(event) && <div className="wr-series">Your own answer only: the meeting stays on, and no guest is emailed.</div>}
       <WholeSeries event={event} />
     </div>
   );
@@ -137,7 +138,7 @@ function Waiting({ w }: { w: CalendarWrite }) {
     <div className="wr-toast wr-wait" role="status" onKeyDown={(e) => e.stopPropagation()}>
       <div className="wr-w1">
         <span>{x.held > 0 ? 'Send or undo this one first: ' : 'Sending '}{x.label}</span>
-        {x.answer !== 'accepted' && !x.noting && <button onClick={w.startNote}>Add a note</button>}
+        {x.answer !== 'accepted' && !x.noting && !w.organizes(x.event) && <button onClick={w.startNote}>Add a note</button>}
         <button onClick={w.undoReply}>Undo</button>
       </div>
       {x.noting ? (

@@ -179,9 +179,11 @@ for (const [name, rule, tries] of [['429 every time', 429, 4], ['403 userRateLim
 }
 {
   const { G, reply } = await world();
-  G.invite('mine', 'My own meeting', T0, 'accepted', { attendees: [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted' }, { email: 'ann@example.com', responseStatus: 'accepted' }] });
-  const r = await reply('mine', 'declined');
-  check('an event the user organizes: main refuses, writing nothing', [r.ok, r.reason, G.writes.length], [false, 'refused', 0]);
+  G.invite('mine', 'My own meeting', T0, 'accepted', { attendees: [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted', comment: 'mine' }, { email: 'ann@example.com', responseStatus: 'accepted', comment: 'hers' }] });
+  const r = await reply('mine', 'declined', 'a note');
+  check('an event the user organizes: their own answer changes, nobody is mailed', [r.ok, r.events?.[0].rsvp, G.writes.map((w) => [w.sendUpdates, w.body])],
+    [true, 'declined', [['none', { attendeesOmitted: true, attendees: [{ email: WORK, responseStatus: 'declined' }] }]]]);
+  check('… and the guests stay as they were', G.data.events.find((e) => e.id === 'mine').attendees.find((a) => a.email === 'ann@example.com'), { email: 'ann@example.com', responseStatus: 'accepted', comment: 'hers' });
 }
 
 // ── creating ────────────────────────────────────────────────────────────
@@ -289,16 +291,16 @@ for (const [name, rule, want] of [
   const cals = [{ id: WORK, accountId: 'w', primary: true }, { id: 'colleague@example.com', accountId: 'w', primary: false }];
   const ev = (o = {}) => ({ id: 'x', accountId: 'w', calendarId: WORK, status: 'confirmed', rsvp: 'needsAction', title: 'T', start: new Date(NOW + HOUR).toISOString(), end: new Date(NOW + 2 * HOUR).toISOString(), attendees: [{ email: WORK, self: true, rsvp: 'needsAction' }], ...o });
   check('a colleague’s calendar shows the colleague’s answer: not the user’s to change', [main.canAnswer(ev(), cals), main.canAnswer(ev({ calendarId: 'colleague@example.com' }), cals)], [true, false]);
-  check('nor an event without an invitation, or one the user organizes', [main.canAnswer(ev({ rsvp: null }), cals), main.canAnswer(ev({ attendees: [{ self: true, organizer: true }] }), cals)], [false, false]);
+  check('nor an event without an invitation; one the user organizes, yes', [main.canAnswer(ev({ rsvp: null }), cals), main.canAnswer(ev({ attendees: [{ self: true, organizer: true }] }), cals)], [false, true]);
   const mine = { attendees: [{ self: true, organizer: true }, { email: 'ann@example.com' }] };
   check('“you’re the organizer”: the user’s own meeting only, not a colleague’s, nor an invitation',
     [main.organizes(ev(mine), cals), main.organizes(ev({ ...mine, calendarId: 'colleague@example.com' }), cals), main.organizes(ev(), cals)], [true, false, false]);
   const list = main.unansweredInvites([
     ev({ id: 'later', start: new Date(NOW + 9 * HOUR).toISOString(), end: new Date(NOW + 10 * HOUR).toISOString() }),
     ev({ id: 's2', recurringEventId: 's', start: new Date(NOW + 30 * HOUR).toISOString(), end: new Date(NOW + 31 * HOUR).toISOString() }),
-    ev({ id: 's1', recurringEventId: 's' }), ev({ id: 'past', end: new Date(NOW - 1).toISOString() }), ev({ id: 'yes', rsvp: 'accepted' }),
+    ev({ id: 's1', recurringEventId: 's' }), ev({ id: 'past', end: new Date(NOW - 1).toISOString() }), ev({ id: 'yes', rsvp: 'accepted' }), ev({ ...mine, id: 'mine' }),
   ], cals, NOW);
-  check('needs a reply: ahead of now, soonest first, a series once', list.map((e) => e.id), ['s1', 'later']);
+  check('needs a reply: ahead of now, soonest first, a series once, not one’s own meeting', list.map((e) => e.id), ['s1', 'later']);
 
   const g = (email, name = null, o = {}) => ({ email, name, self: false, resource: false, ...o });
   const on = (days, ...attendees) => ev({ rsvp: 'accepted', start: new Date(NOW - days * DAY).toISOString(), attendees });
