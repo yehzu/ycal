@@ -1,8 +1,8 @@
 // Replying to an invite: the buttons in the event popover, the list of what
 // still needs a reply, and the line that says it was sent.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { CalendarEvent } from '@shared/types';
-import { ANSWER_WORD, asAccount, type InviteAnswer } from '@shared/calendarWrite';
+import { ANSWER_WORD, asAccount, type FollowingAnswer, type InviteAnswer } from '@shared/calendarWrite';
 import { eventKey, useWrite, type ReplyError } from '../calendarWrite';
 import { DOW_SHORT, MONTH_SHORT, formatTime } from '../dates';
 
@@ -24,18 +24,81 @@ function ReplyProblem({ err, dismiss }: { err: ReplyError | undefined; dismiss?:
 }
 
 /** Why only one date of a series is written here, and where all of them are. */
-export function WholeSeries({ event, text = 'yCal answers this date only.', link: label = 'Answer the whole series in Google Calendar' }: { event: CalendarEvent; text?: string; link?: string }) {
-  const w = useWrite()!;
+export function WholeSeries({ event, text = 'yCal answers this date only.', link: label }: { event: CalendarEvent; text?: string; link?: string }) {
   if (!event.recurringEventId) return null;
+  return <div className="wr-series">{text}{' '}<SeriesLink event={event} label={label} /></div>;
+}
+
+function SeriesLink({ event, label = 'Answer the whole series in Google Calendar' }: { event: CalendarEvent; label?: string }) {
+  const w = useWrite()!;
   const email = w.accounts.find((a) => a.id === event.accountId)?.email;
   const link = event.htmlLink && email ? asAccount(event.htmlLink, email) : event.htmlLink;
+  return link ? <button onClick={() => window.open(link, '_blank', 'noopener')}>{label}</button> : null;
+}
+
+interface Scope {
+  following: boolean;
+  /** null: still looking. */
+  plan: FollowingAnswer | null;
+  choose: (following: boolean) => void;
+}
+
+/** This date or the ones after it too. Always this date first: the smaller of two mistakes, and what Yes meant so far. */
+function useScope(event: CalendarEvent): Scope {
+  const w = useWrite()!;
+  const [following, setFollowing] = useState(false);
+  const [asked, ask] = useState(0);
+  const [plan, setPlan] = useState<FollowingAnswer | null>(null);
+  const { planFollowing } = w;
+  const failed = w.errors.get(eventKey(event));
+  // Looked at again once an answer is through or has failed; until then what was said stays.
+  useEffect(() => {
+    if (!following) { setPlan(null); return undefined; }
+    let gone = false;
+    void planFollowing(event).then((p) => { if (!gone) setPlan(p); });
+    return () => { gone = true; };
+  }, [following, planFollowing, event.accountId, event.id, event.rsvp, failed, asked]);
+  return { following, plan, choose: (f) => { setFollowing(f); ask((n) => n + 1); } };
+}
+
+const day = (x: { start: string }, year = false): string => {
+  const d = new Date(x.start);
+  return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}${year ? `, ${d.getFullYear()}` : ''}`;
+};
+const REPLIED = { accepted: 'Yes', tentative: 'Maybe', declined: 'No' } as const;
+
+function ScopeChoice({ event, scope }: { event: CalendarEvent; scope: Scope }) {
+  const { following, plan, choose } = scope;
   return (
-    <div className="wr-series">
-      {text}{' '}
-      {link && <button onClick={() => window.open(link, '_blank', 'noopener')}>{label}</button>}
+    <div className="wr-scope">
+      <div role="group" aria-label="Which dates">
+        <button aria-pressed={!following} onClick={() => choose(false)}>This event</button>
+        <button aria-pressed={following} onClick={() => choose(true)}>This and following</button>
+      </div>
+      {following && (!plan ? <p role="status">Looking at its dates…</p>
+        : !plan.ok ? (
+          <div className="wr-series" role="alert">
+            {plan.message}{' '}
+            {plan.reason === 'refused' ? <SeriesLink event={event} /> : <button onClick={() => choose(true)}>Look again</button>}
+          </div>
+        )
+          : (
+            <p role="status">
+              {plan.more === 'set' ? `Answers every date from here on, ${plan.ids.length} in the next 12 months.`
+                : plan.ids.length === 1 ? 'Answers this date: no other goes with it.'
+                  : `Answers ${plan.ids.length} dates, until ${day(plan.last, true)}.`}
+              {plan.more === 'left' && ' Later ones are left as they are.'}
+              {plan.kept.length > 0 && ` ${plan.kept.length === 1 ? '1 date you answered by itself stays' : `${plan.kept.length} dates you answered by themselves stay`}: ${
+                plan.kept.slice(0, 3).map((k) => `${day(k)} (${k.rsvp && k.rsvp !== 'needsAction' ? REPLIED[k.rsvp] : 'no reply'})`).join(', ')}${plan.kept.length > 3 ? ` and ${plan.kept.length - 3} more` : ''}.`}
+              {plan.before && ' Dates before this one stay as they are.'}
+            </p>
+          ))}
     </div>
   );
 }
+/** Not before it is said which dates. */
+const ready = (s: Scope): boolean => !s.following || !!s.plan?.ok;
+const planOf = (s: Scope) => (s.following && s.plan?.ok ? s.plan : undefined);
 
 export function PopoverReply({ event }: { event: CalendarEvent }) {
   const w = useWrite();
@@ -48,6 +111,12 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
       </div>
     );
   }
+  return <Reply key={eventKey(event)} event={event} />;
+}
+
+function Reply({ event }: { event: CalendarEvent }) {
+  const w = useWrite()!;
+  const scope = useScope(event);
   return (
     <div className="wr-reply">
       <ReplyProblem err={w.errors.get(eventKey(event))} />
@@ -57,13 +126,14 @@ export function PopoverReply({ event }: { event: CalendarEvent }) {
             key={a}
             aria-pressed={event.rsvp === a}
             className={event.rsvp === a ? 'on' : ''}
-            onClick={() => w.reply(event, a)}
+            disabled={!ready(scope)}
+            onClick={() => w.reply(event, a, planOf(scope))}
           >{ANSWER_WORD[a]}</button>
         ))}
       </div>
       {(event.rsvp === 'tentative' || event.rsvp === 'declined') && !w.organizes(event) && <AddNote key={eventKey(event) + event.rsvp} event={event} />}
       {w.organizes(event) && <div className="wr-series">Your own answer only: the meeting stays on, and no guest is emailed.</div>}
-      <WholeSeries event={event} />
+      {w.canAnswerFollowing(event) ? <ScopeChoice event={event} scope={scope} /> : <WholeSeries event={event} />}
     </div>
   );
 }
@@ -91,6 +161,7 @@ export function InviteList({ onOpen }: { onOpen: (e: CalendarEvent) => void }) {
 
 function Invite({ e, onOpen }: { e: CalendarEvent; onOpen: (e: CalendarEvent) => void }) {
   const w = useWrite()!;
+  const scope = useScope(e);
   const d = new Date(e.start);
   return (
     <div className="wr-ir">
@@ -105,13 +176,13 @@ function Invite({ e, onOpen }: { e: CalendarEvent; onOpen: (e: CalendarEvent) =>
             {ANSWERS.map((a) => (
               <button
                 key={a} className="tip" data-tip={ANSWER_WORD[a]} aria-label={`${ANSWER_WORD[a]}: ${e.title}`}
-                onClick={() => w.reply(e, a)}
+                disabled={!ready(scope)} onClick={() => w.reply(e, a, planOf(scope))}
               >{MARK[a]}</button>
             ))}
           </span>
         )}
       </div>
-      <WholeSeries event={e} />
+      {w.mayWrite(e.accountId) && w.canAnswerFollowing(e) ? <ScopeChoice event={e} scope={scope} /> : <WholeSeries event={e} />}
       <ReplyProblem err={w.errors.get(eventKey(e))} />
     </div>
   );

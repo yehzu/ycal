@@ -16,7 +16,39 @@ export interface ReplyRequest {
   answer: InviteAnswer;
   /** For the organizer; '' = none. */
   note?: string;
+  /** This date of a series and the ones after it; absent = this date only. Never with a note. */
+  following?: Following;
 }
+
+type Rsvp = CalendarEvent['rsvp'];
+/** What the user was shown when they answered. Kept when it is tried again. */
+export interface Following {
+  /** The dates that go along, and the answers they had. One that has another by now was answered meanwhile. */
+  ids: string[];
+  was: Rsvp[];
+  /** Dates that keep their answer: never written, whatever they look like by now. */
+  keep: string[];
+  /** The answer of the date that was clicked. */
+  first: Rsvp;
+}
+
+/** What "this and following" would do, as said before it is sent. */
+export interface FollowingPlan {
+  ok: true;
+  /** In order, the clicked one first. */
+  ids: string[];
+  was: Rsvp[];
+  last: { start: string; allDay: boolean };
+  /** Answered by themselves: left as they are. */
+  kept: Array<{ id: string; start: string; allDay: boolean; rsvp: Rsvp }>;
+  /** `ids` are the next 12 months'. more: 'set' = later dates get the answer too; 'left' = they don't. */
+  more: 'none' | 'set' | 'left';
+  /** There are dates before it: never changed. */
+  before: boolean;
+}
+/** `given`: an answer that is on its way or stopped half-way; its dates still go together. */
+export interface FollowingRequest { accountId: string; eventId: string; given?: Following }
+export type FollowingAnswer = FollowingPlan | { ok: false; reason: WriteFailure; message: string };
 
 /** `event`: as Google had it when it was answered, to say which one if it fails. */
 export interface AskedReply extends ReplyRequest { event: CalendarEvent }
@@ -57,11 +89,12 @@ export interface EditRequest {
 // unknown     no answer: it may or may not have gone through
 // created     an earlier try had made the event; what was changed since is not in it
 // changed     somebody else changed it meanwhile; nothing was written
-export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown' | 'created' | 'changed';
+// partial     some dates of a series have the answer (`events`), the rest don't
+export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown' | 'created' | 'changed' | 'partial';
 
 export type WriteResult =
   | { ok: true; events: CalendarEvent[] }
-  | { ok: false; reason: WriteFailure; message: string };
+  | { ok: false; reason: WriteFailure; message: string; events?: CalendarEvent[] };
 
 /** A reply that failed with no window open to say so. */
 export interface MissedReply { req: AskedReply; result: Extract<WriteResult, { ok: false }> }
@@ -94,6 +127,10 @@ export function canAnswer(e: CalendarEvent, calendars: readonly CalendarSummary[
 export function organizes(e: CalendarEvent, calendars: readonly CalendarSummary[]): boolean {
   return !!e.attendees?.some((a) => a.self && a.organizer) && isOwnCopy(e, calendars);
 }
+
+/** May this date's answer be given to the ones after it too? */
+export const canAnswerFollowing = (e: CalendarEvent, calendars: readonly CalendarSummary[], now: number): boolean =>
+  !!e.recurringEventId && canAnswer(e, calendars) && !organizes(e, calendars) && Date.parse(e.end) > now;
 
 /** Why the user can't change this event from yCal; null = they can. Main looks again at what Google has. */
 export function whyNotEdit(e: CalendarEvent, calendars: readonly CalendarSummary[], now: number): string | null {

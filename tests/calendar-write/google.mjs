@@ -2,8 +2,8 @@
 // as src/main/calendarWrite.ts uses it, on top of tests/offline/backend.mjs.
 // It keeps what Google keeps apart: a series and its dates, the mail each write
 // asks for. As seen at the real one (2026-12-24): answering a series replaces
-// the answer AND the note of every date, one answered by itself too. yCal must
-// never do that. A new start clears the guests' answers and notes, a new end
+// the answer AND the note of every date, one answered by itself too. yCal may
+// do that only where no date has either. A new start clears the guests' answers and notes, a new end
 // doesn't; a guest sent back by address only loses theirs. (If-Match for one
 // event: as documented, not seen.)
 import { buildMain, startGoogle } from '../offline/backend.mjs';
@@ -20,11 +20,23 @@ export async function writableGoogle() {
   const primary = (accountId) => G.data.calendars.find((c) => c.accountId === accountId && c.primary).id;
 
   let version = 0;
+  let pageMax = 2500;
   const route = ({ method, headers, accountId, calendarId, url, body, send, data, what, socket }) => {
-    const [, , , , , , eventId] = url.pathname.split('/');
+    const [, , , , , , eventId, sub] = url.pathname.split('/');
     if (method === 'GET' && !eventId) return false;
     const cal = calendarId === 'primary' ? primary(accountId) : calendarId;
     const find = (id) => data.events.find((e) => e.id === id && e.calendarId === cal) ?? series.get(id);
+    if (sub === 'instances') {
+      if (!series.has(eventId)) { send(404, { error: { code: 404, message: 'Not Found' } }); return true; }
+      const q = (k) => url.searchParams.get(k);
+      const [min, max] = [q('timeMin') ? Date.parse(q('timeMin')) : -Infinity, q('timeMax') ? Date.parse(q('timeMax')) : Infinity];
+      const found = data.events.filter((e) => e.recurringEventId === eventId && e.status !== 'cancelled' && startOf(e) < max && Date.parse(e.end.dateTime ?? e.end.date) > min).sort((a, b) => startOf(a) - startOf(b));
+      const from = Number(q('pageToken') ?? 0);
+      const size = Math.min(Number(q('maxResults') ?? 250), pageMax);
+      const only = (l) => (q('maxAttendees') && l.length > Number(q('maxAttendees')) ? l.filter((a) => a.self) : l);
+      send(200, { items: found.slice(from, from + size).map((e) => ({ ...e, attendees: only(e.attendees) })), ...(from + size < found.length ? { nextPageToken: String(from + size) } : {}) });
+      return true;
+    }
     if (method === 'GET') { const e = find(eventId); if (e) { e.etag ??= `"${++version}"`; send(200, e); } else send(404, { error: { code: 404, message: 'Not Found' } }); return true; }
     const json = JSON.parse(body || '{}');
     writes.push({ method, calendarId, eventId: eventId ?? json.id, sendUpdates: url.searchParams.get('sendUpdates'), body: json });
@@ -55,7 +67,7 @@ export async function writableGoogle() {
         }
       };
       apply(out);
-      if (series.has(eventId)) for (const e of data.events) if (e.recurringEventId === eventId) { delete e.attendees.find((a) => a.self)?.comment; apply(e); }
+      if (series.has(eventId) && !what.slow) for (const e of data.events) if (e.recurringEventId === eventId) { delete e.attendees.find((a) => a.self)?.comment; apply(e); }
     }
     if (what.lost) { socket.destroy(); return true; }                         // done, but nobody hears of it
     send(200, out);
@@ -75,7 +87,7 @@ export async function writableGoogle() {
   ];
   const at = (ms, min = 30) => ({ start: { dateTime: new Date(ms).toISOString() }, end: { dateTime: new Date(ms + min * 60_000).toISOString() } });
   return {
-    ...G, set: G.set, writes, series,
+    ...G, set: G.set, writes, series, pages(n) { pageMax = n; },
     /** An invitation on the work account. */
     invite(id, title, ms, answer = 'needsAction', more = {}) {
       const e = { calendarId: WORK, id, summary: title, status: 'confirmed', eventType: 'default', ...at(ms), attendees: guests(answer), ...more };

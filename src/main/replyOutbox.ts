@@ -66,7 +66,7 @@ export async function sendReply(req: AskedReply, heard = true): Promise<WriteRes
     hooks.unheard('yCal — reply not confirmed', `“${req.event.title}” — ${r.message}`);
     if (!leaving) hooks.missed();
   }
-  if (r.ok) hooks.sent(r);
+  if (r.ok || r.events?.length) hooks.sent(r);
   return r;
 }
 

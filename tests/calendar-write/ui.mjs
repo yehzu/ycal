@@ -80,6 +80,7 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
     if (method === 'listAccounts') return main.listAccountSummaries();
     if (method === 'calendarWriteStatus') return main.calendarWriteStatus();
     if (method === 'calendarReply') return main.sendReply(req);
+    if (method === 'calendarFollowing') return main.planFollowing(req);
     if (method === 'calendarRepliesMissed') return main.missedReplies();
     if (method === 'calendarCreate') return main.createCalendarEvent(req);
     if (method === 'calendarEdit') return main.editCalendarEvent(req);
@@ -100,6 +101,8 @@ async function open({ write = { enabled: true }, port = PORT, scopes = () => [SC
     shot: async (n) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, `${n}.png`) }); } },
     event: async (title) => { await page.waitForFunction((t) => document.querySelector(`.tv-event[title="${t}"]`), { timeout: 9_000 }, title); await page.evaluate((t) => document.querySelector(`.tv-event[title="${t}"]`).click(), title); await page.waitForSelector('.b-pop'); },
     toast: () => page.waitForSelector('.wr-toast', { timeout: 9_000 }).then(() => ui.text('.wr-toast'), () => null),
+    chosen: (at = '.b-pop') => page.evaluate((s) => document.querySelector(`${s} .wr-scope [aria-pressed=true]`)?.textContent ?? null, at),
+    says: async (at = '.b-pop') => { await page.waitForFunction((s) => { const x = document.querySelector(`${s} .wr-scope > :not([aria-label])`); return x && !/Looking/.test(x.innerText); }, { timeout: 9_000, polling: 40 }, at).catch(() => {}); return ui.text(`${at} .wr-scope > :not([aria-label])`); },
     pressed: () => page.evaluate(() => document.querySelector('.wr-btns [aria-pressed=true]')?.textContent ?? null),
   };
   await ui.click('week', '.b-seg button');
@@ -254,17 +257,111 @@ const scenarios = {
   },
 
   async series() {
-    const u = await open({ seed: (G) => { G.weekly('s', 'Weekly sync', at(0, 13), 5); for (const e of G.data.events) if (e.recurringEventId === 's') e.htmlLink = `https://www.google.com/calendar/event?eid=${e.id}`; } });
+    const u = await open({ seed: (G) => { G.weekly('s', 'Weekly sync', at(1, 13), 5); for (const e of G.data.events) if (e.recurringEventId === 's') e.htmlLink = `https://www.google.com/calendar/event?eid=${e.id}`; } });
     await u.event('Weekly sync');
-    check('series: says this date only, and where the whole series is answered', await u.text('.b-pop .wr-series'), 'yCal answers this date only. Answer the whole series in Google Calendar');
+    check('series: this date or the ones after it too, this date unless asked', [await u.all('.b-pop .wr-scope button'), await u.chosen()], [['This event', 'This and following'], 'This event']);
+    check('… and nothing was asked of Google for it', u.calls.includes('calendarFollowing'), false);
     await u.shot('3-this-date');
-    await u.page.evaluate(() => { window.__opened = []; window.open = (url) => { window.__opened.push(url); return null; }; });
-    await u.click('Answer the whole series in Google Calendar', '.b-pop button');
-    check('… the link opens that date at Google, as that account, and sends nothing', [await u.page.evaluate(() => window.__opened), u.G.writes.length, await u.page.$('.wr-toast')], [['https://www.google.com/calendar/event?eid=s_0&authuser=work%40example.com'], 0, null]);
     await u.click('Maybe', '.wr-btns button');
     check('series: says it is this date', await u.toast(), 'Replied Maybe · Weekly sync · this date');
     check('series: only that date', [u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus), u.G.writes.map((x) => x.eventId)], [['tentative', ...Array(4).fill('needsAction')], ['s_0']]);
     check('series: no errors', u.errors, []);
+  },
+
+  async following() {
+    const link = 'https://www.google.com/calendar/event?eid=x';
+    const u = await open({ seed: (G) => {
+      G.weekly('s', 'Weekly sync', at(-6, 13), 8, (k) => (k === 0 ? 'accepted' : 'needsAction'));
+      Object.assign(G.mine('s_4'), { responseStatus: 'declined', comment: 'On leave' });
+    } });
+    const of = () => u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus[0]).join('');
+    await u.event('Weekly sync');
+    let hold = true;
+    u.G.set((q) => (q.path.endsWith('/instances') && hold ? { delay: 250 } : 'ok'));
+    await u.click('This and following', '.b-pop button');
+    await sleep(60);
+    check('following: no answer can be given before it is said which dates', [await u.text('.b-pop .wr-scope p'), await u.page.$$eval('.wr-btns button', (l) => l.every((b) => b.disabled))], ['Looking at its dates…', true]);
+    hold = false;
+    const d = (days) => new Date(at(days + 1, 13));
+    const md = (x) => x.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    check('following: says how many dates, until when, and which stay', await u.says(), `Answers 6 dates, until ${md(d(42))}, ${d(42).getFullYear()}. 1 date you answered by itself stays: ${md(d(21))} (No). Dates before this one stay as they are.`);
+    check('… having sent nothing', u.G.writes.length, 0);
+    await u.shot('30-following');
+    check('… the popover is inside the window', await u.page.evaluate(() => { const r = document.querySelector('.b-pop').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), true);
+    u.G.set((q) => (q.method === 'PATCH' ? { delay: 120 } : 'ok'));
+    await u.click('Yes', '.wr-btns button');
+    await sleep(40);
+    check('following: shown at once, before Google has it', [await u.pressed(), u.G.writes.length], ['Yes', 0]);
+    await u.click('Yes', '.wr-btns button');
+    await u.until(() => /Replied/.test(document.querySelector('.wr-toast')?.innerText));
+    check('following: then said, pressed twice or not, one mail', [await u.text('.wr-toast'), of(), u.G.writes.map((w) => w.sendUpdates).sort().join()], ['Replied Yes · Weekly sync · this date and 5 after it', 'aaaadaaa', 'all,none,none,none,none,none']);
+    // Changed again, and it stops half-way.
+    await sleep(200);
+    u.G.writes.length = 0;
+    let n = 0;
+    u.G.set((q) => (q.method === 'PATCH' && ++n > 2 ? { status: 403, reason: 'forbidden' } : 'ok'));
+    await u.click('No', '.wr-btns button');
+    await u.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+    check('half-way: says how many have it and which not', /^2 of 6 dates have your reply\. Not yet: .+ and 1 more\. Google refused it.*Try again$/.test(await u.text('.b-pop .wr-err')), true);
+    await sleep(100);
+    check('… and this date shows what Google has by now', await u.pressed(), 'No');
+    await u.shot('31-half-way');
+    u.G.set('ok');
+    await u.click('next', 'button') || await u.page.keyboard.press('Escape');
+    await u.page.waitForSelector('.wr-ir .wr-err', { timeout: 9000 }).catch(() => {});
+    await u.shot('32-half-way-list');
+    await u.click('Try again', '.wr-ir button');
+    await u.until(() => /Replied No/.test(document.querySelector('.wr-toast')?.innerText));
+    check('… tried again from the left column: the rest too, one mail in all, the one kept still kept', [of(), u.G.mine('s_4').comment, u.G.writes.filter((w) => w.sendUpdates === 'all').length, await u.page.$('.wr-err')], ['adddddddd'.slice(0, 8), 'On leave', 1, null]);
+    check('following: no errors', u.errors, []);
+
+    // From the left column, a series nobody said anything to yet.
+    const v = await open({ seed: (G) => { G.weekly('s', 'Weekly sync', at(1, 13), 5); G.weekly('d', 'Daily', at(0, 15), 100, () => 'needsAction', 1); for (const e of G.data.events) if (e.recurringEventId) e.htmlLink = link; } });
+    const row = async (title) => v.page.evaluate((t) => { for (const x of document.querySelectorAll('.wr-ir')) x.classList.toggle('t-at', x.innerText.includes(t)); }, title);
+    await v.page.waitForSelector('.wr-ir');
+    await row('Weekly sync');
+    await v.click('This and following', '.t-at button');
+    check('list: says which dates too', await v.says('.t-at'), `Answers 5 dates, until ${md(d(28))}, ${d(28).getFullYear()}.`);
+    await row('Daily');
+    await v.click('This and following', '.t-at button');
+    check('list: too many dates: says so, with the way to Google, and no button works', [await v.says('.t-at'), await v.page.$$eval('.t-at .wr-irb button', (l) => l.every((b) => b.disabled))], ['That is 99 dates in the next 12 months, too many for yCal to answer one by one. Answer the whole series in Google Calendar', true]);
+    await v.shot('33-following-list');
+    await v.click('This event', '.t-at button');
+    check('… this date alone still can be', await v.page.$$eval('.t-at .wr-irb button', (l) => l.some((b) => b.disabled)), false);
+    await v.page.evaluate(() => document.querySelector('[aria-label="Maybe: Weekly sync"]').click());
+    await v.until(() => /Replied/.test(document.querySelector('.wr-toast')?.innerText));
+    check('list: all of them with one write, and the series is off the list', [await v.text('.wr-toast'), v.G.writes.map((w) => [w.eventId, w.sendUpdates]), await v.all('.wr-irt span')], ['Replied Maybe · Weekly sync · this date and 4 after it', [['s', 'all']], ['Daily']]);
+    check('list: no errors', v.errors, []);
+
+    // Offline.
+    const w = await open({ seed: (G) => G.weekly('s', 'Weekly sync', at(1, 13), 5) });
+    await w.event('Weekly sync');
+    await w.click('This and following', '.b-pop button');
+    await w.says();
+    w.G.set(() => 'reset');
+    await w.click('No', '.wr-btns button');
+    await w.page.waitForSelector('.b-pop .wr-err', { timeout: 9000 }).catch(() => {});
+    check('offline: not sent, said so, no date shown as answered', [/^Not sent\. .*You haven’t replied yet\..*Try again$/.test(await w.text('.b-pop .wr-err')), await w.pressed(), w.G.writes.length], [true, null, 0]);
+    await w.until(() => /Look again/.test(document.querySelector('.b-pop .wr-scope')?.innerText));
+    check('… nor can it be said which dates', [/Look again$/.test(await w.says()), await w.page.$$eval('.wr-btns button', (l) => l.every((b) => b.disabled))], [true, true]);
+    await w.shot('34-following-offline');
+    w.G.set('ok');
+    await w.click('Try again', '.b-pop .wr-err button');
+    await w.until(() => /Replied No/.test(document.querySelector('.wr-toast')?.innerText));
+    check('… back again: tried again with all its dates', [w.G.writes.map((x) => x.eventId), w.G.data.events.filter((e) => e.recurringEventId === 's').every((e) => w.G.mine(e.id).responseStatus === 'declined')], [['s'], true]);
+    await w.click('Look again', '.b-pop button');
+    check('offline: no errors', w.errors, []);
+
+    // Not for one's own series, nor for one event.
+    const o = await open({ seed: (G) => {
+      for (const e of G.weekly('s', 'My own weekly', at(1, 13), 3, () => 'accepted')) Object.assign(e, { htmlLink: link, attendees: [{ email: WORK, self: true, organizer: true, responseStatus: 'accepted' }, { email: 'ann@example.com', responseStatus: 'accepted' }] });
+      G.invite('a', 'Board review', at(1, 16));
+    } });
+    await o.event('My own weekly');
+    check('one’s own series: as before, this date only', [await o.page.$('.b-pop .wr-scope'), await o.all('.b-pop .wr-series')], [null, ['Your own answer only: the meeting stays on, and no guest is emailed.', 'yCal answers this date only. Answer the whole series in Google Calendar']]);
+    await o.page.keyboard.press('Escape');
+    await o.event('Board review');
+    check('one event: as before, no choice', [await o.page.$('.b-pop .wr-scope'), await o.page.$('.b-pop .wr-series'), (await o.all('.wr-btns button'))], [null, null, ['Yes', 'Maybe', 'No']]);
   },
 
   async list() {
@@ -280,7 +377,7 @@ const scenarios = {
     await u.until(() => /Replied No/.test(document.querySelector('.wr-toast')?.innerText));
     check('list: both answered, of the series that date only', [u.G.data.events.filter((e) => e.recurringEventId === 's').map((e) => u.G.mine(e.id).responseStatus), u.G.mine('b').responseStatus], [['accepted', ...Array(4).fill('needsAction')], 'declined']);
     const next = new Date(at(8, 13));
-    check('… and its next date is asked about, saying it is that date only', [await u.all('.wr-irt span'), (await u.text('.wr-irt small')).includes(` ${next.getDate()} · `), /^yCal answers this date only\./.test(await u.text('.wr-ir .wr-series'))], [['Weekly sync'], true, true]);
+    check('… and its next date is asked about, again for that date only', [await u.all('.wr-irt span'), (await u.text('.wr-irt small')).includes(` ${next.getDate()} · `), await u.chosen('.wr-ir')], [['Weekly sync'], true, 'This event']);
     check('list: no errors', u.errors, []);
   },
 
