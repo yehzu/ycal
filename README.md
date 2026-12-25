@@ -140,7 +140,8 @@ Add more accounts via the **+** in the account stack. Each account's calendars a
 - **Quiet meetings, and silent recordings.** A recording is transcribed when
   somebody can be heard in it, however quiet it is overall. One in which next to
   nobody is heard is not: Notes marks it *no sound* on the Mac that recorded it,
-  the audio stays there, and *Transcribe anyway* has it done all the same.
+  the audio stays there, and *Transcribe anyway* has it done all the same. The
+  same goes for a very quiet one whose transcript is one line over and over.
 - **Notes from Google Meet recordings.** A meeting nobody recorded with yCal
   whose calendar event later carries a Meet recording (Meet attaches it
   minutes to hours after the call) is downloaded once, transcribed and

@@ -1,8 +1,10 @@
-// Measuring a finished recording for @shared/heardSound, and the marker of one
-// that was set aside as silent. Electron-free.
+// Measuring a finished recording for @shared/heardSound, reading its transcript
+// for @shared/inventedText, and the marker of one that was set aside as silent.
+// Electron-free.
 import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { LEVEL_WINDOW_MS, heardIn, type HeardSound, type NoSound } from '@shared/heardSound';
+import { mostRepeated, type HeardOn, type Repeated } from '@shared/inventedText';
 
 const RATE = 8000;
 const SILENCE_DB = -120;
@@ -49,6 +51,24 @@ export function noSoundOf(audioFile: string): NoSound | undefined {
   try {
     const m = JSON.parse(fs.readFileSync(noSoundPath(audioFile), 'utf8')) as Partial<NoSound>;
     if (typeof m.ranSec !== 'number') return undefined;
-    return { at: Number(m.at) || 0, ranSec: m.ranSec, heardSec: typeof m.heardSec === 'number' ? m.heardSec : null };
+    const r = m.repeated;
+    return { at: Number(m.at) || 0, ranSec: m.ranSec, heardSec: typeof m.heardSec === 'number' ? m.heardSec : null,
+      ...(typeof r?.times === 'number' && typeof r.lines === 'number' ? { repeated: { times: r.times, lines: r.lines } } : {}) };
   } catch { return undefined; }
 }
+
+const besides = (audioFile: string, ext: string): string => audioFile.replace(/\.m4a$/, ext);
+const read = (file: string): string => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
+
+/** The most frequent line of a recording's transcript, as post-meet.sh left it. */
+export function repeatedIn(audioFile: string, on: HeardOn): Repeated {
+  const transcript = read(besides(audioFile, '.transcript.txt'));
+  if (!transcript.trim()) return { times: 0, lines: 0 };
+  let room = false;
+  try { room = (JSON.parse(read(besides(audioFile, '.speakers.json'))) as { mode?: string }).mode === 'room'; } catch { /* none */ }
+  return mostRepeated(transcript, { on, room, speakersLog: read(besides(audioFile, '.speakers.log')) });
+}
+
+/** An invented transcript, kept under a name nothing reads: under its own the
+ *  recording would count as transcribed. Gone once there is a real one. */
+export const inventedTranscriptPath = (audioFile: string): string => besides(audioFile, '.invented-transcript.txt');

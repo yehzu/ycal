@@ -1440,7 +1440,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       && !fs.existsSync(`${rec}.segment-transcript.txt`) && JSON.parse(read(`${rec}.merge.json`)).into === true);
     check('P4 tripwire: postProcess adopts a fresh transcription of a merge record (summary or not), then runs the merged summary',
       /\} finally \{[\s\S]{0,1000}if \(!summaryOnly && scriptStartedAt > 0\) \{\s*try \{\s*const overlayNotes = getNotesOverlayFile\(\)\.notes as unknown as Record<string, Record<string, unknown>>;\s*reprocessedMerge = rebuildMergeAfterReprocess\(audioFile, \{ since: scriptStartedAt, summaryOk: scriptOk, overlayNotes \}\);/.test(SRC)
-      && /scriptStartedAt = Date\.now\(\);\s*const stdout = await execScript\([\s\S]{0,250}\);\s*scriptOk = true;/.test(SRC)
+      && /scriptStartedAt = Date\.now\(\);\s*const run = \(extras: NodeJS\.ProcessEnv\): Promise<string> => execScript\(/.test(SRC) && /const stdout = await run\([^;]*\);\s*scriptOk = true;/.test(SRC)
       && /const follow = reprocessFollowUp\(reprocessedMerge as MergePlan \| null, audioFile, accountId\);\s*if \(follow\.mergedSummary\) \{[\s\S]{0,120}void summarizeMerge\(primary, follow\.mergedAccountId[,)]/.test(SRC));
     fs.rmSync(dir, { recursive: true, force: true });
   }

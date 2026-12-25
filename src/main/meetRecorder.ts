@@ -106,8 +106,9 @@ import {
   MIC_GAP_MIN_MS, MIC_ONLY_MEAN_DB_THRESHOLD, STOPPED_NOTICE_MS, SYSTEM_AUDIO_GAP_MIN_MS, gapsOfRecording, judgeMicOnlyNotice, micLostToTell, parseSystemAudioLog, startedOnAnotherMic, systemAudioMarks, systemAudioMissingWithin, type AudioGap,
 } from '@shared/systemAudioGap';
 import { remapCutTranscriptFile } from './gapCutFiles';
-import { enoughSound } from '@shared/heardSound';
-import { markNoSound, measureSound, noSoundOf } from './soundCheck';
+import { enoughSound, type NoSound } from '@shared/heardSound';
+import { isInvented, type HeardOn } from '@shared/inventedText';
+import { inventedTranscriptPath, markNoSound, measureSound, noSoundOf, repeatedIn } from './soundCheck';
 import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, keepsOffOthers, localMerges, noteMergeAccount, ownTranscripts, rememberSent, replacesOthers, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedNoteIsUp, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareEditedSummary, prepareMergedSummary } from './mergeEditsStore';
@@ -3044,6 +3045,25 @@ function notifyAloud(title: string, body: () => string): void {
 
 const clockTime = (ms: number): string => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
+// Recordings the averages called silent and the closer look let through, by
+// file, until their transcript was read (postProcess): it can still turn out
+// to be made of noise. Also in the post-pending marker, for a quit in between.
+interface LetThrough { on: HeardOn; ranSec: number; heardSec: number }
+const letThrough = new Map<string, LetThrough>();
+
+// Keep a recording without a note, and say so for good (`<base>.no-sound.json`).
+function setAside(status: RecordingStatus | undefined, audioFile: string, mark: Omit<NoSound, 'at'>, error: string, title: string, body: string): void {
+  try { markNoSound(audioFile, { at: Date.now(), ...mark }); }
+  catch (e) { rlog(`no-sound.json for ${path.basename(audioFile)} failed: ${e instanceof Error ? e.message : String(e)}`); }
+  if (status) {
+    status.state = 'failed';
+    status.noSound = true;
+    status.error = error;
+    pushStatus();
+  }
+  notify(title, `${body} If somebody did speak, open it in Notes and press Transcribe anyway.`);
+}
+
 // Nothing worth transcribing in a finished recording: an empty file is
 // deleted, a silent one kept, and the row says why — in Notes too, for good
 // (`<base>.no-sound.json`). `elapsedMs` = how long it ran (0 skips the silence
@@ -3056,17 +3076,12 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
     const s = await measureSound(audioFile, buildScriptEnv());
     heardSec = s?.heardSec ?? null;
     const enough = s !== null && enoughSound(s);
+    if (enough) letThrough.set(audioFile, { on: s.on, ranSec: Math.round(elapsedMs / 1000), heardSec: s.heardSec });
     rlog(`heardSound(${eventId}) ${s ? `${Math.round(s.heardSec)}s of ${Math.round(s.durationSec)}s stand out from the noise` : 'could not be measured'} → ${enough ? 'transcribing' : 'silent'}`);
     return enough;
   };
-  const setAside = (error: string, title: string, body: string): true => {
-    status.state = 'failed';
-    status.noSound = true;
-    status.error = error;
-    try { markNoSound(audioFile, { at: Date.now(), ranSec: Math.round(elapsedMs / 1000), heardSec }); }
-    catch (e) { rlog(`no-sound.json for ${eventId} failed: ${e instanceof Error ? e.message : String(e)}`); }
-    pushStatus();
-    notify(title, `${status.title || 'meeting'} — ${body} If somebody did speak, open it in Notes and press Transcribe anyway.`);
+  const silent = (error: string, title: string, body: string): true => {
+    setAside(status, audioFile, { ranSec: Math.round(elapsedMs / 1000), heardSec }, error, title, `${status.title || 'meeting'} — ${body}`);
     return true;
   };
   // Reject obviously-empty recordings before running them through
@@ -3109,7 +3124,7 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
         // recording: a concrete cause instead of just "your file is silent".
         const micOnly = systemAudioWasMissing(audioFile);
         rlog(`silenceGate(${eventId}) avgBytesPerSec=${Math.round(avgBps)} sizeBytes=${st.size} elapsedSec=${Math.round(elapsedMs / 1000)} systemAudioMissing=${micOnly} → marking failed`);
-        return setAside(micOnly
+        return silent(micOnly
           ? `System audio was missing and the microphone picked up almost nothing. File kept at ${audioFile}; check Screen Recording permission, and that the display stays on.`
           : `Recording produced only silence (${Math.round(avgBps)} B/s over ${Math.round(elapsedMs / 60_000)} min). Mac was likely in Low Power Mode or App Nap. Audio file kept at ${audioFile}.`,
           micOnly ? 'yCal · system audio was missing' : 'yCal · recording was silent',
@@ -3132,7 +3147,7 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
       if (meanDb !== null && meanDb < floorDb) {
         if (await somebodySpoke()) return false;
         rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb} threshold=${floorDb} → marking failed`);
-        return setAside(`Recording captured only low-level noise (mean ${meanDb} dB, floor ${floorDb} dB) — yCal received almost no audio even though the room sounded fine. Likely the system-audio tap or the selected mic input didn't engage. Audio file kept at ${audioFile}.`,
+        return silent(`Recording captured only low-level noise (mean ${meanDb} dB, floor ${floorDb} dB) — yCal received almost no audio even though the room sounded fine. Likely the system-audio tap or the selected mic input didn't engage. Audio file kept at ${audioFile}.`,
           'yCal · recording was silent',
           `yCal captured no usable audio (mean ${meanDb} dB). File kept locally, not transcribed or uploaded.`);
       }
@@ -3330,7 +3345,7 @@ export function resumePendingPostProcess(): void {
     const audioFile = marker.replace(/\.post-pending\.json$/, '.m4a');
     try {
       if (!fs.existsSync(audioFile)) { fs.unlinkSync(marker); continue; }
-      const m = JSON.parse(fs.readFileSync(marker, 'utf8')) as { eventId?: string; title?: string; accountId?: string | null; summaryOnly?: boolean; explicit?: boolean; quit?: boolean; mergeRun?: boolean };
+      const m = JSON.parse(fs.readFileSync(marker, 'utf8')) as { eventId?: string; title?: string; accountId?: string | null; summaryOnly?: boolean; explicit?: boolean; quit?: boolean; mergeRun?: boolean; letThrough?: LetThrough };
       if (!m.eventId || recordings.has(m.eventId)) continue;
       if (m.quit === true) continue;   // resumeQuitTakes
       rlog(`postProcess(${m.eventId}) was queued or running when yCal last quit — resuming`);
@@ -3338,6 +3353,7 @@ export function resumePendingPostProcess(): void {
         eventId: m.eventId, title: m.title ?? titleFromAudioFile(audioFile), state: 'processing',
         startedAt: resolveOriginalStartedAt(m.eventId, audioFile), audioFile, accountId: m.accountId ?? undefined,
       });
+      if (m.letThrough) letThrough.set(audioFile, m.letThrough);
       // postProcess clears the saved extra context when handed none.
       let extraContext: string | undefined;
       try { extraContext = fs.readFileSync(`${audioFile.replace(/\.m4a$/, '')}.extra-context.txt`, 'utf8'); } catch { /* none */ }
@@ -3772,12 +3788,16 @@ async function postProcess(
   // pressed for: `explicit` too, but nobody asked to replace another Mac's note.
   mergeRun = false,
 ): Promise<void> {
+  // Its transcript is read before anything is made of it. Not when the user
+  // asked for one all the same.
+  const check = summaryOnly || explicit ? undefined : letThrough.get(audioFile);
+  letThrough.delete(audioFile);
   // A background summary retry leaves no post-pending marker: its
   // summary-pending marker already guarantees another try, and a resume at
   // the next launch would run it as a foreground job, notifications and all.
   if (!background) {
     try {
-      fs.writeFileSync(postPendingPath(audioFile), JSON.stringify({ eventId, title, accountId: accountId ?? null, summaryOnly, explicit, mergeRun }));
+      fs.writeFileSync(postPendingPath(audioFile), JSON.stringify({ eventId, title, accountId: accountId ?? null, summaryOnly, explicit, mergeRun, ...(check ? { letThrough: check } : {}) }));
     } catch (e) {
       console.error('[yCal recorder] failed to write post-pending marker', e);
     }
@@ -3817,6 +3837,7 @@ async function postProcess(
       let transcribeCopy: { file: string; cuts: Array<{ start: number; end: number }> } | null = null;
       let scriptStartedAt = 0;
       let scriptOk = false;
+      let invented = false;
       const voicesSidecar = `${audioFile.replace(/\.m4a$/, '')}.voices.json`;
       let voiceprintOn = false;
       try {
@@ -3970,11 +3991,35 @@ async function postProcess(
         const postTimeoutMs = postProcessTimeoutMs(audioFile);
         rlog(`postProcess(${eventId}) timeoutMin=${Math.round(postTimeoutMs / 60_000)} summaryOnly=${summaryOnly} audioBytes=${(() => { try { return fs.statSync(audioFile).size; } catch { return 0; } })()}`);
         scriptStartedAt = Date.now();
-        const stdout = await execScript([POST_SH, audioFile, title], {
+        const run = (extras: NodeJS.ProcessEnv): Promise<string> => execScript([POST_SH, audioFile, title], {
           timeoutMs: postTimeoutMs,
-          envExtras: Object.keys(envExtras).length > 0 ? envExtras : undefined,
+          envExtras: Object.keys(extras).length > 0 ? extras : undefined,
           cwd: path.dirname(audioFile),
         });
+        if (check) {
+          // Transcribed first, read, and only then summarized. A run that
+          // failed may have left a transcript too, which would be uploaded.
+          let failure: unknown = null;
+          try { await run({ ...envExtras, YCAL_TRANSCRIPT_ONLY: '1' }); } catch (e) { failure = e ?? new Error('post-meet.sh failed'); }
+          const r = repeatedIn(audioFile, check.on);
+          const share = `${r.times} of ${r.lines} lines (${r.lines ? Math.round((100 * r.times) / r.lines) : 0}%) on the ${check.on} channel are the same`;
+          if (isInvented(r)) {
+            rlog(`inventedText(${eventId}) ${share} → no summary, no upload`);
+            invented = true;
+            // All of it before the post-pending marker goes: a quit in here
+            // has it transcribed and read again, never forgotten.
+            fs.renameSync(audioFile.replace(/\.m4a$/, '.transcript.txt'), inventedTranscriptPath(audioFile));
+            setAside(recordings.get(eventId), audioFile, { ranSec: check.ranSec, heardSec: check.heardSec, repeated: r },
+              `The transcript was the same line over and over (${r.times} of ${r.lines}), as noise gives. Audio file kept at ${audioFile}.`,
+              'yCal · nothing usable in the recording', `${title || 'meeting'} — the transcript was the same line over and over, so there is no note. File kept locally, not uploaded.`);
+            return null;
+          }
+          rlog(`inventedText(${eventId}) ${share} → ${failure ? 'the run failed' : 'summarizing'}`);
+          if (failure) throw failure;
+        }
+        // The word list was applied to that transcript; twice could change it again.
+        const { YCAL_TRANSCRIPT_FILTER: _applied, ...rest } = envExtras;
+        const stdout = await run(check ? { ...rest, YCAL_SUMMARY_ONLY: '1' } : envExtras);
         scriptOk = true;
         return { stdout, envExtras, diarizeWarning };
       } finally {
@@ -4016,7 +4061,8 @@ async function postProcess(
             // Vectors from diarization are moved into meeting-voices.json
             // (the sidecar is then deleted) even if the summary step failed
             // afterwards; a summary-only run's matches-only copy is dropped.
-            if (summaryOnly) fs.rmSync(voicesSidecar, { force: true });
+            // Nobody's voice is learned from noise.
+            if (summaryOnly || invented) fs.rmSync(voicesSidecar, { force: true });
             else ingestVoicesSidecar(eventId, voicesSidecar, resolveOriginalStartedAt(eventId, audioFile) ?? Date.now());
           } catch (e) {
             rlog(`postProcess(${eventId}) voiceprint ingest failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -4024,6 +4070,7 @@ async function postProcess(
         }
       }
     });
+    if (!scripted) return;   // set aside
     const { stdout, envExtras } = scripted;
     let diarizeWarning = scripted.diarizeWarning;
     const summary = stdout.trim() || audioFile.replace(/\.m4a$/, '.summary.md');
@@ -4031,6 +4078,8 @@ async function postProcess(
     // The summary step succeeded: nothing left for retryPendingSummaries.
     clearSummaryPending(audioFile);
     if (summaryOnly && markMergeSummarizedIfMerged(audioFile.replace(/\.m4a$/, ''))) finishMergedSummary(audioFile.replace(/\.m4a$/, ''), notesPort);
+    // Transcribed all the same: that transcript is the one now.
+    if (fs.existsSync(transcript)) fs.rmSync(inventedTranscriptPath(audioFile), { force: true });
     const status = recordings.get(eventId);
     if (status) {
       status.state = 'uploading';
