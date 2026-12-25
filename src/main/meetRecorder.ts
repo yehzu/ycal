@@ -106,6 +106,8 @@ import {
   MIC_GAP_MIN_MS, MIC_ONLY_MEAN_DB_THRESHOLD, STOPPED_NOTICE_MS, SYSTEM_AUDIO_GAP_MIN_MS, gapsOfRecording, judgeMicOnlyNotice, micLostToTell, parseSystemAudioLog, startedOnAnotherMic, systemAudioMarks, systemAudioMissingWithin, type AudioGap,
 } from '@shared/systemAudioGap';
 import { remapCutTranscriptFile } from './gapCutFiles';
+import { enoughSound } from '@shared/heardSound';
+import { markNoSound, measureSound, noSoundOf } from './soundCheck';
 import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, keepsOffOthers, localMerges, noteMergeAccount, ownTranscripts, rememberSent, replacesOthers, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedNoteIsUp, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareEditedSummary, prepareMergedSummary } from './mergeEditsStore';
@@ -621,8 +623,9 @@ const SILENT_BPS_THRESHOLD = 1500;
 // low-level room hiss — whisper then hallucinates a repeated phrase for
 // the whole transcript (verified against the 2026-06-02 Mazu Standup:
 // mean_volume -48.5 dB, 33 MB, "請確認您的電話號碼…" ×377). Real speech
-// averages roughly -20…-30 dB mean; below this floor there is nothing
-// transcribable, so skip whisper + Claude and mark the recording failed.
+// averages roughly -20…-30 dB mean. Below this floor the recording is looked
+// at more closely (@shared/heardSound) — a quiet meeting in a big room is down
+// here too — and marked failed only when nothing stands out from the noise.
 const SILENT_MEAN_DB_THRESHOLD = -45;
 const healthTimers = new Map<string, NodeJS.Timeout>();
 // B. Silence (@shared/continuousRecording#nextSilence): the run of
@@ -954,6 +957,7 @@ export function listRecentRecordings(limit = 50): RecentRecording[] {
         transcriptFile: fs.existsSync(transcriptFile) ? transcriptFile : null,
         modifiedAt: st.mtimeMs,
         sizeBytes: st.size,
+        noSound: noSoundOf(audioFile),
       });
     } catch { /* missing/unreadable — skip */ }
   }
@@ -3041,10 +3045,30 @@ function notifyAloud(title: string, body: () => string): void {
 const clockTime = (ms: number): string => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
 // Nothing worth transcribing in a finished recording: an empty file is
-// deleted, a silent one kept, and the row says why. `elapsedMs` = how long it
-// ran (0 skips the silence gates).
+// deleted, a silent one kept, and the row says why — in Notes too, for good
+// (`<base>.no-sound.json`). `elapsedMs` = how long it ran (0 skips the silence
+// gates). What the two averages call silent is dropped only when a closer look
+// (@shared/heardSound) finds nobody speaking either.
 async function nothingRecorded(status: RecordingStatus, audioFile: string, elapsedMs: number, offThread: boolean): Promise<boolean> {
   const { eventId } = status;
+  let heardSec: number | null = null;
+  const somebodySpoke = async (): Promise<boolean> => {
+    const s = await measureSound(audioFile, buildScriptEnv());
+    heardSec = s?.heardSec ?? null;
+    const enough = s !== null && enoughSound(s);
+    rlog(`heardSound(${eventId}) ${s ? `${Math.round(s.heardSec)}s of ${Math.round(s.durationSec)}s stand out from the noise` : 'could not be measured'} → ${enough ? 'transcribing' : 'silent'}`);
+    return enough;
+  };
+  const setAside = (error: string, title: string, body: string): true => {
+    status.state = 'failed';
+    status.noSound = true;
+    status.error = error;
+    try { markNoSound(audioFile, { at: Date.now(), ranSec: Math.round(elapsedMs / 1000), heardSec }); }
+    catch (e) { rlog(`no-sound.json for ${eventId} failed: ${e instanceof Error ? e.message : String(e)}`); }
+    pushStatus();
+    notify(title, `${status.title || 'meeting'} — ${body} If somebody did speak, open it in Notes and press Transcribe anyway.`);
+    return true;
+  };
   // Reject obviously-empty recordings before running them through
   // whisper. This protects against the "stale Meet tab kicked the
   // detector while I was at lunch" pattern: the file is ~10KB of
@@ -3080,20 +3104,16 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
     if (elapsedMs > 60_000) {
       const avgBps = st.size / (elapsedMs / 1000);
       if (avgBps < SILENT_BPS_THRESHOLD) {
+        if (await somebodySpoke()) return false;
         // Distinguish "system audio was missing" from a generic silent
         // recording: a concrete cause instead of just "your file is silent".
         const micOnly = systemAudioWasMissing(audioFile);
         rlog(`silenceGate(${eventId}) avgBytesPerSec=${Math.round(avgBps)} sizeBytes=${st.size} elapsedSec=${Math.round(elapsedMs / 1000)} systemAudioMissing=${micOnly} → marking failed`);
-        status.state = 'failed';
-        status.error = micOnly
+        return setAside(micOnly
           ? `System audio was missing and the microphone picked up almost nothing. File kept at ${audioFile}; check Screen Recording permission, and that the display stays on.`
-          : `Recording produced only silence (${Math.round(avgBps)} B/s over ${Math.round(elapsedMs / 60_000)} min). Mac was likely in Low Power Mode or App Nap. Audio file kept at ${audioFile}.`;
-        pushStatus();
-        notify(
+          : `Recording produced only silence (${Math.round(avgBps)} B/s over ${Math.round(elapsedMs / 60_000)} min). Mac was likely in Low Power Mode or App Nap. Audio file kept at ${audioFile}.`,
           micOnly ? 'yCal · system audio was missing' : 'yCal · recording was silent',
-          `${status.title || 'meeting'} — file kept locally, not uploaded.${micOnly ? '' : ' Disable Low Power Mode for in-room recordings.'}`,
-        );
-        return true;
+          `file kept locally, not transcribed or uploaded.${micOnly ? '' : ' Disable Low Power Mode for in-room recordings.'}`);
       }
     }
     // dB-level silence gate. Byte-rate passed (file is large) but the
@@ -3110,15 +3130,11 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
       // -53 dB of it was a readable meeting (2026-12-23).
       const floorDb = systemAudioWasMissing(audioFile) ? MIC_ONLY_MEAN_DB_THRESHOLD : SILENT_MEAN_DB_THRESHOLD;
       if (meanDb !== null && meanDb < floorDb) {
+        if (await somebodySpoke()) return false;
         rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb} threshold=${floorDb} → marking failed`);
-        status.state = 'failed';
-        status.error = `Recording captured only low-level noise (mean ${meanDb} dB, floor ${floorDb} dB) — yCal received almost no audio even though the room sounded fine. Likely the system-audio tap or the selected mic input didn't engage. Audio file kept at ${audioFile}.`;
-        pushStatus();
-        notify(
+        return setAside(`Recording captured only low-level noise (mean ${meanDb} dB, floor ${floorDb} dB) — yCal received almost no audio even though the room sounded fine. Likely the system-audio tap or the selected mic input didn't engage. Audio file kept at ${audioFile}.`,
           'yCal · recording was silent',
-          `${status.title || 'meeting'} — yCal captured no usable audio (mean ${meanDb} dB). File kept locally, not transcribed.`,
-        );
-        return true;
+          `yCal captured no usable audio (mean ${meanDb} dB). File kept locally, not transcribed or uploaded.`);
       }
       rlog(`silenceGateDb(${eventId}) meanVolumeDb=${meanDb === null ? 'unknown' : meanDb} → passing through`);
     }

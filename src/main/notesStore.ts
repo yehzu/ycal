@@ -27,6 +27,7 @@
 
 import { REMOVED_LINES_NOTICE, removedLinesIn } from '@shared/playbackCheck';
 import { AUDIO_NOTICES } from '@shared/systemAudioGap';
+import { noSoundOf, noSoundPath } from './soundCheck';
 import { isMeetImportTake } from './meetImport';
 import { markMeetImportDeclined } from './meetImportDrive';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
@@ -707,6 +708,7 @@ export async function getNote(
   );
   const title = (meta?.title || src?.titleFromName || 'Untitled meeting').trim();
   const pendingTermCount = terms.length;
+  const noSound = src?.audioFile ? noSoundOf(src.audioFile) : undefined;
   const merged = src?.audioFile ? mergedParts(src.audioFile.replace(/\.m4a$/, '')) : null;
   const outside = merged && src?.audioFile ? takesOutside(src.audioFile) : [];
   const hasTranscript = !!(src?.hasTranscript || transcript);
@@ -746,6 +748,7 @@ export async function getNote(
     ...(opts.markdown ? { glossaryFixes: glossaryFixesFor([...summary, ...decisions, ...actions.map((a) => a.text)], terms, entries) } : {}),
     ...(opts.markdown && meName ? { meName } : {}),
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
+    ...(noSound ? { noSound } : {}),
     ...(merged ? { merged } : {}),
     ...(linesLeftOut.length ? { linesLeftOut } : {}),
     ...(outside.length ? { outside, outsideCount: outside.length } : {}),
@@ -990,7 +993,7 @@ function buildLocalSummary(
   // Speaker initials + term count from cheap local reads.
   const noteFile = r.audioFile.replace(/\.m4a$/, '.note.json');
   let updatedAt = r.modifiedAt;
-  for (const f of [r.transcriptFile, r.summaryFile, noteFile]) {
+  for (const f of [r.transcriptFile, r.summaryFile, noteFile, noSoundPath(r.audioFile)]) {
     try { if (f) updatedAt = Math.max(updatedAt, fs.statSync(f).mtimeMs); } catch { /* absent */ }
   }
   const { speakerInitials, pendingTermCount, status, intentGuesses, summaryHead } = rowSignals(
@@ -1018,6 +1021,7 @@ function buildLocalSummary(
     hue: stableHue(r.eventId!),
     ...(intentGuesses ? { intentGuesses } : {}),
     ...(summaryHead ? { summaryHead } : {}),
+    ...(r.noSound ? { noSound: r.noSound } : {}),
     ...(isMeetImportTake(r.audioFile) ? { origin: MEET_IMPORT_ORIGIN } : {}),
   };
 }

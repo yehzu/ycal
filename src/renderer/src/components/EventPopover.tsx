@@ -12,6 +12,7 @@ import { MergeBadge } from './MergeBadge';
 import { PopoverAttendees } from './PopoverAttendees';
 import { TranscriptSheet } from './TranscriptSheet';
 import { Icon } from './Icon';
+import { showsNoSound } from '@shared/heardSound';
 import { missingNow } from '@shared/systemAudioGap';
 import { PopoverReply } from './InviteReply';
 import { useWrite } from '../calendarWrite';
@@ -364,6 +365,30 @@ function RecordingRow({
       View minutes →
     </button>
   );
+  // Set aside as silent: said here for good, not only while the recorder
+  // remembers it.
+  const silentFile = recording ? (recording.state === 'failed' && recording.noSound ? recording.audioFile : undefined)
+    : pastRec && showsNoSound(pastRec) && !driveArchive?.hasTranscript ? pastRec.audioFile : undefined;
+  if (silentFile) {
+    return (
+      <div className="pp-row b-pr2">
+        <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
+        <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span style={{ color: '#c4451a' }} title={recording?.error ?? 'Nobody was heard in this recording, so it was not transcribed or uploaded. The audio is on this Mac.'}>
+            ✗ No sound · not transcribed
+          </span>
+          <button
+            className="pp-btn"
+            onClick={() => { void window.ycal.recorderReprocess({ eventId: event.id, audioFile: silentFile, title: event.title, accountId: event.accountId }); }}
+            style={{ padding: '2px 10px', fontSize: 12 }}
+          >
+            Transcribe anyway
+          </button>
+          {minutesBtn}
+        </span>
+      </div>
+    );
+  }
   if (recording) {
     if (recording.state === 'recording') {
       const elapsedSec = Math.max(0, Math.floor((Date.now() - recording.startedAt) / 1000));

@@ -137,6 +137,10 @@ Add more accounts via the **+** in the account stack. Each account's calendars a
   Recording the same event again after merging doesn't touch the merged note.
   The new recording waits on this Mac: its row shows *+1*, and *Add to this note*
   puts it at the end and writes the summary again.
+- **Quiet meetings, and silent recordings.** A recording is transcribed when
+  somebody can be heard in it, however quiet it is overall. One in which next to
+  nobody is heard is not: Notes marks it *no sound* on the Mac that recorded it,
+  the audio stays there, and *Transcribe anyway* has it done all the same.
 - **Notes from Google Meet recordings.** A meeting nobody recorded with yCal
   whose calendar event later carries a Meet recording (Meet attaches it
   minutes to hours after the call) is downloaded once, transcribed and
