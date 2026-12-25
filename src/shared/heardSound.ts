@@ -7,6 +7,8 @@
 // and 0.7 dB, 2026-12-09). Speech is known by standing out from the noise
 // around it, and by how long it does that in all.
 
+import type { HeardOn, Repeated } from './inventedText';
+
 /** One reading per this many milliseconds, per channel. */
 export const LEVEL_WINDOW_MS = 100;
 /** The noise floor is read afresh this often: anybody speaking pauses within
@@ -44,12 +46,16 @@ export function heardSeconds(levels: number[]): number {
 export interface HeardSound {
   /** Of the channel with more of it. */
   heardSec: number;
+  /** That channel. */
+  on: HeardOn;
   durationSec: number;
 }
 
 export function heardIn(channels: number[][]): HeardSound {
+  const [mic = 0, system = 0] = channels.map(heardSeconds);
   return {
-    heardSec: Math.max(0, ...channels.map(heardSeconds)),
+    heardSec: Math.max(mic, system),
+    on: system > mic ? 'system' : 'mic',
     durationSec: (Math.max(0, ...channels.map((c) => c.length)) * LEVEL_WINDOW_MS) / 1000,
   };
 }
@@ -67,6 +73,9 @@ export interface NoSound {
   ranSec: number;
   /** Null when it could not be measured. */
   heardSec: number | null;
+  /** Something was heard, but its transcript was one line over and over
+   *  (@shared/inventedText). */
+  repeated?: Repeated;
 }
 
 /** Shown for a recording that has no transcript, from here or another Mac. */
@@ -76,3 +85,12 @@ export function showsNoSound<T extends { noSound?: NoSound; hasTranscript: boole
 
 /** "71 min", for the text beside it. */
 export const ranFor = (n: NoSound): string => (n.ranSec < 90 ? `${Math.round(n.ranSec)} s` : `${Math.round(n.ranSec / 60)} min`);
+
+/** Why there is no note, for the note itself, its row and the popover. */
+export function whyNoSound(n: NoSound): { title: string; text: string } {
+  return n.repeated
+    ? { title: 'Nothing usable was heard, so there is no note and nothing was uploaded.',
+      text: `The transcript of these ${ranFor(n)} was the same line over and over (${n.repeated.times} of ${n.repeated.lines}), as noise gives.` }
+    : { title: 'Judged silent, so it was not transcribed or uploaded.',
+      text: `yCal recorded for ${ranFor(n)} and heard next to nobody speak.` };
+}

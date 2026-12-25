@@ -33,7 +33,7 @@ import { NoteMarkdown } from './NoteMarkdown';
 import { asOwnList, dropCopies, noteFixes, ownActionList, ownActions, ownList, shownActions, toggleShown, type ShownAction } from '@shared/noteActions';
 import { addTextFixes, applyTextFixes, arrangeNote, itemCount, listToSection, readActionTable, sectionToList, splitSections, type NoteSection } from '@shared/noteMarkdown';
 import { groupByOwner, type MeIdentity, type OwnerGroup } from '@shared/noteOwner';
-import { ranFor, showsNoSound } from '@shared/heardSound';
+import { showsNoSound, whyNoSound } from '@shared/heardSound';
 import { ADDED_NAME_MAX, addedSpeakers, speakerForName } from '@shared/addedSpeaker';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
@@ -1232,7 +1232,7 @@ function NoteDoc({
 
         {silent && (
           <p className="nt-outside nt-silent" role="status">
-            <span><b>Judged silent, so it was not transcribed or uploaded.</b> yCal recorded for {ranFor(base.noSound!)} and heard next to nobody speak. The audio is on this Mac: play it below, or have it transcribed all the same.</span>
+            <span><b>{whyNoSound(base.noSound!).title}</b> {whyNoSound(base.noSound!).text} The audio is on this Mac: play it below, or have it transcribed all the same.</span>
             <button className="nt-btn primary" disabled={busy || reproc !== null} onClick={() => void kickReprocess('all')}>{busy || reproc ? 'Transcribing…' : 'Transcribe anyway'}</button>
           </p>
         )}

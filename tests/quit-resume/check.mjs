@@ -100,7 +100,8 @@ async function parent() {
   if (!R.quiet.error) {
     const r = R.quiet.relaunch;
     check('quiet: speech far from the microphone, averaging under the floor, is transcribed and uploaded, and nothing says silent',
-      r.late.runs.length === 1 && r.uploads.length === 1 && r.mark === null && !r.notes.some((n) => /silent/.test(n)), r);
+      // Two runs: its transcript is read before it is summarized (test:invented-text).
+      r.late.runs.length === 2 && r.uploads.length === 1 && r.mark === null && !r.notes.some((n) => /silent/.test(n)), r);
   }
   if (!R.stopped.error) {
     const { quit: q, relaunch: r } = R.stopped;
