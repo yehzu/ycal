@@ -12,6 +12,8 @@ import { MergeBadge } from './MergeBadge';
 import { PopoverAttendees } from './PopoverAttendees';
 import { TranscriptSheet } from './TranscriptSheet';
 import { Icon } from './Icon';
+import { showsNoSound, whyNoSound } from '@shared/heardSound';
+import { missingNow } from '@shared/systemAudioGap';
 import { PopoverReply } from './InviteReply';
 import { useWrite } from '../calendarWrite';
 
@@ -363,6 +365,30 @@ function RecordingRow({
       View minutes →
     </button>
   );
+  // Set aside as silent: said here for good, not only while the recorder
+  // remembers it.
+  const silentFile = recording ? (recording.state === 'failed' && recording.noSound ? recording.audioFile : undefined)
+    : pastRec && showsNoSound(pastRec) && !driveArchive?.hasTranscript ? pastRec.audioFile : undefined;
+  if (silentFile) {
+    return (
+      <div className="pp-row b-pr2">
+        <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
+        <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span style={{ color: '#c4451a' }} title={recording?.error ?? (pastRec?.noSound?.repeated ? `${whyNoSound(pastRec.noSound).title} ${whyNoSound(pastRec.noSound).text} The audio is on this Mac.` : 'Nobody was heard in this recording, so it was not transcribed or uploaded. The audio is on this Mac.')}>
+            ✗ No sound · not transcribed
+          </span>
+          <button
+            className="pp-btn"
+            onClick={() => { void window.ycal.recorderReprocess({ eventId: event.id, audioFile: silentFile, title: event.title, accountId: event.accountId }); }}
+            style={{ padding: '2px 10px', fontSize: 12 }}
+          >
+            Transcribe anyway
+          </button>
+          {minutesBtn}
+        </span>
+      </div>
+    );
+  }
   if (recording) {
     if (recording.state === 'recording') {
       const elapsedSec = Math.max(0, Math.floor((Date.now() - recording.startedAt) / 1000));
@@ -373,22 +399,22 @@ function RecordingRow({
       // 60s rolling window. Show ⚠ + tooltip so the user can intervene
       // mid-meeting (wake the Mac, disable Low Power Mode, switch mic).
       const silent = (recording.silentSeconds ?? 0) >= 60;
-      const micOnly = recording.systemAudioLostSince !== undefined;
+      const missing = missingNow(recording);
       return (
         <div className="pp-row b-pr2">
           <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
           <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span
               style={{
-                color: silent || micOnly ? '#b58605' : '#c4451a',
+                color: silent || missing ? '#b58605' : '#c4451a',
                 fontVariantNumeric: 'tabular-nums',
               }}
               title={silent
                 ? `No audio detected for ${recording.silentSeconds}s. Check mic / disable Low Power Mode.`
-                : micOnly ? 'System audio is missing — the microphone keeps recording.' : undefined}
+                : missing?.long}
             >
-              {silent || micOnly ? '⚠' : '●'} {mm}:{String(ss).padStart(2, '0')}
-              {silent ? ' · silent?' : micOnly ? ' · mic only' : ''}
+              {silent || missing ? '⚠' : '●'} {mm}:{String(ss).padStart(2, '0')}
+              {silent ? ' · silent?' : missing ? ` · ${missing.short}` : ''}
             </span>
             <button
               className="pp-btn"

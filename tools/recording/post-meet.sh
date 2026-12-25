@@ -43,7 +43,8 @@
 #                          (names, acronyms, what to emphasise). Appended to
 #                          the __CONTEXT__ block in the summary prompt.
 #                          Optional.
-#   YCAL_SYSTEM_AUDIO_GAPS path to the stretches with no system audio, one
+#   YCAL_SYSTEM_AUDIO_GAPS path to the stretches with no system audio, or no
+#                          microphone, one
 #                          "<second><TAB><transcript line>" each (written by
 #                          yCal, @shared/systemAudioGap). The lines go into
 #                          the transcript; a transcript that has any gets a
@@ -75,8 +76,10 @@
 #                          [Unsure].
 #   YCAL_RELABEL_PLAYBACK  set to "1" by yCal with YCAL_VOICEPRINT when
 #                          recorderRelabelPlayback.enabled is on (default
-#                          off): with the user alone at the mic, [Me] lines
-#                          that are the loudspeakers go to the remote speaker.
+#                          off): mic lines that are the loudspeakers beyond
+#                          doubt are left out of the transcript and kept in
+#                          <audio>.removed.txt; with the user alone at the
+#                          mic, [Me] lines that only probably are become [Me?].
 #   YCAL_PLAYBACK_REPORT   path: list those lines there as JSON, whether they
 #                          are relabelled or not (`ycal recordings
 #                          check-playback`).
@@ -111,6 +114,8 @@ transcript="${base}.transcript.txt"
 summary="${base}.summary.md"
 speakers_json="${base}.speakers.json"
 speakers_log="${base}.speakers.log"
+removed_txt="${base}.removed.txt"      # loudspeaker lines left out of the transcript …
+REMOVED_LINES_MARK='[loudspeaker lines left out: '   # … which then starts with this (@shared/playbackCheck)
 
 MODEL="${YCAL_WHISPER_MODEL:-${HOME}/.ycal/models/ggml-large-v3-turbo.bin}"
 WHISPER_BIN="${YCAL_WHISPER_BIN:-whisper-cli}"
@@ -1118,6 +1123,9 @@ SPEAKERS_PY
          "$transcript" "$align_file" "$segs_file" "$merge_env" "$speakers_json" "$speakers_log")"; then
     echo "[post-meet] merge failed — bailing" >&2; exit 3
   fi
+  # Only now: the new transcript has every line again. Until it was written, an
+  # earlier run's file was the only copy of what that run had taken out.
+  rm -f "$removed_txt"
   # The merge prints the mode it ended on: an auto "room" guess is corrected
   # to "remote" when whisper found people talking on the system channel, and
   # diarization below must then run on that channel.
@@ -1169,9 +1177,10 @@ SPEAKERS_PY
           if [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" && "$skip_mic" != "1" ]]; then
             voice_args+=(--room-speakers --speakers-log "$speakers_log")
           fi
-          # The user alone, no headphones: loudspeaker lines are not [Me].
+          # No headphones: what the loudspeakers said is in the transcript
+          # already, under the remote speaker.
           if [[ "${YCAL_RELABEL_PLAYBACK:-}" == "1" && "$skip_mic" != "1" ]]; then
-            voice_args+=(--relabel-playback)
+            voice_args+=(--relabel-playback --removed-out "$removed_txt")
             [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" ]] || voice_args+=(--speakers-log "$speakers_log")
           fi
           if [[ -n "${YCAL_PLAYBACK_REPORT:-}" && "$skip_mic" != "1" ]]; then
@@ -1198,6 +1207,8 @@ except Exception: pass' "$speakers_json" 2>/dev/null || true)"
       if [[ "$diar_rc" -ge 128 && -s "$diarized" ]]; then
         echo "[post-meet] diarization was killed (exit $diar_rc) after labelling the system channel — keeping those labels" >&2
         echo "room speakers: cut short (exit $diar_rc) — the mic's lines stay as they were" >> "$speakers_log" || true
+        # Killed between keeping the lines and leaving them out: they are still here.
+        grep -qF "$REMOVED_LINES_MARK" "$diarized" || rm -f "$removed_txt"
         diar_rc=0
       fi
       if [[ "$diar_rc" == "0" && -s "$diarized" ]]; then
@@ -1213,7 +1224,7 @@ except Exception: pass' "$speakers_json" 2>/dev/null || true)"
           5) diar_status="skipped:inference-failed" ;;
           *) diar_status="skipped:diarize-exit-${diar_rc}" ;;
         esac
-        rm -f "$diarized"
+        rm -f "$diarized" "$removed_txt"
       fi
     fi
     if [[ "$diar_status" == skipped:* ]]; then
@@ -1265,8 +1276,9 @@ fi
 # the marks below and the summary read them. <base>.times.json keeps both, and
 # is written first: cut short in between, its `real` is not what the transcript
 # says, and nothing takes the transcript for moved.
-if [[ "${YCAL_SUMMARY_ONLY:-}" != "1" && -n "${YCAL_REAL_TIMES:-}" && -s "${YCAL_REAL_TIMES:-/dev/null}" ]]; then
-  if LC_ALL=C awk -v table="$YCAL_REAL_TIMES" -v record="${base}.times.json" -v at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+# The loudspeaker lines left out of it are on the same clock, so they move too.
+move_stamps() {   # <file> <times.json to write, or nothing>
+  if LC_ALL=C awk -v table="$YCAL_REAL_TIMES" -v record="$2" -v at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
       BEGIN { n = 0; while ((getline line < table) > 0) real[n++] = line + 0 }
       match($0, /^\[[0-9]+:[0-9]+\]/) {
         split(substr($0, 2, RLENGTH - 2), p, ":"); t = p[1] * 60 + p[2]
@@ -1275,12 +1287,21 @@ if [[ "${YCAL_SUMMARY_ONLY:-}" != "1" && -n "${YCAL_REAL_TIMES:-}" && -s "${YCAL
         $0 = sprintf("[%02d:%02d]", int(r / 60), r % 60) substr($0, RLENGTH + 1)
       }
       { print }
-      END { printf "{\"version\":1,\"how\":\"transcribed\",\"at\":\"%s\",\"decoded\":[%s],\"real\":[%s]}\n", at, was, now > record }
-    ' "$transcript" > "${transcript}.timed"; then
-    mv "${transcript}.timed" "$transcript"
-    echo "[post-meet] the recording has holes in it: transcript times moved to the recording's" >&2
+      END { if (record != "") printf "{\"version\":1,\"how\":\"transcribed\",\"at\":\"%s\",\"decoded\":[%s],\"real\":[%s]}\n", at, was, now > record }
+    ' "$1" > "${1}.timed"; then
+    mv "${1}.timed" "$1"
   else
-    rm -f "${transcript}.timed"
+    rm -f "${1}.timed"
+    return 1
+  fi
+}
+if [[ "${YCAL_SUMMARY_ONLY:-}" != "1" && -n "${YCAL_REAL_TIMES:-}" && -s "${YCAL_REAL_TIMES:-/dev/null}" ]]; then
+  if move_stamps "$transcript" "${base}.times.json"; then
+    echo "[post-meet] the recording has holes in it: transcript times moved to the recording's" >&2
+    if [[ -f "$removed_txt" ]] && ! move_stamps "$removed_txt" ""; then
+      echo "[post-meet] could not move the times of the loudspeaker lines left out" >&2
+    fi
+  else
     echo "[post-meet] could not move the transcript times to the recording's" >&2
   fi
 fi
@@ -1307,7 +1328,7 @@ with open(src_path, "r", encoding="utf-8") as f:
     text = f.read()
 hand, labels = {}, []
 # yCal's own words about the recording are not something that was said.
-marks = {i: x for i, x in enumerate(text.split("\n")) if x.startswith("[gap ") and x.endswith("] system audio missing, mic only")}
+marks = {i: x for i, x in enumerate(text.split("\n")) if x.startswith("[gap ") and x.endswith(("] system audio missing, mic only", "] microphone missing, system audio only")) or x.startswith("[loudspeaker lines left out: ")}
 if hand_path:
     with open(hand_path, "r", encoding="utf-8") as f:
         numbers = [int(x) for x in f.read().split()]
@@ -1373,7 +1394,7 @@ if [[ -n "${YCAL_TRANSCRIPT_FILTER:-}" && -s "${YCAL_TRANSCRIPT_FILTER:-/dev/nul
   fi
 fi
 
-# Stretches where only the microphone was recorded: said in the transcript,
+# Stretches where only the microphone, or only system audio, was recorded: said in the transcript,
 # above the first line spoken after each began. Only a fresh transcript — a
 # summary-only run finds the lines already there.
 if [[ "${YCAL_SUMMARY_ONLY:-}" != "1" && -n "${YCAL_SYSTEM_AUDIO_GAPS:-}" && -s "${YCAL_SYSTEM_AUDIO_GAPS}" ]]; then
@@ -1395,7 +1416,7 @@ if [[ "${YCAL_SUMMARY_ONLY:-}" != "1" && -n "${YCAL_SYSTEM_AUDIO_GAPS:-}" && -s 
     ' "$transcript" > "${transcript}.marked"; then
     mv "${transcript}.marked" "$transcript"
   else
-    echo "[post-meet] could not mark the missing system audio in the transcript" >&2
+    echo "[post-meet] could not mark the missing audio in the transcript" >&2
   fi
 fi
 
@@ -1603,6 +1624,24 @@ if grep -q "$SYSTEM_AUDIO_MARK" "$transcript" 2>/dev/null; then
   {
     echo ""
     echo "Note on [gap HH:MM–HH:MM] system audio missing, mic only: during that time of day only the user's microphone was recorded. Remote participants may have spoken and are NOT in the transcript. Do not read it as silence, agreement or a one-sided conversation, and do not guess what was said."
+    echo ""
+  } >> "$context_block_file"
+fi
+
+# [gap …] microphone missing: here it is the user who is not in the transcript.
+MIC_MARK='^\[gap [0-9:]*[^0-9]*[0-9:]*\] microphone missing, system audio only$'
+if grep -q "$MIC_MARK" "$transcript" 2>/dev/null; then
+  {
+    echo ""
+    echo "Note on [gap HH:MM–HH:MM] microphone missing, system audio only: during that time of day the user's microphone was not recorded. The user may have spoken and is NOT in the transcript. Do not read it as the user being silent, absent or agreeing, and do not guess what they said."
+    echo ""
+  } >> "$context_block_file"
+fi
+
+if grep -qF "$REMOVED_LINES_MARK" "$transcript" 2>/dev/null; then
+  {
+    echo ""
+    echo "Note on [loudspeaker lines left out: …]: written by the recorder, not said by anybody. Those lines repeated what the remote participants' own lines say. Do not mention them."
     echo ""
   } >> "$context_block_file"
 fi
@@ -1821,9 +1860,21 @@ if [[ ! -s "$summary" ]]; then
 fi
 
 # Said by the script, not left to the model: this note may be incomplete.
-if grep -q "$SYSTEM_AUDIO_MARK" "$transcript" 2>/dev/null; then
-  gap_times="$(grep "$SYSTEM_AUDIO_MARK" "$transcript" | sed -e 's/^\[gap //' -e 's/\].*$//' | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')"
-  if { printf '> ⚠ System audio missing %s — only the microphone was recorded then, so this note may be incomplete.\n\n' "$gap_times"; cat "$summary"; } > "${summary}.marked"; then
+notice_above() {   # <the marks it is about> <printf format, %s = the times>
+  grep -q "$1" "$transcript" 2>/dev/null || return 0
+  local gap_times
+  gap_times="$(grep "$1" "$transcript" | sed -e 's/^\[gap //' -e 's/\].*$//' | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')"
+  # shellcheck disable=SC2059
+  if { printf "$2" "$gap_times"; cat "$summary"; } > "${summary}.marked"; then
+    mv "${summary}.marked" "$summary"
+  fi
+}
+notice_above "$MIC_MARK" '> ⚠ Your microphone was missing %s — what you said then was not recorded, so this note may be incomplete.\n\n'
+notice_above "$SYSTEM_AUDIO_MARK" '> ⚠ System audio missing %s — only the microphone was recorded then, so this note may be incomplete.\n\n'
+
+# Likewise: on another Mac or on Drive nothing else says lines are missing.
+if grep -qF "$REMOVED_LINES_MARK" "$transcript" 2>/dev/null; then
+  if { grep -F "$REMOVED_LINES_MARK" "$transcript" | sed -e 's/^\[loudspeaker/> Loudspeaker/' -e 's/\]$/./'; echo ""; cat "$summary"; } > "${summary}.marked"; then
     mv "${summary}.marked" "$summary"
   fi
 fi

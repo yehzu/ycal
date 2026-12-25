@@ -323,9 +323,10 @@ export interface UiSettings {
   recorderRoomSpeakers?: {
     enabled: boolean;
   };
-  // The user alone at the mic without headphones: [Me] lines that are the
-  // loudspeakers go to the remote speaker. Off unless switched on — it
-  // rewrites the labels of nearly every meeting (`ycal config set
+  // No headphones: mic lines that are the loudspeakers beyond doubt are taken
+  // out of the transcript (kept in <base>.removed.txt), likely ones become
+  // [Me?]. Off unless switched on — it changes nearly every such meeting's
+  // transcript (`ycal config set
   // recorderRelabelPlayback.enabled true`). Needs recorderVoiceprint too.
   recorderRelabelPlayback?: {
     enabled: boolean;
@@ -514,6 +515,8 @@ export interface RecentRecording {
   transcriptFile: string | null;
   modifiedAt: number;      // epoch ms
   sizeBytes: number;
+  // Set aside as silent, not transcribed (show it with showsNoSound).
+  noSound?: import('./heardSound').NoSound;
 }
 
 // One in-flight or recently-finished recording. The recorder maintains
@@ -572,10 +575,16 @@ export interface RecordingStatus {
   // recording; the microphone keeps recording (@shared/systemAudioGap).
   // Absent = it is fine, or gone for under 20 s. Set only while state === 'recording'.
   systemAudioLostSince?: number;
+  // The same for the microphone, gone for 10 s or more with no other to take
+  // over. Only a recording that may switch microphones can lose it and go on.
+  micLostSince?: number;
   // When a recording ended although nobody asked it to (ffmpeg exited):
   // the menu bar says so for a while instead of just dropping the dot.
   stoppedItselfAt?: number;
   error?: string;
+  // 'failed' because nobody was heard in it; the file is kept, and can be
+  // transcribed by hand.
+  noSound?: true;
   // True when the user started this recording themselves (popover/tray)
   // rather than the auto-recorder. Manual recordings are the user's to
   // run: the active-Meet detector must NOT auto-stop them (in-room or
@@ -968,6 +977,7 @@ export const IPC = {
   ListEvents: 'ycal:listEvents',
   CalendarWriteStatus: 'ycal:calendarWriteStatus',
   CalendarReply: 'ycal:calendarReply',
+  CalendarFollowing: 'ycal:calendarFollowing',
   CalendarRepliesMissed: 'ycal:calendarRepliesMissed',
   CalendarReplyMissed: 'ycal:calendarReplyMissed',  // main → renderer push
   CalendarCreate: 'ycal:calendarCreate',
@@ -1019,6 +1029,9 @@ export const IPC = {
   // Open-at-login: per-Mac pref + the macOS login item. See main/loginItem.ts.
   LoginItemGetStatus: 'ycal:loginItemGetStatus',
   LoginItemSetEnabled: 'ycal:loginItemSetEnabled',
+  // Switch microphones when one disappears mid-recording: per-Mac (main/device.ts).
+  MicSwitchGet: 'ycal:micSwitchGet',
+  MicSwitchSet: 'ycal:micSwitchSet',
   // Cross-device sync via Google Drive's appdata folder. Layered on top
   // of cloudStore so users can keep iCloud (Mac↔Mac) AND Drive (Mac↔
   // iPhone) sync at once. See main/driveSync.ts.
@@ -1362,6 +1375,9 @@ export interface MeetingNoteSummary {
   // A merged note: how many recordings of its event are not in it (recorded
   // after the merge, or left out). They are on this Mac only. Absent = none.
   outsideCount?: number;
+  // This Mac's recording was set aside as silent, not transcribed (show it
+  // with showsNoSound: another Mac's transcript may be there all the same).
+  noSound?: import('./heardSound').NoSound;
   // A merged note whose recordings are on another Mac: only there can it be
   // unmerged.
   mergedOn?: { hostname: string };
@@ -1396,6 +1412,8 @@ export interface MeetingNote extends MeetingNoteSummary {
   meName?: string;
   peaks: number[];              // 0..1 pseudo-waveform for the scrubber
   merged?: MergedPart[];        // a merged note: the recordings behind it, in time order
+  // Loudspeaker lines the transcript was cleared of, per recording (@shared/playbackCheck). Absent = none.
+  linesLeftOut?: import('./playbackCheck').RemovedLines[];
   outside?: OutsideTake[];      // …and the recordings of its event that are not in it
 }
 

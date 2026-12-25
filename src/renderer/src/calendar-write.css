@@ -16,6 +16,20 @@
 .wr-org + .b-rsvp { margin-left: 4px; flex: none; }
 .wr-series { margin-top: 8px; color: var(--ink-mute); font: 400 11.5px/1.45 var(--b-font); }
 .wr-series button { appearance: none; border: 0; background: none; padding: 0; cursor: pointer; font: inherit; color: var(--ink-soft); text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+/* Which dates of a series an answer is for. */
+.wr-scope { margin-top: 10px; }
+.wr-scope > div:first-child { display: flex; gap: 12px; }
+.wr-scope > div:first-child button { appearance: none; border: 0; background: none; padding: 2px 0; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; color: var(--ink-soft); font: 400 12px/1.4 var(--b-font); }
+.wr-scope > div:first-child button::before { content: ''; box-sizing: border-box; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--ink-mute); }
+.wr-scope button[aria-pressed=true] { color: var(--ink); }
+.wr-scope > div:first-child button[aria-pressed=true]::before { border: 4px solid var(--ink); }
+.wr-scope p { margin: 6px 0 0; color: var(--ink-soft); font: 400 11.5px/1.45 var(--b-font); overflow-wrap: anywhere; }
+.wr-scope .wr-series { margin: 2px 0 0; }
+.wr-ir .wr-scope { margin: 0 0 6px 18px; }
+.wr-ir .wr-scope > div:first-child button, .wr-ir .wr-scope p { font-size: 11px; }
+.wr-ir .wr-scope p { margin-top: 3px; }
+.wr-ir .wr-scope .wr-series { margin: 3px 0 0; }
+.wr-irb button:disabled { opacity: .4; cursor: default; }
 .wr-ir .wr-series { margin: 0 0 4px 18px; font-size: 11px; }
 .wr-perm { display: flex; align-items: center; gap: 10px; color: var(--ink-soft); font: 400 12px/1.45 var(--b-font); }
 .wr-perm span { flex: 1; min-width: 0; overflow-wrap: anywhere; }

@@ -58,10 +58,13 @@ writes what it decided — and why — next to the audio:
 - `<audio>.speakers.json` — the mode, each channel's levels, what each step
   did, and `diarization`.
 - `<audio>.speakers.log` — one line per decision, with the numbers behind it.
+- `<audio>.removed.txt` — loudspeaker lines left out of the transcript, in full
+  (only with `recorderRelabelPlayback.enabled`, and only when there are any).
 
 The rule throughout: text is removed only where nothing was said. Anything
 judged from the audio that could be wrong about real speech **marks** the
-line instead.
+line instead. The one exception is a setting of its own, off by default, and
+keeps what it takes out: see *Loudspeaker lines*.
 
 | Situation | What the script sees | Labels |
 | --- | --- | --- |
@@ -128,25 +131,82 @@ remote speaker's own line says, usually less well; you said almost nothing
 strictest lag is assumed, which usually means not applied.
 `ycal config set recorderRoomSpeakers.enabled false` switches it off.
 
-**Loudspeaker lines when you are alone.** Off by default:
+**Loudspeaker lines.** Off by default:
 `ycal config set recorderRelabelPlayback.enabled true`
-(`YCAL_RELABEL_PLAYBACK`, `diarize.py --relabel-playback`). A `Me` line held by
-a playback voice then goes to the remote speaker who said it. **What can't be
-told stays `Me`**: a line that itself sounds like you; one under 1.5 s, too
-short to ask; one with no remote speaker within 2 s; a voice with under 8 s
-clear of the other voices on the mic, which can't be compared with yours; and
-every line when the lag between the channels was not measured. On a quiet mic
-the audio alone may only hint at that lag; it counts when matching the text of
-the two channels gives the same one (within 250 ms). `speakers.log`
-has the counts. It is off by default because it changes the labels of nearly
-every meeting taken without headphones.
-`ycal recordings check-playback <event-id> --format markdown` shows what it
-would change in one recording, and the short lines it would not, and changes
-nothing. Relabelled or not, lines under a playback voice are not used for your
-voice sample unless they sound like you. Known gaps: a relabelled line repeats
-what the remote speaker's own line says; if your voice always lies under
-somebody else's and the loudspeakers drown it, it may not sound like you, and
-only the check of each line protects it.
+(`YCAL_RELABEL_PLAYBACK`, `diarize.py --relabel-playback`). What the
+loudspeakers said is in the transcript already, under the remote speaker; the
+mic's copy of it is a repeat, usually with mistakes. With this on, a mic line
+that is the loudspeakers **beyond doubt is taken out of the transcript** and
+kept, word for word, in `<audio>.removed.txt`; one that only probably is
+becomes `Me?`. It applies to recordings transcribed from then on.
+
+Beyond doubt (`voiceprint.py#prove_playback`, thresholds in
+`src/shared/voiceprint.ts`) means all of this, for a line of 1.5 s or more with
+the lag between the channels measured:
+
+- **nothing on the mic is left over.** From the system channel it is worked out
+  what the loudspeakers alone would have put on the mic (a linear echo path per
+  frequency, fitted on the line and 20 s around it). Sound 5 dB above that and
+  the room's noise, for 0.08 s in all, is somebody in the room, and the line
+  stays. This does not go by voices: it holds for you, for a colleague beside
+  you, and for a microphone your voiceprint does not fit;
+- the voice on the mic is the voice the system channel plays at that very
+  moment (≥ 0.45 alike), more than it is yours, and it does not sound like you
+  (< 0.50); the same for every 1.5 s of the line (≥ 0.40, and ≥ 0.05 closer to
+  what was playing than to you);
+- ≥ 90 % of its speech lies under speech online, under 0.3 s of it belongs to a
+  voice that is not known to be the loudspeakers, and under 0.3 s of it is a
+  sound nothing online explains;
+- the remote side's own words were written down for at least half of it;
+- your voice was clearly recognised somewhere in the recording (≥ 0.65).
+  Otherwise nothing is taken out of that recording at all.
+
+It is asked of the lines the merge marked `Me?` and of `Me` lines held by a
+playback voice, with somebody else in the room too. **Those stay `Me` as
+before** when they sound like you, are under 1.5 s, have no remote speaker
+within 2 s, belong to a voice with under 8 s clear of the others, or when the
+lag was not measured. On a quiet mic the audio alone may only hint at that lag;
+it counts when matching the text of the two channels gives the same one (within
+250 ms). `speakers.log` has the counts and why lines were kept; `removed.txt`
+has the numbers of each line taken out.
+
+**It shows that lines are missing**: the transcript then starts with
+`[loudspeaker lines left out: N — kept in <file> on the Mac that recorded this]`
+and the summary file with a line that says the same. Notes shows the number
+beside the Transcript heading, on your other Macs too, and the file when the
+transcript is open. The file itself
+stays on the Mac that recorded, and goes when the recording is deleted. A
+Reprocess replaces it only once there is a new transcript.
+
+**To put a line back**: open `<audio>.removed.txt` beside the recording (in
+Notes, `⤢` on the player shows the folder), find it by its time and copy its
+text into the transcript line of that time in Notes.
+
+`ycal recordings check-playback <event-id> --format markdown` lists for one
+recording what would be taken out and what would become `Me?`, and changes
+nothing. Lines under a playback voice are never used for your voice sample
+unless they sound like you.
+
+Measured on a real 94-minute meeting (2026-12, one user, one room): 71 lines
+taken out. Real speech was then laid over the 102 lines the check could take
+out: the user's for 0.6 to 2.5 s (three rounds), 0.3 s of it at half the level of
+the playback, and a colleague's for 1 s. None of those 510 lines was taken out.
+Those were clear snippets. With the user's ordinary ones over 40 of the lines,
+short words start to go once they are about 12 dB under the playback (a quarter
+of its level) — lines wrongly taken out, of 40:
+
+| the user's part | 0 dB | −6 dB | −12 dB | −18 dB | −24 dB |
+| --- | --- | --- | --- | --- | --- |
+| 0.3 s | 1 | 1 | 5 | 12 | 26 |
+| 0.6 s | 0 | 0 | 1 | 10 | 20 |
+| 1.0 s | 0 | 0 | 0 | 4 | 17 |
+| 1.6 s | 0 | 0 | 0 | 0 | 11 |
+
+Known gaps: the limits were set on that same meeting; a noisy room makes short
+words go sooner, and one that echoes leaves nearly every line in; recordings made before 0.8.81 lost bits
+of sound, the echo cannot be worked out from them, and hardly a line is taken
+out; a process killed between writing `removed.txt` and the transcript leaves
+the lines in the transcript, and the file is deleted again.
 
 **Diarization status.** `diarization` is `"ok"`, `"disabled"`, or
 `"skipped:<reason>"` — `venv-not-ready`, `missing-dependency`,
@@ -216,7 +276,7 @@ before every meeting.
 | -------------------- | ---------------------------------------- | -------------------------------------------- |
 | `YCAL_RECORDING_DIR` | `~/Recordings/yCal`                      | Where m4a + transcript + summary land        |
 | `YCAL_MIC_NAME`      | the macOS default input device           | Mic selection (substring match)              |
-| `YCAL_MIC_FEEDER`    | unset                                    | `1` = opt-in layout that survives the mic going away (see below). Not yet proven on real devices |
+| `YCAL_MIC_FEEDER`    | unset                                    | `1` = layout that survives the mic going away (see below). yCal sets it when *Switch microphones when one disappears* is on |
 | `YCAL_COREAUDIO_TAP` | `~/.ycal/bin/coreaudio-tap`              | Path to the ScreenCaptureKit helper          |
 | `YCAL_WHISPER_MODEL` | `~/.ycal/models/ggml-large-v3-turbo.bin` | Whisper ggml model path                      |
 | `YCAL_WHISPER_BIN`   | `whisper-cli` (on PATH)                  | Alternative whisper binary                   |
@@ -253,14 +313,17 @@ before every meeting.
   means the default could not be read (the line says why).
 - **Mic changed or disconnected mid-meeting** — by default the recording
   stalls and ends about four minutes later, with everything up to the
-  stall saved. `YCAL_MIC_FEEDER=1` switches on a layout that keeps
-  recording: a separate feeder process opens the mic, a pump between it
-  and ffmpeg fills any gap with silence at wall-clock rate (so the two
-  channels stay aligned and the timeline stays whole), and the watcher
-  starts a new feeder on whatever the input device is at that moment
-  (`mic: feeder exited|stalled …` in the same log). It is off by default
-  because it has only been run against stand-in devices, never a real
-  meeting. Needs `perl` (ships with macOS).
+  stall saved. Settings → Recording → *Switch microphones when one
+  disappears* (per Mac, off by default; `YCAL_MIC_FEEDER=1` here) switches
+  on a layout that keeps recording: a separate feeder process opens the
+  mic, a pump between it and ffmpeg fills any gap with silence at
+  wall-clock rate (so the two channels stay aligned and the timeline stays
+  whole), and the watcher starts a new feeder on whatever the input device
+  is at that moment (`mic: feeder exited|stalled …`, then `mic: audio again
+  after Ns` in the same log). It does not go back when the first mic
+  returns. 10 s or more without any mic is marked in the transcript and
+  above the note, and yCal says so while it lasts. Needs `perl` (ships
+  with macOS).
 - **Silent recording** — confirm the m4a has audio at all. If both sides
   are silent, screen-recording permission is granted but the meeting app
   may be using a route that ScreenCaptureKit can't see (rare, mostly old
@@ -280,8 +343,9 @@ before every meeting.
   each (`MARK [Me?]`).
 - **No `SPK` labels although diarization is on** — read `diarization` in
   `<audio>.speakers.json`; the reason is there.
-- **A line is missing** — search `<audio>.speakers.log` for `DROP`; every
-  removed segment is listed with what decided it.
+- **A line is missing** — look in `<audio>.removed.txt`, then search
+  `<audio>.speakers.log` for `DROP`; every removed segment is listed with what
+  decided it.
 - **Claude summary fails** — `<audio>.summary.log`, next to the
   recording, has the CLI's exit code, its stderr and the head of its
   stdout (where `claude -p` prints most errors). yCal retries a failed

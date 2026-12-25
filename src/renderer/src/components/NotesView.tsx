@@ -26,12 +26,14 @@ import { useGlossary, type GlossaryStore } from '../glossary';
 import { mdInline } from '../mdInline';
 import { MergeDialog } from './MergeDialog';
 import { OutsideBadge } from './OutsideBadge';
+import { SilentBadge } from './SilentBadge';
 import { ActionGroups } from './NoteActions';
 import { NoteSplit } from './NoteSplitUI';
 import { NoteMarkdown } from './NoteMarkdown';
 import { asOwnList, dropCopies, noteFixes, ownActionList, ownActions, ownList, shownActions, toggleShown, type ShownAction } from '@shared/noteActions';
 import { addTextFixes, applyTextFixes, arrangeNote, itemCount, listToSection, readActionTable, sectionToList, splitSections, type NoteSection } from '@shared/noteMarkdown';
 import { groupByOwner, type MeIdentity, type OwnerGroup } from '@shared/noteOwner';
+import { showsNoSound, whyNoSound } from '@shared/heardSound';
 import { ADDED_NAME_MAX, addedSpeakers, speakerForName } from '@shared/addedSpeaker';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
@@ -345,6 +347,8 @@ export function NotesView({
           store.patchOverlay(r.eventId, (c) => ({ ...c, noteAt: Date.now(), transcriptTouchedAt: undefined }));
         }
       }
+      // Set aside as silent: its row says so from now on.
+      if (r.noSound && r.state === 'failed' && was !== 'failed') void store.refreshList();
       prevRecState.current[r.eventId] = r.state;
     });
   }, [recById, store]);
@@ -543,6 +547,7 @@ function NoteCard({
   const status = effectiveStatus(note, ov);
   const st = NT_STATUS[status];
   const pend = effectivePending(note, ov);
+  const silent = showsNoSound(note);
   const col = spkColor(note.hue);
   const start = note.startedAt ? formatTime(new Date(note.startedAt)) : null;
   const initials = note.speakerInitials;
@@ -559,12 +564,13 @@ function NoteCard({
           <span className="sw" />{note.origin === 'meet-recording' ? 'Meet recording' : note.hasAudio ? 'Recording' : 'Drive'}
         </span>
         <OutsideBadge count={note.outsideCount} />
+        <SilentBadge note={note} />
       </div>
       <div className="nt-card-ttl">{ov?.title ?? note.title}</div>
       <div className="nt-card-meta">
-        <span className="nt-card-status" style={{ ['--st' as never]: st.dot }}>
+        {!silent && <span className="nt-card-status" style={{ ['--st' as never]: st.dot }}>
           <span className="d" />{st.label}
-        </span>
+        </span>}
         {initials.length > 0 && (
           <span className="nt-card-avatars">
             {initials.slice(0, 4).map((ini, i) => (
@@ -780,6 +786,7 @@ function NoteDoc({
   // ── derived pipeline state ──
   const pendTerms = pendingTermsOf(note);
   const flags = pendingFlags(note);
+  const leftOut = (base.linesLeftOut ?? []).reduce((n, r) => n + r.count, 0);
   const stale = isStale(note);
   const dictFixFor = useCallback((heard: string): string | null => {
     const h = heard.trim().toLowerCase();
@@ -860,6 +867,8 @@ function NoteDoc({
   // A note made from a Meet recording keeps no audio: its Reprocess
   // downloads the recording again (any kind — it is a full run).
   const fromMeet = base.origin === 'meet-recording' && !base.audioFile;
+  // Set aside as silent: nothing below but its audio, and a way to get a transcript.
+  const silent = showsNoSound(base);
   const reprocBlocked = !base.audioFile && !fromMeet;
   const kickReprocess = async (
     kind: 'note' | 'transcript' | 'all', contextOverride?: string,
@@ -1221,18 +1230,25 @@ function NoteDoc({
           </div>
         )}
 
+        {silent && (
+          <p className="nt-outside nt-silent" role="status">
+            <span><b>{whyNoSound(base.noSound!).title}</b> {whyNoSound(base.noSound!).text} The audio is on this Mac: play it below, or have it transcribed all the same.</span>
+            <button className="nt-btn primary" disabled={busy || reproc !== null} onClick={() => void kickReprocess('all')}>{busy || reproc ? 'Transcribing…' : 'Transcribe anyway'}</button>
+          </p>
+        )}
+
         {/* status bar */}
         <div className="nt-statusbar">
-          <span className="nt-status-badge" style={{ ['--st' as never]: st.dot }}>
+          {!silent && <span className="nt-status-badge" style={{ ['--st' as never]: st.dot }}>
             <span className="d" />{st.label}
-          </span>
+          </span>}
           {mergedOn && <span className="nt-status-sub" title={`Its recordings are on ${mergedOn.hostname || 'another Mac'}. Open this note there and choose Unmerge.`}>
             Merged on {mergedOn.hostname || 'another Mac'} — unmerge it there</span>}
           {note.status === 'corrected' && note.correctedBy
             ? <span className="nt-status-sub">Reviewed by {note.correctedBy}</span>
             : <span className="nt-status-sub">{pendTerms.length > 0
               ? pendTerms.length + ' term' + (pendTerms.length === 1 ? '' : 's') + ' to confirm'
-              : 'Auto-transcribed'}</span>}
+              : silent ? 'Not transcribed' : 'Auto-transcribed'}</span>}
           <span className={'nt-saved' + (showSaved ? ' show' : '')}><span className="pulse" />Saved</span>
           <div className="nt-status-actions">
             {base.merged
@@ -1258,22 +1274,22 @@ function NoteDoc({
         {mergeOpen && <MergeDialog eventId={base.id} eventsBetween={eventsBetween} onClose={() => setMergeOpen(false)}
           onMerged={(id, gone) => { setMergeOpen(false); onMerged(id, gone); }} />}
 
-        {/* pipeline strip */}
-        <PipelineStrip
+        {/* pipeline strip: says the transcript is done, so not for one that never had any */}
+        {!silent && <PipelineStrip
           note={note} base={base} pendTerms={pendTerms} stale={stale}
           reprocBtnRef={reprocBtnRef}
           onReproc={() => setReprocOpen((o) => !o)}
           openDict={() => { setDictPrefill(null); setDictOpen(true); }}
-        />
+        />}
 
         {/* context the model couldn't get from the audio → reprocess */}
-        <ContextBlock
+        {!silent && <ContextBlock
           value={note.reprocessContext}
           blocked={reprocBlocked}
           busy={!!(busy || reproc)}
           onSave={(v) => setField('reprocessContext', v)}
           onReprocess={(ctx) => void kickReprocess('note', ctx)}
-        />
+        />}
 
         {/* scrubber + the actual audio element (hidden; styled by Scrubber) */}
         <audio
@@ -1380,11 +1396,14 @@ function NoteDoc({
           <button className="nt-trans-disclosure" onClick={() => setTranscriptOpen(!transcriptOpen)} aria-expanded={transcriptOpen}>
             <span className={'chev' + (transcriptOpen ? ' open' : '')}>▸</span>
             <span className="lbl">Transcript</span>
-            <span className="meta">{note.segments.length} lines{flags > 0 ? ' · ' + flags + ' to check' : ''}</span>
+            <span className="meta">{note.segments.length} lines{flags > 0 ? ' · ' + flags + ' to check' : ''}{leftOut > 0 ? ` · ${leftOut} loudspeaker line${leftOut === 1 ? '' : 's'} left out` : ''}</span>
             <span className="hint">{transcriptOpen ? 'Hide' : 'Open the transcript only if a noun needs checking'}</span>
           </button>
 
           {transcriptOpen && <>
+            {base.linesLeftOut && <p className="nt-left-out">
+              Your microphone picked up {leftOut === 1 ? 'a line' : `${leftOut} lines`} from the loudspeakers, not shown here. The original text is on the Mac that recorded this, beside the recording: {base.linesLeftOut.map((r) => r.file).join(', ')}
+            </p>}
             <div className="nt-trans-toolbar">
               <span className="lc-key"><span className="lc-swatch" /> low-confidence — click the word to fix</span>
               <button className="resolve" disabled={flags === 0} onClick={resolveAllFlags}>

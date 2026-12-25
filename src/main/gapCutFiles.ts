@@ -40,5 +40,12 @@ export function remapCutTranscriptFile(
     fs.writeFileSync(timesPath(`${base}`), JSON.stringify(record));
   }
   fs.writeFileSync(tPath, out);
+  // Loudspeaker lines left out of it carry the same clock.
+  const removed = `${base}.removed.txt`;
+  if (fs.existsSync(removed)) {
+    // The only copy: whole or not at all.
+    fs.writeFileSync(`${removed}.tmp`, remapCutTranscript(fs.readFileSync(removed, 'utf8'), cuts, opts.startedAtMs, opts.tzOffsetMin, left?.real));
+    fs.renameSync(`${removed}.tmp`, removed);
+  }
   return true;
 }

@@ -18,14 +18,14 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SELF), '../..');
 const EVENT_ID = 'evt-weekly';
 const ROOM = 'aaa-bbbb-ccc';
-const SCENARIOS = ['gone', 'again', 'empty', 'silent', 'stopped'];
+const SCENARIOS = ['gone', 'again', 'empty', 'silent', 'hiss', 'quiet', 'stopped'];
 
 const [, , phase, scenario] = process.argv;
 if (phase) await child(phase, scenario); else await parent();
@@ -88,6 +88,20 @@ async function parent() {
     const r = R.silent.relaunch;
     check('silent: a silent one is kept, said so, never transcribed, and not tried again',
       r.late.runs.length === 0 && r.state === 'failed' && r.notes.some((n) => /silent/.test(n)) && r.files.some((f) => f.endsWith('.m4a')) && !r.files.some((f) => /pending/.test(f)), r);
+  }
+  for (const sc of ['silent', 'hiss']) if (!R[sc].error) {
+    const r = R[sc].relaunch;
+    check(`${sc}: what was set aside is still known when the recorder has forgotten it, and why`,
+      r.mark?.ranSec === 600 && r.recent?.noSound?.ranSec === 600 && r.recent.hasTranscript === false, r);
+    check(`${sc}: Transcribe anyway gives it a transcript and uploads it`,
+      r.byHand.runs.length === 1 && r.byHand.uploads === 1 && r.byHand.recent.hasTranscript === true, r.byHand);
+  }
+  if (!R.hiss.error) check('hiss: ten minutes of an empty room are not transcribed', R.hiss.relaunch.late.runs.length === 0 && R.hiss.relaunch.state === 'failed', R.hiss.relaunch);
+  if (!R.quiet.error) {
+    const r = R.quiet.relaunch;
+    check('quiet: speech far from the microphone, averaging under the floor, is transcribed and uploaded, and nothing says silent',
+      // Two runs: its transcript is read before it is summarized (test:invented-text).
+      r.late.runs.length === 2 && r.uploads.length === 1 && r.mark === null && !r.notes.some((n) => /silent/.test(n)), r);
   }
   if (!R.stopped.error) {
     const { quit: q, relaunch: r } = R.stopped;
@@ -170,6 +184,7 @@ export async function diagnoseDetection() { return {}; }
 export function extractMeetCode(url) { return meetCodeOf(url); }
 export async function probeMeetCodeOpen() { return false; }
 export async function probeRoomTabs() { return null; }
+export async function probeMeetWindowTitles() { return null; }
 globalThis.__fireSignal = (s) => { current = { lastProbedAt: Date.now(), ...s }; for (const cb of subs) cb(current); };
 `);
   const now = Date.now();
@@ -246,7 +261,13 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     const started = await recording();
     if (sc === 'stopped') { await MR.stopRecordingManual(EVENT_ID); await settled(); }
     MR.stopMeetRecorder();   // will-quit: nothing after this is awaited
-    if (sc === 'silent') {   // ten minutes of it
+    if (sc === 'hiss' || sc === 'quiet') {   // the same noise, with and without a voice far away
+      const voice = sc === 'quiet' ? '+0.018*lt(mod(t,4),0.5)' : '';
+      const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `aevalsrc='(2*random(0)-1)*(0.0039${voice})|0':s=48000:d=600`,
+        '-c:a', 'aac', '-b:a', '192k', path.join(REC, files().find((n) => n.endsWith('.m4a')))], { encoding: 'utf8' });
+      if (r.status !== 0) { console.error(`ffmpeg: ${r.stderr}`); process.exit(4); }
+    }
+    if (sc === 'silent' || sc === 'hiss' || sc === 'quiet') {   // ten minutes of it
       const f = path.join(REC, files().find((n) => n.endsWith('.post-pending.json')));
       const m = JSON.parse(fs.readFileSync(f, 'utf8'));
       fs.writeFileSync(f, JSON.stringify({ ...m, startedAt: m.stoppedAt - 600_000 }));
@@ -270,5 +291,14 @@ export async function archiveStateAnywhere() { return { exists: false, origin: n
     await settled();
   }
   res.late = await look(over);
-  finish({ ...res, state: row()?.state ?? null, files: files(), uploads: globalThis.__uploads ?? [], notes: globalThis.__notes ?? [] });
+  const recent = () => MR.listRecentRecordings()[0] ?? null;
+  Object.assign(res, { mark: json('.no-sound.json'), recent: recent() });
+  const [state, uploads] = [row()?.state ?? null, [...(globalThis.__uploads ?? [])]];
+  if (sc === 'silent' || sc === 'hiss') {
+    const before = runs().length;
+    await MR.reprocessRecording(EVENT_ID, recent().audioFile, 'Weekly', 'acc-1');
+    await settled();
+    res.byHand = { runs: runs().slice(before), uploads: (globalThis.__uploads ?? []).length - uploads.length, recent: recent() };
+  }
+  finish({ ...res, state, files: files(), uploads, notes: globalThis.__notes ?? [] });
 }

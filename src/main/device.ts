@@ -40,6 +40,10 @@ interface DeviceState {
   /// (UiSettings.recordingVoiceProcessing), true/false = explicit per-device.
   captureMic?: string | null;
   captureVoiceProcessing?: boolean;
+  /// Switch to another microphone when the one being recorded disappears
+  /// (record-meet.sh's YCAL_MIC_FEEDER). Per-device like the two above; only
+  /// `true` is ever stored as on, anything else is off.
+  micSwitch?: boolean;
   /// Open yCal when this Mac's user logs in. Per-device because the macOS
   /// login item it controls is: switching it off on one Mac must not
   /// unregister another. Tri-state — undefined = yCal has not yet made its
@@ -94,6 +98,7 @@ function read(): DeviceState {
         ? parsed.captureMic : null,
       captureVoiceProcessing: typeof parsed.captureVoiceProcessing === 'boolean'
         ? parsed.captureVoiceProcessing : undefined,
+      ...(parsed.micSwitch === true ? { micSwitch: true } : {}),
       openAtLogin: typeof parsed.openAtLogin === 'boolean'
         ? parsed.openAtLogin : undefined,
       deviceId: isValidDeviceId(parsed.deviceId) ? parsed.deviceId : undefined,
@@ -188,6 +193,16 @@ export function setCaptureVoiceProcessing(on: boolean): void {
   const cur = read();
   if (cur.captureVoiceProcessing === on) return;
   write({ ...cur, captureVoiceProcessing: on });
+}
+
+export function getMicSwitch(): boolean {
+  return read().micSwitch === true;
+}
+
+export function setMicSwitch(on: boolean): void {
+  const { micSwitch, ...rest } = read();
+  if ((micSwitch === true) === on) return;
+  write(on ? { ...rest, micSwitch: true } : rest);
 }
 
 // ── Open at login ──────────────────────────────────────────────────────

@@ -95,10 +95,13 @@ check('A: ffprobe\'s output', eq(T.parsePacketTimes('packet,0.000000\npacket,N/A
   // a cut of 600–1500 s taken out of a recording with holes
   const base = path.join(WORK, 'cut'), cuts = [{ start: 600, end: 1500 }];
   const copy = T.timeMap(T.withoutCuts(HOLED, cuts));
+  const at = `[${Math.floor(copy.decoded(1600) / 60)}:${String(Math.floor(copy.decoded(1600) % 60)).padStart(2, '0')}]`;
+  fs.writeFileSync(`${base}.removed.txt`, `1 lines\n\n${at} Me: played back\n`);
   fs.writeFileSync(`${base}.transcript.txt`, `[00:05] Me: a\n[${Math.floor(copy.decoded(1600) / 60)}:${String(Math.floor(copy.decoded(1600) % 60)).padStart(2, '0')}] Me: b\n`);
   T.remapCutTranscriptFile(`${base}.m4a`, cuts, { since: 0, startedAtMs: 0, tzOffsetMin: 0, packets: HOLED });
   const text = fs.readFileSync(`${base}.transcript.txt`, 'utf8'), rec = T.readTimesRecord(base);
   check('A: gap cut on a recording with holes: the recording\'s time, the gap where it was', /^\[0:00:05\] Me: a\n\[gap 00:10–00:25\]\n\[0:26:(39|40)\] Me: b\n$/.test(text), text);
+  check('A: …the loudspeaker lines left out too', new RegExp(`\\[0:26:${/0:26:(\d+)\] Me: b/.exec(text)?.[1]}\\] Me: played back`).test(fs.readFileSync(`${base}.removed.txt`, 'utf8')), fs.readFileSync(`${base}.removed.txt`, 'utf8'));
   check('A: …and the voice tools still get the clock of the decoded sound', T.isRealTime(text, rec) && Math.abs(rec.decoded[1] - MAP.decoded(1600)) <= 2, rec);
 }
 
@@ -185,14 +188,14 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
     const b = path.join(dir, '2026-06-01_1000__T___e4x'); fs.writeFileSync(`${b}.m4a`, 'x'); fs.writeFileSync(`${b}.transcript.txt`, LINES); note('_e4x', { text: LINES });
     const u = await run({ apply: true, ids: ['_e4x'] });
     check('C: an event id that begins with an underscore finds its note', of(u, '_e4x', 'local') === 'fixed' && of(u, '_e4x', 'drive') === 'fixed', u.rows);
-    fs.writeFileSync(path.join(backupDir, 'e4x', '2099-01-01.drive.a.torn.json'), '{"v":1,"at":');
+    fs.writeFileSync(path.join(backupDir, '_e4x', '2099-01-01.drive.a.torn.json'), '{"v":1,"at":');
     const b4 = await T.restoreTimes(deps, '_e4x');
     check('C: a torn backup entry is said, and the others are put back', b4.some((x) => /can't be read/.test(x.why)) && b4.filter((x) => x.outcome === 'fixed').length === 2 && file(b) === LINES && drive.get('_e4x').text === LINES, b4);
   }
   {
-    const b = path.join(dir, '2026-06-01_1000__Q3-plan___n3'); fs.writeFileSync(`${b}.m4a`, 'x'); fs.writeFileSync(`${b}.transcript.txt`, LINES); note('n3', { text: LINES });
-    const u = await run({ apply: true, ids: ['n3'] });
-    check('C: …and so does one whose title ends with one, there and back', of(u, 'n3', 'local') === 'fixed' && of(u, 'n3', 'drive') === 'fixed' && (await T.restoreTimes(deps, 'n3')).filter((x) => x.outcome === 'fixed').length === 2 && file(b) === LINES, u.rows);
+    const b = path.join(dir, '2026-06-01_1000__Q3-plan___meet-n3'); fs.writeFileSync(`${b}.m4a`, 'x'); fs.writeFileSync(`${b}.transcript.txt`, LINES); note('meet-n3', { text: LINES });
+    const u = await run({ apply: true, ids: ['meet-n3'] });
+    check('C: …and so does one whose title ends with one, there and back', of(u, 'meet-n3', 'local') === 'fixed' && of(u, 'meet-n3', 'drive') === 'fixed' && (await T.restoreTimes(deps, 'meet-n3')).filter((x) => x.outcome === 'fixed').length === 2 && file(b) === LINES, u.rows);
   }
   note('unsure', { text: LINES, audioBytes: 9, takeBytes: 9, hidden: null }); drive.get('same').hidden = null; drive.get('other').settled = false; busy.add('2026-06-01_1000__T__other');
   const un = await run({ apply: true, fromDrive: true, ids: ['unsure', 'other'] });
@@ -333,10 +336,17 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
   drive.put(name('ev-mix', 'transcript.txt'), old); await MA.replaceArchivedTranscript('ev-mix', 'acct', T.textHash(old), 'x', { real: true, own: false }).catch(() => { refused++; });
   check('D: the write itself refuses what the metadata there says was moved, and a note half-way through an upload', refused === 3 && there('ev-far') === made && there('ev-mix') === old, refused);
 
-  // The step is in the script only when asked for.
-  const strip = (s) => s.replace(/# A recording made up to 0\.8\.80 has holes[\s\S]*?\nfi\n\n(?=# Substitution pass)/, '');
-  const main = spawnSync('git', ['show', 'v0.8.81:tools/recording/post-meet.sh'], { cwd: ROOT, encoding: 'utf8' });
-  if (main.status === 0) check('D: nothing else in post-meet.sh changed since 0.8.81', strip(fs.readFileSync(path.join(ROOT, 'tools/recording/post-meet.sh'), 'utf8')) === main.stdout);
+  // The loudspeaker lines post-meet.sh leaves out are kept beside the recording, on the transcript's clock: that step of the script by itself.
+  const step = /\nmove_stamps\(\) \{[\s\S]*?\nfi\n(?=\n# Substitution pass)/.exec(fs.readFileSync(path.join(ROOT, 'tools/recording/post-meet.sh'), 'utf8'))[0];
+  const s = path.join(WORK, 'step'), said = '[00:05] Me: a\n[09:00] Other: b\n', out = '1 lines your microphone picked up.\n\n[09:00] Me: b\n        2.0 s; the voice of SPK1 playing at that moment: 0.80\n';
+  const run = (env) => { fs.writeFileSync(`${s}.transcript.txt`, said); fs.writeFileSync(`${s}.removed.txt`, out);
+    const r = spawnSync('bash', ['-c', `set -euo pipefail\nbase='${s}'; transcript="$base.transcript.txt"; removed_txt="$base.removed.txt"\n${step}`], { env: { ...process.env, ...env }, encoding: 'utf8' });
+    return { code: r.status, err: r.stderr, t: fs.readFileSync(`${s}.transcript.txt`, 'utf8'), r: fs.readFileSync(`${s}.removed.txt`, 'utf8') }; };
+  fs.writeFileSync(`${s}.table`, T.secondsTable(MAP));
+  const [as, moved, kept] = [run({}), run({ YCAL_REAL_TIMES: `${s}.table` }), T.readTimesRecord(s)];
+  check('D: the lines left out get the time their line in the transcript gets, and nothing else in them changes',
+    moved.code === 0 && T.stampsOf(moved.t)[1] > 545 && T.stampsOf(moved.r)[0] === T.stampsOf(moved.t)[1] && T.withoutStamps(moved.r) === T.withoutStamps(out) && kept.real.length === 2, { moved, kept });
+  check('D: …and a recording without holes: neither file is touched', as.code === 0 && as.t === said && as.r === out, as);
 }
 fs.rmSync(HOME, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);

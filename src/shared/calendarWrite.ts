@@ -16,7 +16,45 @@ export interface ReplyRequest {
   answer: InviteAnswer;
   /** For the organizer; '' = none. */
   note?: string;
+  /** This date of a series and the ones after it; absent = this date only. Never with a note. */
+  following?: Following;
 }
+
+type Rsvp = CalendarEvent['rsvp'];
+/** What the user was shown when they answered. Only these dates are written. */
+export interface Following {
+  /** Each date that goes along, with the answers it may have: the one it was
+   * shown with, and those yCal gave it since. With any other it was answered
+   * by itself meanwhile, and is left alone. */
+  dates: Record<string, Rsvp[]>;
+  /** Dates that keep their answer, whatever they look like by now. */
+  keep: string[];
+  /** The series itself was to be answered: dates past the 12 months too. */
+  whole: boolean;
+  /** The date whose write tells the organizer: the first that didn't have the answer.
+   * If it has it by now, an earlier try got through and they have heard. */
+  lead?: string;
+  /** The organizer heard of it in an earlier try. */
+  told?: boolean;
+}
+
+/** What "this and following" would do, as said before it is sent. */
+export interface FollowingPlan {
+  ok: true;
+  /** In order, the clicked one first. */
+  dates: Array<{ id: string; rsvp: Rsvp }>;
+  last: { start: string; allDay: boolean };
+  /** Answered by themselves: left as they are. */
+  kept: Array<{ id: string; start: string; allDay: boolean; rsvp: Rsvp }>;
+  whole: boolean;
+  /** There are dates past the 12 months; they get the answer only with `whole`. */
+  more: boolean;
+  /** There are dates before it: never changed. */
+  before: boolean;
+}
+/** `given`: an earlier answer from this date on; its dates still go together. */
+export interface FollowingRequest { accountId: string; eventId: string; given?: Pick<Following, 'dates' | 'keep'> }
+export type FollowingAnswer = FollowingPlan | { ok: false; reason: WriteFailure; message: string };
 
 /** `event`: as Google had it when it was answered, to say which one if it fails. */
 export interface AskedReply extends ReplyRequest { event: CalendarEvent }
@@ -56,12 +94,13 @@ export interface EditRequest {
 // gone        the event is not there any more
 // unknown     no answer: it may or may not have gone through
 // created     an earlier try had made the event; what was changed since is not in it
-// changed     somebody else changed it meanwhile; nothing was written
-export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown' | 'created' | 'changed';
+// changed     it was changed or answered elsewhere meanwhile; nothing was written
+// partial     some dates of a series have the answer (`events`), the rest don't
+export type WriteFailure = 'off' | 'permission' | 'offline' | 'refused' | 'gone' | 'unknown' | 'created' | 'changed' | 'partial';
 
 export type WriteResult =
   | { ok: true; events: CalendarEvent[] }
-  | { ok: false; reason: WriteFailure; message: string };
+  | { ok: false; reason: WriteFailure; message: string; events?: CalendarEvent[]; /** The organizer was mailed all the same. */ told?: boolean };
 
 /** A reply that failed with no window open to say so. */
 export interface MissedReply { req: AskedReply; result: Extract<WriteResult, { ok: false }> }
@@ -93,6 +132,31 @@ export function canAnswer(e: CalendarEvent, calendars: readonly CalendarSummary[
 /** The user's own meeting. On a colleague's calendar `self` is the colleague. */
 export function organizes(e: CalendarEvent, calendars: readonly CalendarSummary[]): boolean {
   return !!e.attendees?.some((a) => a.self && a.organizer) && isOwnCopy(e, calendars);
+}
+
+/** May this date's answer be given to the ones after it too? */
+export const canAnswerFollowing = (e: CalendarEvent, calendars: readonly CalendarSummary[], now: number): boolean =>
+  !!e.recurringEventId && canAnswer(e, calendars) && !organizes(e, calendars) && Date.parse(e.end) > now;
+
+// The dates of a `Following`, as answers go out and come back.
+export const alsoHaving = (dates: Following['dates'], answer: InviteAnswer): Following['dates'] =>
+  Object.fromEntries(Object.entries(dates).map(([id, was]) => [id, [...new Set([...was, answer])]]));
+/** This date was answered by itself. */
+export const leaveOut = (f: Following, id: string): Following => {
+  const { [id]: _, ...dates } = f.dates;
+  return { ...f, dates, keep: [...f.keep, id] };
+};
+/** What is known of its dates once Google has answered. */
+export function afterwards(f: Following, answer: InviteAnswer, r: WriteResult): Following {
+  const done = new Set((r.events ?? []).map((e) => e.id));
+  const maybe = !r.ok && (r.reason === 'partial' || r.reason === 'unknown');
+  const dates = Object.entries(maybe ? alsoHaving(f.dates, answer) : f.dates)
+    // Not among them though all went well: it was answered by itself meanwhile.
+    .filter(([id]) => !r.ok || done.has(id))
+    .map(([id, was]) => [id, done.has(id) ? [answer] : was] as const);
+  // Done: what is answered from here on next is news again.
+  const { told, lead, ...rest } = f;
+  return { ...rest, dates: Object.fromEntries(dates), ...(!r.ok && lead ? { lead } : {}), ...(!r.ok && (told || r.told) ? { told: true } : {}) };
 }
 
 /** Why the user can't change this event from yCal; null = they can. Main looks again at what Google has. */

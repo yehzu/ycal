@@ -29,6 +29,7 @@ import { refreshTraySoon, startTray, stopTray } from './tray';
 import { runCli, extractCliArgs, isCliInvocation } from './cli';
 import { startCliServer } from './cliServer';
 import { getLoginItemStatus, setOpenAtLogin, syncLoginItemAtLaunch, wasOpenedAtLogin } from './loginItem';
+import { getMicSwitch, setMicSwitch } from './device';
 import {
   getRhythm, setOverride, clearOverride, setDefault,
 } from './rhythm';
@@ -83,9 +84,9 @@ import {
   bindRecorderSetup, getRecorderSetupStatus, runDiarizeSetup, runRecorderSetup,
 } from './recorderSetup';
 import { loadPeopleText, parsePeople, savePeopleText } from './peopleStore';
-import { calendarWriteEnabled, calendarWriteStatus, createCalendarEvent, editCalendarEvent } from './calendarWrite';
+import { calendarWriteEnabled, calendarWriteStatus, createCalendarEvent, editCalendarEvent, planFollowing } from './calendarWrite';
 import { missedReplies, onReplies, repliesBeforeQuit, replyWindowGone, sendReply } from './replyOutbox';
-import { guestSuggestions, type AskedReply, type CreateRequest, type EditRequest, type WriteResult } from '@shared/calendarWrite';
+import { guestSuggestions, type AskedReply, type CreateRequest, type EditRequest, type FollowingRequest, type WriteResult } from '@shared/calendarWrite';
 import {
   fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
   listMeetingArchive, uploadEventGlossarySidecar,
@@ -331,7 +332,7 @@ async function openQuickAdd(): Promise<void> {
 }
 
 function afterWrite(r: WriteResult): WriteResult {
-  if (r.ok && r.events.length) { refreshTraySoon(); scheduleAppleCalendarAutoSync(); }
+  if (r.events?.length) { refreshTraySoon(); scheduleAppleCalendarAutoSync(); }
   return r;
 }
 
@@ -397,6 +398,7 @@ function registerIpc() {
   // The only channels that change a Google calendar (off by default).
   ipcMain.handle(IPC.CalendarWriteStatus, () => calendarWriteStatus());
   ipcMain.handle(IPC.CalendarReply, (_e, req: AskedReply) => sendReply(req));
+  ipcMain.handle(IPC.CalendarFollowing, (_e, req: FollowingRequest) => planFollowing(req));
   ipcMain.handle(IPC.CalendarRepliesMissed, () => missedReplies());
   onReplies({
     sent: afterWrite,
@@ -637,6 +639,8 @@ function registerIpc() {
   // ── Drive sync (cross-device with iOS) ────────────────────────────
   ipcMain.handle(IPC.LoginItemGetStatus, () => getLoginItemStatus());
   ipcMain.handle(IPC.LoginItemSetEnabled, (_e, enabled: boolean) => setOpenAtLogin(!!enabled));
+  ipcMain.handle(IPC.MicSwitchGet, () => getMicSwitch());
+  ipcMain.handle(IPC.MicSwitchSet, (_e, on: boolean) => { setMicSwitch(!!on); return getMicSwitch(); });
 
   ipcMain.handle(IPC.DriveSyncGetStatus, () => driveSyncGetStatus());
   ipcMain.handle(IPC.DriveSyncSetEnabled, (_e, enabled: boolean) =>

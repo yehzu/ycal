@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { type PacketTimes, type TimeMap, type TimesRecord, type Verdict, judgeTranscript, onDecodedClock, timeMap, withoutStamps } from '@shared/transcriptTimes';
+import { eventIdInName } from '@shared/recordingName';
 import type { ArchivedText, UnreadText } from './meetingArchive';
 import { textHash } from './textHash';
 import { readTimesRecord, timesPath } from './transcriptTimesFiles';
@@ -58,10 +59,6 @@ interface BackupEntry {
 }
 
 const read = (f: string): string | null => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
-/** `<stamp>__<title>__<event id>`: the ids that can be. With three underscores the third is the title's last character or the id's first; Drive knows which. */
-const idsOf = (stem: string): string[] => { const i = stem.lastIndexOf('__'); return i < 0 ? [] : [stem.slice(i + 2), ...(stem[i - 1] === '_' ? [stem.slice(i + 1)] : [])]; };
-/** The backups of both are in one folder. */
-const folderOf = (id: string): string => safe(id).replace(/^_+(?=.)/, '');
 const safe = (s: string): string => s.replace(/[^A-Za-z0-9._@-]+/g, '-').slice(0, 200) || 'unknown';
 const PROBES = 4;
 
@@ -72,7 +69,7 @@ function writeWhole(file: string, text: string): void {
 
 /** Keep `text` as it is now, and read it back: without a copy nothing is written. */
 function backUp(deps: FixTimesDeps, e: Omit<BackupEntry, 'v' | 'at' | 'file' | 'before'>, text: string): void {
-  const dir = path.join(deps.backupDir, folderOf(e.eventId ?? e.stem ?? 'unknown'));
+  const dir = path.join(deps.backupDir, safe(e.eventId ?? e.stem ?? 'unknown'));
   fs.mkdirSync(dir, { recursive: true });
   const at = deps.now().toISOString(), before = textHash(text);
   const file = `${at.replace(/[:.]/g, '-')}.${e.where}${e.accountId ? `.${safe(e.accountId)}` : ''}.${before.slice(0, 12)}.txt`;
@@ -87,7 +84,7 @@ async function each<T>(items: T[], limit: number, fn: (x: T) => Promise<void>): 
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (next < items.length) await fn(items[next++]); }));
 }
 
-interface Take { stem: string; base: string; audioFile: string; eventId: string | null; ids: string[]; row?: FixRow; bytes: number; map: TimeMap | null; text: string; decoded: string; record: TimesRecord | null; verdict: Verdict | { kind: 'skip' | 'fine'; why: string } }
+interface Take { stem: string; base: string; audioFile: string; eventId: string | null; bytes: number; map: TimeMap | null; text: string; decoded: string; record: TimesRecord | null; verdict: Verdict | { kind: 'skip' | 'fine'; why: string } }
 
 const asRow = (v: Take['verdict']): Pick<FixRow, 'outcome' | 'why' | 'lines' | 'lastShiftSec' | 'maxShiftSec'> => (v.kind === 'fix'
   ? { outcome: 'fix', lines: v.record.real.length, lastShiftSec: Math.round(v.lastShiftSec), maxShiftSec: Math.round(v.maxShiftSec) }
@@ -102,12 +99,12 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
     return !report.stopped;
   };
 
-  const busy = (t: Take): boolean => [...t.ids, null].some((id) => deps.busy(t.audioFile, id));
+  const busy = (t: Take): boolean => [t.eventId, null].some((id) => deps.busy(t.audioFile, id));
 
   // 1. This Mac's recordings.
   const takes: Take[] = [];
   const stems = fs.existsSync(deps.recordingsDir) ? fs.readdirSync(deps.recordingsDir).filter((n) => n.endsWith('.m4a')).map((n) => n.slice(0, -4)).sort() : [];
-  await each(stems.filter((s) => !only || only.has(s) || idsOf(s).some((x) => only.has(x))), PROBES, async (stem) => {
+  await each(stems.filter((s) => !only || only.has(s) || only.has(eventIdInName(s) ?? '')), PROBES, async (stem) => {
     const base = path.join(deps.recordingsDir, stem), audioFile = `${base}.m4a`, body = fs.existsSync(`${base}.transcript.txt`) ? fs.readFileSync(`${base}.transcript.txt`) : null;
     if (!body || report.stopped) return;
     const text = body.toString('utf8'), record = readTimesRecord(base), p = await deps.probe(audioFile), map = p && timeMap(p);
@@ -117,11 +114,11 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
         : !Buffer.from(text).equals(body) ? { kind: 'skip', why: 'not-utf8' }
           : !map ? { kind: 'skip', why: 'unreadable-audio' }
             : judgeTranscript(text, map, { record, at, gapCut: has('gaps.json') });
-    takes.push({ stem, base, audioFile, eventId: idsOf(stem).find((x) => only?.has(x)) ?? idsOf(stem)[0] ?? null, ids: idsOf(stem), bytes: fs.statSync(audioFile).size, map, text, decoded: onDecodedClock(text, record), record, verdict });
+    takes.push({ stem, base, audioFile, eventId: eventIdInName(stem), bytes: fs.statSync(audioFile).size, map, text, decoded: onDecodedClock(text, record), record, verdict });
   });
   takes.sort((a, b) => a.stem.localeCompare(b.stem));
   for (const t of takes) {
-    const row = t.row = add({ eventId: t.eventId, stem: t.stem, where: 'local', ...asRow(t.verdict) });
+    const row = add({ eventId: t.eventId, stem: t.stem, where: 'local', ...asRow(t.verdict) });
     if (t.verdict.kind !== 'fix' || !mayWrite()) continue;
     const file = `${t.base}.transcript.txt`;
     try {
@@ -144,18 +141,17 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
   }
 
   // 2. The transcripts on Drive.
-  const ids = only && new Set([...only, ...takes.flatMap((t) => t.ids)]);
+  const ids = only && new Set([...only, ...takes.flatMap((t) => t.eventId ?? [])]);
   const archived = await deps.drive.transcripts(ids ?? undefined);
   for (const a of archived) {
     const row = add({ eventId: a.eventId, stem: null, where: 'drive', accountId: a.accountId, outcome: 'skip' });
     if ('error' in a) { Object.assign(row, { outcome: 'failed', why: a.error }); continue; }
     try {
-      const mine = takes.filter((t) => t.ids.includes(a.eventId));
+      const mine = takes.filter((t) => t.eventId === a.eventId);
       // Its text without the stamps, too: fixed here in an earlier run that did not get as far as Drive.
       const take = mine.find((t) => t.text === a.text || t.decoded === a.text) ?? mine.find((t) => a.takeBytes !== null && t.bytes === a.takeBytes && t.map);
       const own = !!take && (take.text === a.text || take.decoded === a.text);
       row.stem = take?.stem ?? null;
-      if (own && take!.row) take!.row.eventId = a.eventId;
       let v: Take['verdict'];
       if (a.hidden) v = { kind: 'skip', why: 'part-of-a-merge' };
       // This Mac's own part has a marker beside it (`merged-into`); any other could be one.
@@ -205,7 +201,7 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
 
 /** Put one event's transcripts back as they were before they were fixed: here, and on Drive. Only over the text the fix wrote. */
 export async function restoreTimes(deps: FixTimesDeps, eventId: string): Promise<FixRow[]> {
-  const dir = path.join(deps.backupDir, folderOf(eventId));
+  const dir = path.join(deps.backupDir, safe(eventId));
   const rows: FixRow[] = [];
   const entries = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((n) => n.endsWith('.json')).sort().reverse().flatMap((n) => {
     try { const e = JSON.parse(read(path.join(dir, n)) ?? '') as BackupEntry; if (e.v === 1) return [e]; } catch { /* said below */ }

@@ -175,6 +175,7 @@ export async function diagnoseDetection() { return {}; }
 export function extractMeetCode(url) { return meetCodeOf(url); }
 export async function probeMeetCodeOpen() { return false; }
 export async function probeRoomTabs() { return null; }
+export async function probeMeetWindowTitles() { return null; }
 globalThis.__fire = (s) => { current = { lastProbedAt: Date.now(), roomCode: null, roomTab: null, ...s }; for (const cb of subs) cb(current); };
 `),
     './micUsage': stub('micUsage.mjs', `

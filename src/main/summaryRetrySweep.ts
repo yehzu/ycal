@@ -7,6 +7,7 @@
 // retry, and what a retry is allowed to change in the recorder's state.
 
 import { titleFromSafeName } from '@shared/continuousRecording';
+import { eventIdInName } from '@shared/recordingName';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { RecordingStatus } from '@shared/types';
@@ -69,9 +70,7 @@ export function awaitsOwnSummary(audioFile: string): boolean {
 }
 
 function eventIdFromAudioFile(audioFile: string): string | null {
-  const base = path.basename(audioFile, '.m4a');
-  const sep = base.lastIndexOf('__');
-  return sep >= 0 ? base.slice(sep + 2) : null;
+  return eventIdInName(path.basename(audioFile, '.m4a'));
 }
 
 function titleFromAudioFile(audioFile: string): string {

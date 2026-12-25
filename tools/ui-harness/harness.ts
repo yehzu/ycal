@@ -182,6 +182,7 @@ async function boot(): Promise<void> {
     onStatus: (st) => { for (const fn of batchListeners) fn(st); },
   });
 
+  let micSwitch = false;
   const impl: Record<string, (...a: Json[]) => unknown> = {
     isConfigured: () => Promise.resolve(true),
     listAccounts: () => Promise.resolve(data.accounts),
@@ -340,6 +341,8 @@ async function boot(): Promise<void> {
     recorderListRecent: () => Promise.resolve([]),
     meetingArchiveList: () => ok({ archives: [] }),
     updateGetStatus: () => Promise.resolve({ state: 'idle' }),
+    micSwitchGet: () => Promise.resolve(micSwitch),
+    micSwitchSet: (on: boolean) => { micSwitch = on; return Promise.resolve(micSwitch); },
   };
 
   // ?connectors=on|new|nokey: messages from an intent (connectors.ts), filed
@@ -361,7 +364,7 @@ async function boot(): Promise<void> {
   const backend = (window as unknown as { __ycalBackend?: (m: string, ...a: Json[]) => Promise<unknown> }).__ycalBackend;
   if (backend) {
     ui = { ...ui, ...(await backend('ui')) as Json };
-    for (const m of ['listAccounts', 'listCalendars', 'listEvents', 'calendarWriteStatus', 'calendarReply', 'calendarRepliesMissed', 'calendarCreate', 'calendarEdit', 'calendarGuests']) impl[m] = (...a) => backend(m, ...a);
+    for (const m of ['listAccounts', 'listCalendars', 'listEvents', 'calendarWriteStatus', 'calendarReply', 'calendarFollowing', 'calendarRepliesMissed', 'calendarCreate', 'calendarEdit', 'calendarGuests']) impl[m] = (...a) => backend(m, ...a);
     impl.onCalendarReplyMissed = (fn) => { window.addEventListener('ycal-reply-missed', fn); return () => window.removeEventListener('ycal-reply-missed', fn); };
     const keep = impl.setUiSettings;
     impl.setUiSettings = async (next) => { await backend('setUiSettings', next); return keep(next); };

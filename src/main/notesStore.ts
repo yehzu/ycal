@@ -25,10 +25,13 @@
 // That split is deliberate: reprocessing a recording regenerates the base
 // note without ever clobbering the user's corrections.
 
-import { SYSTEM_AUDIO_NOTICE } from '@shared/systemAudioGap';
+import { REMOVED_LINES_NOTICE, removedLinesIn } from '@shared/playbackCheck';
+import { AUDIO_NOTICES } from '@shared/systemAudioGap';
+import { noSoundOf, noSoundPath } from './soundCheck';
 import { isMeetImportTake } from './meetImport';
 import { markMeetImportDeclined } from './meetImportDrive';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
+import { eventIdSeparator } from '@shared/recordingName';
 import { recordingDurationSec, transcriptEndSec } from '@shared/recordingDuration';
 import { isAdhocRecordingId } from '@shared/noteEvent';
 import { accountsFileReadable } from './tokenStore';
@@ -113,7 +116,7 @@ function parseBaseName(
   baseName: string,
 ): { startedAt: number | null; title: string | null } {
   const first = baseName.indexOf('__');
-  const last = baseName.lastIndexOf('__');
+  const last = eventIdSeparator(baseName);
   let title: string | null = null;
   if (first >= 0 && last > first) {
     title = baseName.slice(first + 2, last).replace(/-+/g, ' ').trim() || null;
@@ -347,8 +350,8 @@ function parseSummaryMarkdown(md: string): ParsedSummary {
   const sections: Array<{ head: string; body: string }> = [];
   let cur: { head: string; body: string } | null = null;
   for (const raw of md.split(/\r?\n/)) {
-    // post-meet.sh's line above the note is about the recording, not a point of it.
-    if (raw.startsWith(SYSTEM_AUDIO_NOTICE)) continue;
+    // post-meet.sh's lines above the note are about the recording, not points of it.
+    if ([...AUDIO_NOTICES, REMOVED_LINES_NOTICE].some((x) => raw.startsWith(x))) continue;
     const hm = raw.match(/^#{1,6}\s+(.*)$/);
     if (hm) {
       cur = { head: hm[1].trim(), body: '' };
@@ -641,6 +644,7 @@ export async function getNote(
   const entries = getEffectiveEntries(eventId);
 
   const { lines, labels } = parseTranscript(transcript || '');
+  const linesLeftOut = removedLinesIn(transcript || '');
 
   const noteJson = noteBody ? parseNoteJson(noteBody) : null;
 
@@ -704,6 +708,7 @@ export async function getNote(
   );
   const title = (meta?.title || src?.titleFromName || 'Untitled meeting').trim();
   const pendingTermCount = terms.length;
+  const noSound = src?.audioFile ? noSoundOf(src.audioFile) : undefined;
   const merged = src?.audioFile ? mergedParts(src.audioFile.replace(/\.m4a$/, '')) : null;
   const outside = merged && src?.audioFile ? takesOutside(src.audioFile) : [];
   const hasTranscript = !!(src?.hasTranscript || transcript);
@@ -743,7 +748,9 @@ export async function getNote(
     ...(opts.markdown ? { glossaryFixes: glossaryFixesFor([...summary, ...decisions, ...actions.map((a) => a.text)], terms, entries) } : {}),
     ...(opts.markdown && meName ? { meName } : {}),
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
+    ...(noSound ? { noSound } : {}),
     ...(merged ? { merged } : {}),
+    ...(linesLeftOut.length ? { linesLeftOut } : {}),
     ...(outside.length ? { outside, outsideCount: outside.length } : {}),
     ...(noteJson && parseIntentGuesses(noteJson.intents).length
       ? { intentGuesses: parseIntentGuesses(noteJson.intents) } : {}),
@@ -987,7 +994,7 @@ function buildLocalSummary(
   const noteFile = r.audioFile.replace(/\.m4a$/, '.note.json');
   let updatedAt = r.modifiedAt;
   // times.json: a transcript whose times were corrected keeps its own date.
-  for (const f of [r.transcriptFile, r.summaryFile, noteFile, r.audioFile.replace(/\.m4a$/, '.times.json')]) {
+  for (const f of [r.transcriptFile, r.summaryFile, noteFile, r.audioFile.replace(/\.m4a$/, '.times.json'), noSoundPath(r.audioFile)]) {
     try { if (f) updatedAt = Math.max(updatedAt, fs.statSync(f).mtimeMs); } catch { /* absent */ }
   }
   const { speakerInitials, pendingTermCount, status, intentGuesses, summaryHead } = rowSignals(
@@ -1015,6 +1022,7 @@ function buildLocalSummary(
     hue: stableHue(r.eventId!),
     ...(intentGuesses ? { intentGuesses } : {}),
     ...(summaryHead ? { summaryHead } : {}),
+    ...(r.noSound ? { noSound: r.noSound } : {}),
     ...(isMeetImportTake(r.audioFile) ? { origin: MEET_IMPORT_ORIGIN } : {}),
   };
 }
