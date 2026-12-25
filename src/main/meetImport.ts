@@ -13,6 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { eventIdInName } from '@shared/recordingName';
 import {
   MEET_IMPORT_CLAIM_TTL_MS, MEET_IMPORT_HEARTBEAT_MS, MEET_IMPORT_LOOKBACK_MS, MEET_IMPORT_MIN_AGE_MS, MEET_IMPORT_ORIGIN,
   claimFileName, claimNamePrefix, claimsToPrune, doneClaim, failedClaim, judgeClaims, judgeEligibility,
@@ -489,7 +490,7 @@ export function createMeetImporter(deps: MeetImportDeps) {
       if (!n.endsWith('.meet-import.json')) continue;
       const base = n.slice(0, -'.meet-import.json'.length);
       const audio = path.join(deps.recordingsDir, `${base}.m4a`);
-      const eventId = base.slice(base.lastIndexOf('__') + 2);
+      const eventId = eventIdInName(base) ?? base;
       if (running.has(eventId) || deps.inPipeline(eventId)) continue;
       const has = (suffix: string) => fs.existsSync(path.join(deps.recordingsDir, base + suffix));
       if (has('.post-pending.json') || has('.upload-pending.json')) continue;

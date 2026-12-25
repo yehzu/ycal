@@ -46,6 +46,7 @@ import {
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { additionProblem, firstLines } from '@shared/mergeEdits';
 import { mergeIdOf } from '@shared/noteMerge';
+import { eventIdInName, eventIdSeparator } from '@shared/recordingName';
 import { textHash } from './textHash';
 import type { SummaryPendingMarker } from '@shared/summaryRetry';
 import { isMeetImportTake } from './meetImport';
@@ -83,7 +84,7 @@ export function loadSegments(dir: string): SegmentFile[] {
   const out: SegmentFile[] = [];
   for (const name of names) {
     if (!name.endsWith('.m4a')) continue;
-    const sep = name.lastIndexOf('__');
+    const sep = eventIdSeparator(name);
     if (sep < 0) continue;
     const audioFile = path.join(dir, name);
     const base = audioFile.replace(/\.m4a$/, '');
@@ -837,7 +838,7 @@ const orphaned = (m: Record<string, unknown>, dir: string): boolean =>
  * event's own take under an ad-hoc one: that event would show no note at all.
  */
 const inChosenMerge = (key: string, m: Record<string, unknown>, dir: string): boolean =>
-  typeof m.primaryKey === 'string' && isAdHocId(key.slice(key.lastIndexOf('__') + 2))
+  typeof m.primaryKey === 'string' && isAdHocId(eventIdInName(key) ?? '')
     && hasMergeEdits(path.join(dir, m.primaryKey)) && previousMemberKeys(readJson(path.join(dir, `${m.primaryKey}.merge.json`))).includes(key);
 
 /**
