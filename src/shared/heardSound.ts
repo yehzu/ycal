@@ -19,11 +19,12 @@ const ABOVE_FLOOR_DB = 10;
 const FAINTEST_DB = -50;
 /** Under this much sound there is nothing to write down. Measured on 260 real
  *  recordings (2026-12-25): clips of a stuck capture have up to 21 s, the
- *  quietest meeting with a usable transcript 30 s. */
+ *  quietest meeting with a usable transcript 38 s. Between them, one at 30 s
+ *  whose transcript was mostly invented: this lets that kind through. */
 const ENOUGH_SEC = 25;
 /** In a long recording also this share of it, so the coughs and doors of an
  *  empty room do not add up to a meeting over an hour or two (that same
- *  meeting: 4 %). */
+ *  meeting: 4.5 %). */
 const ENOUGH_SHARE = 0.02;
 
 /** Seconds in which something stood out from the noise, for one channel. */
