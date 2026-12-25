@@ -43,6 +43,7 @@
     "test:grace-relaunch": "node tests/grace-relaunch/check.mjs",
     "test:quiet-meeting": "node tests/quiet-meeting/check.mjs",
     "test:quiet-meeting-ui": "node tests/quiet-meeting/ui.mjs",
+    "test:invented-text": "node tests/invented-text/unchanged.mjs",
     "test:quit-resume": "node tests/quit-resume/check.mjs",
     "test:stop-in-call": "node tests/stop-in-call/check.mjs",
     "test:meet-import": "node tests/meet-import/check.mjs && node tests/meet-import/pipeline.mjs",
