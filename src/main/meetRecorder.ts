@@ -47,6 +47,7 @@ import { readRecorderFfmpegLine, recorderFfmpegNotice } from '@shared/recorderFf
 import { archivedTranscriptName, archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, NobodysNote, otherMacsMergedNote, otherMacsNote, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { isMeetImportTake } from './meetImport';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
+import { eventIdInName, eventIdSeparator } from '@shared/recordingName';
 import { listAccounts } from './tokenStore';
 import {
   applyGlossaryToSummaryPrompt, buildRuntimeFiles, getEffectiveEntries,
@@ -939,10 +940,8 @@ export function listRecentRecordings(limit = 50): RecentRecording[] {
       // everything after the FINAL `__` — and crucially we can't use a
       // [^_]+ regex because recurring-event ids include the instance
       // timestamp suffix (e.g. `abc123_20260520T023000Z`), which has
-      // its own underscore. Slicing from the last `__` is unambiguous
-      // since titles get tr'd to [A-Za-z0-9-] before going in.
-      const sep = baseName.lastIndexOf('__');
-      const eventId = sep >= 0 ? baseName.slice(sep + 2) : null;
+      // its own underscore, and some ids start with one (recordingName.ts).
+      const eventId = eventIdInName(baseName);
       const transcriptFile = `${base}.transcript.txt`;
       const summaryFile = `${base}.summary.md`;
       results.push({
@@ -988,7 +987,7 @@ export function deleteLocalRecording(
   let entries: string[] = [];
   try { entries = fs.readdirSync(dir); } catch { /* dir missing — nothing local */ }
   for (const name of entries) {
-    const sep = name.lastIndexOf('__');
+    const sep = eventIdSeparator(name);
     if (sep < 0) continue;
     // Everything after the final `__`, up to the first `.`, is the eventId
     // (recurring-instance suffixes use `_`, not `.`, so this is exact).
@@ -5006,9 +5005,7 @@ function shortFailureReason(message: string): string {
 }
 
 function eventIdFromAudioFile(audioFile: string): string | null {
-  const base = path.basename(audioFile, '.m4a');
-  const sep = base.lastIndexOf('__');
-  return sep >= 0 ? base.slice(sep + 2) : null;
+  return eventIdInName(path.basename(audioFile, '.m4a'));
 }
 
 // `<stamp>__<safe-title>__<eventId>` — the safe title had spaces turned

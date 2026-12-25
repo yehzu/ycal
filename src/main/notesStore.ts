@@ -30,6 +30,7 @@ import { AUDIO_NOTICES } from '@shared/systemAudioGap';
 import { isMeetImportTake } from './meetImport';
 import { markMeetImportDeclined } from './meetImportDrive';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
+import { eventIdSeparator } from '@shared/recordingName';
 import { recordingDurationSec, transcriptEndSec } from '@shared/recordingDuration';
 import { isAdhocRecordingId } from '@shared/noteEvent';
 import { accountsFileReadable } from './tokenStore';
@@ -114,7 +115,7 @@ function parseBaseName(
   baseName: string,
 ): { startedAt: number | null; title: string | null } {
   const first = baseName.indexOf('__');
-  const last = baseName.lastIndexOf('__');
+  const last = eventIdSeparator(baseName);
   let title: string | null = null;
   if (first >= 0 && last > first) {
     title = baseName.slice(first + 2, last).replace(/-+/g, ' ').trim() || null;
