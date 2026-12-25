@@ -374,7 +374,7 @@ function RecordingRow({
       <div className="pp-row b-pr2">
         <span className="pi b-rec-ic"><Icon name="rec" size={14} /></span>
         <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{ color: '#c4451a' }} title={recording?.error ?? (pastRec?.noSound ? `${whyNoSound(pastRec.noSound).title} ${whyNoSound(pastRec.noSound).text} The audio is on this Mac.` : undefined)}>
+          <span style={{ color: '#c4451a' }} title={recording?.error ?? (pastRec?.noSound?.repeated ? `${whyNoSound(pastRec.noSound).title} ${whyNoSound(pastRec.noSound).text} The audio is on this Mac.` : 'Nobody was heard in this recording, so it was not transcribed or uploaded. The audio is on this Mac.')}>
             ✗ No sound · not transcribed
           </span>
           <button

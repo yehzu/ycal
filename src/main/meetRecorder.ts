@@ -107,7 +107,7 @@ import {
 } from '@shared/systemAudioGap';
 import { remapCutTranscriptFile } from './gapCutFiles';
 import { enoughSound, type NoSound } from '@shared/heardSound';
-import { isInvented, type HeardOn } from '@shared/inventedText';
+import { isInvented, isOneLine, type HeardOn } from '@shared/inventedText';
 import { inventedTranscriptPath, markNoSound, measureSound, noSoundOf, repeatedIn } from './soundCheck';
 import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, keepsOffOthers, localMerges, noteMergeAccount, ownTranscripts, rememberSent, replacesOthers, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedNoteIsUp, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
@@ -4003,18 +4003,19 @@ async function postProcess(
           try { await run({ ...envExtras, YCAL_TRANSCRIPT_ONLY: '1' }); } catch (e) { failure = e ?? new Error('post-meet.sh failed'); }
           const r = repeatedIn(audioFile, check.on);
           const share = `${r.times} of ${r.lines} lines (${r.lines ? Math.round((100 * r.times) / r.lines) : 0}%) on the ${check.on} channel are the same`;
+          const beside = isOneLine(r) ? ` (beside them ${r.beside.once} of ${r.beside.lines} lines are words said once)` : '';
           if (isInvented(r)) {
-            rlog(`inventedText(${eventId}) ${share} → no summary, no upload`);
+            rlog(`inventedText(${eventId}) ${share} → no summary, no upload${beside}`);
             invented = true;
             // All of it before the post-pending marker goes: a quit in here
             // has it transcribed and read again, never forgotten.
             fs.renameSync(audioFile.replace(/\.m4a$/, '.transcript.txt'), inventedTranscriptPath(audioFile));
-            setAside(recordings.get(eventId), audioFile, { ranSec: check.ranSec, heardSec: check.heardSec, repeated: r },
+            setAside(recordings.get(eventId), audioFile, { ranSec: check.ranSec, heardSec: check.heardSec, repeated: { times: r.times, lines: r.lines } },
               `The transcript was the same line over and over (${r.times} of ${r.lines}), as noise gives. Audio file kept at ${audioFile}.`,
               'yCal · nothing usable in the recording', `${title || 'meeting'} — the transcript was the same line over and over, so there is no note. File kept locally, not uploaded.`);
             return null;
           }
-          rlog(`inventedText(${eventId}) ${share} → ${failure ? 'the run failed' : 'summarizing'}`);
+          rlog(`inventedText(${eventId}) ${share} → ${failure ? 'the run failed' : 'summarizing'}${beside}`);
           if (failure) throw failure;
         }
         // The word list was applied to that transcript; twice could change it again.

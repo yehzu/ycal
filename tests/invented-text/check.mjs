@@ -38,6 +38,7 @@ const SCENARIOS = {
     return { aside, failed, transcript: w.text(`${w.base}.transcript.txt`), after: w.MR.listRecentRecordings()[0] };
   },
   'dead channel': async (w) => { w.say(file(talk(20).flatMap((l, i) => [l, loop(20, 'Other')[i]]))); audio(w.m4a, 'quiet'); w.stopped(); await w.MR.resumeQuitTakes(w.now); },
+  'talk beside it': async (w) => { w.say(file(talk(8), loop(5, 'Me', 'ok'), talk(20, 'Other'))); audio(w.m4a, 'quiet'); w.stopped(); await w.MR.resumeQuitTakes(w.now); },
   'summary fails': async (w) => { w.say(SPEECH); w.ctl('fail-summary'); audio(w.m4a, 'quiet'); w.stopped(); await w.MR.resumeQuitTakes(w.now); },
   'noise, and the run fails': async (w) => { w.say(NOISE); w.ctl('fail-late'); audio(w.m4a, 'quiet'); w.stopped(); await w.MR.resumeQuitTakes(w.now); },
   'speech, and the run fails': async (w) => { w.say(SPEECH); w.ctl('fail-late'); audio(w.m4a, 'quiet'); w.stopped(); await w.MR.resumeQuitTakes(w.now); },
@@ -93,11 +94,27 @@ const I = await load('src/shared/inventedText.ts'), H = await load('src/shared/h
   is('exactly three in ten', judge(file(talk(14), loop(6))), 6, 20, true);
   const both = file(talk(20), loop(20, 'Other'));
   is('the other channel is dead and repeats itself: not asked', judge(both), 1, 20, false);
-  is('…unless that is the one the sound was on', judge(both, { on: 'system' }), 20, 20, true);
+  is('…unless that is the one the sound was on', judge(file(talk(4), loop(20, 'Other')), { on: 'system' }), 20, 20, true);
   is('Me?, Room·1 and Unsure are the microphone too', judge(file(loop(2), loop(2, 'Me?'), loop(2, 'Room·1'), loop(2, 'Unsure'), talk(9, 'SPK1'))), 8, 8, true);
   is('room mode: every line is the microphone\'s', judge(file(talk(4, 'SPK1'), loop(8, 'Other')), { room: true }), 8, 12, true);
   is('nothing on the channel the sound was on: all lines count', judge(file(loop(7, 'Other'))), 7, 7, true);
   is('no lines at all', judge(''), 0, 0, false);
+  // At the edge of the rule itself.
+  is('5 of 17 is 29 %: not yet', judge(file(talk(12), loop(5))), 5, 17, false);
+  is('5 of 16 is 31 %', judge(file(talk(11), loop(5))), 5, 16, true);
+  is('4 of 5 is too few times', judge(file(talk(1), loop(4))), 4, 5, false);
+  // Somebody talking beside it.
+  const oks = [...talk(8), ...loop(5, 'Me', 'ok')], said = (n) => talk(n, 'Other'), again = (n) => loop(n, 'Other');
+  is('the others talk, the user says "ok" 5 times in 13', judge(file(oks, said(100))), 5, 13, false);
+  is('…but the other channel is one line too', judge(file(oks, again(100))), 5, 13, true);
+  is('half of the other channel is talk', judge(file(oks, said(10), again(10))), 5, 13, false);
+  is('…just under half', judge(file(oks, said(10), again(11))), 5, 13, true);
+  is('…a handful of lines, all different', judge(file(oks, said(9))), 5, 13, true);
+  is('…different every time, but no words', judge(file(oks, Array.from({ length: 30 }, (_, i) => `${stamp(i)} Other: [sound ${i}] (music ${i})`))), 5, 13, true);
+  is('…lines the script folded are counted there too', judge(file(oks, said(12), again(1)), { speakersLog: 'repeat-collapse system 00:10-02:00 30 identical lines kept 1 “please confirm your number”' }), 5, 13, true);
+  is('the sound was on the system channel: the microphone is the other one', judge(file(talk(30), again(9)), { on: 'system' }), 9, 9, false);
+  is('room mode, a roll call: "here" 8 times in 20, the rest is talk', judge(file(talk(12, 'SPK1'), loop(8, 'SPK2', '到')), { room: true }), 8, 20, false);
+  is('…the rest repeats itself as well', judge(file(loop(6, 'SPK1', 'one'), loop(6, 'SPK1', 'two'), loop(8, 'SPK2', '到')), { room: true }), 8, 20, true);
   const why = H.whyNoSound({ at: 1, ranSec: 600, heardSec: 40, repeated: { times: 9, lines: 21 } }), silent = H.whyNoSound({ at: 1, ranSec: 600, heardSec: 3 });
   check('the app says which of the two it was', /9 of 21/.test(why.text) && !/silent/.test(why.title) && /silent/.test(silent.title), { why, silent });
   is('gap marks are not lines', judge(file(Array(9).fill('[gap 10:00–10:05] system audio missing, mic only'), talk(3))), 1, 3, false);
@@ -147,6 +164,11 @@ const has = (r, ext) => !!r?.files?.includes(ext);
     && r.transcript === NOISE && !has(r, '.invented-transcript.txt') && r.after.hasTranscript === true, r);
 }
 check('dead channel: a good microphone transcript beside it gets its note', kinds(R['dead channel']) === 'TS' && R['dead channel'].uploads.length === 1 && R['dead channel'].state === 'done', R['dead channel']);
+{
+  const r = R['talk beside it'];
+  check('"ok" over and over while the others talk: gets its note, and the log says why',
+    kinds(r) === 'TS' && r.uploads.length === 1 && r.state === 'done' && !has(r, '.no-sound.json') && /5 of 13 lines \(38%\).* → summarizing \(beside them 20 of 20 lines are words said once\)/.test(r.log[0]), r);
+}
 {
   const r = R['summary fails'];
   check('speech, and the summary fails: the transcript is uploaded and the summary tried again later, as ever',

@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { LEVEL_WINDOW_MS, heardIn, type HeardSound, type NoSound } from '@shared/heardSound';
-import { mostRepeated, type HeardOn, type Repeated } from '@shared/inventedText';
+import { mostRepeated, type HeardOn, type Read } from '@shared/inventedText';
 
 const RATE = 8000;
 const SILENCE_DB = -120;
@@ -61,9 +61,9 @@ const besides = (audioFile: string, ext: string): string => audioFile.replace(/\
 const read = (file: string): string => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
 
 /** The most frequent line of a recording's transcript, as post-meet.sh left it. */
-export function repeatedIn(audioFile: string, on: HeardOn): Repeated {
+export function repeatedIn(audioFile: string, on: HeardOn): Read {
   const transcript = read(besides(audioFile, '.transcript.txt'));
-  if (!transcript.trim()) return { times: 0, lines: 0 };
+  if (!transcript.trim()) return { times: 0, lines: 0, beside: { once: 0, lines: 0 } };
   let room = false;
   try { room = (JSON.parse(read(besides(audioFile, '.speakers.json'))) as { mode?: string }).mode === 'room'; } catch { /* none */ }
   return mostRepeated(transcript, { on, room, speakersLog: read(besides(audioFile, '.speakers.log')) });
