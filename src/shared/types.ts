@@ -515,6 +515,8 @@ export interface RecentRecording {
   transcriptFile: string | null;
   modifiedAt: number;      // epoch ms
   sizeBytes: number;
+  // Set aside as silent, not transcribed (show it with showsNoSound).
+  noSound?: import('./heardSound').NoSound;
 }
 
 // One in-flight or recently-finished recording. The recorder maintains
@@ -580,6 +582,9 @@ export interface RecordingStatus {
   // the menu bar says so for a while instead of just dropping the dot.
   stoppedItselfAt?: number;
   error?: string;
+  // 'failed' because nobody was heard in it; the file is kept, and can be
+  // transcribed by hand.
+  noSound?: true;
   // True when the user started this recording themselves (popover/tray)
   // rather than the auto-recorder. Manual recordings are the user's to
   // run: the active-Meet detector must NOT auto-stop them (in-room or
@@ -1370,6 +1375,9 @@ export interface MeetingNoteSummary {
   // A merged note: how many recordings of its event are not in it (recorded
   // after the merge, or left out). They are on this Mac only. Absent = none.
   outsideCount?: number;
+  // This Mac's recording was set aside as silent, not transcribed (show it
+  // with showsNoSound: another Mac's transcript may be there all the same).
+  noSound?: import('./heardSound').NoSound;
   // A merged note whose recordings are on another Mac: only there can it be
   // unmerged.
   mergedOn?: { hostname: string };

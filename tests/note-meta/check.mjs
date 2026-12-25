@@ -59,6 +59,7 @@ const localDate = (ms) => { const d = new Date(ms); const p = (n) => String(n).p
 function stub(o = {}) {
   const calls = { metaFetch: 0 };
   globalThis.__stub = {
+    noSoundOf: () => undefined, noSoundPath: (f) => `${f}.no-sound.json`,
     userData: tmp,
     isDemoMode: () => false, demoNote: () => null, demoNotes: () => [],
     listRecentRecordings: () => o.recents ?? [], recordingsDir: () => tmp,
