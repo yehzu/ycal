@@ -324,6 +324,9 @@ export function remapCutTranscript(
   cuts: ReadonlyArray<{ start: number; end: number }>,
   startedAtMs: number,
   tzOffsetMin: number,
+  // Second of the cut copy → second of the recording, when it has holes in it
+  // (transcriptTimes.ts): adding up the cuts is not enough then.
+  real?: (t: number) => number,
 ): string {
   const sorted = [...cuts].sort((a, b) => a.start - b.start);
   // Cut-copy time where each cut sits, and how much was removed before it.
@@ -334,7 +337,7 @@ export function remapCutTranscript(
   const out: string[] = [];
   let next = 0;
   const flushUpTo = (t: number): void => {
-    while (next < marks.length && marks[next].at <= t) {
+    while (next < marks.length && (real ? marks[next].cut.start <= real(t) : marks[next].at <= t)) {
       const c = marks[next].cut;
       out.push(`[gap ${clock(startedAtMs + c.start * 1000, tzOffsetMin)}–${clock(startedAtMs + c.end * 1000, tzOffsetMin)}]`);
       next += 1;
@@ -349,7 +352,7 @@ export function remapCutTranscript(
     flushUpTo(t);
     let shift = 0;
     for (const mk of marks) if (mk.at <= t) shift = mk.removedBefore + (mk.cut.end - mk.cut.start);
-    out.push(`[${stamp(t + shift, long)}] ${m[4]}`);
+    out.push(`[${stamp(real ? real(t) : t + shift, long)}] ${m[4]}`);
   }
   flushUpTo(Infinity);
   return out.join('\n') + '\n';

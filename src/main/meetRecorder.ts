@@ -106,6 +106,8 @@ import {
   MIC_GAP_MIN_MS, MIC_ONLY_MEAN_DB_THRESHOLD, STOPPED_NOTICE_MS, SYSTEM_AUDIO_GAP_MIN_MS, gapsOfRecording, judgeMicOnlyNotice, micLostToTell, parseSystemAudioLog, startedOnAnotherMic, systemAudioMarks, systemAudioMissingWithin, type AudioGap,
 } from '@shared/systemAudioGap';
 import { remapCutTranscriptFile } from './gapCutFiles';
+import { decodedTranscriptFile, probePacketTimes, realTimesOf } from './transcriptTimesFiles';
+import { type PacketTimes, secondsTable, timeMap } from '@shared/transcriptTimes';
 import { enoughSound, type NoSound } from '@shared/heardSound';
 import { isInvented, isOneLine, type HeardOn } from '@shared/inventedText';
 import { inventedTranscriptPath, markNoSound, measureSound, noSoundOf, repeatedIn } from './soundCheck';
@@ -3835,6 +3837,8 @@ async function postProcess(
       let intentsBlockFile: string | null = null;
       let systemAudioFile: string | null = null;
       let transcribeCopy: { file: string; cuts: Array<{ start: number; end: number }> } | null = null;
+      let realTimesFile: string | null = null;
+      let packets: PacketTimes | null = null;
       let scriptStartedAt = 0;
       let scriptOk = false;
       let invented = false;
@@ -3896,6 +3900,20 @@ async function postProcess(
         transcribeCopy = (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
           () => prepareTranscribeCopy(eventId, audioFile))) ?? null;
         if (transcribeCopy) envExtras.YCAL_TRANSCRIBE_AUDIO = transcribeCopy.file;
+        // A recording with holes in it (up to 0.8.80): whisper's times are of
+        // the sound with the holes closed up. Its transcript gets the
+        // recording's times before anything reads it. No holes → no file,
+        // nothing changes. A gap-cut copy has a clock of its own: gapCutFiles.ts.
+        if (!summaryOnly) {
+          packets = await probePacketTimes(audioFile, buildScriptEnv());
+          const table = packets && !transcribeCopy ? secondsTable(timeMap(packets)) : null;
+          if (table) {
+            realTimesFile = `${audioFile.replace(/\.m4a$/, '')}.real-times.txt`;
+            fs.writeFileSync(realTimesFile, table);
+            envExtras.YCAL_REAL_TIMES = realTimesFile;
+            rlog(`postProcess(${eventId}) the recording has holes in it — transcript times moved to the recording's`);
+          }
+        }
         // Stretches where only the microphone, or only system audio, was
         // recorded: marked in the transcript and above the note. None → no
         // file, nothing changes.
@@ -4031,7 +4049,7 @@ async function postProcess(
         if (transcribeCopy && scriptStartedAt > 0) {
           try {
             remapCutTranscriptFile(audioFile, transcribeCopy.cuts, { since: scriptStartedAt,
-              startedAtMs: resolveOriginalStartedAt(eventId, audioFile), tzOffsetMin: -new Date().getTimezoneOffset() });
+              startedAtMs: resolveOriginalStartedAt(eventId, audioFile), tzOffsetMin: -new Date().getTimezoneOffset(), packets });
           } catch (e) { rlog(`gapCut(${eventId}) remap failed: ${e instanceof Error ? e.message : String(e)}`); }
         }
         // Re-process of a merge record (D): the fresh transcription is the
@@ -4057,6 +4075,7 @@ async function postProcess(
         if (voiceLibraryFile) { try { fs.unlinkSync(voiceLibraryFile); } catch { /* */ } }
         if (intentsBlockFile) { try { fs.unlinkSync(intentsBlockFile); } catch { /* */ } }
         if (systemAudioFile) { try { fs.unlinkSync(systemAudioFile); } catch { /* */ } }
+        if (realTimesFile) { try { fs.unlinkSync(realTimesFile); } catch { /* */ } }
         if (voiceprintOn) {
           try {
             // Vectors from diarization are moved into meeting-voices.json
@@ -4829,6 +4848,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       mergeRun: input.mergeRun,
       owed: input.owed,
       ownTranscripts: ownTranscripts(input.audioFile),
+      realTimes: realTimesOf(input.audioFile),
       ...(merged ? { beforeFirst: () => sayGoingUp(input.eventId, input.audioFile, account) } : {}),
       ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
@@ -5326,7 +5346,10 @@ export async function checkPlayback(target: string): Promise<{ eventId: string |
         },
       });
       if (!fs.existsSync(out)) throw new Error('the voices on the mic could not be told apart — an in-room or one-channel recording, or speaker separation failed');
-      return { eventId, title: titleFromAudioFile(audioFile), report: JSON.parse(fs.readFileSync(out, 'utf8')) as PlaybackReport };
+      const report = JSON.parse(fs.readFileSync(out, 'utf8')) as PlaybackReport;
+      const packets = await probePacketTimes(audioFile, buildScriptEnv()), map = packets && timeMap(packets);
+      if (map) for (const l of report.lines) l.off = Math.round(map.real(l.off / 1000) * 1000);   // as the note has it
+      return { eventId, title: titleFromAudioFile(audioFile), report };
     } finally {
       glossary.cleanup();
       if (library) { try { fs.unlinkSync(library); } catch { /* */ } }
@@ -5350,7 +5373,7 @@ async function backfillOneMeeting(job: { eventId: string; audioFile: string; mod
     const voices = path.join(tmp, 'voices.json');
     const offset = job.mode === 'room' ? 0 : Math.max(0, Math.round(Number(sp.merge?.offsetMs) || 0));
     await execScript([getDiarizeVenvPython(), DIARIZE_PY,
-      '--audio', wav, '--transcript', `${base}.transcript.txt`, '--out', path.join(tmp, 'discarded.txt'),
+      '--audio', wav, '--transcript', decodedTranscriptFile(base, path.join(tmp, 'transcript.txt')), '--out', path.join(tmp, 'discarded.txt'),
       '--sys-offset-ms', String(offset), '--voices-out', voices, '--voice-library', library,
       '--voice-mode', job.mode], { timeoutMs: postProcessTimeoutMs(job.audioFile) });
     if (!fs.existsSync(voices)) throw new Error('no voiceprints computed (see recorder.log)');
@@ -5362,3 +5385,11 @@ async function backfillOneMeeting(job: { eventId: string; audioFile: string; mod
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
+
+/** Is this recording being captured, processed or uploaded, or due to be? (fixTimesRunner.ts) */
+export function recordingBusy(audioFile: string, eventId: string | null): boolean {
+  const state = eventId ? recordings.get(eventId)?.state : undefined;
+  return state === 'recording' || state === 'processing' || state === 'uploading'
+    || fs.existsSync(postPendingPath(audioFile)) || fs.existsSync(pendingMarkerPath(audioFile));
+}
+export const isAnyRecordingLive = (): boolean => [...recordings.values()].some((r) => r.state === 'recording');
