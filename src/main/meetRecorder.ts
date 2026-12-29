@@ -27,6 +27,7 @@
 // transitions state.
 
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -44,7 +45,7 @@ import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady, noteRecorderFfmpeg } from './recorderSetup';
 import { readRecorderFfmpegLine, recorderFfmpegNotice } from '@shared/recorderFfmpeg';
-import { archivedTranscriptName, archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, NobodysNote, otherMacsMergedNote, otherMacsNote, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { type ArchivedFile, archivedFiles, archivedTranscriptName, archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, NobodysNote, otherMacsMergedNote, otherMacsNote, removeArchivedFiles, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { isMeetImportTake } from './meetImport';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 import { eventIdInName, eventIdSeparator } from '@shared/recordingName';
@@ -55,7 +56,7 @@ import {
 import { lookupPerson, loadPeopleText, parsePeople } from './peopleStore';
 import { DEFAULT_SUMMARY_PROMPT } from '@shared/recorderPrompt';
 import {
-  dropMeetingVoices, ingestVoicesSidecar, isVoiceprintEnabled, voicesForMeeting, writeLibrarySnapshot,
+  dropMeetingVoices, hasMeetingVoices, ingestVoicesSidecar, isVoiceprintEnabled, voicesForMeeting, writeLibrarySnapshot,
   writeSummaryVoicesFile,
 } from './voiceprintStore';
 import { VOICE_MEETING_RETAIN_DAYS } from '@shared/voiceprint';
@@ -108,7 +109,7 @@ import {
 import { remapCutTranscriptFile } from './gapCutFiles';
 import { decodedTranscriptFile, probePacketTimes, realTimesOf } from './transcriptTimesFiles';
 import { MIN_SHIFT_SEC, type PacketTimes, secondsTable, timeMap } from '@shared/transcriptTimes';
-import { type AudioPort, finishSplits, originalsAfterDelete, planUnsplit, relabelled, settleSplitEdits, splitOf, splitRecording, splitRecords, splitsUnfinished, undoingEvents, unsplitRecording } from './recordingSplit';
+import { type AudioPort, ORIGINALS, finishSplits, originalsAfterDelete, planUnsplit, relabelled, settleSplitEdits, splitOf, splitRecording, splitRecords, splitLedger, splitsUnfinished, undoingEvents, unsplitRecording } from './recordingSplit';
 import { textHash } from './textHash';
 import { enoughSound, type NoSound } from '@shared/heardSound';
 import { isInvented, isOneLine, type HeardOn } from '@shared/inventedText';
@@ -1135,7 +1136,7 @@ export async function reprocessRecording(
     throw new Error('this recording is still being processed — wait for it to finish, then try again');
   }
   // A merge that carried hand edits is not rebuilt around a new transcript.
-  const blocked = reprocessBlocked(safe);
+  const blocked = reprocessBlocked(safe) ?? (beingUndone(eventId) ? UNDOING : null);
   if (blocked) throw new Error(blocked);
   // Drop any stale status for this event so postProcess's final
   // status.set isn't fighting an older 'done'/'failed' entry. Also
@@ -1250,6 +1251,7 @@ export async function resummarizeRecording(
   }
   const cutShort = unmergeCutShort(safe);
   if (cutShort) throw new Error(cutShort);
+  if (beingUndone(eventId)) throw new Error(UNDOING);
   // One post-meet.sh per recording at a time. A run already in flight — a
   // background summary retry, an earlier click, the resume after a restart
   // — writes the same <base>.summary.raw and transcript; a second one
@@ -3675,6 +3677,25 @@ const splitAudio: AudioPort = {
   },
 };
 
+const md5OfFile = (file: string): Promise<string> => new Promise((resolve, reject) => {
+  const h = createHash('md5');
+  fs.createReadStream(file).on('data', (d) => h.update(d)).on('error', reject).on('end', () => resolve(h.digest('hex')));
+});
+/** What of an event's files on Drive is not of this one recording, or can't be shown to be. */
+async function notOfThis(files: readonly ArchivedFile[], audioMd5: string, hashes: ReadonlySet<string>): Promise<string | null> {
+  if (!files.length) return null;
+  const transcript = files.find((f) => f.what === 'transcript.txt'), audio = files.find((f) => f.what === 'audio.m4a'), meta = files.find((f) => f.what === 'meta.json');
+  if (audio && audio.md5 !== audioMd5) return 'other sound';
+  if (transcript && !hashes.has(textHash((await transcript.read()).toString('utf8')))) return 'another transcript';
+  if (!transcript && !audio) return 'neither sound nor transcript to tell by';
+  if (meta) {
+    let from: unknown;
+    try { from = (JSON.parse((await meta.read()).toString('utf8')) as { deviceId?: unknown }).deviceId; } catch { return 'metadata that can\'t be read'; }
+    if (from !== undefined && from !== peekDeviceId()) return 'uploaded by another Mac';
+  }
+  return null;
+}
+
 let splitting = false;
 function forgetVoices(ids: string[]): void {
   for (const id of ids) { try { dropMeetingVoices(id); } catch (e) { rlog(`unsplit(${id}): its voices were not cleared: ${e instanceof Error ? e.message : String(e)}`); } }
@@ -3719,12 +3740,23 @@ export async function splitRecordingCli(take: string, opts: { cutSec: number; un
     if (!ev || ev.allDay) return no(`no meeting ${opts.into} in the calendar around that recording`);
     if (!intoAccount) return no(`can't tell which signed-in account "${ev.title}" belongs to, so its note could not go to Drive — try again when online`);
     const ownAccount = await findEventAccount(seg.eventId), own = of(seg.eventId, ownAccount);
-    // A note of that event another Mac made would be replaced by this one.
-    for (const id of intoDrive.accountIds()) {
-      const there = await intoDrive.archive(ev.id, id).catch(() => undefined);
-      if (there === undefined) return no('Drive can\'t be asked whether that meeting has a note already — try again when online');
-      if (there && (there.has.transcript || there.has.summary)) return no(`"${ev.title}" has a note on Drive already`);
-    }
+    // Anything at all of that meeting, anywhere this Mac can see, and nothing is
+    // cut: whose it is would have to be guessed later. Not knowing counts as yes.
+    const onDrive: Array<{ name: string; md5: string; body?: Buffer }> = [];
+    const audioMd5 = await md5OfFile(seg.audioFile), hashes = new Set(hashesOf(seg.base));
+    try {
+      for (const id of intoDrive.accountIds()) {
+        const there = await archivedFiles(ev.id, id);
+        if (there.length) return no(`"${ev.title}" has something on Drive already (${there.map((f) => f.what).join(', ')})`);
+        const own = await archivedFiles(seg.eventId, id), why = await notOfThis(own, audioMd5, hashes);
+        if (why) return no(`what Drive holds for "${seg.title}" is not all of this recording (${why}), and the first part would replace it`);
+        for (const f of own) onDrive.push({ name: `${id}.${f.name}`, md5: f.md5, ...(f.md5 === audioMd5 ? {} : { body: await f.read() }) });
+      }
+      for (const [id, title] of [[ev.id, ev.title], [seg.eventId, seg.title]]) {
+        const mac = await mergedOnAnotherMac(id);
+        if (mac) return no(`"${title}" is in a merged note of another Mac (${mac})`);
+      }
+    } catch (e) { return no(`Drive can't be asked whether that meeting has a note already (${e instanceof Error ? e.message : String(e)}) — try again when online`); }
     // Not known: its upload asks again, and waits until it is.
     const accountId = ownAccount;
     const contextFile = path.join(os.tmpdir(), `ycal-split-${process.pid}-${Date.now()}.m4a`);
@@ -3734,7 +3766,8 @@ export async function splitRecordingCli(take: string, opts: { cutSec: number; un
     let body: Record<string, unknown> | null = null;
     try { body = JSON.parse(fs.readFileSync(context, 'utf8')) as Record<string, unknown>; } finally { fs.rmSync(context, { force: true }); }
     const r = await splitRecording(dir, {
-      take: seg.key, cutSec: opts.cutSec, untilSec: opts.untilSec, accountId, endsAt: own ? Date.parse(own.end) : null,
+      take: seg.key, onDrive, hadVoices: hasMeetingVoices(ev.id),
+      cutSec: opts.cutSec, untilSec: opts.untilSec, accountId, endsAt: own ? Date.parse(own.end) : null,
       into: { eventId: ev.id, title: ev.title, accountId: intoAccount, endsAt: Number.isFinite(endsAt) ? endsAt : null, context: body },
     }, { audio: splitAudio, notes: notesPort, busy: splitBusy }, { dryRun: opts.dryRun });
     if (!r.ok) return no(r.refused);
@@ -3769,27 +3802,27 @@ export async function unsplitRecordingCli(id: string, opts: { dryRun: boolean; f
   const { record: r } = p, second = path.join(dir, `${r.second.key}.m4a`);
   unmerging.add(r.eventId); unmerging.add(r.second.eventId);   // the retry of pending uploads leaves both alone meanwhile
   try {
-    // As it is now and as it was sent before: a dictionary word may have changed it since.
-    // Not those of a later recording of the same meeting: that note is not this part's.
-    const own = new Set(hashesOf(second.replace(/\.m4a$/, '')));
-    const later = loadSegments(dir).filter((s) => s.eventId === r.second.eventId && s.key !== r.second.key).sort((x, y) => fs.statSync(y.audioFile).size - fs.statSync(x.audioFile).size)[0];
-    const extra: string[] = [];
+    // Every file there of either meeting must be one this split put there.
+    const ledger = splitLedger(dir, r.key), ours: Array<{ account: string; files: ArchivedFile[] }> = [], foreign: string[] = [];
     for (const account of intoDrive.accountIds()) {
-      const there = await intoDrive.archive(r.second.eventId, account);
-      // Sound alone: its transcription failed. Ours only if the note says so.
-      const soundOnly = !!there && !there.has.transcript && !there.has.summary;
-      if (!there || (soundOnly && !(there.has.audio && there.meta?.deviceId === getDeviceId()))) continue;
-      if (there.has.transcript && !own.has(textHash(await intoDrive.transcript(r.second.eventId, account) ?? ''))) { extra.push(`Drive holds another note for "${r.second.title}"; it was left as it is`); continue; }
+      for (const [ev, title] of [[r.eventId, r.title], [r.second.eventId, r.second.title]]) {
+        const there = await archivedFiles(ev, account);
+        foreign.push(...there.filter((f) => !ledger?.has(f.md5)).map((f) => `${f.what} of "${title}" (${listAccounts().find((a) => a.id === account)?.email ?? account})`));
+        if (ev === r.second.eventId && there.length) ours.push({ account, files: there });
+      }
+    }
+    if (foreign.length) return { ok: false, text: `REFUSED: Drive holds files this split did not put there, and an undo could take them: ${foreign.join(', ')}. Nothing was touched, here or there; the recording as it was before is in ${path.join(dir, ORIGINALS, r.key)}\n` };
+    const here = new Set(fs.existsSync(second) ? [await md5OfFile(second)] : []);
+    for (const { account, files } of ours) {
       // Owed again before it goes: should the undo not come about, it goes back up. A finished undo takes the mark along.
       if (fs.existsSync(second)) markUploadPending(artifactsInputFor(second, { eventId: r.second.eventId, title: r.second.title, accountId: account }), 'undoing a split began removing its Drive note');
-      const gone = await intoDrive.remove(r.second.eventId, account);
-      if (gone.error) throw new Error(`its note on Drive could not be removed (${gone.error})`);
-      if (later) markUploadPending(artifactsInputFor(later.audioFile, { eventId: later.eventId, title: later.title, accountId: account }), 'the note of a part that was joined again was in its place');
+      await removeArchivedFiles(r.second.eventId, account, files, path.join(dir, ORIGINALS, r.key, `from-drive-${Date.now()}`), here);
     }
     const again = ask();
     if (!again.ok) return { ok: false, text: `REFUSED: ${again.refused}\n`, ...(again.edited ? { edited: again.edited } : {}) };
+    const extra: string[] = [];
     // Voices are kept by event and label: the second's are of no transcript now, the first's only if its labels are the original's.
-    const voices = [...(later ? [] : [r.second.eventId]), ...(relabelled(dir, again.record) ? [r.eventId] : [])];
+    const voices = [...(r.hadVoices ? [] : [r.second.eventId]), ...(relabelled(dir, again.record) ? [r.eventId] : [])];
     try { unsplitRecording(dir, again.record, notesPort, Date.now(), voices); } catch (e) {
       if (!splitRecords(dir).some((x) => x.key === r.key && x.state === 'undoing')) throw e;
       extra.push(`not finished yet (${e instanceof Error ? e.message : String(e)}); yCal goes on with it by itself`);
@@ -3798,8 +3831,7 @@ export async function unsplitRecordingCli(id: string, opts: { dryRun: boolean; f
     recordings.delete(r.eventId); recordings.delete(r.second.eventId);
     pushStatus();
     rlog(`unsplit(${r.eventId}): one recording again`);
-    const kept = extra.some((x) => x.startsWith('Drive holds'));
-    return { ok: true, text: `${[...p.lines.filter((l) => !kept || !l.startsWith('the note of')), ...extra].join('\n')}\n` };
+    return { ok: true, text: `${[...p.lines, ...extra].join('\n')}\n` };
   } catch (e) {
     return { ok: false, text: `REFUSED: ${e instanceof Error ? e.message : String(e)} — nothing was undone on this Mac\n` };
   } finally {
@@ -4824,6 +4856,8 @@ function readUploadPending(audioFile: string): UploadPendingMarker | null {
 /// Events whose merge is being undone, and uploads under way per event: an
 /// unmerge and an upload of the same note never cross.
 const unmerging = new Set<string>();
+const UNDOING = 'its split is being undone — try again in a few minutes';
+const beingUndone = (eventId: string): boolean => unmerging.has(eventId) || undoingEvents(recordingsDir()).has(eventId);
 const uploadsRunning = new Map<string, number>();
 
 function markUploadPending(input: UploadArtifactsInput, error: string, unclearSince?: number): void {
@@ -4897,6 +4931,7 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
   }
 }
 
+const NOT_THE_SPLITS = 'held: not over what others put on Drive';
 const OTHER_WRITER = 'another Mac is uploading this note';
 const UNCLEAR_GIVE_UP_MS = 24 * 60 * 60_000;
 function notifyKeptHere(title: string, hostname: string | null): void {
@@ -5011,7 +5046,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
   // transcript there with one recording's summary, and nothing to finish it.
   if (merged && !fs.existsSync(pendingMarkerPath(input.audioFile))) markUploadPending({ ...input, accountId }, 'upload in progress');
 
-  const account = accountId;
+  const account = accountId, ledger = splitLedger(recordingsDir(), path.basename(input.audioFile, '.m4a'));
   try {
     if (input.transcriptFile && fs.existsSync(input.transcriptFile)) rememberSent(input.audioFile, fs.readFileSync(input.transcriptFile, 'utf8'));
     const res = await uploadMeetingArtifacts({
@@ -5032,9 +5067,18 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       owed: input.owed,
       ownTranscripts: ownTranscripts(input.audioFile),
       realTimes: realTimesOf(input.audioFile),
+      ledger,
       ...(merged ? { beforeFirst: () => sayGoingUp(input.eventId, input.audioFile, account) } : {}),
       ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
+    if (res.foreign) {
+      let first = true;
+      try { first = !fs.readFileSync(pendingMarkerPath(input.audioFile), 'utf8').includes(NOT_THE_SPLITS); } catch { /* not said yet */ }
+      rlog(`upload(${input.eventId}) held — Drive has files this split did not put there: ${res.foreign.join(', ')}`);
+      markUploadPending({ ...input, accountId }, `${NOT_THE_SPLITS} (${res.foreign.join(', ')})`);
+      if (first) notify('yCal · recording kept on this Mac', `${input.title || 'Meeting'}: Drive has something else for this meeting already (${res.foreign.join(', ')}). It was left alone, and this one was not uploaded.`);
+      return [];
+    }
     if (res.skipped) {
       // A deliberate refusal, not a failure: don't retry it forever.
       clearUploadPending(input.audioFile);
@@ -5052,7 +5096,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     const sidecar = fs.existsSync(noteFile) || !!res.uploaded.summary || (!input.summaryFile && awaitsOwnSummary(input.audioFile));
     if (sidecar && res.unchanged && !(await res.unchanged())) throw new Error(OTHER_WRITER);
     if (fs.existsSync(noteFile)) {
-      await uploadMeetingNoteSidecar(input.eventId, accountId, fs.readFileSync(noteFile, 'utf-8'));
+      await uploadMeetingNoteSidecar(input.eventId, accountId, fs.readFileSync(noteFile, 'utf-8'), ledger);
     } else if (res.uploaded.summary) {
       await removeMeetingNoteSidecar(input.eventId, accountId);   // throws → pending, tried again
     } else if (!input.summaryFile && awaitsOwnSummary(input.audioFile)) {
@@ -5067,6 +5111,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     } else {
       rlog(`upload(${input.eventId}) ok (${uploaded.join(', ') || 'nothing'}) → ${accountId}`);
       clearUploadPending(input.audioFile);
+      ledger?.settle();
       if (merged) { mergedNoteIsUp(input.audioFile.replace(/\.m4a$/, '')); }
     }
     return uploaded;
@@ -5128,7 +5173,7 @@ export async function retryPendingUploads(): Promise<{ retried: number; stillPen
     const m = readUploadPending(audioFile);
     const eventId = m?.eventId ?? eventIdFromAudioFile(audioFile);
     if (!eventId) continue;
-    if (unmerging.has(eventId) || undoingEvents(recordingsDir()).has(eventId) || waitsForUnmerge(recordingsDir(), m?.after)) { stillPending++; continue; }
+    if (beingUndone(eventId) || waitsForUnmerge(recordingsDir(), m?.after)) { stillPending++; continue; }
     retried++;
     await uploadPending(audioFile);
     if (fs.existsSync(marker)) stillPending++;
@@ -5243,6 +5288,7 @@ export async function retryPendingSummaries(): Promise<SummarySweepReport> {
       //     which runs it in full; a summary-only retry beside it would be
       //     a second post-meet.sh on the same files.
       isBusy: (eventId, audioFile) => fs.existsSync(postPendingPath(audioFile))
+        || beingUndone(eventId)   // its files are about to move, and nothing of it may go to Drive
         || [...recordings.values()].some((r) =>
           (r.audioFile === audioFile || r.eventId === eventId)
           && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading')),

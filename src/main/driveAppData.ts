@@ -23,6 +23,7 @@ export interface AppDataFile {
   size?: string;
   modifiedTime?: string;
   createdTime?: string;
+  md5Checksum?: string;
 }
 
 // Ceiling on how many pages list() will follow. At Drive's max pageSize
@@ -58,7 +59,7 @@ export class DriveAppDataAPI {
             pageSize: 1000,
             spaces: 'appDataFolder',
             pageToken,
-            fields: 'nextPageToken, files(id, name, size, modifiedTime, createdTime)',
+            fields: 'nextPageToken, files(id, name, size, modifiedTime, createdTime, md5Checksum)',
           },
           { timeout: NETWORK_TIMEOUT_MS },
         ),
@@ -116,6 +117,14 @@ export class DriveAppDataAPI {
       this.drive.files.get({ fileId, fields: 'modifiedTime' }, { timeout: NETWORK_TIMEOUT_MS }),
     );
     return res.data.modifiedTime ?? null;
+  }
+
+  /// Of the file itself, like modifiedTime: what is in it right now.
+  async md5(fileId: string): Promise<string | null> {
+    const res = await withNetworkTimeout(`drive.md5(${fileId})`, () =>
+      this.drive.files.get({ fileId, fields: 'md5Checksum' }, { timeout: NETWORK_TIMEOUT_MS }),
+    );
+    return res.data.md5Checksum ?? null;
   }
 
   async read(fileId: string): Promise<Buffer> {

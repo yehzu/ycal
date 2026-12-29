@@ -27,6 +27,10 @@ import { type SegmentFile, loadSegments, resolveSelectors, uploadPendingPath } f
 
 export const ORIGINALS = 'split-originals';
 const UNDONE = '.undone-';
+/** In a split's folder: the md5 of every file it put on Drive, or found there of the recording itself. One a line. */
+const LEDGER = 'on-drive.txt';
+/** …and, in the folder of one that was undone: the whole recording is up again, and an ordinary one. */
+const SETTLED = 'on-drive.settled';
 
 export interface AudioPort {
   /** Copies [from, to) of the sound without encoding it again. */
@@ -57,9 +61,12 @@ export interface SplitRecord {
   confirmed: string[];
   /** Corrections found nowhere in the second part's transcript. */
   left?: CarriedLine[];
-  settled?: { first?: boolean; second?: boolean };
+  /** `lines`: without a summary for good, so its confirmed words are still to come should one be made after all. */
+  settled?: { first?: boolean | 'lines'; second?: boolean | 'lines' };
   /** Both entries as the undo found them: what differs from this later was typed since. */
   undoFrom?: { first: NoteOverlay | null; second: NoteOverlay | null };
+  /** The second event had voices stored before the split: they are not the split's to drop. */
+  hadVoices?: boolean;
   /** Events whose stored voices the undo makes wrong. */
   dropVoices?: string[];
 }
@@ -73,6 +80,39 @@ function writeJson(f: string, v: unknown): void {
 const home = (dir: string, key: string): string => path.join(dir, ORIGINALS, key);
 const recordPath = (dir: string, key: string): string => path.join(home(dir, key), 'split.json');
 const save = (dir: string, r: SplitRecord): void => writeJson(recordPath(dir, r.key), r);
+/** Moves a file; what is in its way is put aside, never written over. */
+function put(from: string, to: string, aside: string): void {
+  if (fs.existsSync(to)) {
+    fs.mkdirSync(aside, { recursive: true });
+    fs.renameSync(to, path.join(aside, `${Date.now()}-${path.basename(to)}`));
+  }
+  fs.renameSync(from, to);
+}
+/**
+ * What there is of an event on this Mac besides `mine` (stems): a recording, or
+ * what one left behind. Not the bare list of who was invited.
+ */
+export function othersHere(dir: string, eventId: string, mine: readonly string[] = []): string[] {
+  const named = fs.readdirSync(dir).filter((n) => n.includes(`__${eventId}.`) && !n.endsWith('.context.json') && !mine.some((k) => n.startsWith(`${k}.`)));
+  return [...new Set([...named, ...loadSegments(dir).filter((s) => s.eventId === eventId && !mine.includes(s.key)).map((s) => path.basename(s.audioFile))])];
+}
+
+/** The record of what the split this recording is a part of, or was before an undo, put on Drive. Null = an ordinary recording. */
+export function splitLedger(dir: string, key: string): { has: (md5: string) => boolean; add: (md5: string) => void; settle: () => void } | null {
+  const now = splitOf(dir, key)?.record.key;
+  let names: string[] = [];
+  try { names = fs.readdirSync(path.join(dir, ORIGINALS)); } catch { return null; }
+  // The second part of an undone one is not in the recordings folder any more; the first's name is the whole's.
+  const of = names.filter((n) => (now ? n === now : n.startsWith(`${key}${UNDONE}`) && !fs.existsSync(path.join(home(dir, n), SETTLED)))).sort();
+  if (!of.length) return null;
+  const files = of.map((n) => path.join(home(dir, n), LEDGER));
+  return {
+    has: (md5) => files.some((f) => readText(f).split('\n').includes(md5)),
+    add: (md5) => fs.appendFileSync(files[files.length - 1], `${md5}\n`),
+    settle: () => { if (!now) for (const n of of) fs.writeFileSync(path.join(home(dir, n), SETTLED), ''); },
+  };
+}
+
 const filesOf = (dir: string, key: string): string[] => { try { return fs.readdirSync(dir).filter((n) => n.startsWith(`${key}.`)).sort(); } catch { return []; } };
 
 export function splitRecords(dir: string): SplitRecord[] {
@@ -135,6 +175,9 @@ export interface SplitRequest {
   into: SplitInto;
   accountId: string | null;
   endsAt: number | null;
+  /** The recording's own files on Drive as they are now, the only ones its shorter part may replace. `body`: kept beside the original. */
+  onDrive?: ReadonlyArray<{ name: string; md5: string; body?: Buffer }>;
+  hadVoices?: boolean;
 }
 export interface SplitPorts { audio: AudioPort; notes: NotesPort; busy: (seg: SegmentFile) => boolean }
 /** `later` = why the split is not finished yet; finishSplits goes on with it. With `record.state` still `moving` the parts are not all in place. */
@@ -158,7 +201,7 @@ function gapsWithin(file: string, from: number, to: number): Record<string, unkn
 const clock = (sec: number): string => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}`;
 
 /** The second meeting has a recording of its own, or is being recorded right now. */
-const secondIsThere = (dir: string, q: SplitRequest, seg: SegmentFile, p: SplitPorts): boolean => loadSegments(dir).some((s) => s.eventId === q.into.eventId)
+const secondIsThere = (dir: string, q: SplitRequest, seg: SegmentFile, p: SplitPorts): boolean => othersHere(dir, q.into.eventId).length > 0
   || p.busy({ ...seg, key: '', eventId: q.into.eventId, audioFile: '' });
 
 /** Everything that can be known before anything is written. */
@@ -176,8 +219,8 @@ async function plan(dir: string, q: SplitRequest, p: SplitPorts): Promise<{ refu
   if (!seg.hasTranscript) return { refused: 'it has no transcript yet' };
   if (q.into.eventId === seg.eventId) return { refused: 'the second part needs another event than the first' };
   // Corrections are kept by event and line, and are of the take Notes shows.
-  if (all.some((s) => s.key !== seg.key && s.eventId === seg.eventId)) return { refused: `"${seg.title}" has more than one recording on this Mac, and its corrections can't be told apart` };
-  if (secondIsThere(dir, q, seg, p)) return { refused: `there already is a recording of "${q.into.title}" on this Mac` };
+  if (othersHere(dir, seg.eventId, [seg.key]).length) return { refused: `"${seg.title}" has more than one recording on this Mac, or something left of one, and its corrections can't be told apart` };
+  if (secondIsThere(dir, q, seg, p)) return { refused: `there already is a recording of "${q.into.title}" on this Mac, or something left of one` };
   if (!p.notes.readable()) return { refused: UNREADABLE };
   const sound = await p.audio.probe(seg.audioFile);
   if (!sound) return { refused: 'its sound can\'t be read' };
@@ -215,6 +258,7 @@ export async function splitRecording(dir: string, q: SplitRequest, p: SplitPorts
     cutSec: q.cutSec, untilSec, second: { key, eventId: q.into.eventId, title: q.into.title, accountId: q.into.accountId, startedAt },
     files: filesOf(dir, seg.key), parts: [], before, after: { first: edits.first, second: withWordsOf(before.second ?? undefined, before.first ?? undefined) },
     carried: edits.carried,
+    ...(q.hadVoices ? { hadVoices: true } : {}),
     confirmed: termsByState(flaggedTerms(`${seg.base}.note.json`, transcript, p.notes.glossary(seg.eventId)), before.first?.resolvedTermIds).resolved,
   };
   if (opts.dryRun) return { ok: true, record, lines };
@@ -222,6 +266,12 @@ export async function splitRecording(dir: string, q: SplitRequest, p: SplitPorts
   const fresh = path.join(home(dir, seg.key), 'new');
   fs.mkdirSync(fresh, { recursive: true });
   save(dir, record);
+  fs.writeFileSync(path.join(home(dir, seg.key), LEDGER), (q.onDrive ?? []).map((f) => `${f.md5}\n`).join(''));
+  for (const f of q.onDrive ?? []) {
+    if (!f.body) continue;
+    fs.mkdirSync(path.join(home(dir, seg.key), 'from-drive'), { recursive: true });
+    fs.writeFileSync(path.join(home(dir, seg.key), 'from-drive', f.name), f.body);
+  }
   const drop = (why: string): SplitResult => { dropUnbegun(dir); return { ok: false, refused: `${why} — nothing was changed` }; };
   try {
     const out = (k: string, ext: string): string => path.join(fresh, `${k}.${ext}`);
@@ -278,7 +328,7 @@ function finish(dir: string, r: SplitRecord, notes: NotesPort): boolean {
     for (const n of [...first, ...r.files.filter((x) => !first.includes(x))]) {
       if (!fs.existsSync(path.join(keep, n)) && fs.existsSync(path.join(dir, n))) fs.renameSync(path.join(dir, n), path.join(keep, n));
     }
-    for (const n of r.parts) if (fs.existsSync(path.join(fresh, n))) fs.renameSync(path.join(fresh, n), path.join(dir, n));
+    for (const n of r.parts) if (fs.existsSync(path.join(fresh, n))) put(path.join(fresh, n), path.join(dir, n), path.join(keep, 'in-the-way'));
     r.state = 'placed';
     save(dir, r);
   }
@@ -342,11 +392,13 @@ export const splitsUnfinished = (dir: string): boolean => splitRecords(dir).some
 export function settleSplitEdits(dir: string, audioFile: string, notes: NotesPort): { line: string; tell: string | null } | null {
   const key = path.basename(audioFile, '.m4a');
   const hit = splitOf(dir, key);
-  if (!hit || hit.record.state !== 'done' || hit.record.settled?.[hit.part] || !notes.readable()) return null;
+  const had = hit?.record.settled?.[hit.part];
+  if (!hit || hit.record.state !== 'done' || had === true || !notes.readable()) return null;
   const { record: r, part } = hit;
   const eventId = part === 'first' ? r.eventId : r.second.eventId;
   const base = path.join(dir, key), text = readText(`${base}.transcript.txt`);
-  if (!text) return null;
+  const summarized = fs.existsSync(`${base}.summary.md`);
+  if (!text || (had === 'lines' && !summarized)) return null;
   const cur = notes.overlay(eventId) ?? {};
   const next: NoteOverlay = { ...cur };
   // What the split itself wrote. What the user typed before the summary was there is an edit, and an undo asks about it.
@@ -355,7 +407,7 @@ export function settleSplitEdits(dir: string, audioFile: string, notes: NotesPor
   const plus = (was?: string[]): string[] => [...new Set([...(was ?? []), ...ids])];
   if (ids.length) { next.resolvedTermIds = plus(cur.resolvedTermIds); own.resolvedTermIds = plus(own.resolvedTermIds); }
   let line = '', tell: string | null = null;
-  if (part === 'second' && r.carried.length) {
+  if (part === 'second' && r.carried.length && had !== 'lines') {
     const placed = placeCarried(r.carried, parseTranscript(text).lines);
     if (Object.keys(placed.html).length) { next.segHtml = { ...placed.html, ...(cur.segHtml ?? {}) }; own.segHtml = { ...placed.html, ...(own.segHtml ?? {}) }; }
     r.left = placed.left;
@@ -365,7 +417,7 @@ export function settleSplitEdits(dir: string, audioFile: string, notes: NotesPor
   const ops = overlayOps(cur, next);
   if (ops.length) notes.apply(eventId, ops);
   r.after[part] = own;
-  r.settled = { ...r.settled, [part]: true };
+  r.settled = { ...r.settled, [part]: summarized ? true : 'lines' };
   save(dir, r);
   return { line: `split: ${part} part of ${r.key} has its note${line}`, tell };
 }
@@ -382,6 +434,9 @@ export function planUnsplit(dir: string, id: string, p: { notes: NotesPort; busy
   const segs = loadSegments(dir).filter((s) => s.key === r.key || s.key === r.second.key);
   if (segs.some((s) => p.busy(s) || fs.existsSync(`${s.base}.post-pending.json`))) return { ok: false, refused: 'one of the parts is still being processed — try again when it is done' };
   if (segs.some((s) => fs.existsSync(`${s.base}.merge.json`) || fs.existsSync(`${s.base}.merged-into.json`))) return { ok: false, refused: 'one of the parts is in a merged note — unmerge that first' };
+  // Whose they are is not guessed: with anything of either meeting that is not this split's, nothing is undone.
+  const others = [...othersHere(dir, r.eventId, [r.key]), ...othersHere(dir, r.second.eventId, [r.second.key])];
+  if (others.length) return { ok: false, refused: `there is another recording of one of the two meetings on this Mac, or something left of one, and an undo could take the wrong one: ${others.join(', ')}. Nothing was touched; the recording as it was before is in ${path.join(home(dir, r.key))}` };
   const gone = r.files.filter((n) => n.endsWith('.m4a') && !fs.existsSync(path.join(home(dir, r.key), n)));
   if (gone.length) return { ok: false, refused: `the original is not there any more: ${gone.join(', ')}` };
   const edited = ([[r.eventId, r.after.first], [r.second.eventId, r.after.second]] as const)
@@ -418,7 +473,7 @@ function undo(dir: string, r: SplitRecord, notes: NotesPort, at: string): void {
     fs.writeFileSync(back, '');
   }
   const audio = r.files.filter((n) => n.endsWith('.m4a'));
-  for (const n of [...r.files.filter((x) => !audio.includes(x)), ...audio]) if (fs.existsSync(path.join(keep, n))) fs.renameSync(path.join(keep, n), path.join(dir, n));
+  for (const n of [...r.files.filter((x) => !audio.includes(x)), ...audio]) if (fs.existsSync(path.join(keep, n))) put(path.join(keep, n), path.join(dir, n), path.join(keep, 'in-the-way'));
   const file = path.join(dir, `${r.key}.m4a`);
   // Drive has the short one; the whole one is owed again.
   if (!fs.existsSync(uploadPendingPath(file))) writeJson(uploadPendingPath(file), { eventId: r.eventId, title: r.title, accountId: r.accountId, startedAt: r.startedAt, endsAt: r.endsAt, force: true, asked: at, error: 'split undone: the whole recording is not on Drive yet', failedAt: at });

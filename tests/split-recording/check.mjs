@@ -87,7 +87,7 @@ const live = (dir) => fs.readdirSync(dir).filter((f) => f !== 'split-originals')
   const r = await M.splitRecording(w.dir, REQ, w.ports);
   check('real sound: split', r.ok, r);
   const kept = snap(path.join(w.dir, 'split-originals', KEY));
-  same('the original is kept whole, byte for byte', Object.fromEntries(Object.entries(kept).filter(([f]) => f !== 'split.json')), before);
+  same('the original is kept whole, byte for byte', Object.fromEntries(Object.entries(kept).filter(([f]) => f !== 'split.json' && f !== 'on-drive.txt')), before);
   const len = async (k) => (await audio.probe(path.join(w.dir, `${k}.m4a`))).durationSec;
   check('the parts are as long as they should be', Math.abs(await len(KEY) - 180) < 0.1 && Math.abs(await len(TWO) - 120) < 0.1, [await len(KEY), await len(TWO)]);
   same('the first part\'s transcript is the old one up to the cut', fs.readFileSync(path.join(w.dir, `${KEY}.transcript.txt`), 'utf8'), R.transcriptUntil(TEXT, 180));
@@ -240,6 +240,21 @@ for (const how of ['unreadable', 'fails to be written']) {
   const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w); file(w, `${TWO}.transcript.txt`, NEW2);
   file(w, `${TWO}.summary-pending.json`, '{"attempts":6,"gaveUp":true}'); M.finishSplits(w.dir, w.notes);
   same('no summary for good: the corrections go on its lines all the same', w.notes.overlay('ev2').segHtml, { g2: 'twelve crates by Friday' });
+}
+{
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w);
+  file(w, `${KEY}.summary-pending.json`, '{"attempts":6,"gaveUp":true}'); M.finishSplits(w.dir, w.notes); const before = w.notes.overlay('ev1').resolvedTermIds ?? null;
+  fs.rmSync(path.join(w.dir, `${KEY}.summary-pending.json`)); file(w, `${KEY}.summary.md`, 'x'); file(w, `${KEY}.note.json`, JSON.stringify({ terms: [{ heard: 'new' }, { heard: 'falcan' }] }));
+  M.settleSplitEdits(w.dir, path.join(w.dir, `${KEY}.m4a`), w.notes);
+  same('…and a summary made after all by hand: the words confirmed before are confirmed again', [before, w.notes.overlay('ev1').resolvedTermIds], [null, ['t-1']]);
+}
+{
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w);
+  const gone = M.planUnsplit(w.dir, 'ev1', w.ports).record; file(w, `${KEY}.late.txt`, 'mine');
+  fs.mkdirSync(path.join(w.dir, 'split-originals', KEY, `undone-5000`)); fs.writeFileSync(path.join(w.dir, 'split-originals', KEY, 'undone-5000', 'moved-aside'), '');
+  file(w, `${KEY}.summary.md`, 'written meanwhile'); M.unsplitRecording(w.dir, gone, w.notes, 5000);
+  const all = fs.readdirSync(path.join(w.dir, 'split-originals'), { recursive: true }).filter((f) => /in-the-way\/.*summary\.md$/.test(f));
+  same('what is in the way of the original is put aside, not written over', [fs.readFileSync(path.join(w.dir, `${KEY}.summary.md`), 'utf8'), all.map((f) => fs.readFileSync(path.join(w.dir, 'split-originals', f), 'utf8'))], ['# both', ['written meanwhile']]);
 }
 
 // ── a quit at every single write ─────────────────────────────────────────
