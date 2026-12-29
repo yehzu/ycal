@@ -98,7 +98,11 @@ function backupsOf(deps: FixTimesDeps, key: string): { entries: BackupEntry[]; t
   return { entries, torn };
 }
 
-/** The backup that says this very text, or this text but for a word changed since, has been moved. */
+/**
+ * The backup that says this very text, or this text but for a word changed
+ * since, has been moved. Told by the times alone, so only by the backups of
+ * that same recording: in another one of the event they can be the times before.
+ */
 const movedBefore = (text: string, entries: BackupEntry[], part?: 'removed'): BackupEntry | undefined => {
   const at = stampsOf(text);
   return at.length === 0 ? undefined : entries.find((e) => e.part === part && sameTimes(at, e.real));
@@ -146,7 +150,7 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
     const text = body.toString('utf8'), kept = readTimesRecord(base), p = await deps.probe(audioFile), map = p && timeMap(p);
     const has = (x: string): boolean => fs.existsSync(`${base}.${x}`), eventId = eventIdInName(stem);
     // Moved, and times.json lost or torn: the backup has the same two clocks.
-    const before = isRealTime(text, kept) ? undefined : movedBefore(text, backupsOf(deps, eventId ?? stem).entries);
+    const before = isRealTime(text, kept) ? undefined : movedBefore(text, backupsOf(deps, eventId ?? stem).entries.filter((e) => e.stem === stem));
     const record: TimesRecord | null = before ? { version: 1, how: 'corrected', at: before.at, decoded: before.decoded, real: before.real } : kept;
     let verdict: Take['verdict'] = has('merge.json') || has('segment-transcript.txt') ? { kind: 'skip', why: 'merged' }
       : has('merged-into.json') ? { kind: 'skip', why: 'part-of-a-merge' }
@@ -185,7 +189,7 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
       const st = fs.statSync(file);
       if (read(file) !== t.text) throw new Error('the transcript changed meanwhile');
       const mine = { eventId: t.eventId, stem: t.stem, where: 'local' as const }, { decoded, real } = t.verdict.record;
-      const out = leftOutLines(t.base, t.map!, backupsOf(deps, t.eventId ?? t.stem).entries);
+      const out = leftOutLines(t.base, t.map!, backupsOf(deps, t.eventId ?? t.stem).entries.filter((e) => e.stem === t.stem));
       backUp(deps, { ...mine, after: textHash(t.verdict.text), mtimeMs: st.mtimeMs, decoded, real }, t.text);
       if (out) backUp(deps, { ...mine, part: 'removed', after: textHash(out.text), decoded: out.decoded, real: out.real }, out.was);
       // The record first: cut short here, the stamps are not the ones it calls real, and the next run starts over.
@@ -211,10 +215,12 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
     try {
       const mine = takes.filter((t) => t.eventId === a.eventId);
       // Its text without the stamps, too: fixed here in an earlier run that did not get as far as Drive.
-      const take = mine.find((t) => t.text === a.text || t.decoded === a.text) ?? mine.find((t) => a.takeBytes !== null && t.bytes === a.takeBytes && t.map);
+      const alike = mine.filter((t) => t.text === a.text || t.decoded === a.text);
+      const take = alike.find((t) => t.bytes === a.takeBytes) ?? alike[0] ?? mine.find((t) => a.takeBytes !== null && t.bytes === a.takeBytes && t.map);
       const own = !!take && (take.text === a.text || take.decoded === a.text);
       row.stem = take?.stem ?? null;
-      const known = a.marked || mine.some((t) => isRealTime(a.text, t.record)) || movedBefore(a.text, backupsOf(deps, a.eventId).entries) !== undefined;
+      const ofIt = (e: BackupEntry): boolean => (take ? e.stem === take.stem || (e.stem === null && e.accountId === a.accountId) : e.accountId === a.accountId);
+      const known = a.marked || (!!take && isRealTime(a.text, take.record)) || movedBefore(a.text, backupsOf(deps, a.eventId).entries.filter(ofIt)) !== undefined;
       let v: Take['verdict'];
       if (a.hidden) v = { kind: 'skip', why: 'part-of-a-merge' };
       // This Mac's own part has a marker beside it (`merged-into`); any other could be one.
@@ -271,8 +277,10 @@ function asBefore(dir: string, now: string, entries: BackupEntry[]): string | nu
   for (const e of entries) {
     if (textHash(text) === e.after) {
       const kept = read(path.join(dir, e.file));
-      if (kept === null || textHash(kept) !== e.before || withoutStamps(kept) !== withoutStamps(text)) throw new Error('the backup is damaged');
-      text = kept;
+      // The copy damaged: the times beside it, if they make the very same text.
+      const was = kept !== null && textHash(kept) === e.before ? kept : sameTimes(stampsOf(text), e.real) ? withStamps(text, e.decoded) : '';
+      if (textHash(was) !== e.before || withoutStamps(was) !== withoutStamps(text)) throw new Error('the backup is damaged');
+      text = was;
     } else if (sameTimes(stampsOf(text), e.real)) text = withStamps(text, e.decoded);
   }
   if (text !== now) return text;
@@ -284,8 +292,9 @@ function asBefore(dir: string, now: string, entries: BackupEntry[]): string | nu
  * Put one event's transcripts back as they were before they were fixed: here,
  * and on Drive. Only over times the fix wrote, and all copies or none: what
  * can't be put back is found before the first write. Cut short, it is run again.
+ * `only`: that one copy, a recording's file stem or `drive`, whatever the others are.
  */
-export async function restoreTimes(deps: FixTimesDeps, eventId: string): Promise<FixRow[]> {
+export async function restoreTimes(deps: FixTimesDeps, eventId: string, only?: string): Promise<FixRow[]> {
   const dir = path.join(deps.backupDir, safe(eventId)), { entries, torn } = backupsOf(deps, eventId);
   const rows: FixRow[] = torn.map((n) => ({ eventId, stem: null, where: n.includes('.drive.') ? 'drive' : 'local', outcome: 'failed', why: `a backup entry can't be read: ${n}` }));
   if (entries.length + torn.length === 0) throw new Error(`no backup for "${eventId}" on this Mac (${deps.backupDir})`);
@@ -293,11 +302,13 @@ export async function restoreTimes(deps: FixTimesDeps, eventId: string): Promise
   const copies = new Map<string, BackupEntry[]>();
   for (const e of entries) {
     const place = `${e.where}|${e.part ?? ''}|${e.accountId ? `${e.accountId}|${e.eventId}` : e.stem}`;
-    copies.set(place, [...(copies.get(place) ?? []), e]);
+    if (only === undefined || only === (e.where === 'drive' ? 'drive' : e.stem)) copies.set(place, [...(copies.get(place) ?? []), e]);
   }
-  const archived = entries.some((e) => e.where === 'drive') ? await deps.drive.transcripts(new Set(entries.flatMap((e) => (e.where === 'drive' ? [e.eventId!] : [])))) : [];
+  if (only !== undefined && copies.size === 0) throw new Error(`no copy "${only}" in the backup of "${eventId}": it has ${[...new Set(entries.map((e) => (e.where === 'drive' ? 'drive' : e.stem)))].join(', ') || 'none that can be read'}`);
+  const archived = [...copies.values()].some((l) => l[0].where === 'drive') ? await deps.drive.transcripts(new Set(entries.flatMap((e) => (e.where === 'drive' ? [e.eventId!] : [])))) : [];
   const todo: Array<{ row: FixRow; write: () => Promise<void> | void }> = [];
-  let blocked = false;
+  // What a torn entry was of, nobody can say.
+  let blocked = torn.length > 0;
   // The transcripts here, what is beside them, Drive: cut short in between, a run that writes finds what it knows.
   for (const list of [...copies.values()].sort((a, b) => rank(a[0]) - rank(b[0]))) {
     const e = list[0], row: FixRow = { eventId: e.eventId, stem: e.stem, where: e.where, part: e.part, accountId: e.accountId, outcome: 'fixed' };
@@ -335,7 +346,7 @@ export async function restoreTimes(deps: FixTimesDeps, eventId: string): Promise
     } catch (err) { blocked = true; Object.assign(row, { outcome: 'failed', why: err instanceof Error ? err.message : String(err) }); }
   }
   for (const { row, write } of todo) {
-    if (blocked) { Object.assign(row, { outcome: 'skip', why: 'left as it is: another copy of it could not be put back' }); continue; }
+    if (blocked && only === undefined) { Object.assign(row, { outcome: 'skip', why: `left as it is: another copy could not be put back (this one alone: --only ${row.where === 'drive' ? 'drive' : row.stem})` }); continue; }
     try {
       await write();
       deps.log(`fix-times(${eventId}) put back as before: ${row.where}`);

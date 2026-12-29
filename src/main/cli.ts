@@ -1221,9 +1221,9 @@ async function cmdCheckPlayback(args: ParsedArgs, io: CliIo): Promise<number> {
 // put on the recording's own time (fixTimes.ts). Runs in the app; --status reads it.
 async function cmdFixTimes(args: ParsedArgs, io: CliIo): Promise<number> {
   const ids = args.positional.slice(1), format = getFormat(args), f = args.flags;
-  const usage = 'usage: ycal recordings fix-times [<event-id | file-stem> …] [--apply [--all]] [--from-drive] | --status | --restore <event-id>  (ids go before the flags)';
+  const usage = 'usage: ycal recordings fix-times [<event-id | file-stem> …] [--apply [--all]] [--from-drive] | --status | --restore <event-id> [--only <file-stem | drive>]  (ids go before the flags)';
   // A flag takes the word after it: `--apply <id>` would drop the id and fix everything.
-  if (Object.keys(f).some((k) => !['apply', 'all', 'from-drive', 'status', 'restore', 'format'].includes(k))
+  if (Object.keys(f).some((k) => !['apply', 'all', 'from-drive', 'status', 'restore', 'only', 'format'].includes(k))
     || [f.apply, f.all, f['from-drive'], f.status].some((x) => x !== undefined && x !== true)) throw new CliError(usage);
   if (f.status) {
     const { report, file } = fixTimesStatus();
@@ -1233,9 +1233,10 @@ async function cmdFixTimes(args: ParsedArgs, io: CliIo): Promise<number> {
   }
   ensureConfigured();
   ensureAccounts();
+  if (f.only !== undefined && (typeof f.only !== 'string' || f.restore === undefined)) throw new CliError(usage);
   if (f.restore !== undefined) {
     if (typeof f.restore !== 'string' || ids.length > 0 || f.apply || f.all) throw new CliError(usage);
-    const rows = await undoFixTimes(f.restore).catch((e: unknown) => { throw new CliError(e instanceof Error ? e.message : String(e)); });
+    const rows = await undoFixTimes(f.restore, f.only as string | undefined).catch((e: unknown) => { throw new CliError(e instanceof Error ? e.message : String(e)); });
     emit({ command: 'recordings fix-times', restored: f.restore, rows }, format,
       () => rows.map((r) => `${r.where}${r.part ? ' (lines left out)' : ''}: ${r.outcome === 'fixed' ? 'put back' : r.why}`).join('\n') + '\n', io);
     return rows.some((r) => r.outcome === 'failed') ? 1 : 0;
@@ -2303,7 +2304,8 @@ COMMANDS
                             name the recordings, or say --all),
                             --from-drive (also those recorded on another Mac,
                             with the audio on Drive), --status (the report),
-                            --restore <event-id> (one meeting as it was)
+                            --restore <event-id> (one meeting as it was: every
+                            copy or none; --only <file-stem | drive> for one)
   transcript <event-id>     Print the transcript for one recording.
                             Or: --query "<title-substring>"  (must be unique)
   summary    <event-id>     Print the raw summary artifact (Markdown note).

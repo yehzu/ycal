@@ -55,8 +55,9 @@ export function fixTimesStatus(): { report: FixReport | null; file: string } {
   try { return { report: JSON.parse(fs.readFileSync(file, 'utf8')) as FixReport, file }; } catch { return { report: null, file }; }
 }
 
-export async function undoFixTimes(eventId: string): Promise<FixRow[]> {
+export async function undoFixTimes(eventId: string, only?: string): Promise<FixRow[]> {
   if (!eventId.trim()) throw new Error('--restore needs an event id');
+  if (only !== undefined && !only.trim()) throw new Error('--only needs a recording\'s file stem, or drive');
   if (running()) throw new Error('a fix-times run is under way — see --status');
-  return restoreTimes(deps(), eventId);
+  return restoreTimes(deps(), eventId, only);
 }

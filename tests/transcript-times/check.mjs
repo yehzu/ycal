@@ -208,8 +208,12 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
     const u = await run({ apply: true, ids: ['_e4x'] });
     check('C: an event id that begins with an underscore finds its note', of(u, '_e4x', 'local') === 'fixed' && of(u, '_e4x', 'drive') === 'fixed', u.rows);
     fs.writeFileSync(path.join(backupDir, '_e4x', '2099-01-01.drive.a.torn.json'), '{"v":1,"at":');
-    const b4 = await T.restoreTimes(deps, '_e4x');
-    check('C: a torn backup entry is said, and the others are put back', b4.some((x) => /can't be read/.test(x.why)) && b4.filter((x) => x.outcome === 'fixed').length === 2 && file(b) === LINES && drive.get('_e4x').text === LINES, b4);
+    const moved = [file(b), drive.get('_e4x').text], b4 = await T.restoreTimes(deps, '_e4x');
+    check('C: a torn backup entry is said, and no copy is put back: nobody can say what it was of', b4.some((x) => /can't be read/.test(x.why)) && !b4.some((x) => x.outcome === 'fixed') && eq([file(b), drive.get('_e4x').text], moved) && moved[0] !== LINES, b4);
+    const here = await T.restoreTimes(deps, '_e4x', path.basename(b)), half = [file(b), drive.get('_e4x').text], there = await T.restoreTimes(deps, '_e4x', 'drive');
+    check('C: …but one copy named by the user is, and only that one', eq(half, [LINES, moved[1]]) && drive.get('_e4x').text === LINES && !drive.get('_e4x').marked, { here, there });
+    let which = ''; try { await T.restoreTimes(deps, '_e4x', 'nope'); } catch (e) { which = e.message; }
+    check('C: …a copy that is not there: said, with the ones that are', which.includes(path.basename(b)) && /drive/.test(which), which);
   }
   {
     const b = path.join(dir, '2026-06-01_1000__Q3-plan___meet-n3'); fs.writeFileSync(`${b}.m4a`, 'x'); fs.writeFileSync(`${b}.transcript.txt`, LINES); note('meet-n3', { text: LINES });
@@ -250,6 +254,30 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
     const l6 = await run({ apply: true, ids: ['lost'] });
     check('C: …and with Drive out of reach nobody can say: left for another time', file(b) === short && of(l6, 'lost', 'local') === 'skip:drive-could-not-be-asked', l6.rows);
     drive.delete('lost');
+  }
+  // two recordings of one event, one line each: the second's time before is the first's time after
+  {
+    const line = (t) => `[${t}] Me: hello\n`, once = judge(line('10:00')).text, twice = judge(once).text;
+    const stem = (h) => path.join(dir, `2026-06-01_${h}__T__pair`), [p1, p2] = [stem('1000'), stem('1100')];
+    for (const [p, x] of [[p1, line('10:00')], [p2, once.replace('hello', 'second')]]) { fs.writeFileSync(`${p}.m4a`, 'x'); fs.writeFileSync(`${p}.transcript.txt`, x); }
+    note('pair', { text: once.replace('hello', 'second') });
+    await run({ apply: true, ids: [path.basename(p1)] });
+    const second = await run({ apply: true, ids: ['pair'] });
+    check('C: the other recording of the event is not taken for the moved one, here or on Drive', once !== line('10:00') && twice !== once && file(p1) === once && file(p2) === twice.replace('hello', 'second') && drive.get('pair').text === twice.replace('hello', 'second'), { once, twice, p1: file(p1), p2: file(p2), drive: drive.get('pair').text, rows: second.rows });
+    // one of them made again since: the way out
+    fs.writeFileSync(`${p2}.transcript.txt`, '[00:01] Me: made again\n');
+    const stuck = await T.restoreTimes(deps, 'pair'), then = [file(p1), file(p2)], out1 = await T.restoreTimes(deps, 'pair', path.basename(p1));
+    check('C: one recording can\'t be put back: none is, and the other can be by name', eq(then, [once, '[00:01] Me: made again\n']) && file(p1) === line('10:00') && file(p2) === '[00:01] Me: made again\n' && stuck.some((x) => x.outcome === 'skip' && /--only/.test(x.why)), { stuck, out1 });
+  }
+  {
+    const b = put('dented', LINES); note('dented', { text: LINES }); await run({ apply: true, ids: ['dented'] });
+    const bd = path.join(backupDir, 'dented'); for (const n of fs.readdirSync(bd)) if (n.endsWith('.txt')) fs.appendFileSync(path.join(bd, n), 'x');
+    const d = await T.restoreTimes(deps, 'dented');
+    check('C: a damaged copy in the backup: the times kept beside it bring the very same text back', file(b) === LINES && drive.get('dented').text === LINES, d);
+    await run({ apply: true, ids: ['dented'] });
+    for (const n of fs.readdirSync(bd)) if (n.endsWith('.txt')) fs.appendFileSync(path.join(bd, n), 'x'); else { const e = JSON.parse(fs.readFileSync(path.join(bd, n), 'utf8')); e.decoded[1]++; fs.writeFileSync(path.join(bd, n), JSON.stringify(e)); }
+    const now = file(b), d2 = await T.restoreTimes(deps, 'dented');
+    check('C: …when that would not be the same text: nothing is written', file(b) === now && now !== LINES && d2.every((x) => x.outcome !== 'fixed'), d2);
   }
   // the loudspeaker lines left out of the transcript
   {
