@@ -71,6 +71,7 @@ import { syncDrive } from './mergeSyncDrive';
 import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes, takesOutside } from './recordingMerge';
+import { splitEvents } from './recordingSplit';
 import { mergedParts } from './mergeEditsStore';
 import { type MergeMark, mergesSeen } from '@shared/noteMerge';
 import { peekDeviceId } from './device';
@@ -816,6 +817,7 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
     }
     byEvent.set(r.eventId, row);
   }
+  for (const [id, part] of splitEvents(recordingsDir())) { const row = byEvent.get(id); if (row?.hasAudio) row.split = part; }
   return byEvent;
 }
 

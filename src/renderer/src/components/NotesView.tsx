@@ -399,19 +399,22 @@ export function NotesView({
   // confirm. Selection self-heals via the "keep selection valid" effect once
   // the deleted row leaves store.summaries.
   const deleteStore = store.deleteNote;
+  const summaries = store.summaries;
   const handleDelete = useCallback(async (
     id: string, accountId: string | null | undefined, title: string,
   ): Promise<void> => {
     const ok = window.confirm(
       `Delete “${title || 'this recording'}”?\n\n`
       + 'This permanently removes the recording, transcript, summary and your '
-      + "edits — on this Mac and from Drive. It can't be undone.",
+      + "edits — on this Mac and from Drive. It can't be undone."
+      + (summaries.find((n) => n.id === id)?.split
+        ? '\n\nThis note is one part of a recording that was split in two. The whole recording, with its old transcript and summary, stays on this Mac in Recordings/yCal/split-originals.' : ''),
     );
     if (!ok) return;
     const res = await deleteStore(id, accountId ?? null);
     if (!res.ok) window.alert('Could not delete: ' + (res.error ?? 'unknown error'));
     else if (res.keptOn) window.alert(`This Mac’s recording is deleted. The merged note made on ${res.keptOn} stays, with its edits — delete it again to remove that one too.`);
-  }, [deleteStore]);
+  }, [deleteStore, summaries]);
 
   return (
     <div className={'notes-view' + (hideList ? ' notes-view--doc-only' : '')} data-screen-label="Meeting Notes">

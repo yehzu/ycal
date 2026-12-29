@@ -13,6 +13,7 @@ import { diffNoteOverlay } from './notesOverlayMerge';
 import { addTextFixes } from './noteMarkdown';
 import { type RawLine, parseTranscript, segIdOf, segNumber } from './noteTranscript';
 import type { NoteOverlay, NoteOverlayOp } from './types';
+import { speakerIdOf } from './voiceprint';
 
 /** Neither part may be shorter than this. */
 export const MIN_PART_SEC = 60;
@@ -56,6 +57,8 @@ export interface SplitEdits {
   carried: CarriedLine[];
   /** Lists the user wrote for the whole recording: they stay on the first note as they are. */
   ownLists: string[];
+  /** Names the user gave to speakers heard only after the cut: labels of the old transcript, so they can't move. */
+  namesAfter: number;
 }
 
 export function splitEdits(overlay: NoteOverlay | undefined, transcript: string, atSec: number): SplitEdits {
@@ -77,10 +80,13 @@ export function splitEdits(overlay: NoteOverlay | undefined, transcript: string,
   };
   move('segHtml', (c, v) => { c.html = v; });
   move('segSpeakers', (c, v) => { c.speaker = v; });
+  const heard = new Set(all.slice(0, keep).map((l) => speakerIdOf(l.label)));
+  const after = new Set(all.slice(keep).map((l) => speakerIdOf(l.label)));
   // Positions in the old note's list of flagged words: the new one has its own.
   delete first.resolvedTermIds;
   return { first, carried: [...carried.values()].sort((a, b) => a.t - b.t),
-    ownLists: (['summary', 'decisions', 'actions'] as const).filter((k) => overlay?.[k] !== undefined) };
+    ownLists: (['summary', 'decisions', 'actions'] as const).filter((k) => overlay?.[k] !== undefined),
+    namesAfter: Object.keys(overlay?.speakerNames ?? {}).filter((id) => after.has(id) && !heard.has(id)).length };
 }
 
 /** The second event's entry with the words corrected in the first: they are the same people's. */

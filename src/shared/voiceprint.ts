@@ -620,6 +620,11 @@ export function meetingVoicesOf(file: KeyedFile, meetingId: string): MeetingVoic
   return found ? out : null;
 }
 
+/** Ops that drop all of one meeting. */
+export function dropMeetingVoicesOps(file: KeyedFile, meetingId: string): KeyedOp[] {
+  return Object.entries(file.entries).filter(([k, e]) => e.v !== undefined && groupOf(k) === mgroup(meetingId)).map(([key]) => ({ key, remove: true }));
+}
+
 /** Ops that drop meetings older than VOICE_MEETING_RETAIN_DAYS (by their
  *  recorded time). Stamped removes, so the prune itself syncs. */
 export function pruneMeetingVoicesOps(file: KeyedFile, now: number): KeyedOp[] {

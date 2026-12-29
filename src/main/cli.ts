@@ -2304,7 +2304,9 @@ COMMANDS
                             up to --at (mm:ss or h:mm:ss into it) it stays
                             this meeting's, from there on it is the --into
                             event's. The original is kept. Each part gets
-                            its own note; corrections stay with their part.
+                            its own note; corrections after the cut are looked
+                            for in the new transcript, and it says if some are
+                            not found.
                             Flags: --until <time> (where the second ends),
                             --dry-run
   recordings unsplit <event-id | file-stem>

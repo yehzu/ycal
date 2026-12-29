@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   MEETING_VOICES_FILE, OWNER_PERSON_ID, VOICEPRINTS_FILE,
-  applyKeyedOps, clearKeyed, compactKeyed, emptyKeyed, keyedSignature, learnOps,
+  applyKeyedOps, clearKeyed, compactKeyed, dropMeetingVoicesOps, emptyKeyed, keyedSignature, learnOps,
   learnOwnerOps, librarySnapshot, libraryPeople, matchKey, meetingVoicesOf,
   meetingVoicesOps, mergeKeyed, normalizeKeyed, normalizeName, personIdFor,
   pruneMeetingVoicesOps, rejectOps, samplesOf, speakerIdOf, tombstoneGroup, vecKey, isDefaultSpeakerName,
@@ -192,6 +192,11 @@ export function ingestVoicesSidecar(
 export function voicesForMeeting(eventId: string): MeetingVoices | null {
   if (!isVoiceprintEnabled()) return null;
   return meetingVoicesOf(meetings.get(), eventId);
+}
+
+/** Forget one meeting's voices: its transcript is gone, or its labels mean other people now. */
+export function dropMeetingVoices(eventId: string): void {
+  if (meetings.exists()) meetings.apply(dropMeetingVoicesOps(meetings.get(), eventId));
 }
 
 function labelForSpeakerId(mv: MeetingVoices, speakerId: string): string | null {

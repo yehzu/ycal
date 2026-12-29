@@ -101,7 +101,7 @@ const live = (dir) => fs.readdirSync(dir).filter((f) => f !== 'split-originals')
   check('settle: only once', note(KEY) !== null && note(KEY) === null);
   same('settle: a word confirmed before is confirmed again, by the word', w.notes.overlay('ev1').resolvedTermIds, ['t-1']);
   const said = note(TWO, '[00:02] SPK1: hello\n[01:12] SPK2: twelve crates by friday\n');
-  same('settle: right already, so no edit; what fits nowhere is kept and said', [w.notes.overlay('ev2').segHtml ?? null, J(path.join(w.dir, 'split-originals', KEY), 'split.json').left, /1 of 2 .* 1 kept/.test(said)], [null, [{ t: 20, was: 'now about the orbit budget', speaker: 'sp-me' }], true]);
+  same('settle: right already, so no edit; what fits nowhere is kept and said', [w.notes.overlay('ev2').segHtml ?? null, J(path.join(w.dir, 'split-originals', KEY), 'split.json').left, /1 of 2 .* 1 kept/.test(said.line) && /^Ada \/ Bo: 1 of your corrections/.test(said.tell)], [null, [{ t: 20, was: 'now about the orbit budget', speaker: 'sp-me' }], true]);
 
   // ── and back ──
   fs.rmSync(path.join(w.dir, `${TWO}.post-pending.json`));
@@ -149,6 +149,75 @@ await refused('the cut comes out short', (w) => { w.ports.audio = { ...fast, cut
   fs.rmSync(path.join(w.dir, `${KEY}.upload-pending.json`));
 }
 
+// ── what an independent review broke ─────────────────────────────────────
+const donePost = (w) => fs.rmSync(path.join(w.dir, `${TWO}.post-pending.json`), { force: true });
+const put_ = (w, k, text) => { if (text) file(w, `${k}.transcript.txt`, text); file(w, `${k}.summary.md`, 'S'); file(w, `${k}.note.json`, '{"terms":[]}'); fs.rmSync(path.join(w.dir, `${k}.summary-pending.json`), { force: true }); fs.rmSync(path.join(w.dir, `${k}.post-pending.json`), { force: true }); };
+const land = (w, k, text) => { put_(w, k, text); return M.settleSplitEdits(w.dir, path.join(w.dir, `${k}.m4a`), w.notes); };
+const NEW2 = '[00:20] SPK1: x\n[01:12] SPK2: twelve crates by fridey\n';
+await refused('another recording of the first event, whose corrections they may be', (w) => { file(w, '2026-01-05_1010__Harbor-Weekly__ev1.m4a', 'x'.repeat(5000)); }, /more than one recording/, { ...REQ, take: KEY });
+{
+  const w = world(); w.ports.audio = { ...fast, cut: async (i, a, b, o) => { await fast.cut(i, a, b, o); file(w, '2026-01-05_1005__Ada-Bo__ev2.m4a', 'live'); } };
+  const r = await M.splitRecording(w.dir, REQ, w.ports);
+  check('the second meeting begins to be recorded during the cut: refused', !r.ok && /began meanwhile/.test(r.refused) && !live(w.dir).some((f) => f.startsWith(TWO)), r);
+  const v = world(); v.ports.busy = (s) => s.eventId === 'ev2';
+  check('…or is being recorded already, with no file yet', /already is a recording/.test((await M.splitRecording(v.dir, REQ, v.ports)).refused ?? ''));
+  const u = world(); u.ports.audio = { ...fast, cut: async (i, a, b, o) => { await fast.cut(i, a, b, o); u.notes.apply('ev2', [{ field: 'title', value: 'mine' }]); } };
+  check('an edit on the second note during the cut: refused', /changed meanwhile/.test((await M.splitRecording(u.dir, REQ, u.ports)).refused ?? ''));
+}
+{
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports);
+  w.notes.apply('ev1', [{ field: 'segHtml', key: 'g1', value: 'typed after the split' }]); w.notes.apply('ev2', [{ field: 'title', value: 'my title' }]);
+  land(w, KEY); land(w, TWO, NEW2);
+  const p = M.planUnsplit(w.dir, 'ev1', w.ports);
+  same('edits made before the summaries landed are the user\'s: an undo asks', [p.ok, p.edited], [false, ['segHtml', 'title']]);
+  same('…and the split\'s own are not', w.notes.overlay('ev2').segHtml, { g2: 'twelve crates by Friday' });
+}
+{ // the undo is cut short, and at the next launch the edits can't be read: the real store then sees none, and would write a file with only these
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w);
+  const p = M.planUnsplit(w.dir, 'ev1', w.ports);
+  fs.writeFileSync(path.join(w.dir, 'split-originals', KEY, 'split.json'), JSON.stringify({ ...p.record, state: 'undoing', at: new Date().toISOString() }));
+  const applied = [], blind = { readable: () => false, overlay: () => undefined, apply: (...a) => applied.push(a), glossary: () => [] };
+  const said = M.finishSplits(w.dir, blind).said;
+  check('undo at launch, edits unreadable: waits, writes nothing', applied.length === 0 && /waits/.test(said[0]) && M.splitsUnfinished(w.dir), { applied, said });
+  M.finishSplits(w.dir, w.notes);
+  same('…and is done when they can be', [content(w.notes.overlay('ev1')), M.splitsUnfinished(w.dir)], [overlay, false]);
+}
+for (const how of ['unreadable', 'fails to be written']) {
+  const w = world(), real = { ...w.notes }; let calls = 0;
+  if (how === 'unreadable') w.notes.readable = () => ++calls <= 2; else w.notes.apply = () => { throw new Error('cloudStore: failed to write'); };
+  const r = await M.splitRecording(w.dir, REQ, w.ports);
+  check(`note edits ${how} once the files are moved: split all the same, and said to be going on`, r.ok && !!r.later && r.record.state === 'placed' && live(w.dir).includes(`${TWO}.m4a`), r);
+  put_(w, KEY); put_(w, TWO, NEW2); check('…a note landing meanwhile settles nothing', M.settleSplitEdits(w.dir, path.join(w.dir, `${TWO}.m4a`), w.notes) === null);
+  Object.assign(w.notes, real);
+  const f = M.finishSplits(w.dir, w.notes), rec = M.splitRecords(w.dir)[0];
+  same('…and the corrections are carried later', [rec.state, rec.settled, w.notes.overlay('ev2').segHtml, content(w.notes.overlay('ev1')).segHtml, f.tell.length], ['done', { first: true, second: true }, { g2: 'twelve crates by Friday' }, { g2: 'the <b>Falcon</b> plan' }, 1]);
+}
+{
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports); w.state.readable = false;
+  const s = land(w, TWO, NEW2); w.state.readable = true; M.finishSplits(w.dir, w.notes);
+  check('edits unreadable just as the second note lands: carried later', s === null && w.notes.overlay('ev2').segHtml?.g2 === 'twelve crates by Friday' && M.splitRecords(w.dir)[0].settled.first === undefined);
+}
+{
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w);
+  const p = M.planUnsplit(w.dir, 'ev1', w.ports), ap = w.notes.apply; w.notes.apply = () => { throw new Error('cloudStore: failed to write'); };
+  let threw = false; try { M.unsplitRecording(w.dir, p.record, w.notes); } catch { threw = true; } w.notes.apply = ap;
+  w.notes.apply('ev1', [{ field: 'segHtml', key: 'g1', value: 'typed on the whole one' }, { field: 'segHtml', key: 'g5', value: 'this one too' }]);
+  const f = M.finishSplits(w.dir, w.notes);
+  same('undo whose edits could not be written: tried again, over nothing typed since', [threw, f.said.length, ['g1', 'g2', 'g5'].map((k) => w.notes.overlay('ev1').segHtml[k]), w.notes.overlay('ev1').resolvedTermIds], [true, 1, ['typed on the whole one', overlay.segHtml.g2, 'this one too'], ['t-0']]);
+}
+{
+  const w = world({ entries: { ev1: { speakerNames: { 'sp-spk1': 'Ada', 'sp-spk2': 'Bo', 'sp-me': 'Cy' } } } });
+  file(w, `${KEY}.transcript.txt`, '[00:05] Me: a\n[03:20] SPK1: b\n[03:30] SPK2: c\n');
+  file(w, `${KEY}.system-audio.json`, JSON.stringify({ version: 1, startedAt: START, gaps: [{ from: START + 100_000, to: START + 200_000 }], micGaps: [{ from: START + 250_000, to: START + 280_000 }] }));
+  const r = await M.splitRecording(w.dir, REQ, w.ports), at = START + 180_000;
+  check('names of people heard only after the cut: said', r.lines.some((l) => /^2 name\(s\) given/.test(l)), r.lines);
+  same('missing sound is known for each part, from its own start', [KEY, TWO].map((k) => J(w.dir, `${k}.system-audio.json`)), [{ version: 1, startedAt: START, gaps: [{ from: START + 100_000, to: at }] }, { version: 1, startedAt: at, gaps: [{ from: at, to: START + 200_000 }], micGaps: [{ from: START + 250_000, to: START + 280_000 }] }]);
+  check('the first owes a summary, and until then Drive\'s is of both; the second replaces nobody\'s longer one', J(w.dir, `${KEY}.summary-pending.json`).unmerged === true && J(w.dir, `${TWO}.post-pending.json`).explicit === false);
+  same('the parts are known by their events', [...M.splitEvents(w.dir)], [['ev1', 'first'], ['ev2', 'second']]);
+  check('deleting a part leaves the original', M.originalsAfterDelete(w.dir, 'ev2').join() === KEY);
+  check('labels: the first part\'s are the original\'s, until it is transcribed again', !M.relabelled(w.dir, M.splitRecords(w.dir)[0]) && (file(w, `${KEY}.transcript.txt`, '[00:05] SPK1: a\n'), M.relabelled(w.dir, M.splitRecords(w.dir)[0])));
+}
+
 // ── a quit at every single write ─────────────────────────────────────────
 // The process is gone at the n-th change to the disk; the next launch goes on.
 const REAL = { renameSync: fs.renameSync, writeFileSync: fs.writeFileSync, rmSync: fs.rmSync, mkdirSync: fs.mkdirSync, copyFileSync: fs.copyFileSync };
@@ -174,18 +243,22 @@ const eq = (a, b) => JSON.stringify(strip(a)) === JSON.stringify(strip(b));
   }
   check(`a quit at any of ${steps} writes of a split: the next launch has either the one recording or the two, whole`, steps > 25 && back > 5 && on > 5 && wrong.length === 0, { steps, back, on, wrong: wrong.slice(0, 2) });
 
-  const ready = async () => { const w = world(); await M.splitRecording(w.dir, REQ, w.ports); fs.rmSync(path.join(w.dir, `${TWO}.post-pending.json`)); return w; };
-  const u0 = await ready(); const kept0 = settled(u0); M.unsplitRecording(u0.dir, M.planUnsplit(u0.dir, 'ev1', u0.ports).record, u0.notes); const undone = settled(u0);
+  const ready = async () => { const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w); file(w, `${TWO}.transcript.txt`, 'the second, transcribed'); w.notes.apply('ev2', [{ field: 'title', value: 'mine' }]); return w; };
+  // Also of the two parts and of the edits made on them, wherever they are by then.
+  const keptToo = (w) => { const all = snap(w.dir); return ['the second, transcribed', 'sound 180-300', 'sound 0-180'].every((t) => Object.values(all).includes(createHash('md5').update(t).digest('hex'))) && (w.notes.overlay('ev2')?.title === 'mine' || Object.keys(all).some((f) => /edits-\d+\.json$/.test(f) && J(w.dir, f).second?.title === 'mine')); };
+  const u0 = await ready(); const kept0 = settled(u0); M.unsplitRecording(u0.dir, M.planUnsplit(u0.dir, 'ev1', u0.ports, true).record, u0.notes); const undone = settled(u0);
   steps = back = on = 0; wrong.length = 0;
   for (let at = 0; at < 400; at++) {
-    const w = await ready(), p = M.planUnsplit(w.dir, 'ev1', w.ports); dieAt(at);
+    const w = await ready(), p = M.planUnsplit(w.dir, 'ev1', w.ports, true); dieAt(at);
     let whole = false; try { M.unsplitRecording(w.dir, p.record, w.notes); whole = true; } catch { /* quit */ } finally { live_(); }
     if (whole) break;
     steps++;
     if (!Object.entries(untouched.files).every(([, h]) => Object.values(snap(w.dir)).includes(h))) wrong.push([at, 'a file of the original is gone']);
     M.finishSplits(w.dir, w.notes); M.finishSplits(w.dir, w.notes);
+    if (!keptToo(w)) wrong.push([at, 'a part or the copy of its edits is gone']);
+    if (M.splitsUnfinished(w.dir)) wrong.push([at, 'still unfinished']);
     const s = settled(w), f = (x) => JSON.stringify([strip(x).files, x.notes]);
-    if (f(s) === f(kept0)) back++; else if (f(s) === f(undone)) on++; else wrong.push([at, s]);
+    if (f(s) === f(kept0)) back++; else if (f(s) === f(undone)) { on++; if (fs.existsSync(path.join(w.dir, 'split-originals', KEY))) wrong.push([at, 'it could not be split again']); } else wrong.push([at, s]);
   }
   check(`a quit at any of ${steps} writes of an undo: the next launch has either the two or the one, whole`, steps > 25 && on > 5 && wrong.length === 0, { steps, back, on, wrong: wrong.slice(0, 2) });
 }
