@@ -299,7 +299,7 @@ export async function probeBrowserMic() { return globalThis.__mic; }
     './calendar': stub('calendar.mjs', `
 export function listAccountSummaries() { return [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }]; }
 export async function listAllCalendars() { return [{ id: 'cal-1', accountId: 'acc-1', summary: 'Me', selected: true, primary: true, color: '#000', accessRole: 'owner' }]; }
-export async function listEvents() { return { events: ${JSON.stringify(events)}, errors: [] }; }
+export async function listEvents() { return { events: ${JSON.stringify(events)}, failures: [] }; }
 export function cachedEventSeries() { return null; }
 export function findEventAccount() { return 'acc-1'; }
 `),

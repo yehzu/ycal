@@ -151,7 +151,7 @@ const ev = {
 export function listAccountSummaries() { return [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }]; }
 export async function listAllCalendars() { return [{ id: 'cal-1', accountId: 'acc-1', summary: 'Me', selected: true, primary: true, color: '#000', accessRole: 'owner' }]; }
 const other = (id) => ({ ...ev, id, title: id, meetUrl: null, start: '${iso(30)}', end: '${iso(60)}', attendees: [{ email: 'ada@example.test', name: null, organizer: false, self: false, rsvp: 'accepted', optional: false, resource: false, additionalGuests: 0 }] });
-export async function listEvents() { if (globalThis.__count && /lookForTwoMeetings/.test(new Error().stack)) globalThis.__asked = (globalThis.__asked ?? 0) + 1; ${hang ? 'if (globalThis.__count) return new Promise(() => {});' : ''} return { failures: ${failures ? "[{ accountId: 'acc-2', calendarId: null }]" : '[]'}, events: [ev, ...${JSON.stringify(next === 'none' ? [] : next === 'one' ? ['evt-two'] : ['evt-two', 'evt-three'])}.map(other)], errors: [] }; }
+export async function listEvents() { if (globalThis.__count && /lookForTwoMeetings/.test(new Error().stack)) globalThis.__asked = (globalThis.__asked ?? 0) + 1; ${hang ? 'if (globalThis.__count) return new Promise(() => {});' : ''} return { failures: ${failures ? "[{ accountId: 'acc-2', calendarId: null }]" : '[]'}, events: [ev, ...${JSON.stringify(next === 'none' ? [] : next === 'one' ? ['evt-two'] : ['evt-two', 'evt-three'])}.map(other)] }; }
 export function cachedEventSeries() { return null; }
 export function findEventAccount() { return 'acc-1'; }
 `),

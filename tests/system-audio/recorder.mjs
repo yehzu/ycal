@@ -120,7 +120,7 @@ export async function probeMeetCodeOpen() { return false; } export async functio
 `),
     './calendar': stub('calendar', `
 export function listAccountSummaries() { return [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }]; }
-export async function listAllCalendars() { return []; } export async function listEvents() { return { events: [], errors: [] }; }
+export async function listAllCalendars() { return []; } export async function listEvents() { return { events: [], failures: [] }; }
 export function cachedEventSeries() { return null; } export function findEventAccount() { return 'acc-1'; }
 `),
     './mergeSyncDrive': stub('mergeSyncDrive', "export const syncDrive = { accountIds: () => [], list: async () => [], read: async () => '', put: async () => {}, remove: async () => {} };"),

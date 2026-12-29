@@ -81,7 +81,7 @@ export const probeMeetCodeOpen = async () => false; export const probeRoomTabs =
 `);
   fs.writeFileSync(path.join(stub, 'calendar.mjs'), `
 export const listAccountSummaries = () => [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }];
-export const listAllCalendars = async () => []; export const listEvents = async () => ({ events: [], errors: [] });
+export const listAllCalendars = async () => []; export const listEvents = async () => ({ events: [], failures: [] });
 export const cachedEventSeries = () => null; export const findEventAccount = async () => 'acc-1';
 `);
   fs.writeFileSync(path.join(stub, 'mergeSyncDrive.mjs'), "export const syncDrive = { accountIds: () => [], list: async () => [], read: async () => '', put: async () => {}, remove: async () => {} };");
