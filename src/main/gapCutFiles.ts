@@ -4,6 +4,8 @@
 
 import fs from 'node:fs';
 import { remapCutTranscript } from '@shared/continuousRecording';
+import { MIN_SHIFT_SEC, type PacketTimes, type TimesRecord, stampsOf, timeMap, withoutCuts } from '@shared/transcriptTimes';
+import { timesPath } from './transcriptTimesFiles';
 
 /**
  * Put a transcription of the cut copy back on the recording's own timeline
@@ -18,7 +20,7 @@ import { remapCutTranscript } from '@shared/continuousRecording';
 export function remapCutTranscriptFile(
   audioFile: string,
   cuts: ReadonlyArray<{ start: number; end: number }>,
-  opts: { since: number; startedAtMs: number; tzOffsetMin: number },
+  opts: { since: number; startedAtMs: number; tzOffsetMin: number; packets?: PacketTimes | null },
 ): boolean {
   const base = audioFile.replace(/\.m4a$/, '');
   const tPath = `${base}.transcript.txt`;
@@ -27,12 +29,22 @@ export function remapCutTranscriptFile(
   if (st.mtimeMs < opts.since) return false;
   fs.writeFileSync(`${base}.gaps.json`, JSON.stringify({ version: 1, cuts }, null, 2));
   const text = fs.readFileSync(tPath, 'utf8');
-  fs.writeFileSync(tPath, remapCutTranscript(text, cuts, opts.startedAtMs, opts.tzOffsetMin));
+  // A recording with holes in it: the cut copy lost them as well, so its clock
+  // is that of the packets that are left. Said in times.json, like any other.
+  const whole = opts.packets ? timeMap(opts.packets) : null;
+  const left = whole && whole.maxShiftSec >= MIN_SHIFT_SEC ? timeMap(withoutCuts(opts.packets!, cuts)) : null;
+  const out = remapCutTranscript(text, cuts, opts.startedAtMs, opts.tzOffsetMin, left?.real);
+  if (left) {
+    const real = stampsOf(out);
+    const record: TimesRecord = { version: 1, how: 'transcribed', at: new Date().toISOString(), decoded: real.map((r) => Math.floor(whole!.decoded(r))), real };
+    fs.writeFileSync(timesPath(`${base}`), JSON.stringify(record));
+  }
+  fs.writeFileSync(tPath, out);
   // Loudspeaker lines left out of it carry the same clock.
   const removed = `${base}.removed.txt`;
   if (fs.existsSync(removed)) {
     // The only copy: whole or not at all.
-    fs.writeFileSync(`${removed}.tmp`, remapCutTranscript(fs.readFileSync(removed, 'utf8'), cuts, opts.startedAtMs, opts.tzOffsetMin));
+    fs.writeFileSync(`${removed}.tmp`, remapCutTranscript(fs.readFileSync(removed, 'utf8'), cuts, opts.startedAtMs, opts.tzOffsetMin, left?.real));
     fs.renameSync(`${removed}.tmp`, removed);
   }
   return true;
