@@ -535,7 +535,9 @@ def write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech,
         for d in segments:
             if "playback" in d and d["playback"]["keep"] != "own":
                 continue   # not (surely) the user's voice, relabelled or not
-            if d.get("label") == "Me" and d.get("who", "Me") == "Me" and d.get("dur"):
+            if d.get("who", "Me") != "Me":
+                continue   # name_owner_online: somebody else's, or nobody can tell
+            if d.get("label") == "Me" and d.get("dur"):
                 me_segments.append((d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0))
         voiceprint.compute(
             mode=args.voice_mode,
