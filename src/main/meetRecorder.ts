@@ -3894,10 +3894,16 @@ async function postProcess(
         // Forced, not guessed: the guess would land on room anyway, but a
         // forced mode is never "corrected" back to remote.
         if (isMeetImportTake(audioFile)) envExtras.YCAL_SPEAKER_MODE = 'room';
+        // When its packets were really recorded. A time that can't be right
+        // moves nothing, not one line: the transcript keeps whisper's own, and
+        // no silence is looked for by the file's times either.
+        packets = summaryOnly ? null : await probePacketTimes(audioFile, buildScriptEnv());
+        const times = packets && timeMap(packets);
+        if (times?.implausible) rlog(`postProcess(${eventId}) some of its packet times can't be right — the transcript's times stay as whisper gave them, no line is moved, no silence cut`);
         // Long silent stretches are cut from what whisper hears (B').
         // Opt-in (recorderContinuous.gapCut, default off): off, nothing below
         // runs and post-meet.sh decodes the recording as in 0.8.62.
-        transcribeCopy = (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
+        if (!times?.implausible) transcribeCopy = (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
           () => prepareTranscribeCopy(eventId, audioFile))) ?? null;
         if (transcribeCopy) envExtras.YCAL_TRANSCRIBE_AUDIO = transcribeCopy.file;
         // A recording with holes in it (up to 0.8.80): whisper's times are of
@@ -3905,8 +3911,7 @@ async function postProcess(
         // recording's times before anything reads it. No holes → no file,
         // nothing changes. A gap-cut copy has a clock of its own: gapCutFiles.ts.
         if (!summaryOnly) {
-          packets = await probePacketTimes(audioFile, buildScriptEnv());
-          const table = packets && !transcribeCopy ? secondsTable(timeMap(packets)) : null;
+          const table = times && !transcribeCopy ? secondsTable(times) : null;
           if (table) {
             realTimesFile = `${audioFile.replace(/\.m4a$/, '')}.real-times.txt`;
             fs.writeFileSync(realTimesFile, table);
@@ -5348,7 +5353,7 @@ export async function checkPlayback(target: string): Promise<{ eventId: string |
       if (!fs.existsSync(out)) throw new Error('the voices on the mic could not be told apart — an in-room or one-channel recording, or speaker separation failed');
       const report = JSON.parse(fs.readFileSync(out, 'utf8')) as PlaybackReport;
       const packets = await probePacketTimes(audioFile, buildScriptEnv()), map = packets && timeMap(packets);
-      if (map) for (const l of report.lines) l.off = Math.round(map.real(l.off / 1000) * 1000);   // as the note has it
+      if (map && !map.implausible) for (const l of report.lines) l.off = Math.round(map.real(l.off / 1000) * 1000);   // as the note has it
       return { eventId, title: titleFromAudioFile(audioFile), report };
     } finally {
       glossary.cleanup();
