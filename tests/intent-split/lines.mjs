@@ -84,6 +84,8 @@ eq('an untouched line shows the note\'s own words', read(owner).filter((l) => l.
   const l = { key: 'k', kind: 'a', text: 'Book the hall and send the list (Monday)', owner: null };
   const say = (now, was = 'Monday') => [M.pieceNow({ ...l, date: { was, now } }, 'Book the hall', false), M.pieceNow({ ...l, date: { was, now } }, 'send the list (Monday)', true)];
   eq('a line in pieces: the piece with the date shows the new one', [say('Friday'), say('')], [['Book the hall', 'send the list (Friday)'], ['Book the hall', 'send the list']]);
+  const early = { ...l, text: 'Call Ann (Monday) and send the list', date: { was: 'Monday', now: 'Friday' } };
+  eq('…and only that piece', [M.pieceNow(early, 'Call Ann (Monday)', false), M.pieceNow(early, 'send the list', true)], ['Call Ann (Friday)', 'send the list']);
   eq('…a date that was not in it goes to the last piece', M.pieceNow({ ...l, date: { was: '', now: 'Friday' } }, 'send the list', true), 'send the list (due Friday)');
 }
 eq('one added: new, alone', (([l]) => [gone(l), fresh(l)])([read(own((l) => [...l, { id: 'a99', text: 'New action…', owner: 'Me', done: false }]))]), ['', ['New action…']]);
