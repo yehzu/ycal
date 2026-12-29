@@ -148,7 +148,7 @@ speaker talks**. All of this has to hold, or not one line changes:
   turns the mic sounds like you (≥ 0.65), by at least 0.20 more than during
   anybody else's, and more like you than like anybody else you have named;
 - your voice is on the mic for ≥ 70 % of that speaker's time (0.79–0.96 in the
-  five meetings), and ≥ 70 % of that time, in pieces of 1.5 s, sounds like your
+  five meetings), and ≥ 80 % of that time, in pieces of 1.5 s, sounds like your
   print (≥ 0.45; 87–94 %, anybody else at most 11 %). Not so when you talk over
   somebody, or when the far end echoes you and the model takes echo and speaker
   for one.
@@ -162,7 +162,9 @@ the reason and the scores. Known gaps: diarization split you into two `SPKn` →
 nothing changes; a line under 0.8 s goes by the turns alone, online and on the mic; you and one
 colleague alone on the line with nobody else speaking for 8 s → nothing changes;
 talking over one person for more than 70 % of all they say looks the same as
-the room's device.
+the room's device. On loudspeakers, when the model also takes them and you for
+one voice on the mic, less is enough if you do it in short bursts (synthetic
+speech: about half of it in bursts of 1 s, 60 % in bursts of 2 s).
 `ycal config set recorderOwnerOnline.enabled false` switches it off, and
 nothing else.
 

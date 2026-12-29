@@ -654,7 +654,7 @@ def find_owner_online(*, audio, embed, library, mic_turns, sys_turns, speakers, 
     if len(pieces) < OWNER_ONLINE_MIN_PIECES:
         return None, f"{label} talks in stretches too short to check ({len(pieces)} pieces of {PIECE_S} s; {heard})"
     counted = f"{yours} of {len(pieces)} pieces of {PIECE_S} s sound like you"
-    if min(under, yours / len(pieces)) < th["ownerOnlineMinHeard"]:
+    if under < th["ownerOnlineMinHeard"] or yours / len(pieces) < th["ownerOnlineMinPieces"]:
         return None, f"{label} also talks when you do not: your voice is on the mic for {under:.0%} of their time, {counted} (the mic while each talks, likeness to you: {each}; {heard})"
     return ({"label": label, "channel": channel, "vectors": vectors, "print": owner["centroid"]},
             f"{label} is you (the mic while each talks, likeness to you: {each}; {heard}; your voice on the mic for {under:.0%} of {label}'s time, {counted})")
