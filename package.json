@@ -39,6 +39,8 @@
     "test:summary-retry": "node tests/summary-retry/check.mjs",
     "test:glossary-rerun": "node tests/glossary-rerun/check.mjs",
     "test:split-recording": "node tests/split-recording/check.mjs && node tests/split-recording/pipeline.mjs && node tests/split-recording/archive.mjs fail && node tests/split-recording/archive.mjs other && node tests/split-recording/archive.mjs nowhisper && node tests/split-recording/archive.mjs again",
+    "test:split-hint": "node tests/split-hint/check.mjs && node tests/split-hint/recorder.mjs",
+    "test:split-hint-ui": "node tests/split-hint/ui.mjs",
     "test:merge-pipeline": "node tests/merge-pipeline/check.mjs",
     "test:late-upload": "node tests/late-upload/check.mjs && node tests/late-upload/check.mjs audio",
     "test:merge-sync": "node tests/merge-sync/check.mjs && node tests/merge-sync/e2e.mjs && node tests/merge-sync/several.mjs",

@@ -1,0 +1,63 @@
+// npm run test:split-hint-ui: the note page's proposal to cut a recording in
+// two, in the REAL renderer (browser harness, fictional data) under headless
+// Chrome: nothing is cut before it is confirmed, "不用" stays, and the way back.
+// Needs Chrome and puppeteer-core, like test:notes-markdown-ui. SHOTS=<dir>
+// also writes screenshots.
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { createRequire } from 'node:module';
+import { ROOT, checker } from '../intents/store-harness.mjs';
+
+const T = checker(), eq = (name, got, want) => T.check(name, JSON.stringify(got) === JSON.stringify(want), got);
+const puppeteer = createRequire(import.meta.url)(process.env.PUPPETEER_MODULE || 'puppeteer-core');
+const { createServer } = await import('vite');
+process.env.YCAL_HARNESS_DEMO = 'intents';
+const port = 5317; process.env.HARNESS_PORT = String(port);
+const server = await createServer({ configFile: path.join(ROOT, 'tools/ui-harness/vite.config.mjs'), logLevel: 'error' });
+await server.listen();
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-split-ui-'));
+const browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, userDataDir: profile });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), shots = process.env.SHOTS;
+try {
+  const open = async (query) => {
+    const p = await browser.newPage(); await p.setViewport({ width: 1440, height: 900, deviceScaleFactor: shots ? 2 : 1 });
+    const said = [], errors = []; p.on('pageerror', (e) => errors.push(e.message));
+    const o = { p, said, errors, accept: true };
+    p.on('dialog', async (d) => { said.push(d.message()); await (o.accept ? d.accept() : d.dismiss()); });
+    await p.goto(`http://localhost:${port}/?${query}`, { waitUntil: 'networkidle0' });
+    o.press = async (text, within = 'body') => { await p.evaluate((t, w) => { const b = [...document.querySelectorAll(`${w} button`)].find((e) => e.textContent.trim().toLowerCase() === t.toLowerCase()); if (!b) throw new Error(`no button ${t}`); b.click(); }, text, within); await sleep(150); };
+    o.shot = async (name) => { if (shots) await p.screenshot({ path: path.join(shots, `${name}.png`) }); };
+    o.text = (sel) => p.$eval(sel, (e) => e.innerText).catch(() => null);
+    o.rows = () => p.evaluate(async () => (await window.ycal.notesList()).notes.length);
+    await o.press('Notes');
+    const first = await p.evaluate(async () => (await window.ycal.notesList()).notes[0].title);
+    await p.evaluate((t) => [...document.querySelectorAll('.b-left button')].find((e) => e.textContent.includes(t)).click(), first);
+    await p.waitForFunction((t) => document.querySelector('.nt-title')?.textContent === t, {}, first); await sleep(200);
+    return o;
+  };
+  const a = await open('split=1'), title = await a.text('.nt-title'), n = await a.rows();
+  T.check('the line: where, and whose the rest would be', /這份可能有兩場，建議從 38:31 切開，後半段歸「Ada \/ Bo 1:1」。/.test(await a.text('.nt-split')), await a.text('.nt-split'));
+  await a.shot('1-reminder');
+  await a.press('切開', '.nt-split');
+  eq('切開 only opens the times to look at', [await a.rows(), await a.p.$$eval('.nt-split-form input', (l) => l.map((i) => i.value))], [n, ['38:31', '1:19:26']]);
+  await a.shot('2-confirm');
+  const type = async (i, v) => { const el = (await a.p.$$('.nt-split-form input'))[i]; await el.click({ clickCount: 3 }); await el.type(v); };
+  await type(0, '38:7x'); eq('a time that is none: can\'t be confirmed', await a.p.$eval('.nt-split-go .primary', (b) => b.disabled), true);
+  await type(0, '38:31');
+  await a.press('確定切開'); await sleep(500);
+  eq('cut: two notes, and the line is gone', [await a.rows(), await a.text('.nt-split')], [n + 1, null]);
+  T.check('the first note can be joined again', await a.p.$$eval('.nt-status-actions button', (l) => l.some((b) => b.textContent === '還原成一份')));
+  await a.shot('3-after');
+  a.accept = false; await a.press('Delete', '.nt-status-actions');
+  T.check('deleting a part says that the whole recording stays', /The whole recording.*stays on this Mac/.test(a.said.at(-1)), a.said);
+  a.accept = true; await a.press('還原成一份'); await sleep(400);
+  eq('undone: one note again, and it is not proposed again', [await a.rows(), await a.text('.nt-title'), await a.text('.nt-split')], [n, title, null]);
+  const b = await open('split=1'); await b.press('不用', '.nt-split'); await sleep(200);
+  eq('不用: gone, nothing cut', [await b.text('.nt-split'), await b.rows()], [null, n]);
+  const c = await open('split=refused'); await c.press('切開', '.nt-split'); await c.press('確定切開'); await sleep(500);
+  T.check('refused: said on the page, and it can be tried again', /沒有切開：Drive can't be asked/.test(await c.text('.nt-split')) && await c.rows() === n, await c.text('.nt-split'));
+  const d = await open('x=1'); eq('no proposal, no line', await d.text('.nt-split'), null);
+  eq('no errors on the page', [a, b, c, d].flatMap((x) => x.errors), []);
+} finally { await browser.close(); await server.close(); fs.rmSync(profile, { recursive: true, force: true }); }
+T.done();

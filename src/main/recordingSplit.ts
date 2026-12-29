@@ -22,6 +22,7 @@ import { type CarriedLine, overlayOps, placeCarried, splitEdits, splitProblem, t
 import { parseTranscript } from '@shared/noteTranscript';
 import type { AudioGap } from '@shared/systemAudioGap';
 import type { NoteOverlay, NoteOverlayOp } from '@shared/types';
+import { dismissHint } from './splitHints';
 import { type NotesPort, UNREADABLE, flaggedTerms } from './mergeEditsStore';
 import { type SegmentFile, loadSegments, resolveSelectors, uploadPendingPath } from './recordingMerge';
 
@@ -158,26 +159,31 @@ function gapsWithin(file: string, from: number, to: number): Record<string, unkn
 const clock = (sec: number): string => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}`;
 
 /** The second meeting has a recording of its own, or is being recorded right now. */
-const secondIsThere = (dir: string, q: SplitRequest, seg: SegmentFile, p: SplitPorts): boolean => loadSegments(dir).some((s) => s.eventId === q.into.eventId)
-  || p.busy({ ...seg, key: '', eventId: q.into.eventId, audioFile: '' });
+const secondIsThere = (dir: string, eventId: string, seg: SegmentFile, busy: SplitPorts['busy']): boolean => loadSegments(dir).some((s) => s.eventId === eventId)
+  || busy({ ...seg, key: '', eventId, audioFile: '' });
+
+/** What of the files alone says that this recording can't be cut in two. */
+export function whyNotSplit(dir: string, seg: SegmentFile, into: { eventId: string; title: string }, busy: SplitPorts['busy']): string | null {
+  const has = (ext: string): boolean => fs.existsSync(`${seg.base}.${ext}`);
+  if (has('merge.json') || has('merged-into.json')) return 'it is part of a merged note — unmerge that first';
+  if (has('meet-import.json')) return 'it was made from a Google Meet recording; only yCal\'s own recordings can be split';
+  if (busy(seg) || has('post-pending.json')) return 'it is still being recorded or processed — try again when it is done';
+  if (fs.existsSync(home(dir, seg.key))) return 'it was split before';
+  if (splitOf(dir, seg.key)) return 'it is itself a part of a split recording';
+  if (!seg.hasTranscript) return 'it has no transcript yet';
+  if (into.eventId === seg.eventId) return 'the second part needs another event than the first';
+  // Corrections are kept by event and line, and are of the take Notes shows.
+  if (loadSegments(dir).some((s) => s.key !== seg.key && s.eventId === seg.eventId)) return `"${seg.title}" has more than one recording on this Mac, and its corrections can't be told apart`;
+  return secondIsThere(dir, into.eventId, seg, busy) ? `there already is a recording of "${into.title}" on this Mac` : null;
+}
 
 /** Everything that can be known before anything is written. */
 async function plan(dir: string, q: SplitRequest, p: SplitPorts): Promise<{ refused: string } | { seg: SegmentFile; untilSec: number }> {
-  const all = loadSegments(dir);
-  const found = resolveSelectors([q.take], all);
+  const found = resolveSelectors([q.take], loadSegments(dir));
   if ('refused' in found) return found;
   const seg = found.segments[0];
-  const has = (ext: string): boolean => fs.existsSync(`${seg.base}.${ext}`);
-  if (has('merge.json') || has('merged-into.json')) return { refused: 'it is part of a merged note — unmerge that first' };
-  if (has('meet-import.json')) return { refused: 'it was made from a Google Meet recording; only yCal\'s own recordings can be split' };
-  if (p.busy(seg) || has('post-pending.json')) return { refused: 'it is still being recorded or processed — try again when it is done' };
-  if (fs.existsSync(home(dir, seg.key))) return { refused: 'it was split before' };
-  if (splitOf(dir, seg.key)) return { refused: 'it is itself a part of a split recording' };
-  if (!seg.hasTranscript) return { refused: 'it has no transcript yet' };
-  if (q.into.eventId === seg.eventId) return { refused: 'the second part needs another event than the first' };
-  // Corrections are kept by event and line, and are of the take Notes shows.
-  if (all.some((s) => s.key !== seg.key && s.eventId === seg.eventId)) return { refused: `"${seg.title}" has more than one recording on this Mac, and its corrections can't be told apart` };
-  if (secondIsThere(dir, q, seg, p)) return { refused: `there already is a recording of "${q.into.title}" on this Mac` };
+  const why = whyNotSplit(dir, seg, q.into, p.busy);
+  if (why) return { refused: why };
   if (!p.notes.readable()) return { refused: UNREADABLE };
   const sound = await p.audio.probe(seg.audioFile);
   if (!sound) return { refused: 'its sound can\'t be read' };
@@ -260,7 +266,7 @@ export async function splitRecording(dir: string, q: SplitRequest, p: SplitPorts
   const same = JSON.stringify(filesOf(dir, seg.key)) === JSON.stringify(record.files) && readText(`${seg.base}.transcript.txt`) === transcript;
   if (p.busy(seg) || !same || !p.notes.readable() || overlayOps(before.first ?? undefined, p.notes.overlay(seg.eventId)).length
     || overlayOps(before.second ?? undefined, p.notes.overlay(q.into.eventId)).length) return drop('the note changed meanwhile, try again');
-  if (secondIsThere(dir, q, seg, p)) return drop(`a recording of "${q.into.title}" began meanwhile`);
+  if (secondIsThere(dir, q.into.eventId, seg, p.busy)) return drop(`a recording of "${q.into.title}" began meanwhile`);
   record.state = 'moving';
   save(dir, record);
   // From here on there is no "refused": what is left undone now is done later.
@@ -420,6 +426,7 @@ function undo(dir: string, r: SplitRecord, notes: NotesPort, at: string): void {
   const audio = r.files.filter((n) => n.endsWith('.m4a'));
   for (const n of [...r.files.filter((x) => !audio.includes(x)), ...audio]) if (fs.existsSync(path.join(keep, n))) fs.renameSync(path.join(keep, n), path.join(dir, n));
   const file = path.join(dir, `${r.key}.m4a`);
+  dismissHint(file);   // a split that was undone is not proposed again
   // Drive has the short one; the whole one is owed again.
   if (!fs.existsSync(uploadPendingPath(file))) writeJson(uploadPendingPath(file), { eventId: r.eventId, title: r.title, accountId: r.accountId, startedAt: r.startedAt, endsAt: r.endsAt, force: true, asked: at, error: 'split undone: the whole recording is not on Drive yet', failedAt: at });
   carryOver(notes, r.eventId, r.undoFrom ? r.undoFrom.first : r.after.first, r.before.first);

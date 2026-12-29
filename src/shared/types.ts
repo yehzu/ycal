@@ -1098,6 +1098,9 @@ export const IPC = {
   RecordingsMergeCandidates: 'ycal:recordingsMergeCandidates',
   RecordingsMerge: 'ycal:recordingsMerge',
   RecordingsUnmerge: 'ycal:recordingsUnmerge',
+  RecordingsSplit: 'ycal:recordingsSplit',
+  RecordingsUnsplit: 'ycal:recordingsUnsplit',
+  RecordingsSplitDismiss: 'ycal:recordingsSplitDismiss',
   RecordingsAddToMerge: 'ycal:recordingsAddToMerge',
   // People directory — plaintext (email | name | title per line) the
   // recorder consults to add job titles to the summary prompt context.
@@ -1418,7 +1421,14 @@ export interface MeetingNote extends MeetingNoteSummary {
   // Loudspeaker lines the transcript was cleared of, per recording (@shared/playbackCheck). Absent = none.
   linesLeftOut?: import('./playbackCheck').RemovedLines[];
   outside?: OutsideTake[];      // …and the recordings of its event that are not in it
+  // This recording may go on into the next meeting (@shared/splitHint). Absent = no, or turned down.
+  splitHint?: SplitHint;
+  // One part of a recording that was cut in two: the other meeting.
+  splitOther?: { eventId: string; title: string };
 }
+
+export interface SplitHint { eventId: string; title: string; cutSec: number; untilSec?: number }
+export interface SplitRecordingRequest { cutSec: number; untilSec?: number; into: string }
 
 // A recording of a merged note's event that is not in the note.
 export interface OutsideTake {

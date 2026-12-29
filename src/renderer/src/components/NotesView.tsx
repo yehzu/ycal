@@ -25,6 +25,7 @@ import type { NotesStore } from '../notes';
 import { useGlossary, type GlossaryStore } from '../glossary';
 import { mdInline } from '../mdInline';
 import { MergeDialog } from './MergeDialog';
+import { SplitHintRow } from './SplitHintRow';
 import { OutsideBadge } from './OutsideBadge';
 import { SilentBadge } from './SilentBadge';
 import { ActionGroups } from './NoteActions';
@@ -935,6 +936,19 @@ function NoteDoc({
     else if (r.notes?.length) window.alert('Unmerged.\n\n' + r.notes.join('\n\n'));
     onUnmerged();
   };
+  // ── one recording cut in two, and back ──
+  const unsplit = async (): Promise<void> => {
+    if (!window.confirm(`把這份和「${base.splitOther!.title}」還原成一份錄音？\n\n切開前的錄音、逐字稿、摘要和你的修改都會回來，「${base.splitOther!.title}」這份筆記會拿掉。`)) return;
+    setUnmerging(true);
+    let r = await window.ycal.recordingsUnsplit(base.id);
+    if (!r.ok && r.edited) {
+      if (!window.confirm('切開之後你改過這兩份筆記。\n\n還原後這些修改不會顯示，但會另存一份在錄音旁邊。仍要還原嗎？')) { setUnmerging(false); return; }
+      r = await window.ycal.recordingsUnsplit(base.id, true);
+    }
+    setUnmerging(false);
+    if (!r.ok) window.alert('沒有還原：' + r.error);
+    onMerged(base.id, [base.splitOther!.eventId]);
+  };
   const [adding, setAdding] = useState<string | null>(null);
   const addOutside = async (key: string): Promise<void> => {
     setAdding(key);
@@ -1257,6 +1271,9 @@ function NoteDoc({
             {base.merged
               ? <button className="nt-btn" disabled={busy || unmerging} title="Split this note back into its recordings"
                   onClick={() => void unmerge()}>{unmerging ? 'Unmerging…' : 'Unmerge'}</button>
+              : base.splitOther
+              ? <button className="nt-btn" disabled={busy || unmerging} title={`還原成切開前的那一份錄音（另一份：${base.splitOther.title}）`}
+                  onClick={() => void unsplit()}>{unmerging ? '還原中…' : '還原成一份'}</button>
               : base.audioFile && !fromMeet && <button className="nt-btn" disabled={busy} title="Join recordings of the same meeting into one note"
                   onClick={() => setMergeOpen(true)}>Merge with…</button>}
             <button className="nt-btn nt-btn-danger" title="Delete this recording permanently"
@@ -1267,6 +1284,8 @@ function NoteDoc({
           </div>
         </div>
 
+        {base.splitHint && <SplitHintRow key={base.id} hint={base.splitHint} eventId={base.id} title={note.title} busy={busy} onPlay={audioUrl ? seekTo : undefined}
+          onDone={() => onMerged(base.id, [])} />}
         {base.outside?.map((o) => (
           <p key={o.key} className="nt-outside">
             <span>Another recording of this event, {formatTime(new Date(o.startedAt))} – {formatTime(new Date(o.endedAt))}, isn’t in this note.{o.blocked && ` It can’t be added: ${o.blocked}.`}</span>

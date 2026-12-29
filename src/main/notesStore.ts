@@ -68,10 +68,10 @@ import {
 } from './meetingArchive';
 import { mergedNoteOfAnother } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
-import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir } from './meetRecorder';
+import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir, splitHintOf } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes, takesOutside } from './recordingMerge';
-import { splitEvents } from './recordingSplit';
+import { splitEvents, splitOf } from './recordingSplit';
 import { mergedParts } from './mergeEditsStore';
 import { type MergeMark, mergesSeen } from '@shared/noteMerge';
 import { peekDeviceId } from './device';
@@ -712,6 +712,9 @@ export async function getNote(
   const noSound = src?.audioFile ? noSoundOf(src.audioFile) : undefined;
   const merged = src?.audioFile ? mergedParts(src.audioFile.replace(/\.m4a$/, '')) : null;
   const outside = merged && src?.audioFile ? takesOutside(src.audioFile) : [];
+  const splitHint = src?.audioFile ? splitHintOf(src.audioFile) : null;
+  const part = src?.audioFile ? splitOf(recordingsDir(), path.basename(src.audioFile, '.m4a')) : null;
+  const other = part && (part.part === 'first' ? part.record.second : part.record);
   const hasTranscript = !!(src?.hasTranscript || transcript);
   const hasSummary = !!((src?.hasSummary && !unsummarized) || summaryMd || noteJson);
 
@@ -751,6 +754,8 @@ export async function getNote(
     peaks: peaksFromSegments(lines, durationSec, stableHue(eventId) / 90 + 1),
     ...(noSound ? { noSound } : {}),
     ...(merged ? { merged } : {}),
+    ...(splitHint ? { splitHint } : {}),
+    ...(other ? { splitOther: { eventId: other.eventId, title: other.title } } : {}),
     ...(linesLeftOut.length ? { linesLeftOut } : {}),
     ...(outside.length ? { outside, outsideCount: outside.length } : {}),
     ...(noteJson && parseIntentGuesses(noteJson.intents).length
