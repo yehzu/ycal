@@ -3756,6 +3756,8 @@ export async function splitRecordingCli(take: string, opts: { cutSec: number; un
     const found = resolveSelectors([take], loadSegments(dir));
     if ('refused' in found) return no(found.refused);
     const seg = found.segments[0];
+    // An upload of it that ends from here on may have put something there after Drive was looked at.
+    const ups = uploadsEnded.get(seg.eventId), busy: typeof splitBusy = (s) => splitBusy(s) || (s.eventId === seg.eventId && uploadsEnded.get(s.eventId) !== ups);
     const day = 24 * 60 * 60_000;
     const { events } = await listEvents({ timeMin: new Date(seg.startedAt - day).toISOString(), timeMax: new Date(seg.endedAt + day).toISOString() });
     // Several accounts can see one meeting; the note goes to the one whose it is.
@@ -3798,7 +3800,7 @@ export async function splitRecordingCli(take: string, opts: { cutSec: number; un
       take: seg.key, onDrive,
       cutSec: opts.cutSec, untilSec: opts.untilSec, accountId, endsAt: own ? Date.parse(own.end) : null,
       into: { eventId: ev.id, title: ev.title, accountId: intoAccount, endsAt: Number.isFinite(endsAt) ? endsAt : null, context: body },
-    }, { audio: splitAudio, notes: notesPort, busy: splitBusy }, { dryRun: opts.dryRun });
+    }, { audio: splitAudio, notes: notesPort, busy }, { dryRun: opts.dryRun });
     if (!r.ok) return no(r.refused);
     const text = `${opts.dryRun ? 'DRY RUN — nothing changed\n' : ''}${r.lines.join('\n')}\n${r.later ? `not finished yet (${r.later}); yCal goes on with it by itself\n` : ''}`;
     if (opts.dryRun) return { ok: true, text, second: ev.id };
@@ -4890,6 +4892,7 @@ const unmerging = new Set<string>();
 const UNDOING = 'its split is being undone — try again in a few minutes';
 const beingUndone = (eventId: string): boolean => unmerging.has(eventId) || undoingEvents(recordingsDir()).has(eventId);
 const uploadsRunning = new Map<string, number>();
+const uploadsEnded = new Map<string, number>();   // how many since launch, by event
 export const uploadRunning = (eventId: string): boolean => uploadsRunning.has(eventId);
 
 function markUploadPending(input: UploadArtifactsInput, error: string, unclearSince?: number): void {
@@ -4958,6 +4961,7 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
   finally {
     const others = (uploadsRunning.get(input.eventId) ?? 1) - 1;
     if (others > 0) uploadsRunning.set(input.eventId, others); else uploadsRunning.delete(input.eventId);
+    uploadsEnded.set(input.eventId, (uploadsEnded.get(input.eventId) ?? 0) + 1);
     // Up, stopped half-way, or not going there at all: the others are told what is there now.
     if (isMergedRecord(input.audioFile)) void syncMergeMarks();
   }

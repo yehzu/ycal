@@ -115,10 +115,11 @@ export function splitLedger(dir: string, key: string): { has: (md5: string) => b
 
 const filesOf = (dir: string, key: string): string[] => { try { return fs.readdirSync(dir).filter((n) => n.startsWith(`${key}.`)).sort(); } catch { return []; } };
 
+/** A folder under another name than its record's is a copy somebody made in Finder: not a split. */
 export function splitRecords(dir: string): SplitRecord[] {
   let names: string[] = [];
   try { names = fs.readdirSync(path.join(dir, ORIGINALS)); } catch { return []; }
-  return names.filter((n) => !n.includes(UNDONE)).map((n) => readJson<SplitRecord>(recordPath(dir, n))).filter((r): r is SplitRecord => r?.version === 1);
+  return names.filter((n) => !n.includes(UNDONE)).map((n) => { const r = readJson<SplitRecord>(recordPath(dir, n)); return r?.version === 1 && r.key === n ? r : null; }).filter((r): r is SplitRecord => r !== null);
 }
 
 const at_ = (o: NoteOverlayOp): string => `${o.field}|${o.key ?? ''}`;
@@ -160,7 +161,7 @@ function dropUnbegun(dir: string): string[] {
   return names.filter((n) => {
     if (!fs.statSync(home(dir, n), { throwIfNoEntry: false })?.isDirectory()) return false;   // Finder's .DS_Store
     const state = readJson<SplitRecord>(recordPath(dir, n))?.state;
-    const inside = fs.readdirSync(home(dir, n)), fresh = path.join(home(dir, n), 'new');
+    const inside = fs.readdirSync(home(dir, n)).filter((f) => f !== '.DS_Store'), fresh = path.join(home(dir, n), 'new');
     const barely = state === undefined && inside.includes('new') && inside.every((f) => f === 'new' || f === 'split.json.tmp') && fs.statSync(fresh).isDirectory() && !fs.readdirSync(fresh).length;
     if ((state !== 'making' && !barely) || n.includes(UNDONE) || filesOf(home(dir, n), n).length || inside.some((f) => /^(undone|edits)-/.test(f))) return false;
     return clearOwn(home(dir, n), ['new']);
@@ -219,6 +220,11 @@ const clock = (sec: number): string => `${Math.floor(sec / 60)}:${String(Math.ro
 const secondIsThere = (dir: string, q: SplitRequest, seg: SegmentFile, p: SplitPorts): boolean => othersHere(dir, q.into.eventId).length > 0
   || p.busy({ ...seg, key: '', eventId: q.into.eventId, audioFile: '' });
 
+/** Not an empty folder, nor one with only what Finder leaves in it. */
+function holdsSomething(folder: string): boolean {
+  try { return fs.readdirSync(folder).some((n) => n !== '.DS_Store'); } catch { return fs.existsSync(folder); }
+}
+
 /** Everything that can be known before anything is written. */
 async function plan(dir: string, q: SplitRequest, p: SplitPorts): Promise<{ refused: string } | { seg: SegmentFile; untilSec: number }> {
   const all = loadSegments(dir);
@@ -229,7 +235,7 @@ async function plan(dir: string, q: SplitRequest, p: SplitPorts): Promise<{ refu
   if (has('merge.json') || has('merged-into.json')) return { refused: 'it is part of a merged note — unmerge that first' };
   if (has('meet-import.json')) return { refused: 'it was made from a Google Meet recording; only yCal\'s own recordings can be split' };
   if (p.busy(seg) || has('post-pending.json')) return { refused: 'it is still being recorded or processed — try again when it is done' };
-  if (fs.existsSync(home(dir, seg.key))) return { refused: 'it was split before' };
+  if (holdsSomething(home(dir, seg.key))) return { refused: 'it was split before' };
   if (splitOf(dir, seg.key)) return { refused: 'it is itself a part of a split recording' };
   if (!seg.hasTranscript) return { refused: 'it has no transcript yet' };
   if (q.into.eventId === seg.eventId) return { refused: 'the second part needs another event than the first' };

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import * as esbuild from 'esbuild';
 
-const CASES = ['folder', 'dry', 'flaky', 'window', 'twotakes', 'dup', 'mixed', 'voices', 'driveonly', 'last', 'extra', 'claim', 'unreadable', 'summary', 'undo'];
+const CASES = ['folder', 'dry', 'flaky', 'window', 'twotakes', 'dup', 'mixed', 'voices', 'driveonly', 'last', 'extra', 'claim', 'unreadable', 'summary', 'undo', 'both', 'undowins', 'undolate', 'voicesgo', 'between', 'empty', 'copied'];
 const mode = process.argv[2];
 if (!mode) {
   let failed = 0; const todo = [...CASES];
@@ -29,7 +29,7 @@ process.env.HOME = HOME;
 process.env.CFFIXED_USER_HOME = HOME;
 process.env.YCAL_RECORDING_DIR = REC;
 fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
-fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: true, ...(mode === 'voices' ? { recorderVoiceprint: { enabled: true }, recorderDiarize: { enabled: true } } : {}) } }));
+fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: true, ...(/^voices/.test(mode) ? { recorderVoiceprint: { enabled: true }, recorderDiarize: { enabled: true } } : {}) } }));
 fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
 base="\${1%.m4a}"
 [ -e "$HOME/nowhisper" ] && [ "$YCAL_SUMMARY_ONLY" != 1 ] && { echo "whisper failed" >&2; exit 1; }
@@ -110,6 +110,8 @@ const A = (ev, k) => ({ 'transcript.txt': /recorded on the other Mac/, 'summary.
 const ALL = ['transcript.txt', 'summary.md', 'audio.m4a', 'meta.json'], theirsStay = (ev) => ALL.every((k) => A(ev, k));
 const refused = async (what, re) => { const was = state(), r = await split(); check(what, !r.ok && re.test(r.text) && state() === was, r); };
 const mark = (o) => put('note-merge.ev2.other.json', JSON.stringify({ v: 1, eventId: 'ev2', mergeId: 'm1', deviceId: 'other', hostname: 'other-mac', ready: false, hides: [], ...o }));
+const speak = (ev) => { const f = path.join(HOME, 'v.voices.json'); fs.writeFileSync(f, JSON.stringify({ version: 1, mode: 'remote', speakers: { SPK1: { v: Array.from({ length: 256 }, (_, i) => (i === 1 ? 1 : 0)), secs: 60 } } })); V.ingestVoicesSidecar(ev, f, Date.now()); };
+const wholeHere = () => fs.existsSync(`${b}.m4a`) && fs.statSync(`${b}.m4a`).size > whole * 0.99;
 const cases = {
   // the user's own folders among the originals
   async folder() {
@@ -153,8 +155,7 @@ const cases = {
     put('meet__ev1.summary.md', 'THE OTHER MAC'); await refused('another Mac\'s summary beside this recording\'s own transcript', /another Mac's, or can't be told/);
   },
   async voices() {
-    const vec = Array.from({ length: 256 }, (_, i) => (i === 1 ? 1 : 0)), f = path.join(HOME, 'v.voices.json'); fs.writeFileSync(f, JSON.stringify({ version: 1, mode: 'remote', speakers: { SPK1: { v: vec, secs: 60 } } }));
-    V.ingestVoicesSidecar('ev2', f, START); check('voices are there, for the test', V.hasMeetingVoices('ev2'));
+    speak('ev2'); check('voices are there, for the test', V.hasMeetingVoices('ev2'));
     await refused('voices are stored for the second meeting already', /voices stored/);
   },
   async claim() { mark({ claimedAt: Date.now() }); await refused('another Mac has said it is about to merge that meeting', /merged note of another Mac/); mark({ claimedAt: Date.now() - 40 * 60_000 }); const r = await split(); check('…40 minutes ago, and nothing came of it: cut', r.ok, r); await settled(); },
@@ -172,6 +173,41 @@ const cases = {
   async extra() {
     await split(); await settled(); const k = fs.readdirSync(path.join(REC, 'split-originals'))[0]; fs.writeFileSync(path.join(REC, 'split-originals', k, 'my notes.txt'), 'mine');
     await deleteNote('ev1', 'acct', null, false); await deleteNote('ev2', 'acct', null, true); check('both parts deleted: a file the user put beside the whole recording stays', !kept() && own(k) === 'my notes.txt', own(k));
+  },
+  // what happens on this very Mac while a delete waits for Drive
+  async both() {
+    await split(); await settled(); let second = null; drive.tick = async (op) => { if (op === 'list' && !second) { second = deleteNote('ev2', 'acct', null, false); await second; } };
+    const d = await deleteNote('ev1', 'acct', null, false), e = await second; drive.tick = null;
+    check('both parts deleted at once, and neither window said the whole recording goes: it stays, with the part asked for first', e.ok && !d.ok && /Have another look/.test(d.error) && kept() && fs.existsSync(`${b}.m4a`), [d, e]);
+  },
+  async undowins() {
+    await split(); await settled(); let u = null; drive.tick = async (op) => { if (op === 'list' && !u) { u = {}; u = await MR.unsplitRecordingCli('ev2', { dryRun: false }); await until(() => !pend().length, 4000); await new Promise((r) => setTimeout(r, 300)); } };
+    const d = await deleteNote('ev1', 'acct', null, false); drive.tick = null; await settled();
+    check('the split is undone while a part\'s delete waits: the whole recording stays', u.ok && !d.ok && /changed meanwhile/.test(d.error) && wholeHere(), [u, d]);
+  },
+  async undolate() {
+    O.applyOverlayOps('ev1', [{ field: 'segHtml', key: 'seg-0', value: 'MY EDIT' }]); await split(); await settled(); let u = null; drive.tick = async (op) => { if (op === 'delete' && !u) { u = {}; u = await MR.unsplitRecordingCli('ev2', { dryRun: false }); } };
+    const d = await deleteNote('ev1', 'acct', null, false); drive.tick = null; await settled();
+    check('…or while its files go from Drive: the whole recording and its edits stay', u.ok && d.ok && !!(d.editsKept || d.kept) && wholeHere() && O.getNotesOverlayFile().notes.ev1?.segHtml?.['seg-0'] === 'MY EDIT', [u, d, O.getNotesOverlayFile().notes.ev1]);
+  },
+  async voicesgo() {
+    speak('ev2'); const t = path.join(REC, '2026-01-05_1004__Ada-Bo__ev2'); fs.writeFileSync(`${t}.m4a`, Buffer.alloc(8000)); fs.writeFileSync(`${t}.transcript.txt`, '[00:05] Me: x\n');
+    const had = V.hasMeetingVoices('ev2'), d = await deleteNote('ev2', 'acct', null, false), r = await split(); check('a deleted note takes its voices along, and that meeting can be split into', had && d.ok && !V.hasMeetingVoices('ev2') && r.ok, [had, d, r]); await settled();
+  },
+  async between() {
+    // Owed before the split is asked for; it goes up, all of it, after Drive was looked at.
+    fs.writeFileSync(`${b}.upload-pending.json`, JSON.stringify({ eventId: 'ev1', title: 'Harbor Weekly', accountId: 'acct', startedAt: START, force: true })); let lists = 0, gone = false;
+    drive.tick = async (op) => { if (op === 'list' && ++lists === 3) { await MR.retryPendingUploads(); gone = !pend().length; } }; const r = await split(); drive.tick = null;
+    check('the whole recording went up between the look at Drive and the cut: not cut', gone && !r.ok && wholeHere() && !kept(), [gone, r]);
+    const again = await split(); await settled(); const u = await MR.unsplitRecordingCli('ev1', { dryRun: false }); check('…asked again: cut, and it can be undone', again.ok && u.ok, [again, u]);
+  },
+  async empty() {
+    const k = path.join(REC, 'split-originals', path.basename(b)); fs.mkdirSync(path.join(k, 'new'), { recursive: true }); fs.writeFileSync(path.join(k, '.DS_Store'), 'x'); const r = await split(); await settled();
+    check('Finder\'s file in what a split left that never began: cut all the same', r.ok && kept(), r);
+  },
+  async copied() {
+    await split(); await settled(); const o = path.join(REC, 'split-originals'), k = path.basename(b); fs.cpSync(path.join(o, k), path.join(o, `${k} copy`), { recursive: true });
+    const u = await MR.unsplitRecordingCli('ev1', { dryRun: false }); check('the folder of the original was copied in Finder: undone, and the copy stays', u.ok && wholeHere() && fs.existsSync(path.join(o, `${k} copy`, `${k}.m4a`)), u); await settled();
   },
   // the part has no summary of its own yet, so the old one goes from Drive
   async summary() {

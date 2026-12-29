@@ -125,6 +125,7 @@ export function cachedEventSeries() { return null; } export function findEventAc
 `),
     './mergeSyncDrive': stub('mergeSyncDrive', "export const syncDrive = { accountIds: () => [], list: async () => [], read: async () => '', put: async () => {}, remove: async () => {} };"),
     './meetingArchive': stub('meetingArchive', `
+export async function archivedFiles() { return []; } export async function archivedNow() { return null; } export async function filesIn() { return []; } export async function archiveOwner() { return null; } export async function keepCopies() {} export async function removeArchived() { return { driveDeleted: 0, changed: false }; }
 export async function uploadMeetingArtifacts() { return { uploaded: { transcript: 't', summary: 's' }, errors: {} }; }
 export async function uploadMeetingNoteSidecar() { return null; } export async function removeMeetingNoteSidecar() {} export async function removeMeetingSummary() {}
 export async function listMeetingArchive() { return null; } export async function fetchMeetingArtifact() { throw new Error('none'); }

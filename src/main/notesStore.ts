@@ -51,7 +51,7 @@ import type {
   NoteStatus,
   NoteTerm,
 } from '@shared/types';
-import { voicesForMeeting } from './voiceprintStore';
+import { dropMeetingVoices, voicesForMeeting } from './voiceprintStore';
 import { resolveSpeakerName, speakerIdOf, type MeetingVoices } from '@shared/voiceprint';
 import { deleteNoteOverlay } from './notesOverlayStore';
 import { getEffectiveEntries, getGlossary } from './glossary';
@@ -544,6 +544,9 @@ function ownTakes(eventId: string): OwnTakes & { count: number } {
   };
 }
 
+/** The event's sound files on this Mac, by name and size: another answer later = split, undone, merged or recorded since. */
+const soundsHere = (eventId: string): string => listRecentRecordings(Infinity).filter((r) => r.eventId === eventId).map((r) => `${r.baseName} ${r.sizeBytes}`).sort().join('\n');
+
 // Permanently delete one meeting note across every layer that feeds the
 // Notes list, so a deleted (or garbage) recording actually disappears and
 // stays gone:
@@ -573,14 +576,15 @@ export async function deleteNote(
     return { ok: false, removed: 0, driveDeleted: 0, error: `This note joins several recordings, so it can’t be deleted. Unmerge it first, then delete the ones you don’t want.` };
   }
   const own = ownTakes(eventId);
+  const sounds = soundsHere(eventId);
   // They were asked about the note on Drive, not about a recording here.
   if (own.count && typeof seen === 'string') {
     return { ok: false, removed: 0, driveDeleted: 0, error: 'this Mac has a recording of it by now. Have another look, then delete it again' };
   }
   // The recording it was split from goes with the last part, and only when the window said so.
-  if (own.count && saidLast === false && lastParts(recordingsDir()).has(eventId)) {
-    return { ok: false, removed: 0, driveDeleted: 0, error: 'the other part of the recording it was split from is deleted by now. Have another look, then delete it again' };
-  }
+  const unsaid = (): boolean => own.count > 0 && saidLast === false && lastParts(recordingsDir()).has(eventId);
+  const last = { ok: false, removed: 0, driveDeleted: 0, error: 'the other part of the recording it was split from is deleted by now. Have another look, then delete it again' };
+  if (unsaid()) return last;
   // An upload of ours under way would put the note back.
   const uploading = { ok: false, removed: 0, driveDeleted: 0, error: 'it is being uploaded to Google Drive right now. Try again when that is done' };
   if (uploadRunning(eventId)) return uploading;
@@ -603,7 +607,10 @@ export async function deleteNote(
     else if (seen && there && recordedSince(there, seen)) kept = 'the note on Drive changed since this list was made. Have another look, then delete it again';
   }
   if (kept && !own.count) return { ok: false, removed: 0, driveDeleted: 0, error: kept };
-  if (uploadRunning(eventId)) return uploading;   // begun while Drive was asked
+  // All that can have changed while Drive was asked. Nothing is waited for from here to the delete.
+  if (uploadRunning(eventId)) return uploading;
+  if (unsaid()) return last;
+  if (soundsHere(eventId) !== sounds) return { ok: false, removed: 0, driveDeleted: 0, error: 'its recording on this Mac changed meanwhile. Have another look, then delete it again' };
   const local = deleteLocalRecording(eventId);
   if (!local.ok) {
     return { ok: false, removed: 0, driveDeleted: 0, error: local.error };
@@ -630,12 +637,17 @@ export async function deleteNote(
     return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, editsKept: `another of your Google accounts could not be checked (${e instanceof Error ? e.message : String(e)})` };
   }
 
+  // An undone split brought the whole recording back meanwhile, and its edits with it.
+  if (soundsHere(eventId)) return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, editsKept: 'there is a recording of it on this Mac again' };
+
   // Drop the correction overlay so a re-record of the same event id starts
   // clean (and the deleted note doesn't linger as a phantom overlay). The
   // tombstone keeps a peer's stale copy from bringing it back.
   let error: string | undefined;
   try {
     deleteNoteOverlay(eventId);
+    // Kept by event, too: left behind, they would keep that meeting from being split into.
+    dropMeetingVoices(eventId);
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
