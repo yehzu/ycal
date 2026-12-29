@@ -45,7 +45,7 @@ try {
   T.check('…and that corrections after the cut mostly stay behind, with a copy kept', /改過的逐字稿，多半帶不到第二份；帶不過去的會另存一份/.test(await a.text('.nt-split-form')));
   T.check('…and what the user wrote for both stays with the first', /你自己改寫的摘要、決議、待辦和講者名字，會原樣留在/.test(await a.text('.nt-split-form')));
   await a.shot('2-confirm');
-  const type = async (i, v) => { const el = (await a.p.$$('.nt-split-form input'))[i]; await el.click({ clickCount: 3 }); await el.type(v); };
+  const type = async (i, v) => { const el = (await a.p.$$('.nt-split-form input'))[i]; await el.click({ clickCount: 3, count: 3 }); await el.type(v); };
   await type(0, '38:7x'); eq('a time that is none: can\'t be confirmed', await a.p.$eval('.nt-split-go .primary', (b) => b.disabled), true);
   await type(0, '38:31');
   await a.press('確定切開'); await sleep(500);

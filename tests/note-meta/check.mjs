@@ -59,7 +59,7 @@ const localDate = (ms) => { const d = new Date(ms); const p = (n) => String(n).p
 function stub(o = {}) {
   const calls = { metaFetch: 0 };
   globalThis.__stub = {
-    splitEvents: () => new Map(), lastParts: () => new Set(),
+    splitEvents: () => new Map(), lastParts: () => new Set(), splitHintOf: () => null, splitOf: () => null,
     noSoundOf: () => undefined, noSoundPath: (f) => `${f}.no-sound.json`,
     userData: tmp,
     isDemoMode: () => false, demoNote: () => null, demoNotes: () => [],
