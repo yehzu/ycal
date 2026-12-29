@@ -5,10 +5,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { CalendarEvent, IntentSplitState, MeetingNote, MeetingNoteSummary, NoteOverlay } from '@shared/types';
 import {
-  indexSplits, noteLines, splitIsStale, splitStatus, splitTargets, splitView,
+  indexSplits, splitIsStale, splitStatus, splitTargets, splitView,
   type MeetingSplit, type NoteLine, type SplitCommand, type SplitIndex, type SplitPart, type SplitStatus, type SplitView, type TargetContext,
 } from '@shared/intentSegments';
-import { noteFixes, splitLists } from '@shared/noteActions';
+import { noteFixes } from '@shared/noteActions';
+import { splitLines } from '@shared/splitLines';
 import { applyTextFixes, type TextFix } from '@shared/noteMarkdown';
 import type { IntentsStore } from './intents';
 
@@ -94,23 +95,14 @@ export interface ShownPart extends SplitPart {
 /** `no-intents`: the tree has no intent a part could go to, so splitting makes no sense yet. */
 export interface MeetingParts { eventId: string; status: SplitStatus | 'no-intents'; why: string | null; stale: boolean; parts: ShownPart[]; lost: SplitView['lost'] }
 
-/** The lines as main split them: what the user changed wins, word fixes are not in them. */
-function linesOf(base: MeetingNote, ov: NoteOverlay | undefined): { lines: NoteLine[]; fixes: TextFix[] } {
-  return {
-    lines: noteLines({
-      ...splitLists(base, ov),
-      openQuestions: base.openQuestions, followups: base.followups,
-    }),
-    fixes: noteFixes(base, ov),
-  };
-}
 
 const WHY: Record<string, string> = {
   timeout: 'claude didn’t answer in time', model: 'claude couldn’t be asked — is it signed in on that Mac?', answer: 'the answer couldn’t be used',
 };
 
 export function meetingParts(eventId: string, m: MeetingSplit | undefined, ctx: TargetContext, base: MeetingNote, ov: NoteOverlay | undefined): MeetingParts {
-  const { lines, fixes } = linesOf(base, ov);
+  // The lines as main splits them; word fixes are not in them.
+  const lines = splitLines(base, ov), fixes = noteFixes(base, ov);
   const view = m ? splitView(m, ctx, m.record ? lines : undefined) : { parts: [], lost: [] };
   const byKey = new Map(lines.map((l) => [l.key, l]));
   // An owner written as a speaker label reads as that speaker's name, as in the note.
@@ -129,7 +121,7 @@ export function meetingParts(eventId: string, m: MeetingSplit | undefined, ctx: 
         pieces: p.refs.map((r, i) => {
           const l = byKey.get(r.line)!;
           // A piece cut out of a line starts and ends where the punctuation did.
-          const t = r.from || r.to < l.text.length ? raw[i].replace(/^[\s;；,，、。.]+|(?:[\s;；,，、]+(?:and|和|以及))?[\s;；,，、]*$/gu, '') : raw[i];
+          const t = r.from || r.to < l.text.length ? raw[i].replace(/^[\s;；,，、。.]+|(?:[\s;；,，、]+(?:and|和|以及))?[\s;；,，、]*$/gu, '') : l.shown ?? raw[i];
           return { key: `${r.line}:${r.from}`, kind: l.kind, text: applyTextFixes(t, fixes), owner: l.owner && nameOf(applyTextFixes(l.owner, fixes)) };
         }),
       };

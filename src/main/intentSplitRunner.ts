@@ -3,7 +3,7 @@
 
 import { BrowserWindow, ipcMain } from 'electron';
 import { seriesIdFromEventId } from '@shared/intents';
-import { splitLists } from '@shared/noteActions';
+import { splitLines } from '@shared/splitLines';
 import type { SplitCommand } from '@shared/intentSegments';
 import { IPC, type IntentSplitState } from '@shared/types';
 import { knownEventSeries } from './calendar';
@@ -42,10 +42,7 @@ export const splitter: IntentSplitter = new IntentSplitter({
     // a line keeps its key when one is added.
     return {
       title: ov?.title ?? base.title,
-      lists: {
-        ...splitLists(base, ov),
-        openQuestions: base.openQuestions, followups: base.followups,
-      },
+      lines: splitLines(base, ov),
     };
   },
   ask: (prompt) => askClaude(prompt, { env: buildScriptEnv() }),

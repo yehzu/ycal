@@ -43,7 +43,11 @@ export interface NoteLists {
   followups: readonly string[];
 }
 
-export interface NoteLine { key: string; kind: LineKind; text: string; owner: string | null }
+export interface NoteLine {
+  key: string; kind: LineKind; text: string; owner: string | null;
+  /** What the whole line says now, when only what is not its words changed (an action's date). */
+  shown?: string;
+}
 
 /** 53-bit string hash (cyrb53), base 36. Not for security: it names a line. */
 export function textKey(s: string): string {

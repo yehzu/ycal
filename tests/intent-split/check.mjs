@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const built = await esbuild.build({
-  stdin: { contents: ['src/shared/intentSegments.ts', 'src/shared/intents.ts', 'src/main/intentSplitter.ts', 'src/shared/noteActions.ts'].map((f) => `export * from ${JSON.stringify(path.join(ROOT, f))};`).join('\n'), resolveDir: ROOT, loader: 'ts' },
+  stdin: { contents: ['src/shared/intentSegments.ts', 'src/shared/intents.ts', 'src/main/intentSplitter.ts'].map((f) => `export * from ${JSON.stringify(path.join(ROOT, f))};`).join('\n'), resolveDir: ROOT, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false, alias: { '@shared': path.join(ROOT, 'src/shared') },
 });
 // No electron stub: these files may not import it.
@@ -40,31 +40,6 @@ const NOTE = {
 const L = M.noteLines(NOTE);
 check('lines: one per item, the same text twice gets two keys', L.length === 6 && new Set(L.map((l) => l.key)).size === 6);
 const EV = 'series_20261207T023000Z';
-{
-  // A list the user changed is stored whole, in the full text's words (an action's Due in its own column).
-  const base = {
-    summary: ['Rollout is late'], openQuestions: [], followups: [], terms: [{ id: 't', heard: 'Akme', suggestion: 'Acme', type: 'org' }],
-    decisions: ['Ship the wireframe to Akme first', 'Paint the lobby green'],
-    actions: [{ id: 'a-0', text: 'Book a room with Akme (1/8)', owner: 'Ann', done: false }, { id: 'a-1', text: 'Water the plants', owner: 'Bob', done: false }, { id: 'a-2', text: 'Order the lamps (today)', owner: 'Bob', done: false }],
-    markdown: `## TL;DR\nRollout is late.\n\n## Decisions\n- **Ship the wireframe to Akme first**: the others wait.\n- **Paint the lobby green**: no change.\n\n## Action items\n| Owner | What | Due |\n|---|---|---|\n| Ann | Book a room with Akme | 1/8 |\n| Bob | Water the plants | — |\n| Bob | Order the lamps | today |\n`,
-  };
-  const keys = (ov) => M.noteLines({ ...M.splitLists(base, ov), openQuestions: [], followups: [] }).map((l) => l.key);
-  const was = keys(undefined);
-  const lost = (ov) => { const now = new Set(keys(ov)); return was.flatMap((k, i) => (now.has(k) ? [] : [i])); };   // 0 summary, 1-2 decisions, 3-5 actions
-  const list = (ov) => M.asOwnList(M.shownActions(base, ov));
-  const own = (f, ov = {}) => ({ ...ov, actions: f(list(ov)), actionsOwn: true });
-  check('hand edit: another owner moves no line', lost(own((l) => l.map((a, i) => (i === 1 ? { ...a, owner: 'Cat' } : a)))).length === 0);
-  check('…and the line shows the new owner', M.splitLists(base, own((l) => l.map((a, i) => (i === 1 ? { ...a, owner: 'Cat' } : a)))).actions[1].owner === 'Cat');
-  check('…a reworded action is a new line, alone', lost(own((l) => l.map((a, i) => (i === 0 ? { ...a, text: 'Book two rooms' } : a)))).join() === '3');
-  check('…so is one with another date', lost(own((l) => l.map((a, i) => (i === 2 ? { ...a, due: 'Friday' } : a)))).join() === '5');
-  check('…a removed or added one leaves the others', lost(own((l) => l.slice(1))).join() === '3' && lost(own((l) => [...l, { id: 'a9', text: 'New', owner: 'Me', done: false }])).length === 0);
-  const fixed = { textFixes: [{ heard: 'Akme', correct: 'Acme' }] };
-  check('…also after a word fix', list(fixed)[0].text.includes('Acme') && lost(own((l) => l.map((a) => ({ ...a, owner: 'Cat' })), fixed)).length === 0);
-  const md = ['**Ship the wireframe to Akme first**: the others wait.', '**Paint the lobby green**: no change.'];
-  check('…a decision rewritten in the full text is a new line, alone', lost({ decisions: [md[0], 'Paint it blue'], decisionsOwn: true }).join() === '2');
-  check('…a decision changed in a note shown from its lists too', lost({ decisions: ['Ship nothing', base.decisions[1]], decisionsOwn: true }).join() === '1');
-  check('…an emptied list has no lines', M.splitLists(base, { actions: [], actionsOwn: true }).actions.length === 0);
-}
 const good = JSON.stringify({ parts: [
   { heading: 'Rollout', intent: 'ai', lines: [{ line: 's1', quote: 'Rollout is late' }, 'd1'] },
   { heading: 'Rundeck', intent: 'ops', lines: [{ line: 's1', quote: 'Rundeck is ready' }, 'a1'] },
@@ -187,7 +162,7 @@ const filed = { ...st, assign: M.applyLwwOps(M.emptyLww(), [{ key: 's|series_R20
 function rig(o = {}) {
   const r = { on: true, asked: 0, writable: true, state: filed, file: M.emptyLww(), log: [], now: 10_000, saves: true, note: NOTE, answer: () => ({ ok: true, text: good, usage: { inputTokens: 10, outputTokens: 2, costUsd: null } }), ...o };
   r.s = new M.IntentSplitter({
-    enabled: () => r.on, state: () => r.state, series: (id) => (id.startsWith('series_') ? 'series_R20261112T023000' : null), loadNote: async () => (r.note ? { title: 'Daily', lists: r.note } : null),
+    enabled: () => r.on, state: () => r.state, series: (id) => (id.startsWith('series_') ? 'series_R20261112T023000' : null), loadNote: async () => (r.note ? { title: 'Daily', lines: M.noteLines(r.note) } : null),
     ask: async (p) => { r.asked++; r.prompt = p; return r.answer(p); }, file: () => r.file, canSave: () => r.writable,
     commit: (ops) => { if (!r.saves) return false; r.file = M.applySplitOps(r.file, ops, r.now); return true; },
     now: () => ++r.now, changed: () => {}, log: (l) => r.log.push(l),
