@@ -129,6 +129,7 @@ check('undo: here too, with its edits', fs.readFileSync(`${b}.transcript.txt`, '
   const half = await MR.unsplitRecordingCli('ev2', { dryRun: false }); F.mkdirSync = mkdir;
   await new Promise((r) => setTimeout(r, 400));
   check('an undo that stops half-way: said, and the second note does not go back up meanwhile', half.ok && /goes on with it by itself/.test(half.text) && !D.notes.ev2, [half, Object.keys(D.notes)]);
+  globalThis.__dropped = [];   // a quit in between: the going on has to know by itself
   MR.goOnWithSplits(); await MR.retryPendingUploads(); await settledDown();
   check('…its voices go then, too', globalThis.__dropped?.includes('ev2'), globalThis.__dropped);
   check('…and then it is done, here and on Drive', !D.notes.ev2 && D.notes.ev1.transcript === OLD && !fs.readdirSync(REC).some((f) => f.includes('__ev2')), Object.keys(D.notes));
