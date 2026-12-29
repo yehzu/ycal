@@ -403,12 +403,15 @@ export function NotesView({
   const handleDelete = useCallback(async (
     id: string, accountId: string | null | undefined, title: string,
   ): Promise<void> => {
+    const row = summaries.find((n) => n.id === id);
     const ok = window.confirm(
       `Delete “${title || 'this recording'}”?\n\n`
       + 'This permanently removes the recording, transcript, summary and your '
       + "edits — on this Mac and from Drive. It can't be undone."
-      + (summaries.find((n) => n.id === id)?.split
-        ? '\n\nThis note is one part of a recording that was split in two. The whole recording, with its old transcript and summary, stays on this Mac in Recordings/yCal/split-originals.' : ''),
+      + (row?.splitLast
+        ? '\n\nThis note is the last part of a recording that was split in two; the other part is deleted already. The whole recording, with its old transcript and summary, is permanently deleted from this Mac too.'
+        : row?.split
+        ? '\n\nThis note is one part of a recording that was split in two. The whole recording, with its old transcript and summary, stays on this Mac in Recordings/yCal/split-originals. It is deleted when you delete the other part, too.' : ''),
     );
     if (!ok) return;
     const res = await deleteStore(id, accountId ?? null);

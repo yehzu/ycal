@@ -71,7 +71,7 @@ stubs['./calendar'] = `const ev = (id, title, a, b) => ({ id, title, accountId: 
 export async function listEvents() { return { events: [ev('ev1', 'Harbor Weekly', '${iso(0)}', '${iso(3)}'), ev('ev2', 'Ada / Bo', '${iso(3)}', '${iso(6)}')], failures: [], read: [] }; }
 export async function findEventAccount() { return 'acct'; } export * from ${JSON.stringify(path.join(ROOT, 'src/main/calendar.ts'))};`;
 const built = await esbuild.build({
-  stdin: { contents: `export * as MR from './src/main/meetRecorder.ts'; export * as M from './src/main/recordingMerge.ts'; export { getNote } from './src/main/notesStore.ts'; export * as O from './src/main/notesOverlayStore.ts';`, resolveDir: ROOT, loader: 'ts' },
+  stdin: { contents: `export * as MR from './src/main/meetRecorder.ts'; export * as M from './src/main/recordingMerge.ts'; export { getNote, deleteNote } from './src/main/notesStore.ts'; export * as O from './src/main/notesOverlayStore.ts';`, resolveDir: ROOT, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent', alias: { '@shared': path.join(ROOT, 'src/shared') },
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   plugins: [{ name: 'stubs', setup(b) {
@@ -82,7 +82,7 @@ const built = await esbuild.build({
 });
 const bundle = path.join(HOME, 'bundle.mjs');
 fs.writeFileSync(bundle, built.outputFiles[0].text);
-const { MR, M, getNote, O } = await import(bundle);
+const { MR, M, getNote, deleteNote, O } = await import(bundle);
 import { execFileSync } from 'node:child_process';
 const mode = process.argv[2];
 let bad = 0; const check = (what, ok, got) => { if (!ok) { bad++; console.error(`FAIL     ${mode}: ${what}\n  ${JSON.stringify(got)?.slice(0, 1200)}`); } };
@@ -186,6 +186,7 @@ if (mode === 'fail') {
   await MR.retryPendingUploads(); check('…tried again: still', stays());
   const was = state(), u = await MR.unsplitRecordingCli('ev2', { dryRun: false, force: true });
   check('undo: refused, nothing is taken anywhere', !u.ok && /did not put there/.test(u.text) && state() === was, u);
+  const d = await deleteNote('ev2', 'acct'); check('the part deleted for good: only here, the other Mac\'s note stays', d.ok && stays() && !fs.readdirSync(REC).some((f) => /__ev2\./.test(f)), d);
   check('the first has its own summary', /summary of .*__ev1/.test(String(on('ev1', 'summary'))), String(on('ev1', 'summary')));
 }
 fs.rmSync(HOME, { recursive: true, force: true });

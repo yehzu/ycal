@@ -68,10 +68,10 @@ import {
 } from './meetingArchive';
 import { mergedNoteOfAnother } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
-import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir } from './meetRecorder';
+import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, othersOnDrive, recordingsDir } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes, takesOutside } from './recordingMerge';
-import { splitEvents } from './recordingSplit';
+import { lastParts, splitEvents } from './recordingSplit';
 import { mergedParts } from './mergeEditsStore';
 import { type MergeMark, mergesSeen } from '@shared/noteMerge';
 import { peekDeviceId } from './device';
@@ -552,6 +552,8 @@ export async function deleteNote(
         const mark = await mergedNoteOfAnother(eventId, acct, { drive: syncDrive, deviceId: peekDeviceId(), now: Date.now, transcriptName: archivedTranscriptName });
         // No mark, or only a claim: the note itself says whether it is a merged one.
         others = mark ? mark.hostname || 'another Mac' : await mergedNoteThere(eventId, acct, audio);
+        const theirs = others ? null : await othersOnDrive(eventId, audio, acct);
+        if (theirs) unclear = `Google Drive holds something else for this meeting (${theirs}), so what is there was left alone`;
       }
     } catch (e) { unclear = `Google Drive could not be checked, so what is there was left alone (${e instanceof Error ? e.message : String(e)})`; }
   }
@@ -818,6 +820,7 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
     byEvent.set(r.eventId, row);
   }
   for (const [id, part] of splitEvents(recordingsDir())) { const row = byEvent.get(id); if (row?.hasAudio) row.split = part; }
+  for (const id of lastParts(recordingsDir())) { const row = byEvent.get(id); if (row?.split) row.splitLast = true; }
   return byEvent;
 }
 

@@ -147,7 +147,8 @@ execFileSync(process.execPath, [path.join(STUB, 'launch.mjs')], { env: process.e
 check('a launch in the middle of an undo with the notes file unreadable: it waits and writes nothing', fs.readFileSync(nf, 'utf8') === '' && JSON.parse(fs.readFileSync(sj, 'utf8')).state === 'undoing');
 fs.writeFileSync(sj, rec0); fs.writeFileSync(nf, nf0);
 const kept = () => fs.existsSync(path.join(REC, 'split-originals', KEY, `${KEY}.m4a`));
-check('both parts deleted: the original is kept', await until(() => MR.deleteLocalRecording('ev1').ok && MR.deleteLocalRecording('ev2').ok) && !fs.readdirSync(REC).some((f) => f.endsWith('.m4a')) && kept(), fs.readdirSync(REC));
+check('one part deleted: the original is kept', await until(() => MR.deleteLocalRecording('ev1').ok) && kept(), fs.readdirSync(REC));
+check('both parts deleted: the original goes, too', await until(() => MR.deleteLocalRecording('ev2').ok) && !fs.readdirSync(REC).some((f) => f.endsWith('.m4a')) && !fs.existsSync(path.join(REC, 'split-originals', KEY)), fs.readdirSync(REC));
 
 fs.rmSync(HOME, { recursive: true, force: true });
 console.log(`pipeline: ${pass} passed, ${fail} failed`);

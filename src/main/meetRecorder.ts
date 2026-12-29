@@ -998,8 +998,9 @@ export function deleteLocalRecording(
   if (cur && (cur.state === 'recording' || cur.state === 'processing' || cur.state === 'uploading')) {
     return { ok: false, removed: 0, error: 'This recording is still being processed — wait for it to finish, then delete.' };
   }
-  let removed = 0;
   const dir = recordingsDir();
+  if (splitUnderWay(dir, eventId)) return { ok: false, removed: 0, error: 'yCal is still splitting this recording, or undoing that — try again in a few minutes.' };
+  let removed = 0;
   let entries: string[] = [];
   try { entries = fs.readdirSync(dir); } catch { /* dir missing — nothing local */ }
   for (const name of entries) {
@@ -1013,7 +1014,11 @@ export function deleteLocalRecording(
   }
   if (recordings.delete(eventId)) pushStatus();
   skipped.delete(eventId);
-  for (const k of originalsAfterDelete(dir, eventId)) rlog(`deleted(${eventId}): the recording it was split from stays in split-originals/${k}`);
+  try {
+    const { kept, gone } = originalsAfterDelete(dir, eventId);
+    for (const k of kept) rlog(`deleted(${eventId}): the recording it was split from stays in ${ORIGINALS}/${k}`);
+    for (const k of gone) rlog(`deleted(${eventId}): it was the last part, so the recording it was split from is deleted: ${k}`);
+  } catch (e) { rlog(`deleted(${eventId}): the recording it was split from is not deleted yet, tried again later: ${e instanceof Error ? e.message : String(e)}`); }
   return { ok: true, removed };
 }
 
@@ -3697,6 +3702,14 @@ async function notOfThis(files: readonly ArchivedFile[], audioMd5: string, hashe
 }
 
 let splitting = false;
+const splitUnderWay = (dir: string, eventId: string): boolean => unmerging.has(eventId)
+  || splitRecords(dir).some((r) => r.state !== 'done' && r.state !== 'making' && (r.eventId === eventId || r.second.eventId === eventId));
+/** What Drive holds for a part of a split that the split did not put there. Null = nothing, or not a part. Throws when it can't be asked. */
+export async function othersOnDrive(eventId: string, audioFile: string, accountId: string): Promise<string | null> {
+  const ledger = splitLedger(recordingsDir(), path.basename(audioFile, '.m4a'));
+  if (!ledger) return null;
+  return (await archivedFiles(eventId, accountId)).filter((f) => !ledger.has(f.md5)).map((f) => f.what).join(', ') || null;
+}
 function forgetVoices(ids: string[]): void {
   for (const id of ids) { try { dropMeetingVoices(id); } catch (e) { rlog(`unsplit(${id}): its voices were not cleared: ${e instanceof Error ? e.message : String(e)}`); } }
 }

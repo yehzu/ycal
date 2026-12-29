@@ -67,6 +67,8 @@ export interface SplitRecord {
   undoFrom?: { first: NoteOverlay | null; second: NoteOverlay | null };
   /** The second event had voices stored before the split: they are not the split's to drop. */
   hadVoices?: boolean;
+  /** Parts the user deleted for good. */
+  deleted?: { first?: boolean; second?: boolean };
   /** Events whose stored voices the undo makes wrong. */
   dropVoices?: string[];
 }
@@ -363,7 +365,8 @@ export function finishSplits(dir: string, notes: NotesPort): { said: string[]; t
       if (r.state === 'undoing') {
         if (notes.readable()) { undo(dir, r, notes, r.at); voices.push(...(r.dropVoices ?? [])); said.push(`${r.key}: undoing the split finished`); } else said.push(`${r.key}: undoing the split waits for the note edits to be readable`);
       }
-      if (r.state === 'done') {
+      if (dropDeleted(dir, r)) said.push(`${r.key}: both parts were deleted, and now the original is, too`);
+      else if (r.state === 'done') {
         for (const key of [r.key, r.second.key]) {
           const has = (ext: string): boolean => fs.existsSync(path.join(dir, `${key}.${ext}`));
           // Without a summary for good, the corrections still go on its lines.
@@ -484,10 +487,31 @@ function undo(dir: string, r: SplitRecord, notes: NotesPort, at: string): void {
 }
 
 /**
- * "Delete permanently" on a note that is a part of a split. The one place that
- * decides what becomes of the original then: it stays, also once both parts
- * are deleted. Returns the stems of the originals still kept of that event.
+ * "Delete permanently" on a note that is a part of a split (its files are gone
+ * by now). The one place that decides what becomes of the original: it stays
+ * while the other part is there, and goes with the last one (the owner's
+ * decision, 2026-12-29; the dialog says so first). Only a part deleted this way
+ * counts, not one that is merely missing.
  */
-export function originalsAfterDelete(dir: string, eventId: string): string[] {
-  return splitRecords(dir).filter((r) => r.state !== 'making' && (r.eventId === eventId || r.second.eventId === eventId)).map((r) => r.key);
+export function originalsAfterDelete(dir: string, eventId: string): { kept: string[]; gone: string[] } {
+  const out = { kept: [] as string[], gone: [] as string[] };
+  for (const r of splitRecords(dir)) {
+    const part = r.eventId === eventId ? 'first' : r.second.eventId === eventId ? 'second' : null;
+    if (!part || r.state !== 'done') continue;
+    if (!filesOf(dir, part === 'first' ? r.key : r.second.key).length) { r.deleted = { ...r.deleted, [part]: true }; save(dir, r); }
+    (dropDeleted(dir, r) ? out.gone : out.kept).push(r.key);
+  }
+  return out;
 }
+/** Both parts were deleted: so is all that was kept of them. What was only in the way of a move is not theirs, and stays. */
+function dropDeleted(dir: string, r: SplitRecord): boolean {
+  if (r.state !== 'done' || !r.deleted?.first || !r.deleted.second) return false;
+  const keep = home(dir, r.key), aside = path.join(keep, 'in-the-way');
+  // split.json last: until then the next look goes on with it.
+  for (const n of fs.readdirSync(keep)) if (n !== 'split.json' && n !== path.basename(aside)) fs.rmSync(path.join(keep, n), { recursive: true, force: true });
+  if (fs.existsSync(aside)) fs.renameSync(aside, `${keep}${UNDONE}in-the-way-${Date.now()}`);
+  fs.rmSync(keep, { recursive: true, force: true });
+  return true;
+}
+/** The events whose part is the last one left: deleting it deletes the original. */
+export const lastParts = (dir: string): Set<string> => new Set(splitRecords(dir).filter((r) => r.state === 'done').flatMap((r) => [...(r.deleted?.second ? [r.eventId] : []), ...(r.deleted?.first ? [r.second.eventId] : [])]));

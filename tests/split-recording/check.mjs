@@ -214,7 +214,7 @@ for (const how of ['unreadable', 'fails to be written']) {
   same('missing sound is known for each part, from its own start', [KEY, TWO].map((k) => J(w.dir, `${k}.system-audio.json`)), [{ version: 1, startedAt: START, gaps: [{ from: START + 100_000, to: at }] }, { version: 1, startedAt: at, gaps: [{ from: at, to: START + 200_000 }], micGaps: [{ from: START + 250_000, to: START + 280_000 }] }]);
   check('the first owes a summary, and until then Drive\'s is of both; the second replaces nobody\'s longer one', J(w.dir, `${KEY}.summary-pending.json`).unmerged === true && J(w.dir, `${TWO}.post-pending.json`).explicit === false);
   same('the parts are known by their events', [...M.splitEvents(w.dir)], [['ev1', 'first'], ['ev2', 'second']]);
-  check('deleting a part leaves the original', M.originalsAfterDelete(w.dir, 'ev2').join() === KEY);
+  same('a part that is still there was not deleted', [M.originalsAfterDelete(w.dir, 'ev2'), [...M.lastParts(w.dir)]], [{ kept: [KEY], gone: [] }, []]);
   check('labels: the first part\'s are the original\'s, until it is transcribed again', !M.relabelled(w.dir, M.splitRecords(w.dir)[0]) && (file(w, `${KEY}.transcript.txt`, '[00:05] SPK1: a\n'), M.relabelled(w.dir, M.splitRecords(w.dir)[0])));
 }
 
@@ -255,6 +255,23 @@ for (const how of ['unreadable', 'fails to be written']) {
   file(w, `${KEY}.summary.md`, 'written meanwhile'); M.unsplitRecording(w.dir, gone, w.notes, 5000);
   const all = fs.readdirSync(path.join(w.dir, 'split-originals'), { recursive: true }).filter((f) => /in-the-way\/.*summary\.md$/.test(f));
   same('what is in the way of the original is put aside, not written over', [fs.readFileSync(path.join(w.dir, `${KEY}.summary.md`), 'utf8'), all.map((f) => fs.readFileSync(path.join(w.dir, 'split-originals', f), 'utf8'))], ['# both', ['written meanwhile']]);
+}
+
+{
+  const del = (w, k) => { for (const f of fs.readdirSync(w.dir)) if (f.startsWith(`${k}.`)) fs.rmSync(path.join(w.dir, f)); };
+  const orig = (w) => fs.existsSync(path.join(w.dir, 'split-originals', KEY, `${KEY}.m4a`));
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w);
+  del(w, KEY); M.finishSplits(w.dir, w.notes); same('a part that is merely missing was not deleted', [orig(w), [...M.lastParts(w.dir)]], [true, []]);
+  const first = M.originalsAfterDelete(w.dir, 'ev1');
+  same('one part deleted: the original stays, and the other is known to be the last', [first, orig(w), [...M.lastParts(w.dir)]], [{ kept: [KEY], gone: [] }, true, ['ev2']]);
+  fs.mkdirSync(path.join(w.dir, 'split-originals', KEY, 'in-the-way')); fs.writeFileSync(path.join(w.dir, 'split-originals', KEY, 'in-the-way', '1-x.txt'), 'not the split\'s');
+  del(w, TWO); const last = M.originalsAfterDelete(w.dir, 'ev2'), left = fs.readdirSync(path.join(w.dir, 'split-originals'), { recursive: true }).filter((f) => /\./.test(path.basename(f)) && !/\.undone-in-the-way-\d+$/.test(f));
+  same('both deleted: the original goes; what was only in the way stays', [last, orig(w), left.map((f) => path.basename(f))], [{ kept: [], gone: [KEY] }, false, ['1-x.txt']]);
+}
+{
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w);
+  const sj = path.join(w.dir, 'split-originals', KEY, 'split.json'); fs.writeFileSync(sj, JSON.stringify({ ...JSON.parse(fs.readFileSync(sj, 'utf8')), deleted: { first: true, second: true } }));
+  M.finishSplits(w.dir, w.notes); check('both deleted and then a quit: the original goes at the next launch', !fs.existsSync(path.dirname(sj)));
 }
 
 // ── a quit at every single write ─────────────────────────────────────────
