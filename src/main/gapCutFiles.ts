@@ -32,7 +32,7 @@ export function remapCutTranscriptFile(
   // A recording with holes in it: the cut copy lost them as well, so its clock
   // is that of the packets that are left. Said in times.json, like any other.
   const whole = opts.packets ? timeMap(opts.packets) : null;
-  const left = whole && whole.maxShiftSec >= MIN_SHIFT_SEC ? timeMap(withoutCuts(opts.packets!, cuts)) : null;
+  const left = whole && !whole.implausible && whole.maxShiftSec >= MIN_SHIFT_SEC ? timeMap(withoutCuts(opts.packets!, cuts)) : null;
   const out = remapCutTranscript(text, cuts, opts.startedAtMs, opts.tzOffsetMin, left?.real);
   if (left) {
     const real = stampsOf(out);

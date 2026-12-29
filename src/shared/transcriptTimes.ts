@@ -14,6 +14,13 @@
 export const PACKET_SAMPLES = 1024;
 /** Under this, a recording's stamps are left alone: they are whole seconds. */
 export const MIN_SHIFT_SEC = 2;
+/**
+ * What packet times can be believed. One wrong time would move every line after
+ * it, so past these none is moved. In the 771 recordings there were by
+ * 2026-12-23 a packet is at most 10.5 s after the one before it, never earlier,
+ * and no moment is early by more than 0.29 of the sound.
+ */
+const MAX_STEP_SEC = 15, MAX_BACK_SEC = 1, MAX_SHIFT_OF_SOUND = 0.5;
 
 export interface PacketTimes { rate: number; pts: number[] }
 
@@ -44,18 +51,23 @@ export interface TimeMap {
   wallSec: number;
   /** The most any moment is early. */
   maxShiftSec: number;
+  /** Some packet's time can't be right: nothing may be moved by this. */
+  implausible: boolean;
 }
 
 export function timeMap(p: PacketTimes): TimeMap {
   const u = PACKET_SAMPLES / p.rate, first = p.pts[0];
   // Voice processing writes stamps that jitter back and forth.
   const at: number[] = [];
-  let high = 0, maxShiftSec = 0;
+  let high = 0, maxShiftSec = 0, implausible = false;
   for (let i = 0; i < p.pts.length; i++) {
-    high = Math.max(high, p.pts[i] - first);
+    const t = p.pts[i] - first;
+    if (t - high > MAX_STEP_SEC || high - t > MAX_BACK_SEC) implausible = true;
+    high = Math.max(high, t);
     at.push(high);
     maxShiftSec = Math.max(maxShiftSec, high - i * u);
   }
+  if (maxShiftSec > at.length * u * MAX_SHIFT_OF_SOUND) implausible = true;
   const real = (t: number): number => {
     const x = Math.max(0, t) / u, i = Math.min(Math.floor(x), at.length - 1);
     // Past the last packet, time goes on as usual.
@@ -67,7 +79,7 @@ export function timeMap(p: PacketTimes): TimeMap {
     const i = Math.max(0, lo - 1);
     return (i + (i === at.length - 1 ? Math.max(0, r - at[i]) / u : Math.min(1, Math.max(0, r - at[i]) / u))) * u;
   };
-  return { real, decoded, audioSec: at.length * u, wallSec: high + u, maxShiftSec };
+  return { real, decoded, audioSec: at.length * u, wallSec: high + u, maxShiftSec, implausible };
 }
 
 /**
@@ -130,18 +142,26 @@ export function parseTimesRecord(json: string | null): TimesRecord | null {
   } catch { return null; }
 }
 
-const same = (a: ReadonlyArray<number>, b: ReadonlyArray<number>): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+export const sameTimes = (a: ReadonlyArray<number>, b: ReadonlyArray<number>): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /** Are these stamps the recording's time already? Told by the stamps, not by the file being there: a transcript made again since is not. */
-export const isRealTime = (text: string, rec: TimesRecord | null): boolean => rec !== null && same(stampsOf(text), rec.real);
+export const isRealTime = (text: string, rec: TimesRecord | null): boolean => rec !== null && sameTimes(stampsOf(text), rec.real);
 
 /** The transcript on whisper's clock, for what listens to the decoded sound. */
 export const onDecodedClock = (text: string, rec: TimesRecord | null): string => (isRealTime(text, rec) ? withStamps(text, rec!.decoded) : text);
 
+/** A text on the clock of the decoded sound, moved to the recording's: the transcript, or the lines left out of it. Only the stamps change, or it throws. */
+export function moved(text: string, map: TimeMap): { text: string; decoded: number[]; real: number[] } {
+  const decoded = stampsOf(text), seconds = realSeconds(map, decoded.reduce((a, b) => Math.max(a, b), 0)), real = decoded.map((t) => seconds[t]);
+  const out = withStamps(text, real);
+  if (withoutStamps(out) !== withoutStamps(text)) throw new Error('more than the times would change');
+  return { text: out, decoded, real };
+}
+
 export type Verdict =
   | { kind: 'fix'; text: string; record: TimesRecord; lastShiftSec: number; maxShiftSec: number }
   | { kind: 'fine'; why: 'no-shift' | 'done' | 'no-lines' }
-  | { kind: 'skip'; why: 'merged' | 'gap-cut' | 'not-this-audio' | 'out-of-order' };
+  | { kind: 'skip'; why: 'merged' | 'gap-cut' | 'not-this-audio' | 'out-of-order' | 'implausible-packet-times' };
 
 /** What to do with one transcript and the packets of the recording it was made from. */
 export function judgeTranscript(text: string, map: TimeMap, opts: { record: TimesRecord | null; at: string; gapCut?: boolean; how?: TimesRecord['how'] }): Verdict {
@@ -150,23 +170,22 @@ export function judgeTranscript(text: string, map: TimeMap, opts: { record: Time
   if (decoded.length === 0) return { kind: 'fine', why: 'no-lines' };
   if (isRealTime(text, opts.record)) return { kind: 'fine', why: 'done' };
   if (map.maxShiftSec < MIN_SHIFT_SEC) return { kind: 'fine', why: 'no-shift' };
+  if (map.implausible) return { kind: 'skip', why: 'implausible-packet-times' };
   // A bare [gap …] line is what a gap cut leaves, also on a Mac without its gaps.json;
   // the one for missing system audio says so and moves nothing.
   if (opts.gapCut || /^\[gap [^\]\n]*\][ \t\r]*$/m.test(text)) return { kind: 'skip', why: 'gap-cut' };
   if (decoded.some((t, i) => i > 0 && t < decoded[i - 1])) return { kind: 'skip', why: 'out-of-order' };
   // Words after the last sound: made from another recording, or moved already.
   if (decoded[decoded.length - 1] > map.audioSec + 5) return { kind: 'skip', why: 'not-this-audio' };
-  const seconds = realSeconds(map, decoded[decoded.length - 1]), real = decoded.map((t) => seconds[t]);
-  if (real.every((r, i) => r === decoded[i])) return { kind: 'fine', why: 'no-shift' };
-  const fixed = withStamps(text, real);
-  if (withoutStamps(fixed) !== withoutStamps(text)) throw new Error('more than the times would change');
+  const { text: fixed, real } = moved(text, map);
+  if (sameTimes(real, decoded)) return { kind: 'fine', why: 'no-shift' };
   const last = decoded.length - 1;
   return { kind: 'fix', text: fixed, lastShiftSec: real[last] - decoded[last], maxShiftSec: map.maxShiftSec,
     record: { version: 1, how: opts.how ?? 'corrected', at: opts.at, decoded, real } };
 }
 
-/** One line per decoded second, its real second: what post-meet.sh moves a fresh transcript's stamps with. null = nothing to move. */
+/** One line per decoded second, its real second: what post-meet.sh moves a fresh transcript's stamps with. null = nothing to move, or nothing to go by. */
 export function secondsTable(map: TimeMap): string | null {
-  if (map.maxShiftSec < MIN_SHIFT_SEC) return null;
+  if (map.maxShiftSec < MIN_SHIFT_SEC || map.implausible) return null;
   return realSeconds(map, Math.ceil(map.audioSec) + 60).join('\n') + '\n';
 }
