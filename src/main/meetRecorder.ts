@@ -982,6 +982,12 @@ export function recordingsDir(): string {
     || path.join(os.homedir(), 'Recordings', 'yCal');
 }
 
+/** Why a recording of the event can't be deleted yet, or null. */
+export function stillGoing(eventId: string): string | null {
+  const state = recordings.get(eventId)?.state;
+  return state === 'recording' || state === 'processing' || state === 'uploading' ? 'This recording is still being processed — wait for it to finish, then delete.' : null;
+}
+
 // Permanently delete a finished recording's local files — the .m4a plus
 // every sibling (.transcript.txt, .summary.md, .note.json, .context.json,
 // .extra-context.txt, .summary.prompt.txt, .summary.log, the .diarized /
@@ -994,10 +1000,8 @@ export function recordingsDir(): string {
 export function deleteLocalRecording(
   eventId: string,
 ): { ok: boolean; removed: number; error?: string } {
-  const cur = recordings.get(eventId);
-  if (cur && (cur.state === 'recording' || cur.state === 'processing' || cur.state === 'uploading')) {
-    return { ok: false, removed: 0, error: 'This recording is still being processed — wait for it to finish, then delete.' };
-  }
+  const going = stillGoing(eventId);
+  if (going) return { ok: false, removed: 0, error: going };
   const dir = recordingsDir();
   if (splitUnderWay(dir, eventId)) return { ok: false, removed: 0, error: 'yCal is still splitting this recording, or undoing that — try again in a few minutes.' };
   let removed = 0;

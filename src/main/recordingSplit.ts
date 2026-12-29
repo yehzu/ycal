@@ -220,9 +220,14 @@ const clock = (sec: number): string => `${Math.floor(sec / 60)}:${String(Math.ro
 const secondIsThere = (dir: string, q: SplitRequest, seg: SegmentFile, p: SplitPorts): boolean => othersHere(dir, q.into.eventId).length > 0
   || p.busy({ ...seg, key: '', eventId: q.into.eventId, audioFile: '' });
 
-/** Not an empty folder, nor one with only what Finder leaves in it. */
-function holdsSomething(folder: string): boolean {
-  try { return fs.readdirSync(folder).some((n) => n !== '.DS_Store'); } catch { return fs.existsSync(folder); }
+/**
+ * Not an empty folder, nor one with only what Finder leaves in it. One that the
+ * disk finds under this name but calls by another (its case) is not used either:
+ * the split in it would not be found again.
+ */
+function holdsSomething(dir: string, key: string): boolean {
+  if (!fs.existsSync(home(dir, key))) return false;
+  try { return !fs.readdirSync(path.join(dir, ORIGINALS)).includes(key) || fs.readdirSync(home(dir, key)).some((n) => n !== '.DS_Store'); } catch { return true; }
 }
 
 /** Everything that can be known before anything is written. */
@@ -235,7 +240,7 @@ async function plan(dir: string, q: SplitRequest, p: SplitPorts): Promise<{ refu
   if (has('merge.json') || has('merged-into.json')) return { refused: 'it is part of a merged note — unmerge that first' };
   if (has('meet-import.json')) return { refused: 'it was made from a Google Meet recording; only yCal\'s own recordings can be split' };
   if (p.busy(seg) || has('post-pending.json')) return { refused: 'it is still being recorded or processed — try again when it is done' };
-  if (holdsSomething(home(dir, seg.key))) return { refused: 'it was split before' };
+  if (holdsSomething(dir, seg.key)) return { refused: 'it was split before' };
   if (splitOf(dir, seg.key)) return { refused: 'it is itself a part of a split recording' };
   if (!seg.hasTranscript) return { refused: 'it has no transcript yet' };
   if (q.into.eventId === seg.eventId) return { refused: 'the second part needs another event than the first' };

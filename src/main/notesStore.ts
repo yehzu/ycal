@@ -77,7 +77,7 @@ import {
 import { mergedNoteOfAnother } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
 import { textHash } from './textHash';
-import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir, uploadRunning } from './meetRecorder';
+import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir, stillGoing, uploadRunning } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, ownTranscripts, supersededTakes, takesOutside } from './recordingMerge';
 import { lastParts, splitEvents } from './recordingSplit';
@@ -544,8 +544,8 @@ function ownTakes(eventId: string): OwnTakes & { count: number } {
   };
 }
 
-/** The event's sound files on this Mac, by name and size: another answer later = split, undone, merged or recorded since. */
-const soundsHere = (eventId: string): string => listRecentRecordings(Infinity).filter((r) => r.eventId === eventId).map((r) => `${r.baseName} ${r.sizeBytes}`).sort().join('\n');
+/** The event's sound files on this Mac, by name, size and part in a merge: another answer later = split, undone, merged or recorded since. */
+const soundsHere = (eventId: string): string => listRecentRecordings(Infinity).filter((r) => r.eventId === eventId).map((r) => `${r.baseName} ${r.sizeBytes} ${['merge', 'merged-into'].filter((x) => fs.existsSync(r.audioFile.replace(/\.m4a$/, `.${x}.json`)))}`).sort().join('\n');
 
 // Permanently delete one meeting note across every layer that feeds the
 // Notes list, so a deleted (or garbage) recording actually disappears and
@@ -610,6 +610,8 @@ export async function deleteNote(
   // All that can have changed while Drive was asked. Nothing is waited for from here to the delete.
   if (uploadRunning(eventId)) return uploading;
   if (unsaid()) return last;
+  const going = stillGoing(eventId);
+  if (going) return { ok: false, removed: 0, driveDeleted: 0, error: going };
   if (soundsHere(eventId) !== sounds) return { ok: false, removed: 0, driveDeleted: 0, error: 'its recording on this Mac changed meanwhile. Have another look, then delete it again' };
   const local = deleteLocalRecording(eventId);
   if (!local.ok) {

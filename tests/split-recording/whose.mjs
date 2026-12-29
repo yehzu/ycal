@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import * as esbuild from 'esbuild';
 
-const CASES = ['folder', 'dry', 'flaky', 'window', 'twotakes', 'dup', 'mixed', 'voices', 'driveonly', 'last', 'extra', 'claim', 'unreadable', 'summary', 'undo', 'both', 'undowins', 'undolate', 'voicesgo', 'between', 'empty', 'copied'];
+const CASES = ['folder', 'dry', 'flaky', 'window', 'twotakes', 'dup', 'mixed', 'voices', 'driveonly', 'last', 'extra', 'claim', 'unreadable', 'summary', 'undo', 'both', 'undowins', 'undolate', 'voicesgo', 'between', 'empty', 'othercase', 'merged', 'going', 'copied'];
 const mode = process.argv[2];
 if (!mode) {
   let failed = 0; const todo = [...CASES];
@@ -204,6 +204,19 @@ const cases = {
   async empty() {
     const k = path.join(REC, 'split-originals', path.basename(b)); fs.mkdirSync(path.join(k, 'new'), { recursive: true }); fs.writeFileSync(path.join(k, '.DS_Store'), 'x'); const r = await split(); await settled();
     check('Finder\'s file in what a split left that never began: cut all the same', r.ok && kept(), r);
+  },
+  async othercase() {
+    const o = path.join(REC, 'split-originals'), k = path.basename(b).toLowerCase(); fs.mkdirSync(path.join(o, k), { recursive: true });
+    if (fs.existsSync(path.join(o, path.basename(b)))) await refused('an empty folder of that name in other case: the split in it would not be found again', /split before/);
+  },
+  async merged() {
+    const t = path.join(REC, '2026-01-05_1004__Ada-Bo__ev2'); fs.copyFileSync(`${b}.m4a`, `${t}.m4a`); fs.writeFileSync(`${t}.transcript.txt`, '[00:05] Me: the rest of it\n'); let on1 = false;
+    drive.tick = (op) => { if (op === 'list' && !on1) { on1 = true; fs.writeFileSync(`${b}.merged-into.json`, '{}'); } }; const d = await deleteNote('ev1', 'acct', null, false); drive.tick = null;
+    check('merged into another note while its delete waits: the recording stays', !d.ok && /changed meanwhile/.test(d.error) && wholeHere(), d);
+  },
+  async going() {
+    let p = null; drive.tick = (op) => { if (op === 'list' && !p) { p = MR.reprocessRecording('ev1', `${b}.m4a`, 'Harbor Weekly').catch((e) => e); fs.appendFileSync(`${b}.m4a`, 'x'); } }; const d = await deleteNote('ev1', 'acct', null, false); drive.tick = null;
+    check('it is worked on again meanwhile: the delete says to wait, not to try again', !d.ok && /wait for it to finish/.test(d.error) && fs.existsSync(`${b}.m4a`), [d, String(await p)]);
   },
   async copied() {
     await split(); await settled(); const o = path.join(REC, 'split-originals'), k = path.basename(b); fs.cpSync(path.join(o, k), path.join(o, `${k} copy`), { recursive: true });
