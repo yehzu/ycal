@@ -3906,7 +3906,9 @@ async function postProcess(
         // nothing changes. A gap-cut copy has a clock of its own: gapCutFiles.ts.
         if (!summaryOnly) {
           packets = await probePacketTimes(audioFile, buildScriptEnv());
-          const table = packets && !transcribeCopy ? secondsTable(timeMap(packets)) : null;
+          const times = packets && timeMap(packets);
+          if (times?.implausible) rlog(`postProcess(${eventId}) some packet times can't be right — transcript times left on the decoded sound's clock`);
+          const table = times && !transcribeCopy ? secondsTable(times) : null;
           if (table) {
             realTimesFile = `${audioFile.replace(/\.m4a$/, '')}.real-times.txt`;
             fs.writeFileSync(realTimesFile, table);
@@ -5348,7 +5350,7 @@ export async function checkPlayback(target: string): Promise<{ eventId: string |
       if (!fs.existsSync(out)) throw new Error('the voices on the mic could not be told apart — an in-room or one-channel recording, or speaker separation failed');
       const report = JSON.parse(fs.readFileSync(out, 'utf8')) as PlaybackReport;
       const packets = await probePacketTimes(audioFile, buildScriptEnv()), map = packets && timeMap(packets);
-      if (map) for (const l of report.lines) l.off = Math.round(map.real(l.off / 1000) * 1000);   // as the note has it
+      if (map && !map.implausible) for (const l of report.lines) l.off = Math.round(map.real(l.off / 1000) * 1000);   // as the note has it
       return { eventId, title: titleFromAudioFile(audioFile), report };
     } finally {
       glossary.cleanup();

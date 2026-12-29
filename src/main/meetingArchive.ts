@@ -1269,6 +1269,8 @@ export interface ArchivedText {
   marked: boolean;
   /** Metadata there, and not older than the transcript: no upload is under way, or was cut short. */
   settled: boolean;
+  /** There is metadata at all. */
+  described: boolean;
   /** Size of the recording the transcript was made from (metadata), and of the audio there: they can be two takes. */
   takeBytes: number | null; audioBytes: number | null;
   imported: boolean;
@@ -1314,6 +1316,7 @@ export async function readArchivedTranscripts(only?: ReadonlySet<string>): Promi
         const meta = m ? JSON.parse((await api.read(m.id)).toString('utf-8')) as ArchiveMeta : null;
         return {
           eventId: meta?.eventId ?? safe, accountId, text, exact: Buffer.from(text).equals(body), marked: timesMarked(meta, text),
+          described: meta !== null,
           settled: !!(m?.modifiedTime && t.modifiedTime && m.modifiedTime >= t.modifiedTime),
           takeBytes: meta?.audioBytes ?? meta?.sizes?.audio ?? null, audioBytes: g.audio?.[0].size ? Number(g.audio[0].size) : null,
           imported: meta?.origin === MEET_IMPORT_ORIGIN, hidden: hidden.has(safe) || (allMerges ? false : null),
@@ -1330,7 +1333,9 @@ export async function readArchivedTranscripts(only?: ReadonlySet<string>): Promi
  * recording's. The metadata says so before the text is there (it names the
  * text, so a run cut short between the two is not taken for a finished one)
  * and is written again after it: metadata older than the transcript reads as
- * another Mac half-way through an upload (otherMacsNote). `own`: this Mac has
+ * another Mac half-way through an upload (otherMacsNote). Put back (not `real`),
+ * the word is only taken away once the old text is there: moved times nobody
+ * says were moved would be moved again. `own`: this Mac has
  * the transcript itself and knows its times are whisper's. Without that, only
  * the metadata there can say so, and it must be there, whole and settled.
  */
@@ -1346,7 +1351,7 @@ export async function replaceArchivedTranscript(eventId: string, accountId: stri
   if (meta) {
     if (opts.real) meta.transcriptTimes = { sha: textHash(text) }; else delete meta.transcriptTimes;
     if (meta.sizes) meta.sizes.transcript = Buffer.byteLength(text);
-    await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
+    if (opts.real) await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
   }
   await drive.put(nameFor(eventId, 'transcript'), text);
   // This Mac's copy, when it is of that same text. The others fetch it: Drive's is newer.
@@ -1355,15 +1360,21 @@ export async function replaceArchivedTranscript(eventId: string, accountId: stri
   if (meta) await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
 }
 
-/** The last write of `replaceArchivedTranscript`, when that is what it was cut short before: the metadata as it is, newer than its transcript. */
-export async function settleArchivedTranscript(eventId: string, accountId: string): Promise<void> {
+/**
+ * The metadata alone, for the transcript that is there (`was`, textHash): whose
+ * times it has, and newer than it. What `replaceArchivedTranscript` was cut
+ * short before, or what an older version's upload dropped.
+ */
+export async function settleArchivedTranscript(eventId: string, accountId: string, was: string, real: boolean): Promise<void> {
   const api = await apiFor(accountId);
   const drive = await OneWriter.begin(api, eventId);
   const file = await api.file(nameFor(eventId, 'transcript')), metaFile = await api.file(metaNameFor(eventId));
-  if (!file || !metaFile) throw new Error('the note on Drive changed meanwhile');
-  const body = (await api.read(metaFile.id)).toString('utf-8');
-  if (!timesMarked(JSON.parse(body) as ArchiveMeta, (await api.read(file.id)).toString('utf-8'))) throw new Error('the note on Drive changed meanwhile');
-  await drive.put(metaNameFor(eventId), body);
+  const text = file && (await api.read(file.id)).toString('utf-8');
+  if (!text || !metaFile || textHash(text) !== was) throw new Error('the note on Drive changed meanwhile');
+  const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as ArchiveMeta;
+  if (real) meta.transcriptTimes = { sha: was }; else delete meta.transcriptTimes;
+  if (meta.sizes) meta.sizes.transcript = Buffer.byteLength(text);
+  await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
 }
 
 /** The archived audio in a file of its own; `done` removes it. The cache is left alone: this is for reading once. */

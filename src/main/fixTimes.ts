@@ -8,9 +8,13 @@
 // is the one there or the metadata names its size, else the audio on Drive when
 // it has that size (`fromDrive`), else it is left for the Mac that has it. A run that writes keeps each file as it was
 // in `backupDir` first, and `restoreTimes` puts one event back byte for byte.
+//
+// Moved times look like any others, so what says they were moved is kept in
+// three places: times.json beside the transcript, the metadata on Drive, and
+// the backups. Any one of them is enough to not move a transcript again.
 import fs from 'node:fs';
 import path from 'node:path';
-import { type PacketTimes, type TimeMap, type TimesRecord, type Verdict, judgeTranscript, onDecodedClock, timeMap, withoutStamps } from '@shared/transcriptTimes';
+import { type PacketTimes, type TimeMap, type TimesRecord, type Verdict, isRealTime, judgeTranscript, moved, onDecodedClock, sameTimes, stampsOf, timeMap, withStamps, withoutStamps } from '@shared/transcriptTimes';
 import { eventIdInName } from '@shared/recordingName';
 import type { ArchivedText, UnreadText } from './meetingArchive';
 import { textHash } from './textHash';
@@ -25,7 +29,7 @@ export interface FixTimesDeps {
   drive: {
     transcripts(only?: ReadonlySet<string>): Promise<Archived[]>;
     replace(eventId: string, accountId: string, was: string, text: string, opts: { real: boolean; own: boolean }): Promise<void>;
-    settle(eventId: string, accountId: string): Promise<void>;
+    settle(eventId: string, accountId: string, was: string, real: boolean): Promise<void>;
     audio(eventId: string, accountId: string): Promise<{ file: string; done: () => void } | null>;
   };
   /** This recording is being recorded, processed or uploaded. */
@@ -44,6 +48,8 @@ export interface FixRow {
   /** The recording's file stem on this Mac; for Drive, the one it was fixed with. */
   stem: string | null;
   where: 'local' | 'drive';
+  /** Not the transcript but the loudspeaker lines left out of it (`<recording>.removed.txt`). */
+  part?: 'removed';
   accountId?: string;
   outcome: FixOutcome;
   why?: string;
@@ -54,8 +60,10 @@ export interface FixRow {
 export interface FixReport { apply: boolean; at: string; finished: boolean; stopped?: string; rows: FixRow[] }
 
 interface BackupEntry {
-  v: 1; at: string; eventId: string | null; stem: string | null; where: 'local' | 'drive'; accountId?: string;
+  v: 1; at: string; eventId: string | null; stem: string | null; where: 'local' | 'drive'; part?: 'removed'; accountId?: string;
   file: string; before: string; after: string; mtimeMs?: number;
+  /** Line by line, the times it had and the times it got: they tell a moved text also when a word was changed since. */
+  decoded: number[]; real: number[];
 }
 
 const read = (f: string): string | null => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
@@ -72,11 +80,39 @@ function backUp(deps: FixTimesDeps, e: Omit<BackupEntry, 'v' | 'at' | 'file' | '
   const dir = path.join(deps.backupDir, safe(e.eventId ?? e.stem ?? 'unknown'));
   fs.mkdirSync(dir, { recursive: true });
   const at = deps.now().toISOString(), before = textHash(text);
-  const file = `${at.replace(/[:.]/g, '-')}.${e.where}${e.accountId ? `.${safe(e.accountId)}` : ''}.${before.slice(0, 12)}.txt`;
+  const file = `${at.replace(/[:.]/g, '-')}.${e.where}${e.part ? `.${e.part}` : ''}${e.accountId ? `.${safe(e.accountId)}` : ''}.${before.slice(0, 12)}.txt`;
   fs.writeFileSync(path.join(dir, file), text);
   if (read(path.join(dir, file)) !== text) throw new Error('the backup does not read back');
   const entry: BackupEntry = { v: 1, at, ...e, file, before };
   writeWhole(path.join(dir, file.replace(/\.txt$/, '.json')), JSON.stringify(entry, null, 2));
+}
+
+/** What was kept of one event (or of a recording without one), newest first. */
+function backupsOf(deps: FixTimesDeps, key: string): { entries: BackupEntry[]; torn: string[] } {
+  const dir = path.join(deps.backupDir, safe(key)), torn: string[] = [];
+  const entries = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((n) => n.endsWith('.json')).sort().reverse().flatMap((n) => {
+    try { const e = JSON.parse(read(path.join(dir, n)) ?? '') as BackupEntry; if (e.v === 1 && Array.isArray(e.real) && Array.isArray(e.decoded)) return [e]; } catch { /* torn */ }
+    torn.push(n);
+    return [];
+  });
+  return { entries, torn };
+}
+
+/** The backup that says this very text, or this text but for a word changed since, has been moved. */
+const movedBefore = (text: string, entries: BackupEntry[], part?: 'removed'): BackupEntry | undefined => {
+  const at = stampsOf(text);
+  return at.length === 0 ? undefined : entries.find((e) => e.part === part && sameTimes(at, e.real));
+};
+
+/** The lines left out of a transcript are on its clock and move with it. null = none, or moved already (a run cut short after them). */
+function leftOutLines(base: string, map: TimeMap, entries: BackupEntry[]): (ReturnType<typeof moved> & { file: string; was: string }) | null {
+  const file = `${base}.removed.txt`;
+  if (!fs.existsSync(file)) return null;
+  const body = fs.readFileSync(file), was = body.toString('utf8');
+  if (!Buffer.from(was).equals(body)) throw new Error('the lines left out of it are not UTF-8');
+  if (movedBefore(was, entries, 'removed')) return null;
+  const m = moved(was, map);
+  return sameTimes(m.real, m.decoded) ? null : { ...m, file, was };
 }
 
 async function each<T>(items: T[], limit: number, fn: (x: T) => Promise<void>): Promise<void> {
@@ -84,7 +120,7 @@ async function each<T>(items: T[], limit: number, fn: (x: T) => Promise<void>): 
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (next < items.length) await fn(items[next++]); }));
 }
 
-interface Take { stem: string; base: string; audioFile: string; eventId: string | null; bytes: number; map: TimeMap | null; text: string; decoded: string; record: TimesRecord | null; verdict: Verdict | { kind: 'skip' | 'fine'; why: string } }
+interface Take { stem: string; base: string; audioFile: string; eventId: string | null; bytes: number; map: TimeMap | null; text: string; decoded: string; record: TimesRecord | null; lost: boolean; verdict: Verdict | { kind: 'skip' | 'fine'; why: string } }
 
 const asRow = (v: Take['verdict']): Pick<FixRow, 'outcome' | 'why' | 'lines' | 'lastShiftSec' | 'maxShiftSec'> => (v.kind === 'fix'
   ? { outcome: 'fix', lines: v.record.real.length, lastShiftSec: Math.round(v.lastShiftSec), maxShiftSec: Math.round(v.maxShiftSec) }
@@ -107,27 +143,55 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
   await each(stems.filter((s) => !only || only.has(s) || only.has(eventIdInName(s) ?? '')), PROBES, async (stem) => {
     const base = path.join(deps.recordingsDir, stem), audioFile = `${base}.m4a`, body = fs.existsSync(`${base}.transcript.txt`) ? fs.readFileSync(`${base}.transcript.txt`) : null;
     if (!body || report.stopped) return;
-    const text = body.toString('utf8'), record = readTimesRecord(base), p = await deps.probe(audioFile), map = p && timeMap(p);
-    const has = (x: string): boolean => fs.existsSync(`${base}.${x}`);
-    const verdict: Take['verdict'] = has('merge.json') || has('segment-transcript.txt') ? { kind: 'skip', why: 'merged' }
+    const text = body.toString('utf8'), kept = readTimesRecord(base), p = await deps.probe(audioFile), map = p && timeMap(p);
+    const has = (x: string): boolean => fs.existsSync(`${base}.${x}`), eventId = eventIdInName(stem);
+    // Moved, and times.json lost or torn: the backup has the same two clocks.
+    const before = isRealTime(text, kept) ? undefined : movedBefore(text, backupsOf(deps, eventId ?? stem).entries);
+    const record: TimesRecord | null = before ? { version: 1, how: 'corrected', at: before.at, decoded: before.decoded, real: before.real } : kept;
+    let verdict: Take['verdict'] = has('merge.json') || has('segment-transcript.txt') ? { kind: 'skip', why: 'merged' }
       : has('merged-into.json') ? { kind: 'skip', why: 'part-of-a-merge' }
         : !Buffer.from(text).equals(body) ? { kind: 'skip', why: 'not-utf8' }
           : !map ? { kind: 'skip', why: 'unreadable-audio' }
             : judgeTranscript(text, map, { record, at, gapCut: has('gaps.json') });
-    takes.push({ stem, base, audioFile, eventId: eventIdInName(stem), bytes: fs.statSync(audioFile).size, map, text, decoded: onDecodedClock(text, record), record, verdict });
+    // A record is there and can't be read: it could be of these very times.
+    if (verdict.kind === 'fix' && !kept && has('times.json')) verdict = { kind: 'skip', why: 'times-record-unreadable' };
+    takes.push({ stem, base, audioFile, eventId, bytes: fs.statSync(audioFile).size, map, text, decoded: onDecodedClock(text, record), record, lost: before !== undefined, verdict });
   });
   takes.sort((a, b) => a.stem.localeCompare(b.stem));
+
+  // Drive is read before anything is written here: it can know of times that were moved when nothing on this Mac does any more.
+  const ids = only && new Set([...only, ...takes.flatMap((t) => t.eventId ?? [])]);
+  const archived = await deps.drive.transcripts(ids ?? undefined);
+  for (const t of takes) {
+    if (t.verdict.kind !== 'fix' || t.eventId === null) continue;
+    if (archived.some((a) => !('error' in a) && a.eventId === t.eventId && a.marked && a.text === t.text)) t.verdict = { kind: 'skip', why: 'moved-but-its-record-is-lost' };
+    else if (archived.some((a) => 'error' in a && (a.eventId === null || a.eventId === t.eventId))) t.verdict = { kind: 'skip', why: 'drive-could-not-be-asked' };
+  }
+
   for (const t of takes) {
     const row = add({ eventId: t.eventId, stem: t.stem, where: 'local', ...asRow(t.verdict) });
+    if (t.lost && t.record && t.verdict.kind === 'fine') {
+      Object.assign(row, { outcome: 'fix', why: 'record-only' });
+      if (busy(t)) Object.assign(row, { outcome: 'skip', why: 'busy' });
+      else if (mayWrite()) {
+        try { writeWhole(timesPath(t.base), JSON.stringify(t.record)); row.outcome = 'fixed'; } catch (e) { Object.assign(row, { outcome: 'failed', why: e instanceof Error ? e.message : String(e) }); }
+      }
+      continue;
+    }
     if (t.verdict.kind !== 'fix' || !mayWrite()) continue;
     const file = `${t.base}.transcript.txt`;
     try {
       if (busy(t)) { Object.assign(row, { outcome: 'skip', why: 'busy' }); t.verdict = { kind: 'skip', why: 'busy' }; continue; }
       const st = fs.statSync(file);
       if (read(file) !== t.text) throw new Error('the transcript changed meanwhile');
-      backUp(deps, { eventId: t.eventId, stem: t.stem, where: 'local', after: textHash(t.verdict.text), mtimeMs: st.mtimeMs }, t.text);
+      const mine = { eventId: t.eventId, stem: t.stem, where: 'local' as const }, { decoded, real } = t.verdict.record;
+      const out = leftOutLines(t.base, t.map!, backupsOf(deps, t.eventId ?? t.stem).entries);
+      backUp(deps, { ...mine, after: textHash(t.verdict.text), mtimeMs: st.mtimeMs, decoded, real }, t.text);
+      if (out) backUp(deps, { ...mine, part: 'removed', after: textHash(out.text), decoded: out.decoded, real: out.real }, out.was);
       // The record first: cut short here, the stamps are not the ones it calls real, and the next run starts over.
       writeWhole(timesPath(t.base), JSON.stringify(t.verdict.record));
+      // The transcript last: once it is moved, everything beside it is.
+      if (out) writeWhole(out.file, out.text);
       writeWhole(file, t.verdict.text);
       // "Transcript newer than its summary" means a summary is due (isSummaryPending).
       fs.utimesSync(file, st.atimeMs / 1000, st.mtimeMs / 1000);
@@ -141,8 +205,6 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
   }
 
   // 2. The transcripts on Drive.
-  const ids = only && new Set([...only, ...takes.flatMap((t) => t.eventId ?? [])]);
-  const archived = await deps.drive.transcripts(ids ?? undefined);
   for (const a of archived) {
     const row = add({ eventId: a.eventId, stem: null, where: 'drive', accountId: a.accountId, outcome: 'skip' });
     if ('error' in a) { Object.assign(row, { outcome: 'failed', why: a.error }); continue; }
@@ -152,23 +214,23 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
       const take = mine.find((t) => t.text === a.text || t.decoded === a.text) ?? mine.find((t) => a.takeBytes !== null && t.bytes === a.takeBytes && t.map);
       const own = !!take && (take.text === a.text || take.decoded === a.text);
       row.stem = take?.stem ?? null;
+      const known = a.marked || mine.some((t) => isRealTime(a.text, t.record)) || movedBefore(a.text, backupsOf(deps, a.eventId).entries) !== undefined;
       let v: Take['verdict'];
       if (a.hidden) v = { kind: 'skip', why: 'part-of-a-merge' };
       // This Mac's own part has a marker beside it (`merged-into`); any other could be one.
       else if (a.hidden === null && !own) v = { kind: 'skip', why: 'merges-unknown' };
       else if (!a.exact) v = { kind: 'skip', why: 'not-utf8' };
       else if (a.marked && a.settled) v = { kind: 'fine', why: 'done' };
-      else if (a.marked) {
-        // Moved, but the run was cut short before its last write.
+      else if (a.marked || (known && a.described && (own || a.settled))) {
+        // Moved, but the run was cut short before its last write, or an older version's metadata went over the word of it.
         Object.assign(row, { outcome: 'fix', why: 'metadata-only' });
         if (mine.some(busy)) Object.assign(row, { outcome: 'skip', why: 'busy' });
-        else if (mayWrite()) { await deps.drive.settle(a.eventId, a.accountId); row.outcome = 'fixed'; }
+        else if (mayWrite()) { await deps.drive.settle(a.eventId, a.accountId, textHash(a.text), true); row.outcome = 'fixed'; }
         continue;
       }
+      else if (known) v = { kind: 'fine', why: 'done' };
       else if (a.imported) v = { kind: 'fine', why: 'not-recorded-by-ycal' };
       else if (own && take!.verdict.kind === 'skip') v = take!.verdict;
-      // The very text this Mac's record is about: moved already, though the metadata lacks the word of it.
-      else if (take?.record && a.text === take.text && take.text !== take.decoded) v = { kind: 'fine', why: 'done' };
       // Whose times these are, only the metadata can say, and it is not there or not of this text.
       else if (!own && !a.settled) v = { kind: 'skip', why: 'upload-cut-short-or-under-way' };
       else if (take?.map) v = judgeTranscript(a.text, take.map, { record: null, at, gapCut: fs.existsSync(`${take.base}.gaps.json`) });
@@ -188,7 +250,7 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
       if (v.kind !== 'fix' || !mayWrite()) continue;
       // An upload from here may be on its way to this very note.
       if (mine.some(busy)) { Object.assign(row, { outcome: 'skip', why: 'busy' }); continue; }
-      backUp(deps, { eventId: a.eventId, stem: take?.stem ?? null, where: 'drive', accountId: a.accountId, after: textHash(v.text) }, a.text);
+      backUp(deps, { eventId: a.eventId, stem: take?.stem ?? null, where: 'drive', accountId: a.accountId, after: textHash(v.text), decoded: v.record.decoded, real: v.record.real }, a.text);
       if (take) deps.willSend(take.audioFile, v.text);
       await deps.drive.replace(a.eventId, a.accountId, textHash(a.text), v.text, { real: true, own });
       row.outcome = 'fixed';
@@ -199,53 +261,89 @@ export async function runFixTimes(deps: FixTimesDeps, opts: { ids?: string[]; ap
   return report;
 }
 
-/** Put one event's transcripts back as they were before they were fixed: here, and on Drive. Only over the text the fix wrote. */
-export async function restoreTimes(deps: FixTimesDeps, eventId: string): Promise<FixRow[]> {
-  const dir = path.join(deps.backupDir, safe(eventId));
-  const rows: FixRow[] = [];
-  const entries = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((n) => n.endsWith('.json')).sort().reverse().flatMap((n) => {
-    try { const e = JSON.parse(read(path.join(dir, n)) ?? '') as BackupEntry; if (e.v === 1) return [e]; } catch { /* said below */ }
-    rows.push({ eventId, stem: null, where: n.includes('.drive.') ? 'drive' : 'local', outcome: 'failed', why: `a backup entry can't be read: ${n}` });
-    return [];
-  });
-  if (entries.length === 0) throw new Error(`no backup for "${eventId}" on this Mac (${deps.backupDir})`);
-  if (deps.recordingNow()) throw new Error('a recording is running: try again afterwards');
-  let archived: Archived[] | null = null;
-  const seen = new Set<string>();
+/**
+ * One copy as it was before it was first moved, over every backup in between.
+ * Its own words when one was changed since: only the times go back. null = it
+ * is as it was. Throws when these are not times the fix wrote.
+ */
+function asBefore(dir: string, now: string, entries: BackupEntry[]): string | null {
+  let text = now;
   for (const e of entries) {
-    const place = `${e.where}|${e.accountId ? `${e.accountId}|${e.eventId}` : e.stem}`;
-    if (seen.has(place)) continue;          // the newest backup of each copy
-    seen.add(place);
-    const row: FixRow = { eventId: e.eventId, stem: e.stem, where: e.where, accountId: e.accountId, outcome: 'fixed' };
+    if (textHash(text) === e.after) {
+      const kept = read(path.join(dir, e.file));
+      if (kept === null || textHash(kept) !== e.before || withoutStamps(kept) !== withoutStamps(text)) throw new Error('the backup is damaged');
+      text = kept;
+    } else if (sameTimes(stampsOf(text), e.real)) text = withStamps(text, e.decoded);
+  }
+  if (text !== now) return text;
+  if (entries.some((e) => textHash(now) === e.before || sameTimes(stampsOf(now), e.decoded))) return null;
+  throw new Error('the transcript was made again since: left as it is');
+}
+
+/**
+ * Put one event's transcripts back as they were before they were fixed: here,
+ * and on Drive. Only over times the fix wrote, and all copies or none: what
+ * can't be put back is found before the first write. Cut short, it is run again.
+ */
+export async function restoreTimes(deps: FixTimesDeps, eventId: string): Promise<FixRow[]> {
+  const dir = path.join(deps.backupDir, safe(eventId)), { entries, torn } = backupsOf(deps, eventId);
+  const rows: FixRow[] = torn.map((n) => ({ eventId, stem: null, where: n.includes('.drive.') ? 'drive' : 'local', outcome: 'failed', why: `a backup entry can't be read: ${n}` }));
+  if (entries.length + torn.length === 0) throw new Error(`no backup for "${eventId}" on this Mac (${deps.backupDir})`);
+  if (deps.recordingNow()) throw new Error('a recording is running: try again afterwards');
+  const copies = new Map<string, BackupEntry[]>();
+  for (const e of entries) {
+    const place = `${e.where}|${e.part ?? ''}|${e.accountId ? `${e.accountId}|${e.eventId}` : e.stem}`;
+    copies.set(place, [...(copies.get(place) ?? []), e]);
+  }
+  const archived = entries.some((e) => e.where === 'drive') ? await deps.drive.transcripts(new Set(entries.flatMap((e) => (e.where === 'drive' ? [e.eventId!] : [])))) : [];
+  const todo: Array<{ row: FixRow; write: () => Promise<void> | void }> = [];
+  let blocked = false;
+  // The transcripts here, what is beside them, Drive: cut short in between, a run that writes finds what it knows.
+  for (const list of [...copies.values()].sort((a, b) => rank(a[0]) - rank(b[0]))) {
+    const e = list[0], row: FixRow = { eventId: e.eventId, stem: e.stem, where: e.where, part: e.part, accountId: e.accountId, outcome: 'fixed' };
     rows.push(row);
     try {
-      const text = read(path.join(dir, e.file));
-      if (text === null || textHash(text) !== e.before) throw new Error('the backup is damaged');
-      const judge = (now: string | null): boolean => {
-        if (now === null) throw new Error('the transcript is gone');
-        if (now === text) { Object.assign(row, { outcome: 'fine', why: 'already as before' }); return false; }
-        if (textHash(now) !== e.after || withoutStamps(now) !== withoutStamps(text)) throw new Error('the transcript was made again since: left as it is');
-        return true;
-      };
+      const base = e.stem === null ? null : path.join(deps.recordingsDir, e.stem);
       if (e.where === 'local') {
-        const base = path.join(deps.recordingsDir, e.stem!), file = `${base}.transcript.txt`;
+        const file = `${base}.${e.part ?? 'transcript'}.txt`, now = read(file);
         if (deps.busy(`${base}.m4a`, e.eventId)) throw new Error('that recording is being processed');
-        if (!judge(read(file))) continue;
-        writeWhole(file, text);
-        if (e.mtimeMs) fs.utimesSync(file, Date.now() / 1000, e.mtimeMs / 1000);
-        fs.rmSync(timesPath(base), { force: true });
+        if (now === null) { Object.assign(row, e.part ? { outcome: 'fine', why: 'gone' } : { outcome: 'failed', why: 'the transcript is gone' }); continue; }
+        const text = asBefore(dir, now, list);
+        if (text === null) { Object.assign(row, { outcome: 'fine', why: 'already as before' }); continue; }
+        todo.push({ row, write: () => {
+          const st = fs.statSync(file), first = list.find((x) => x.before === textHash(text));
+          if (read(file) !== now) throw new Error('the transcript changed meanwhile');
+          writeWhole(file, text);
+          if (e.part) return;
+          fs.utimesSync(file, Date.now() / 1000, (first?.mtimeMs ?? st.mtimeMs) / 1000);
+          fs.rmSync(timesPath(base!), { force: true });
+        } });
       } else {
-        archived ??= await deps.drive.transcripts(new Set([e.eventId!]));
-        const now = archived.find((a) => a.accountId === e.accountId && (a.eventId === e.eventId || a.eventId === null));
-        if (now && 'error' in now) throw new Error(now.error);
-        if (!judge(now?.text ?? null)) continue;
-        await deps.drive.replace(e.eventId!, e.accountId!, e.after, text, { real: false, own: true });
+        const a = archived.find((x) => x.accountId === e.accountId && (x.eventId === e.eventId || x.eventId === null));
+        if (a && 'error' in a) throw new Error(a.error);
+        if (!a) { Object.assign(row, { outcome: 'failed', why: 'the transcript is gone' }); continue; }
+        const text = asBefore(dir, a.text, list);
+        if (text !== null) {
+          todo.push({ row, write: async () => {
+            if (base && fs.existsSync(`${base}.m4a`)) deps.willSend(`${base}.m4a`, text);
+            await deps.drive.replace(e.eventId!, e.accountId!, textHash(a.text), text, { real: false, own: true });
+          } });
+        } else if (a.settled || !a.described) Object.assign(row, { outcome: 'fine', why: 'already as before' });
+        // Cut short between the text and the metadata.
+        else { row.why = 'metadata-only'; todo.push({ row, write: () => deps.drive.settle(e.eventId!, e.accountId!, textHash(a.text), false) }); }
       }
-      deps.log(`fix-times(${e.eventId}) put back as before: ${e.where}`);
-    } catch (err) { Object.assign(row, { outcome: 'failed', why: err instanceof Error ? err.message : String(err) }); }
+    } catch (err) { blocked = true; Object.assign(row, { outcome: 'failed', why: err instanceof Error ? err.message : String(err) }); }
+  }
+  for (const { row, write } of todo) {
+    if (blocked) { Object.assign(row, { outcome: 'skip', why: 'left as it is: another copy of it could not be put back' }); continue; }
+    try {
+      await write();
+      deps.log(`fix-times(${eventId}) put back as before: ${row.where}`);
+    } catch (err) { blocked = true; Object.assign(row, { outcome: 'failed', why: err instanceof Error ? err.message : String(err) }); }
   }
   return rows;
 }
+const rank = (e: BackupEntry): number => (e.where === 'drive' ? 2 : e.part ? 1 : 0);
 
 /** For the terminal and for reading: counts first, then what was left alone and why. */
 export function renderFixReport(r: FixReport): string {
