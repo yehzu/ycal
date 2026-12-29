@@ -338,6 +338,7 @@ const UPLOAD_RETRY_MS = 30 * 60_000;
 // reads marker files, and the per-marker backoff (@shared/summaryRetry)
 // decides whether anything actually runs.
 let summaryRetryTimer: NodeJS.Timeout | null = null;
+let splitTimer: NodeJS.Timeout | null = null;
 let quitResumeTimer: NodeJS.Timeout | null = null;
 const SUMMARY_RETRY_SWEEP_MS = 10 * 60_000;
 let mainWindowRef: BrowserWindow | null = null;
@@ -793,7 +794,8 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
   uploadRetryTimer = setInterval(() => { void retryPendingUploads(); }, UPLOAD_RETRY_MS);
   // Same for summaries that failed (claude timeout, login, rate limit).
   setTimeout(() => { void retryPendingSummaries(); }, 3 * 60_000);
-  summaryRetryTimer = setInterval(() => { goOnWithSplits(); void retryPendingSummaries(); }, SUMMARY_RETRY_SWEEP_MS);
+  summaryRetryTimer = setInterval(() => { void retryPendingSummaries(); }, SUMMARY_RETRY_SWEEP_MS);
+  splitTimer = setInterval(() => goOnWithSplits(), SUMMARY_RETRY_SWEEP_MS);
   // What other Macs show of the merges made here.
   setTimeout(() => { if (peekDeviceId() || localMerges(recordingsDir()).length > 0) void syncMergeMarks(); }, 4 * 60_000);
   mergeSyncTimer = setInterval(() => { if (mergeSyncOwed || localMerges(recordingsDir()).length > 0) void syncMergeMarks(); }, MERGE_SYNC_MS);
@@ -826,6 +828,7 @@ export function stopMeetRecorder(): void {
   if (uploadRetryTimer) { clearInterval(uploadRetryTimer); uploadRetryTimer = null; }
   if (mergeSyncTimer) { clearInterval(mergeSyncTimer); mergeSyncTimer = null; }
   if (summaryRetryTimer) { clearInterval(summaryRetryTimer); summaryRetryTimer = null; }
+  if (splitTimer) { clearInterval(splitTimer); splitTimer = null; }
   if (quitResumeTimer) { clearTimeout(quitResumeTimer); quitResumeTimer = null; }
   // Synchronously stop any in-flight recordings before we exit. We used
   // to leave ffmpeg + coreaudio-tap running ("the user may be mid-meeting,
