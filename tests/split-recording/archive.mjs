@@ -141,6 +141,7 @@ if (mode === 'deleted' || mode === 'stuck') {
     const runs = () => fs.readFileSync(path.join(HOME, 'runs'), 'utf8'), was = runs();
     await MR.retryPendingSummaries(); await MR.retryPendingUploads(); check('no summary is made of it meanwhile, and nothing goes up', runs() === was && none2(), [...drive.keys()]);
     for (const again of [MR.resummarizeRecording, MR.reprocessRecording]) check('…nor when asked for by hand', /being undone/.test(await again('ev2', `${two}.m4a`, 'Ada / Bo', 'acct').then(() => '', (e) => e.message)));
+    const x = MR.deleteLocalRecording('ev2'); check('…nor is it deleted', !x.ok && /undoing/.test(x.error) && fs.existsSync(`${two}.m4a`), x);
     MR.goOnWithSplits(); await idle();
     check('done later: one recording again, here and on Drive', none2() && /BOTH/.test(fs.readFileSync(`${b}.summary.md`, 'utf8')) && /BOTH/.test(String(on('ev1', 'summary'))), [...drive.keys()]);
   }
