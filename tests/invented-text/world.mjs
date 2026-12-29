@@ -88,6 +88,7 @@ export const cachedEventSeries = () => null; export const findEventAccount = asy
   // Uploads go to a file: they are counted over every process of a scenario.
   fs.writeFileSync(path.join(stub, 'meetingArchive.mjs'), `
 import * as fs from 'node:fs';
+export async function archivedFiles() { return []; } export async function archivedNow() { return null; } export async function filesIn() { return []; } export async function archiveOwner() { return null; } export async function keepCopies() {} export async function removeArchived() { return { driveDeleted: 0, changed: false }; }
 export async function uploadMeetingArtifacts(i) { fs.appendFileSync(${JSON.stringify(UPLOADS)}, JSON.stringify({ eventId: i.eventId, accountId: i.accountId, force: i.force === true, transcript: !!i.transcriptFile, summary: !!i.summaryFile }) + '\\n'); return { uploaded: { ...(i.transcriptFile ? { transcript: 't' } : {}), ...(i.summaryFile ? { summary: 's' } : {}) }, errors: {} }; }
 export async function uploadMeetingNoteSidecar() { return null; } export async function removeMeetingNoteSidecar() {} export async function removeMeetingSummary() {}
 export async function listMeetingArchive() { return null; } export async function fetchMeetingArtifact() { throw new Error('none'); }

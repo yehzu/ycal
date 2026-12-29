@@ -242,6 +242,12 @@ export async function markGoingUp(m: { eventId: string; mergeId: string }, accou
   } satisfies MergeMark));
 }
 
+/** Has another Mac merged this event, or said it is about to? Throws when the account, or a mark, can't be read. */
+export async function markOfAnother(eventId: string, accountId: string, deps: OneDrive): Promise<MergeMark | null> {
+  const marks = await marksFor(eventId, deps.transcriptName(eventId), await deps.drive.list(accountId), (id) => deps.drive.read(accountId, id));
+  return marks.find((m) => m.mark.deviceId !== deps.deviceId && !claimExpired(m.mark, deps.now()))?.mark ?? null;
+}
+
 /** Which other Mac merged this event: the one whose note is there, else one with a merge of it (its note may be going up just now). Throws when the account can't be asked. */
 export async function mergedNoteOfAnother(eventId: string, accountId: string, deps: OneDrive): Promise<MergeMark | null> {
   const marks = await marksFor(eventId, deps.transcriptName(eventId), await deps.drive.list(accountId), (id) => deps.drive.read(accountId, id));

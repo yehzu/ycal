@@ -83,6 +83,7 @@ const uploads = (globalThis.__ycalUploads ||= []);
 const read = (f) => { try { return f ? (await_fs().readFileSync(f, 'utf8')) : null; } catch { return null; } };
 import * as fsMod from 'node:fs';
 function await_fs() { return fsMod; }
+export async function archivedFiles() { return []; } export async function archivedNow() { return null; } export async function filesIn() { return []; } export async function archiveOwner() { return null; } export async function keepCopies() {} export async function removeArchived() { return { driveDeleted: 0, changed: false }; }
 export async function uploadMeetingArtifacts(i) {
   await globalThis.__ycalOnUpload?.(i);
   uploads.push({ eventId: i.eventId, accountId: i.accountId, transcript: read(i.transcriptFile), summary: read(i.summaryFile), force: i.force });

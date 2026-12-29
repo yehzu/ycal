@@ -194,6 +194,9 @@ export function voicesForMeeting(eventId: string): MeetingVoices | null {
   return meetingVoicesOf(meetings.get(), eventId);
 }
 
+/** Are any stored for it, the feature on or off? */
+export const hasMeetingVoices = (eventId: string): boolean => meetings.exists() && meetingVoicesOf(meetings.get(), eventId) !== null;
+
 /** Forget one meeting's voices: its transcript is gone, or its labels mean other people now. */
 export function dropMeetingVoices(eventId: string): void {
   if (meetings.exists()) meetings.apply(dropMeetingVoicesOps(meetings.get(), eventId));

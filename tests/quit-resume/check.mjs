@@ -203,6 +203,7 @@ export function findEventAccount() { return 'acc-1'; }
 `);
   fs.writeFileSync(path.join(stubDir, 'mergeSyncDrive.mjs'), "export const syncDrive = { accountIds: () => [], list: async () => [], read: async () => '', put: async () => {}, remove: async () => {} };");   // no other Mac
   fs.writeFileSync(path.join(stubDir, 'meetingArchive.mjs'), `
+export async function archivedFiles() { return []; } export async function archivedNow() { return null; } export async function filesIn() { return []; } export async function archiveOwner() { return null; } export async function keepCopies() {} export async function removeArchived() { return { driveDeleted: 0, changed: false }; }
 export async function uploadMeetingArtifacts(i) { (globalThis.__uploads ||= []).push({ eventId: i.eventId, accountId: i.accountId, force: i.force === true }); return { uploaded: { transcript: 't', summary: 's' }, errors: {} }; }
 export async function uploadMeetingNoteSidecar() { return null; }
 export async function removeMeetingNoteSidecar() {}

@@ -1376,8 +1376,10 @@ export interface MeetingNoteSummary {
   // every note yCal recorded itself.
   origin?: 'meet-recording';
   // One part of a recording that was cut in two (recordingSplit.ts), on this
-  // Mac: the whole recording is kept, also when this note is deleted.
+  // Mac: the whole recording is kept while either part is there.
   split?: 'first' | 'second';
+  // …and the other part was deleted: with this one the whole recording goes.
+  splitLast?: true;
   // A merged note: how many recordings of its event are not in it (recorded
   // after the merge, or left out). They are on this Mac only. Absent = none.
   outsideCount?: number;
@@ -1387,6 +1389,10 @@ export interface MeetingNoteSummary {
   // A merged note whose recordings are on another Mac: only there can it be
   // unmerged.
   mergedOn?: { hostname: string };
+  // No recording of it on this Mac: the row is the note on Drive, and deleting
+  // it deletes that. `from` = the Mac that recorded it, when it says another;
+  // `at` = Drive's time for it, so that a newer one is not deleted unseen.
+  driveOnly?: { from?: string; at?: string };
 }
 
 /** Notes split by intent, as main has it. `running`: meetings waiting for their split. */

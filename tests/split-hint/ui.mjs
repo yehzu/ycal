@@ -42,6 +42,7 @@ try {
   await a.press('切開', '.nt-split');
   eq('切開 only opens the times to look at', [await a.rows(), await a.p.$$eval('.nt-split-form input', (l) => l.map((i) => i.value))], [n, ['38:31', '1:19:26']]);
   T.check('what comes after the second part is said to stay in the original only', /1:19:26 之後的部分不放進任何一份/.test(await a.text('.nt-split-form')));
+  T.check('…and that corrections after the cut mostly stay behind, with a copy kept', /手動改過的地方，多半不會帶到第二份，會另存一份/.test(await a.text('.nt-split-form')));
   await a.shot('2-confirm');
   const type = async (i, v) => { const el = (await a.p.$$('.nt-split-form input'))[i]; await el.click({ clickCount: 3 }); await el.type(v); };
   await type(0, '38:7x'); eq('a time that is none: can\'t be confirmed', await a.p.$eval('.nt-split-go .primary', (b) => b.disabled), true);

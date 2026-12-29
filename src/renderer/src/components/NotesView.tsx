@@ -36,6 +36,7 @@ import { addTextFixes, applyTextFixes, arrangeNote, itemCount, listToSection, re
 import { groupByOwner, type MeIdentity, type OwnerGroup } from '@shared/noteOwner';
 import { showsNoSound, whyNoSound } from '@shared/heardSound';
 import { ADDED_NAME_MAX, addedSpeakers, speakerForName } from '@shared/addedSpeaker';
+import { deleteOutcome, deleteQuestion } from '@shared/noteDelete';
 
 // ── status palette (mirrors the design's NT_STATUS) ─────────────────────
 const NT_STATUS: Record<NoteStatus, { label: string; dot: string }> = {
@@ -403,19 +404,14 @@ export function NotesView({
   const deleteStore = store.deleteNote;
   const summaries = store.summaries;
   const handleDelete = useCallback(async (
-    id: string, accountId: string | null | undefined, title: string,
+    id: string, accountId: string | null | undefined, title: string, driveOnly?: MeetingNoteSummary['driveOnly'],
   ): Promise<void> => {
-    const ok = window.confirm(
-      `Delete “${title || 'this recording'}”?\n\n`
-      + 'This permanently removes the recording, transcript, summary and your '
-      + "edits — on this Mac and from Drive. It can't be undone."
-      + (summaries.find((n) => n.id === id)?.split
-        ? '\n\nThis note is one part of a recording that was split in two. The whole recording, with its old transcript and summary, stays on this Mac in Recordings/yCal/split-originals.' : ''),
-    );
-    if (!ok) return;
-    const res = await deleteStore(id, accountId ?? null);
-    if (!res.ok) window.alert('Could not delete: ' + (res.error ?? 'unknown error'));
-    else if (res.keptOn) window.alert(`This Mac’s recording is deleted. The merged note made on ${res.keptOn} stays, with its edits — delete it again to remove that one too.`);
+    const row = summaries.find((n) => n.id === id), last = !!row?.splitLast;
+    if (!window.confirm(deleteQuestion(title, driveOnly, last ? 'last' : row?.split ? 'part' : undefined))) return;
+    const res = await deleteStore(id, accountId ?? null, driveOnly, last);
+    if (!res.ok) { window.alert('Could not delete: ' + (res.error ?? 'unknown error')); return; }
+    const said = deleteOutcome(res);
+    if (said) window.alert(said);
   }, [deleteStore, summaries]);
 
   return (
@@ -451,6 +447,7 @@ export function NotesView({
           }}
           onUnmerged={() => { void store.recordingsChanged(base.id, [base.id]); }}
           mergedOn={selSummary?.mergedOn}
+          driveOnly={selSummary?.driveOnly}
         />
       ) : selSummary ? (
         <div className="nt-doc"><div className="nt-doc-empty">
@@ -481,7 +478,7 @@ function NotesList({
   query: string; setQuery: (v: string) => void;
   filter: 'all' | 'open' | 'corrected'; setFilter: (v: 'all' | 'open' | 'corrected') => void;
   selectedId: string | null; onSelect: (id: string) => void;
-  onDelete: (id: string, accountId: string | null | undefined, title: string) => void;
+  onDelete: (id: string, accountId: string | null | undefined, title: string, driveOnly?: MeetingNoteSummary['driveOnly']) => void;
   loading: boolean;
 }) {
   const busyOf = (id: string): boolean => {
@@ -539,7 +536,7 @@ function NotesList({
               <NoteCard
                 key={n.id} note={n} ov={overlay.notes[n.id]} busy={busyOf(n.id)}
                 active={n.id === selectedId} onClick={() => onSelect(n.id)}
-                onDelete={() => onDelete(n.id, n.accountId, overlay.notes[n.id]?.title ?? n.title)}
+                onDelete={() => onDelete(n.id, n.accountId, overlay.notes[n.id]?.title ?? n.title, n.driveOnly)}
               />
             ))}
           </div>
@@ -633,10 +630,11 @@ function MergedParts({ parts }: { parts: MergedPart[] }) {
 // ── right document ──────────────────────────────────────────────────────
 function NoteDoc({
   base, overlay, recStatus, patchOverlay, glossary, savedTick, flash, onDelete, onReload,
-  eventsBetween, onMerged, onUnmerged, mergedOn, me,
+  eventsBetween, onMerged, onUnmerged, mergedOn, driveOnly, me,
 }: {
   me: MeIdentity;
   mergedOn: MeetingNoteSummary['mergedOn'];
+  driveOnly: MeetingNoteSummary['driveOnly'];
   eventsBetween: (from: number, to: number) => Promise<CalendarEvent[]>;
   onMerged: (eventId: string, gone: string[]) => void;
   onUnmerged: () => void;
@@ -647,7 +645,7 @@ function NoteDoc({
   glossary: GlossaryStore;
   savedTick: number;
   flash: () => void;
-  onDelete: (id: string, accountId: string | null | undefined, title: string) => void;
+  onDelete: (id: string, accountId: string | null | undefined, title: string, driveOnly?: MeetingNoteSummary['driveOnly']) => void;
   onReload: () => void;
 }) {
   const note = useMemo(() => effectiveNote(base, overlay), [base, overlay]);
@@ -1284,7 +1282,7 @@ function NoteDoc({
               : base.audioFile && !fromMeet && <button className="nt-btn" disabled={busy} title="Join recordings of the same meeting into one note"
                   onClick={() => setMergeOpen(true)}>Merge with…</button>}
             <button className="nt-btn nt-btn-danger" title="Delete this recording permanently"
-              onClick={() => onDelete(base.id, base.accountId, note.title)}>Delete</button>
+              onClick={() => onDelete(base.id, base.accountId, note.title, driveOnly)}>Delete</button>
             {note.status !== 'corrected'
               ? <button className="nt-btn primary" onClick={() => setField('status', 'corrected')}>Mark corrected</button>
               : <button className="nt-btn is-done" onClick={() => setField('status', 'review')}>✓ Corrected — reopen</button>}
