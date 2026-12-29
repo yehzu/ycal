@@ -949,7 +949,7 @@ function NoteDoc({
     }
     setUnmerging(false);
     if (!r.ok) { window.alert('沒有還原：' + r.error); onMerged(base.id, []); return; }
-    if (r.notes?.length) window.alert('已還原。\n\n' + r.notes.join('\n\n'));
+    if (r.notes?.length) window.alert('還沒還原完，yCal 會自己接著做。\n\n' + r.notes.join('\n\n'));
     // The first part's note is the one that stays.
     const ids = [base.id, base.splitOther!.eventId], [first, second] = base.splitOther!.part === 'first' ? ids : ids.reverse();
     onMerged(first, [second]);

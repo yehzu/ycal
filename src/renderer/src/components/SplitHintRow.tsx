@@ -26,7 +26,7 @@ export function SplitHintRow({ hint, eventId, title, busy, onPlay, onDone }: {
     // Unchanged = as proposed, which is finer than a second.
     const r = await window.ycal.recordingsSplit(eventId, { cutSec: cut === clockOf(hint.cutSec) ? hint.cutSec : cutSec, untilSec, into: hint.eventId });
     if (!r.ok) { setState('idle'); failed(`沒有切開：${r.error}`); return; }
-    if (r.notes?.length) window.alert(`「${title}」已切開。\n\n${r.notes.join('\n\n')}`);
+    if (r.notes?.length) window.alert(`「${title}」還沒切完，yCal 會自己接著做。\n\n${r.notes.join('\n\n')}`);
     setState('gone'); onDone();
   };
   const dismiss = async (): Promise<void> => {
@@ -50,7 +50,8 @@ export function SplitHintRow({ hint, eventId, title, busy, onPlay, onDone }: {
             <li>「{title}」留下 0:00–{cutSec === null ? '？' : clockOf(cutSec)}，逐字稿不變，摘要重做。</li>
             <li>「{hint.title}」拿到 {cutSec === null ? '？' : clockOf(cutSec)}–{untilSec ? clockOf(untilSec) : '錄音結束'}，重新轉成文字，另做一份筆記。</li>
             {!!untilSec && <li>{clockOf(untilSec)} 之後的部分不放進任何一份，只留在原本的錄音裡。</li>}
-            <li>切點之後你手動改過的地方，多半不會帶到第二份，會另存一份。</li>
+            <li>切點之後你改過的逐字稿，多半帶不到第二份；帶不過去的會另存一份。</li>
+            <li>你自己改寫的摘要、決議、待辦和講者名字，會原樣留在「{title}」。</li>
             <li>原本的錄音會完整保留，切錯可以還原。</li>
           </ul>
           <div className="nt-split-go">

@@ -723,7 +723,7 @@ async function lookForTwoMeetings(s: RecordingStatus, sysDb: number | null): Pro
   }
   if (quietAt === null || readHint(s.audioFile) || now - (hintAsked.get(s.eventId) ?? 0) < HINT_ASK_MS) return;
   hintAsked.set(s.eventId, now);
-  const { events, complete } = await readCandidates(getUiSettings());
+  const { events, complete } = await readCandidates(getUiSettings(), false, quietAt);
   // A calendar that did not answer may hold another meeting of that time.
   const next = complete ? nextMeeting(events, { currentId: s.eventId, recordingSince: s.startedAt, quietAt, now }) : null;
   // It may have been heard again, or stopped, meanwhile.
@@ -2724,8 +2724,8 @@ function askToStart(
 async function fetchCandidates(ui: UiSettings, lastKnown = false): Promise<CalendarEvent[]> {
   return (await readCandidates(ui, lastKnown)).events;
 }
-/** `complete` = every calendar that counts did answer. */
-async function readCandidates(ui: UiSettings, lastKnown = false): Promise<{ events: CalendarEvent[]; complete: boolean }> {
+/** `complete` = every calendar that counts did answer. `since` = also what was over before the usual few minutes back. */
+async function readCandidates(ui: UiSettings, lastKnown = false, since = Infinity): Promise<{ events: CalendarEvent[]; complete: boolean }> {
   const keep = lastKnown ? { keep: 'events' as const } : {};
   const accounts = listAccountSummaries();
   if (accounts.length === 0) return { events: [], complete: true };
@@ -2744,14 +2744,16 @@ async function readCandidates(ui: UiSettings, lastKnown = false): Promise<{ even
 
   const now = Date.now();
   const { events, failures } = await listEvents({
-    timeMin: new Date(now - LOOK_BEHIND_MS).toISOString(),
+    timeMin: new Date(Math.min(since, now - LOOK_BEHIND_MS)).toISOString(),
     timeMax: new Date(now + LOOK_AHEAD_MS).toISOString(),
     calendarIds,
     cachedOnly: lastKnown,
   }, keep);
   let filtered = events.filter((ev) => pairKeys.has(`${ev.accountId}|${ev.calendarId}`));
   filtered = dedupEvents(filtered, allCals, ui.mergeCriteria ?? DEFAULT_MERGE_CRITERIA);
-  return { events: filtered, complete: failures.length === 0 };
+  // An account that must be signed in to again has no calendars here, and is no failure to `listEvents` either.
+  const silent = accounts.some((a) => ui.accountsActive[a.id] !== false && !allCals.some((c) => c.accountId === a.id));
+  return { events: filtered, complete: failures.length === 0 && !silent };
 }
 
 // ── Start / stop / post-process ─────────────────────────────────────────

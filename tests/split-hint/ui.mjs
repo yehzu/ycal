@@ -42,7 +42,8 @@ try {
   await a.press('切開', '.nt-split');
   eq('切開 only opens the times to look at', [await a.rows(), await a.p.$$eval('.nt-split-form input', (l) => l.map((i) => i.value))], [n, ['38:31', '1:19:26']]);
   T.check('what comes after the second part is said to stay in the original only', /1:19:26 之後的部分不放進任何一份/.test(await a.text('.nt-split-form')));
-  T.check('…and that corrections after the cut mostly stay behind, with a copy kept', /手動改過的地方，多半不會帶到第二份，會另存一份/.test(await a.text('.nt-split-form')));
+  T.check('…and that corrections after the cut mostly stay behind, with a copy kept', /改過的逐字稿，多半帶不到第二份；帶不過去的會另存一份/.test(await a.text('.nt-split-form')));
+  T.check('…and what the user wrote for both stays with the first', /你自己改寫的摘要、決議、待辦和講者名字，會原樣留在/.test(await a.text('.nt-split-form')));
   await a.shot('2-confirm');
   const type = async (i, v) => { const el = (await a.p.$$('.nt-split-form input'))[i]; await el.click({ clickCount: 3 }); await el.type(v); };
   await type(0, '38:7x'); eq('a time that is none: can\'t be confirmed', await a.p.$eval('.nt-split-go .primary', (b) => b.disabled), true);
@@ -62,7 +63,7 @@ try {
   // From the second part's note, too: the first is the one that is left.
   const go = async (o, t) => { await o.p.evaluate((x) => [...document.querySelectorAll('.b-left button')].find((e) => e.textContent.includes(x)).click(), t); await sleep(300); };
   const e = await open('split=later'); await e.press('切開', '.nt-split'); await e.press('確定切開'); await sleep(500);
-  T.check('cut, but not finished yet: said', e.said.some((x) => /已切開。[^]*goes on with it by itself/.test(x)), e.said);
+  T.check('cut, but not finished yet: said', e.said.some((x) => /還沒切完[^]*goes on with it by itself/.test(x) && !/已切開/.test(x)), e.said);
   await go(e, 'Ada / Bo 1:1'); eq('…the second part is open', await e.text('.nt-title'), 'Ada / Bo 1:1');
   await e.press('還原成一份'); await sleep(500);
   eq('undone from the second part: its row is gone, the first is open', [await e.rows(), await e.text('.nt-title'), await e.p.$$eval('.b-left button', (l) => l.some((x) => x.textContent.includes('Ada / Bo 1:1')))], [n + 1, title, false]);   // + the newer one

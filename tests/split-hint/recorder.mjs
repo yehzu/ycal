@@ -23,6 +23,9 @@ const SCENARIOS = {
   seen: { name: 'its window stays in sight: nothing', next: 'one', minutes: [[1, 38, true, -18], [39, 60, true, -91]], want: null },
   talk: { name: 'it is heard again for minutes, its window still out of sight: taken back', next: 'one', minutes: [...RAN_ON, [61, 64, false, -18]], want: null, noted: true },
   unread: { name: 'a calendar did not answer: nobody can say it is the only one', next: 'one', failures: true, minutes: RAN_ON, want: null },
+  reauth: { name: 'an account must be signed in to again: nobody can say it is the only one', next: 'one', reauth: true, minutes: RAN_ON, want: null },
+  passed: { name: 'another short meeting began and ended after it fell silent: nobody can say which', next: 'one', short: true, minutes: [[1, 38, true, -18], [39, 50, true, -91], [51, 62, false, -91]], want: null },
+  late: { name: '…without that one: noted', next: 'one', minutes: [[1, 38, true, -18], [39, 50, true, -91], [51, 62, false, -91]], want: 'evt-two' },
   hang: { name: 'the calendar takes for ever: the levels are looked at all the same, for a silent recording to be stopped', next: 'one', hang: true, minutes: RAN_ON, want: null },
   playing: { name: 'the computer is heard: nothing', next: 'one', minutes: [[1, 36, true, -18], [37, 60, false, -30]], want: null },
 };
@@ -71,7 +74,7 @@ async function child(sc) {
     console.error(`STOP: HOME not switched (${HOME})`);
     process.exit(2);
   }
-  const { next, minutes, failures, hang } = SCENARIOS[sc];
+  const { next, minutes, failures, hang, reauth, short } = SCENARIOS[sc];
   const USERDATA = path.join(HOME, 'userData'), STATE = path.join(HOME, '.ycal', 'recordings');
   const BIN = path.join(HOME, 'bin'), STUB = path.join(HOME, 'stub'), PID = path.join(HOME, 'capture.pid');
   for (const d of [USERDATA, REC, STATE, path.join(HOME, '.ycal', 'bin'), BIN, STUB]) fs.mkdirSync(d, { recursive: true });
@@ -148,10 +151,11 @@ const ev = {
   allDay: false, title: 'Weekly', location: null, description: null, color: '#000', colorId: null, htmlLink: null,
   status: 'confirmed', eventType: 'default', rsvp: 'accepted', meetUrl: 'https://meet.google.com/aaa-bbbb-ccc', attendees: [],
 };
-export function listAccountSummaries() { return [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }]; }
+export function listAccountSummaries() { return [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }${reauth ? ", { id: 'acc-2', email: 'work@example.test', name: 'Me', picture: null }" : ''}]; }
 export async function listAllCalendars() { return [{ id: 'cal-1', accountId: 'acc-1', summary: 'Me', selected: true, primary: true, color: '#000', accessRole: 'owner' }]; }
 const other = (id) => ({ ...ev, id, title: id, meetUrl: null, start: '${iso(30)}', end: '${iso(60)}', attendees: [{ email: 'ada@example.test', name: null, organizer: false, self: false, rsvp: 'accepted', optional: false, resource: false, additionalGuests: 0 }] });
-export async function listEvents() { if (globalThis.__count && /lookForTwoMeetings/.test(new Error().stack)) globalThis.__asked = (globalThis.__asked ?? 0) + 1; ${hang ? 'if (globalThis.__count) return new Promise(() => {});' : ''} return { failures: ${failures ? "[{ accountId: 'acc-2', calendarId: null }]" : '[]'}, events: [ev, ...${JSON.stringify(next === 'none' ? [] : next === 'one' ? ['evt-two'] : ['evt-two', 'evt-three'])}.map(other)] }; }
+const short = { ...other('evt-short'), start: '${iso(40)}', end: '${iso(45)}' };
+export async function listEvents(q) { if (globalThis.__count && /lookForTwoMeetings/.test(new Error().stack)) globalThis.__asked = (globalThis.__asked ?? 0) + 1; ${hang ? 'if (globalThis.__count) return new Promise(() => {});' : ''} return { failures: ${failures ? "[{ accountId: 'acc-2', calendarId: null }]" : '[]'}, events: [ev, ...${JSON.stringify(next === 'none' ? [] : next === 'one' ? ['evt-two'] : ['evt-two', 'evt-three'])}.map(other)${short ? ', short' : ''}].filter((e) => Date.parse(e.end) > Date.parse(q.timeMin)) }; }
 export function cachedEventSeries() { return null; }
 export function findEventAccount() { return 'acc-1'; }
 `),
