@@ -1,0 +1,22 @@
+// What the Notes window says before and after a note is deleted. Drive holds
+// one note per event for all the user's Macs, so both must say what becomes of
+// it (which one goes is decided in notesStore.deleteNote).
+
+/** `driveOnly` = the row's: no recording of it on this Mac. */
+export function deleteQuestion(title: string, driveOnly: { from?: string } | undefined): string {
+  const head = `Delete “${title || 'this recording'}”?\n\n`;
+  if (driveOnly) {
+    return head + (driveOnly.from ? `This note was recorded on ${driveOnly.from}; this Mac has no recording of it. ` : 'This Mac has no recording of this note. ')
+      + "Deleting permanently removes the note on Google Drive, with your edits, for all your Macs. A recording kept on another Mac stays there. It can't be undone.";
+  }
+  return head + 'This permanently removes the recording, transcript, summary and your '
+    + "edits — on this Mac and from Google Drive. If the note on Google Drive is another Mac's, only this Mac's recording is removed. It can't be undone.";
+}
+
+/** null = all of it is gone, nothing to say. */
+export function deleteOutcome(res: { removed?: number; keptOn?: string; kept?: string }): string | null {
+  const here = res.removed ? 'This Mac’s recording is deleted. ' : '';
+  if (res.keptOn) return `${here}The note on Google Drive was made on ${res.keptOn} and stays, with its edits. To remove that one too, delete it again.`;
+  if (res.kept) return `${here}The note on Google Drive was left alone, with its edits: ${res.kept}. To remove it too, delete it again later.`;
+  return null;
+}

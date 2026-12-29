@@ -34,7 +34,7 @@ export interface NotesStore {
   ensureNote: (eventId: string, accountId?: string | null) => Promise<void>;
   reloadNote: (eventId: string, accountId?: string | null) => Promise<void>;
   patchOverlay: (eventId: string, fn: (cur: NoteOverlay) => NoteOverlay) => void;
-  deleteNote: (eventId: string, accountId?: string | null) => Promise<{ ok: boolean; keptOn?: string; error?: string }>;
+  deleteNote: (eventId: string, accountId?: string | null, driveOnly?: MeetingNoteSummary['driveOnly']) => Promise<{ ok: boolean; removed?: number; keptOn?: string; kept?: string; error?: string }>;
   // After a merge / unmerge in main: `gone` rows leave at once (the full list
   // confirms later), the note at `eventId` is read again.
   recordingsChanged: (eventId: string, gone: string[]) => Promise<void>;
@@ -160,9 +160,10 @@ export function useMeetingNotes(): NotesStore {
     void window.ycal.notesSetOverlay({ eventId, ops });
   }, []);
 
-  const deleteNote = useCallback(async (eventId: string, accountId?: string | null) => {
-    const res = await window.ycal.notesDelete({ eventId, accountId: accountId ?? null });
-    if (!res.ok) return { ok: false as const, error: res.error };
+  const deleteNote = useCallback(async (eventId: string, accountId?: string | null, driveOnly?: MeetingNoteSummary['driveOnly']) => {
+    const res = await window.ycal.notesDelete({ eventId, accountId: accountId ?? null, seen: driveOnly ? driveOnly.at : null });
+    // The list may be what was out of date: show what is there now.
+    if (!res.ok) { void refreshList(); return { ok: false as const, error: res.error }; }
     // Drop it locally right away so the list/selection update without a
     // round-trip, then reconcile against main (Drive may lag).
     setSummaries((prev) => prev.filter((s) => s.id !== eventId));
@@ -171,14 +172,14 @@ export function useMeetingNotes(): NotesStore {
       const next = { ...prev }; delete next[eventId]; return next;
     });
     const prev = overlayRef.current;
-    // `keptOn`: another Mac's merged note stays, and the edits are its own.
-    if (!res.keptOn && eventId in prev.notes) {
+    // The note on Drive stays (another Mac's, or it can't be told): so do its edits.
+    if (!res.keptOn && !res.kept && eventId in prev.notes) {
       const notes = { ...prev.notes }; delete notes[eventId];
       overlayRef.current = { ...prev, notes, updatedAt: Date.now() };
       setOverlay(overlayRef.current);
     }
     void refreshList();
-    return { ok: true as const, keptOn: res.keptOn };
+    return { ok: true as const, removed: res.removed, keptOn: res.keptOn, kept: res.kept };
   }, [refreshList]);
 
   const recordingsChanged = useCallback(async (eventId: string, gone: string[]) => {

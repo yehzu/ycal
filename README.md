@@ -153,6 +153,11 @@ Add more accounts via the **+** in the account stack. Each account's calendars a
   deleted afterwards. The note keeps no audio: its Reprocess downloads the
   recording again (and says why when it can't — deleted, no longer shared).
   A note you delete is not brought back by the recording.
+- **Deleting a note** — Google Drive holds one note per meeting for all your
+  Macs. When another Mac recorded the meeting too and the note on Drive is that
+  one's, deleting here removes only this Mac's recording, and yCal says whose
+  note stays; delete it again to remove that one as well. It also stays when
+  Drive can't be reached or doesn't say which Mac it is from.
   Needs Drive read permission: accounts signed in before it existed show
   *Sign in again to enable* in Settings → Recording. Off with
   `ycal config set recorderMeetImport.enabled false`.
