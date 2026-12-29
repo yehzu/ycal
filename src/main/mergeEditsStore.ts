@@ -108,7 +108,7 @@ export interface CarryPlan {
 
 interface NoteFile { summary?: string[]; decisions?: string[]; actions?: Array<{ text?: string; owner?: string | null }>; speakerMap?: Record<string, string>; terms?: Array<{ heard?: string }> }
 
-function flaggedTerms(noteFile: string, transcript: string, glossary: GlossaryEntry[]): Array<{ id: string; heard: string }> {
+export function flaggedTerms(noteFile: string, transcript: string, glossary: GlossaryEntry[]): Array<{ id: string; heard: string }> {
   const note = readJson<NoteFile>(noteFile);
   return note ? termsFromNoteJson(note.terms) : deriveTermsFromGlossary(transcript, glossary);
 }

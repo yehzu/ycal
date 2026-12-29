@@ -107,11 +107,12 @@ import {
 } from '@shared/systemAudioGap';
 import { remapCutTranscriptFile } from './gapCutFiles';
 import { decodedTranscriptFile, probePacketTimes, realTimesOf } from './transcriptTimesFiles';
-import { type PacketTimes, secondsTable, timeMap } from '@shared/transcriptTimes';
+import { MIN_SHIFT_SEC, type PacketTimes, secondsTable, timeMap } from '@shared/transcriptTimes';
+import { type AudioPort, finishSplits, planUnsplit, settleSplitEdits, splitRecording, unsplitRecording } from './recordingSplit';
 import { enoughSound, type NoSound } from '@shared/heardSound';
 import { isInvented, isOneLine, type HeardOn } from '@shared/inventedText';
 import { inventedTranscriptPath, markNoSound, measureSound, noSoundOf, repeatedIn } from './soundCheck';
-import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, keepsOffOthers, localMerges, noteMergeAccount, ownTranscripts, rememberSent, replacesOthers, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedNoteIsUp, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
+import { type ArchiveDrive, addToMerge, besideMerge, busySelectors, carriesEventNote, heldByMerge, outsideTake, outrankedTake, perLineEdits, rebuildMergeAfterReprocess, removeMergedArchive, reprocessBlocked, EXPERIMENTAL_LINE, type IntentsPort, isMergedRecord, keepsOffOthers, loadSegments, localMerges, noteMergeAccount, ownTranscripts, rememberSent, replacesOthers, mergeCandidates, markMergeSummarized, markMergeSummarizedIfMerged, mergedNoteIsUp, mergedSummaryMissing, summaryGaveUpNotice, type MergePlan, mergeForCli, mergeSegmentsFor, noteRemoving, removingFrom, reprocessFollowUp, resolveSelectors, unmergeBusy, unmergeCutShort, unmergeSegments, uploadPendingPath, writeSegmentInfo } from './recordingMerge';
 import type { MergeCandidate, OutsideTake } from '@shared/types';
 import { type NotesPort, clearMergedSummaryInput, finishMergedSummary, prepareEditedSummary, prepareMergedSummary } from './mergeEditsStore';
 
@@ -778,7 +779,10 @@ export function startMeetRecorder(mainWindow: BrowserWindow): void {
   recallFromDisk();
   recoverInFlightRecordings();
   // A minute in, so launch isn't spent transcribing.
-  setTimeout(() => { resumePendingPostProcess(); }, 60_000);
+  // Before anything looks for work: a split cut short is finished first, or its
+  // parts are half there. Again in a minute, should the note edits not be readable yet.
+  goOnWithSplits();
+  setTimeout(() => { goOnWithSplits(); resumePendingPostProcess(); }, 60_000);
   scheduleQuitResume();                  // recordings the last quit cut off
   pruneRecorderState();                  // clear stale per-recording logs (>14d)
   pollTimer = setInterval(() => { void tick(); }, POLL_MS);
@@ -3636,6 +3640,132 @@ export async function addToMergedNote(noteId: string, takeKey: string, opts: { d
   return { ok: r.ok, refused: r.refused, frozen: r.frozen };
 }
 
+// ── Splitting a recording that holds two meetings (recordingSplit.ts) ─────
+const splitBusy = (seg: { key: string; eventId: string; audioFile: string }): boolean => uploadsRunning.has(seg.eventId)
+  || [...recordings.values()].some((r) => (r.eventId === seg.eventId || r.audioFile === seg.audioFile)
+    && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading'));
+
+const runTool = (cmd: string, args: string[]): Promise<string> => new Promise((resolve, reject) => {
+  const proc = spawn(cmd, args, { env: buildScriptEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '', err = '';
+  proc.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+  proc.stderr.on('data', (d: Buffer) => { err += d.toString(); });
+  const timer = setTimeout(() => proc.kill('SIGTERM'), 300_000);
+  proc.on('error', (e) => { clearTimeout(timer); reject(e); });
+  proc.on('close', (code) => { clearTimeout(timer); if (code === 0) resolve(out); else reject(new Error(err.trim().split('\n').pop() || `${cmd} ended with ${code}`)); });
+});
+
+const splitAudio: AudioPort = {
+  // The packets as they are: nothing is encoded again, and the cut is right to 1/50 s.
+  cut: async (input, from, to, output) => { await runTool('ffmpeg', ['-v', 'error', '-n', '-ss', String(from), '-i', input, '-t', String(to - from), '-map', '0:a:0', '-c', 'copy', '-map_metadata', '-1', output]); },
+  probe: async (file) => {
+    try {
+      const durationSec = parseFloat(await runTool('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file]));
+      const packets = await probePacketTimes(file, buildScriptEnv());
+      const map = packets && timeMap(packets);
+      return Number.isFinite(durationSec) && map ? { durationSec, whole: !map.implausible && map.maxShiftSec < MIN_SHIFT_SEC } : null;
+    } catch { return null; }
+  },
+};
+
+let splitting = false;
+export function goOnWithSplits(): void {
+  if (splitting) return;
+  try { for (const line of finishSplits(recordingsDir(), notesPort)) rlog(`split: ${line}`); } catch (e) { rlog(`split: could not finish: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+/**
+ * `ycal recordings split` (cli.ts), and the app's button. Answers once the two
+ * recordings are in place; their notes follow, as after a meeting.
+ */
+export async function splitRecordingCli(take: string, opts: { cutSec: number; untilSec?: number; into: string; dryRun: boolean }): Promise<{ ok: boolean; text: string; second?: string }> {
+  const no = (why: string): { ok: false; text: string } => ({ ok: false, text: `REFUSED: ${why}\n` });
+  if (splitting) return no('another recording is being split — try again when it is done');
+  splitting = true;
+  try {
+    const dir = recordingsDir();
+    const found = resolveSelectors([take], loadSegments(dir));
+    if ('refused' in found) return no(found.refused);
+    const seg = found.segments[0];
+    const day = 24 * 60 * 60_000;
+    const { events } = await listEvents({ timeMin: new Date(seg.startedAt - day).toISOString(), timeMax: new Date(seg.endedAt + day).toISOString() });
+    const ev = events.find((e) => e.id === opts.into);
+    if (!ev || ev.allDay) return no(`no meeting ${opts.into} in the calendar around that recording`);
+    const own = events.find((e) => e.id === seg.eventId);
+    // A note of that event another Mac made would be replaced by this one.
+    for (const id of intoDrive.accountIds()) {
+      const there = await intoDrive.archive(ev.id, id).catch(() => undefined);
+      if (there === undefined) return no('Drive can\'t be asked whether that meeting has a note already — try again when online');
+      if (there && (there.has.transcript || there.has.summary)) return no(`"${ev.title}" has a note on Drive already`);
+    }
+    const accountId = own?.accountId ?? await findEventAccount(seg.eventId);
+    const contextFile = path.join(os.tmpdir(), `ycal-split-${process.pid}-${Date.now()}.m4a`);
+    const endsAt = Date.parse(ev.end);
+    writeRecordingContext(contextFile, ev, seg.startedAt, endsAt);
+    const context = contextFile.replace(/\.m4a$/, '.context.json');
+    let body: Record<string, unknown> | null = null;
+    try { body = JSON.parse(fs.readFileSync(context, 'utf8')) as Record<string, unknown>; } finally { fs.rmSync(context, { force: true }); }
+    const r = await splitRecording(dir, {
+      take: seg.key, cutSec: opts.cutSec, untilSec: opts.untilSec, accountId: accountId ?? null, endsAt: own ? Date.parse(own.end) : null,
+      into: { eventId: ev.id, title: ev.title, accountId: ev.accountId ?? null, endsAt: Number.isFinite(endsAt) ? endsAt : null, context: body },
+    }, { audio: splitAudio, notes: notesPort, busy: splitBusy }, { dryRun: opts.dryRun });
+    if (!r.ok) return no(r.refused);
+    const text = `${opts.dryRun ? 'DRY RUN — nothing changed\n' : ''}${r.lines.join('\n')}\n`;
+    if (opts.dryRun) return { ok: true, text, second: ev.id };
+    rlog(`split(${seg.eventId}) at ${Math.round(opts.cutSec)} s into ${ev.id}`);
+    // Neither row is of what is there now.
+    recordings.delete(seg.eventId);
+    const second = path.join(dir, `${r.record.second.key}.m4a`);
+    recordings.set(ev.id, { eventId: ev.id, title: ev.title, state: 'processing', startedAt: r.record.second.startedAt, endsAt: Number.isFinite(endsAt) ? endsAt : undefined, audioFile: second, accountId: ev.accountId });
+    pushStatus();
+    void retryPendingSummaries();
+    void postProcess(ev.id, second, ev.title, ev.accountId, false, undefined, true);
+    return { ok: true, text, second: ev.id };
+  } catch (e) {
+    return no(e instanceof Error ? e.message : String(e));
+  } finally { splitting = false; }
+}
+
+/** `ycal recordings unsplit`: the one recording again, as it was. The second meeting's note goes from Drive first. */
+export async function unsplitRecordingCli(id: string, opts: { dryRun: boolean; force?: boolean }): Promise<{ ok: boolean; text: string; edited?: string[] }> {
+  const dir = recordingsDir();
+  const ask = (): ReturnType<typeof planUnsplit> => planUnsplit(dir, id, { notes: notesPort, busy: splitBusy }, opts.force);
+  const p = ask();
+  if (!p.ok) return { ok: false, text: `REFUSED: ${p.refused}\n`, ...(p.edited ? { edited: p.edited } : {}) };
+  if (opts.dryRun) return { ok: true, text: `DRY RUN — nothing changed\n${p.lines.join('\n')}\n` };
+  if (splitting) return { ok: false, text: 'REFUSED: a recording is being split — try again when it is done\n' };
+  splitting = true;
+  const { record: r } = p, second = path.join(dir, `${r.second.key}.m4a`);
+  unmerging.add(r.eventId); unmerging.add(r.second.eventId);   // the retry of pending uploads leaves both alone meanwhile
+  try {
+    let own = '';
+    try { own = fs.readFileSync(second.replace(/\.m4a$/, '.transcript.txt'), 'utf8'); } catch { /* never transcribed */ }
+    const extra: string[] = [];
+    for (const account of intoDrive.accountIds()) {
+      const there = await intoDrive.archive(r.second.eventId, account);
+      if (!there || !(there.has.transcript || there.has.summary)) continue;
+      if (there.has.transcript && await intoDrive.transcript(r.second.eventId, account) !== own) { extra.push(`Drive holds another note for "${r.second.title}"; it was left as it is`); continue; }
+      const gone = await intoDrive.remove(r.second.eventId, account);
+      if (gone.error) {
+        if (fs.existsSync(second)) markUploadPending(artifactsInputFor(second, { eventId: r.second.eventId, title: r.second.title, accountId: account }), 'undoing a split began removing its Drive note');
+        throw new Error(`its note on Drive could not be removed (${gone.error})`);
+      }
+    }
+    const again = ask();
+    if (!again.ok) return { ok: false, text: `REFUSED: ${again.refused}\n` };
+    unsplitRecording(dir, again.record, notesPort);
+    recordings.delete(r.eventId); recordings.delete(r.second.eventId);
+    pushStatus();
+    rlog(`unsplit(${r.eventId}): one recording again`);
+    return { ok: true, text: `${[...p.lines, ...extra].join('\n')}\n` };
+  } catch (e) {
+    return { ok: false, text: `REFUSED: ${e instanceof Error ? e.message : String(e)} — nothing was undone on this Mac\n` };
+  } finally {
+    unmerging.delete(r.eventId); unmerging.delete(r.second.eventId); splitting = false;
+    void retryPendingUploads();
+  }
+}
+
 /**
  * `ycal recordings unmerge <primary-id> [--dry-run] [--force]` (cli.ts), and
  * the app's Unmerge. `edited` = refused because the merged note was edited
@@ -4102,6 +4232,10 @@ async function postProcess(
     const transcript = audioFile.replace(/\.m4a$/, '.transcript.txt');
     // The summary step succeeded: nothing left for retryPendingSummaries.
     clearSummaryPending(audioFile);
+    try {
+      const settled = settleSplitEdits(recordingsDir(), audioFile, notesPort);
+      if (settled) rlog(settled);
+    } catch (e) { rlog(`split: note edits of ${path.basename(audioFile)} not carried: ${e instanceof Error ? e.message : String(e)}`); }
     if (summaryOnly && markMergeSummarizedIfMerged(audioFile.replace(/\.m4a$/, ''))) finishMergedSummary(audioFile.replace(/\.m4a$/, ''), notesPort);
     // Transcribed all the same: that transcript is the one now.
     if (fs.existsSync(transcript)) fs.rmSync(inventedTranscriptPath(audioFile), { force: true });
