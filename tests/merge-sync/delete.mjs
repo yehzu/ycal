@@ -124,7 +124,7 @@ for (const how of ['this one\'s is in one', 'nothing of this one\'s went up', 'n
   take('1001', 'cal', { size: 900, pending: how[0] === 't' || how === 'no recording here' }); await retry();
   let seen = null; if (how === 'no recording here') { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(REC, f)); seen = drive.get(F('meta.json')).at; }
   const d = await N.deleteNote('cal', 'acct', seen);
-  check(`another Mac's note is in the user's other account (${how}): it stays, and so do the edits`, d.ok && /another of your/.test(d.kept) && KINDS.every((k) => body(o(k)) === theirs[k]) && ![...drive.keys()].some((k) => k.startsWith('meet__')) && edited(), { d, keys: [...drive.keys()] });
+  check(`another Mac's note is in the user's other account (${how}): it stays, and so do the edits`, d.ok && /another note of this meeting/.test(d.kept) && KINDS.every((k) => body(o(k)) === theirs[k]) && ![...drive.keys()].some((k) => k.startsWith('meet__')) && edited(), { d, keys: [...drive.keys()] });
 }
 
 {
@@ -214,9 +214,10 @@ for (const drv of ['nothing', 'another Mac\'s note']) {
 {
   start(); take('1001', 'cal', { size: 900 }); let go, up; const held = new Promise((r) => { go = r; });
   // The upload begins on the delete's own first question.
-  drive.hook = async (op) => { if (op === 'upsert') return held; if (!up) { up = retry(); await new Promise((r) => setTimeout(r, 50)); } };
+  drive.hook = async (op) => { if (op === 'upsert') return held; if (!up) { up = true; up = retry(); await new Promise((r) => setTimeout(r, 50)); } };
   const d = await N.deleteNote('cal', 'acct', null), still = hereB(); go(); await up; drive.hook = null;
-  check('…nor when that upload begins while Drive is being asked', !d.ok && /being uploaded/.test(d.error) && still > 0 && edited(), { d, still });
+  const kept = edited(), e = await N.deleteNote('cal', 'acct', null);
+  check('…nor when that upload begins while Drive is being asked; once it is done, the note goes', !d.ok && /being uploaded/.test(d.error) && still > 0 && kept && e.ok && !e.kept && there() === '' && !edited(), { d, still, e });
 }
 
 // ── what the window says ─────────────────────────────────────────────────
@@ -228,7 +229,7 @@ for (const drv of ['nothing', 'another Mac\'s note']) {
   const built = await esbuild.build({ entryPoints: [path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src/shared/noteDelete.ts')], bundle: true, format: 'esm', write: false });
   const { deleteQuestion: Q, deleteOutcome: O, seenOf: S } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
   check('before: with a recording here, another Mac\'s note is said to stay; without one, whose note goes', /another Mac's, only this Mac's recording is removed/.test(Q('T', undefined)) && /recorded on mac-A/.test(Q('T', { from: 'mac-A' })) && /for all your Macs/.test(Q('T', {})), [Q('T', undefined), Q('T', { from: 'mac-A' }), Q('T', {})]);
-  check('after: says what stayed and why; nothing when all of it is gone', /made on mac-A and stays/.test(O({ removed: 3, keptOn: 'mac-A' })) && /Anything still on Google Drive .* stays, with your edits: because/.test(O({ removed: 3, kept: 'because' })) && !/This Mac’s/.test(O({ removed: 0, kept: 'x' })) && O({ removed: 3 }) === null && /The note is deleted. Your edits were kept/.test(O({ removed: 3, editsKept: 'x' })) && S(undefined) === null && S({}) === '' && S({ at: 'x' }) === 'x', [O({ removed: 3, keptOn: 'mac-A' })]);
+  check('after: says what stayed and why; nothing when all of it is gone', /made on mac-A and stays/.test(O({ removed: 3, keptOn: 'mac-A' })) && /Anything still on Google Drive .* stays, with your edits: because\. It may be another Mac's\./.test(O({ removed: 3, kept: 'because' })) && !/This Mac’s/.test(O({ removed: 0, kept: 'x' })) && O({ removed: 3 }) === null && /The note is deleted. Your edits were kept/.test(O({ removed: 3, editsKept: 'x' })) && S(undefined) === null && S({}) === '' && S({ at: 'x' }) === 'x', [O({ removed: 3, keptOn: 'mac-A' })]);
 }
 
 names.B = undefined; cleanup();

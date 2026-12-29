@@ -20,7 +20,7 @@ export const seenOf = (driveOnly: { at?: string } | undefined): string | null =>
 export function deleteOutcome(res: { removed?: number; keptOn?: string; kept?: string; editsKept?: string }): string | null {
   const here = res.removed ? 'This Mac’s recording is deleted. ' : '';
   if (res.keptOn) return `${here}The note on Google Drive was made on ${res.keptOn} and stays, with its edits. To remove that one too, delete it again.`;
-  if (res.kept) return `${here}Anything still on Google Drive for this meeting stays, with your edits: ${res.kept}. If the note is still listed, delete it again later.`;
+  if (res.kept) return `${here}Anything still on Google Drive for this meeting stays, with your edits: ${res.kept}. It may be another Mac's. Only if you want that gone as well, delete the note again later.`;
   if (res.editsKept) return `The note is deleted. Your edits were kept: ${res.editsKept}.`;
   return null;
 }

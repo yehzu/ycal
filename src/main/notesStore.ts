@@ -607,7 +607,7 @@ export async function deleteNote(
 
   if (!there) forgetCached(eventId);
   const res = there ? await removeArchived(eventId, there) : { driveDeleted: 0, changed: false };
-  if (res.changed) kept = 'another Mac is uploading to it right now';
+  if (res.changed) kept = 'it is being uploaded to right now';
   else if (res.error) kept = `Drive stopped answering (${res.error})`;
   // As long as any of it is there, the edits stay.
   if (kept) return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, kept };
@@ -619,7 +619,7 @@ export async function deleteNote(
 
   // The edits are the event's, whichever account its note is in.
   try {
-    if (await archivedElsewhere(eventId, there?.accountId ?? null)) return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, kept: 'another of your Google accounts has a note of this meeting too' };
+    if (await archivedElsewhere(eventId, there?.accountId ?? null)) return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, kept: 'there is another note of this meeting, in this Google account or in another of yours' };
   } catch (e) {
     return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, editsKept: `another of your Google accounts could not be checked (${e instanceof Error ? e.message : String(e)})` };
   }
