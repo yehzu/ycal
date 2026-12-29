@@ -1339,7 +1339,7 @@ if hand_path:
     split = [re.match(r"(\[\d+:\d+(?::\d+)?\]\s*[^:]+?:)?(.*)", x, re.S).groups() for x in before]
     labels = [label or "" for label, _ in split]
     text = "\n".join(said for _, said in split)
-applied = 0
+rules = []
 with open(filter_path, "r", encoding="utf-8") as f:
     for line in f:
         line = line.strip()
@@ -1360,10 +1360,43 @@ with open(filter_path, "r", encoding="utf-8") as f:
             regex = r"\b" + re.escape(pat) + r"\b"
         else:
             regex = re.escape(pat)
-        new_text, n = re.subn(regex, repl, text, flags=flags)
-        if n > 0:
-            applied += n
-        text = new_text
+        rules.append((pat, regex, repl, flags))
+# This runs again on its own result every time a summary is made again, so a
+# second run should find nothing to do. A mis-hearing that is part of a correct
+# form ("Acme" in "Acme Corp") is left alone where that form already stands,
+# whichever rule wrote it. The rules go round until nothing changes, as what one
+# writes can be, whole, an earlier one's mis-hearing. Rules that never settle
+# (they undo each other's words) are applied once, as they were up to 0.8.94.
+def whole(form):
+    word = "[A-Za-z0-9_]"
+    return ((f"(?<!{word})" if re.match(word, form) else "") + re.escape(form)
+            + (f"(?!{word})" if re.match(word, form[-1]) else ""))
+forms = sorted({repl for _, _, repl, _ in rules if repl}, key=len, reverse=True)
+passes = []
+for pat, regex, repl, flags in rules:
+    # Looked for as plain text: the \b of `regex` depends on the neighbours, and
+    # beside Chinese ".NET" has one that ".NET Core" on its own has not.
+    lit = re.escape(pat)
+    right = [x for x in forms if re.search(lit, x, flags) and not re.fullmatch(lit, x, flags)]
+    keep = "(?i:" + "|".join(map(whole, right)) + ")" if right else r"(?!)"
+    passes.append((re.compile(f"(?P<right>{keep})|{regex}", flags), repl))
+applied, once = 0, None
+for _ in range(5):
+    before_pass = text
+    for regex, repl in passes:
+        def put(m, repl=repl):
+            global applied
+            if m.group("right") is not None:
+                return m.group(0)
+            applied += m.group(0) != repl
+            return repl
+        text = regex.sub(put, text)
+    if text == before_pass:
+        break
+    once = once or (text, applied)
+else:
+    text, applied = once
+    sys.stderr.write("[post-meet] the glossary's rules do not settle on this transcript - applied once\n")
 if hand_path:
     after = [label + said for label, said in zip(labels, text.split("\n"))]
     for i, line in hand.items():
