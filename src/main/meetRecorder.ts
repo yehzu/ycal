@@ -3903,7 +3903,7 @@ async function postProcess(
         // Long silent stretches are cut from what whisper hears (B').
         // Opt-in (recorderContinuous.gapCut, default off): off, nothing below
         // runs and post-meet.sh decodes the recording as in 0.8.62.
-        transcribeCopy = times?.implausible ? null : (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
+        if (!times?.implausible) transcribeCopy = (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
           () => prepareTranscribeCopy(eventId, audioFile))) ?? null;
         if (transcribeCopy) envExtras.YCAL_TRANSCRIBE_AUDIO = transcribeCopy.file;
         // A recording with holes in it (up to 0.8.80): whisper's times are of
