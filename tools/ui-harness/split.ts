@@ -5,6 +5,7 @@
 import type { IntentState, LwwFile } from '@shared/intents';
 import { applyLwwOps, applyIntentCommand, emptyLww } from '@shared/intents';
 import { applySplitOps, indexSplits, type SplitCommand } from '@shared/intentSegments';
+import { splitLines } from '@shared/splitLines';
 import type { IntentSplitState } from '@shared/types';
 import { IntentSplitter } from '../../src/main/intentSplitter';
 
@@ -48,7 +49,7 @@ export async function harnessSplit(data: Json, get: () => IntentState, set: (s: 
   const splitter: IntentSplitter = new IntentSplitter({
     enabled: () => enabled, state: get,
     series: (id) => data.events.find((e: Json) => e.id === id)?.recurringEventId ?? null,
-    loadNote: async (id) => { const n = data.noteBodies[id]; return n ? { title: n.title, lists: n } : null; },
+    loadNote: async (id) => { const n = data.noteBodies[id]; return n ? { title: n.title, lines: splitLines(n, undefined) } : null; },
     ask: async (prompt) => {
       await new Promise((r) => setTimeout(r, 250));
       if (fail) { const why = fail; fail = null; return { ok: false, why, detail: 'harness' }; }
