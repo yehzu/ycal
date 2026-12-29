@@ -4232,11 +4232,11 @@ async function postProcess(
     const transcript = audioFile.replace(/\.m4a$/, '.transcript.txt');
     // The summary step succeeded: nothing left for retryPendingSummaries.
     clearSummaryPending(audioFile);
+    if (summaryOnly && markMergeSummarizedIfMerged(audioFile.replace(/\.m4a$/, ''))) finishMergedSummary(audioFile.replace(/\.m4a$/, ''), notesPort);
     try {
       const settled = settleSplitEdits(recordingsDir(), audioFile, notesPort);
       if (settled) rlog(settled);
     } catch (e) { rlog(`split: note edits of ${path.basename(audioFile)} not carried: ${e instanceof Error ? e.message : String(e)}`); }
-    if (summaryOnly && markMergeSummarizedIfMerged(audioFile.replace(/\.m4a$/, ''))) finishMergedSummary(audioFile.replace(/\.m4a$/, ''), notesPort);
     // Transcribed all the same: that transcript is the one now.
     if (fs.existsSync(transcript)) fs.rmSync(inventedTranscriptPath(audioFile), { force: true });
     const status = recordings.get(eventId);
