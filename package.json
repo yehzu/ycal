@@ -37,6 +37,7 @@
     "test:transcript-times": "node tests/transcript-times/check.mjs && node tests/transcript-times/histories.mjs",
     "test:audio-loss": "node tests/audio-loss/check.mjs",
     "test:summary-retry": "node tests/summary-retry/check.mjs",
+    "test:glossary-rerun": "node tests/glossary-rerun/check.mjs",
     "test:merge-pipeline": "node tests/merge-pipeline/check.mjs",
     "test:late-upload": "node tests/late-upload/check.mjs && node tests/late-upload/check.mjs audio",
     "test:merge-sync": "node tests/merge-sync/check.mjs && node tests/merge-sync/e2e.mjs && node tests/merge-sync/several.mjs",
