@@ -7,6 +7,7 @@
 // the base in the view — exactly the design's "base fixtures + localStorage
 // edits" split, but real and synced.
 
+import { seenOf } from '@shared/noteDelete';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   MeetingNote, MeetingNoteSummary, NoteOverlay, NotesOverlayFile,
@@ -161,7 +162,7 @@ export function useMeetingNotes(): NotesStore {
   }, []);
 
   const deleteNote = useCallback(async (eventId: string, accountId?: string | null, driveOnly?: MeetingNoteSummary['driveOnly']) => {
-    const res = await window.ycal.notesDelete({ eventId, accountId: accountId ?? null, seen: driveOnly ? driveOnly.at : null });
+    const res = await window.ycal.notesDelete({ eventId, accountId: accountId ?? null, seen: seenOf(driveOnly) });
     // The list may be what was out of date: show what is there now.
     if (!res.ok) { void refreshList(); return { ok: false as const, error: res.error }; }
     // Drop it locally right away so the list/selection update without a

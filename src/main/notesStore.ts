@@ -62,7 +62,9 @@ import {
   findAccountForArchive,
   readCachedMeta,
   fetchArchiveMeta,
+  archivedElsewhere,
   archivedNow,
+  forgetCached,
   recordedSince,
   fromThisMac,
   archiveOwner,
@@ -568,6 +570,10 @@ export async function deleteNote(
     return { ok: false, removed: 0, driveDeleted: 0, error: `This note joins several recordings, so it can’t be deleted. Unmerge it first, then delete the ones you don’t want.` };
   }
   const own = ownTakes(eventId);
+  // They were asked about the note on Drive, not about a recording here.
+  if (own.count && typeof seen === 'string') {
+    return { ok: false, removed: 0, driveDeleted: 0, error: 'this Mac has a recording of it by now. Have another look, then delete it again' };
+  }
   let there: ArchivedNow | null = null, others: string | null = null, kept = '';
   try {
     // Listed before anything is judged: what is written from here on is noticed.
@@ -591,12 +597,18 @@ export async function deleteNote(
   if (!local.ok) {
     return { ok: false, removed: 0, driveDeleted: 0, error: local.error };
   }
-  if (others) return { ok: true, removed: local.removed, driveDeleted: 0, keptOn: others };
+  if (others) { forgetCached(eventId); return { ok: true, removed: local.removed, driveDeleted: 0, keptOn: others }; }
   if (kept) return { ok: true, removed: local.removed, driveDeleted: 0, kept };
 
+  if (!there) forgetCached(eventId);
   const res = there ? await removeArchived(eventId, there) : { driveDeleted: 0, changed: false };
   if (res.changed) kept = 'another Mac is uploading to it right now';
   else if (res.error) kept = `Drive stopped answering (${res.error})`;
+  else {
+    // The edits are the event's, whichever account its note is in.
+    kept = await archivedElsewhere(eventId, there?.accountId ?? null).then((y) => (y ? 'another of your Google accounts has a note of this meeting too' : ''),
+      (e) => `another of your Google accounts could not be checked (${e instanceof Error ? e.message : String(e)})`);
+  }
   // The edits go with the note: as long as any of it is there, they stay.
   if (kept) return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, kept };
 
@@ -905,6 +917,8 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
     archives.map((a) => ({ eventId: a.eventId, accountId: a.accountId, hasTranscript: a.has.transcript, hasSummary: a.has.summary, transcriptAt: a.transcriptAt ?? null })),
     marks, new Set([...byEvent.keys(), ...hiddenMerged]), peekDeviceId(),
   );
+  // All of them: the list itself shows the 500 newest.
+  const here = new Set(listRecentRecordings(Infinity).map((r) => r.eventId));
   for (const a of archives) {
     if (hiddenMerged.has(a.eventId) || seen.hidden.has(a.eventId)) continue;
     const existing = byEvent.get(a.eventId);
@@ -953,10 +967,10 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
       ...(sig.summaryHead ? { summaryHead: sig.summaryHead } : {}),
       ...(a.meta?.origin === MEET_IMPORT_ORIGIN ? { origin: MEET_IMPORT_ORIGIN } : {}),
       ...(seen.merged.has(a.eventId) ? { mergedOn: seen.merged.get(a.eventId)! } : {}),
-      driveOnly: {
+      ...(here.has(a.eventId) ? {} : { driveOnly: {
         ...(a.modifiedAt ? { at: a.modifiedAt } : {}),
         ...(a.meta?.hostname && a.meta.origin !== MEET_IMPORT_ORIGIN && !fromThisMac(a.meta) ? { from: a.meta.hostname.replace(/\.local$/, '') } : {}),
-      },
+      } }),
     });
   }
 

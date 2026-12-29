@@ -1454,6 +1454,24 @@ export async function archivedNow(eventId: string, accountId: string | null): Pr
   return null;
 }
 
+/** Has another of the user's accounts a note of the event too? Throws when one can't be asked. */
+export async function archivedElsewhere(eventId: string, accountId: string | null): Promise<boolean> {
+  let failed: unknown = null;
+  for (const { id } of listAccounts()) {
+    if (id === accountId) continue;
+    try {
+      if ((await filesOf(await apiFor(id), eventId)).some((f) => parseName(f.name) !== null)) return true;
+    } catch (e) { failed ??= e; }
+  }
+  if (failed) throw failed;
+  return false;
+}
+
+/** This Mac's copy of what Drive held: after a delete it must not be what a new note shows. */
+export function forgetCached(eventId: string): void {
+  try { fs.rmSync(cacheDir(eventId), { recursive: true, force: true }); } catch { /* best-effort */ }
+}
+
 /** Was any of the note (not its sidecars, as in a list row's time) written after `at`? */
 export const recordedSince = (now: ArchivedNow, at: string): boolean => now.files.some((f) => parseName(f.name) !== null && !!f.modifiedTime && f.modifiedTime > at);
 
@@ -1462,9 +1480,11 @@ export const recordedSince = (now: ArchivedNow, at: string): boolean => now.file
  * so this Mac may delete them. Stricter than otherMacsNote, which only decides
  * about writing over a note: the metadata's Mac counts, and without an install
  * id in it (archives before 2026-12-22) its name, or something in the note
- * that is this Mac's. Anything recorded that came after the metadata must be
- * this Mac's by its content, for another Mac may be half-way through its
- * upload. What can't be placed is not ours. Throws when Drive can't be asked.
+ * that is this Mac's. It speaks only for the files its own upload wrote
+ * (`sizes`): an upload with no transcript, or one that did not get through,
+ * leaves another Mac's beside it. Any other recorded file, or one that came
+ * after it (another Mac may be half-way up), must be this Mac's by its content.
+ * What can't be placed is not ours. Throws when Drive can't be asked.
  */
 export async function archiveOwner(eventId: string, now: ArchivedNow, own: OwnTakes): Promise<OtherMacsNote | null> {
   const api = await apiFor(now.accountId);
@@ -1489,8 +1509,12 @@ export async function archiveOwner(eventId: string, now: ArchivedNow, own: OwnTa
   }
   for (const kind of kinds) {
     const f = at(nameFor(eventId, kind));
-    if (f && !(metaFile?.modifiedTime && f.modifiedTime && f.modifiedTime <= metaFile.modifiedTime) && !(await isOwn[kind](f))) return unclear;
+    if (!f) continue;
+    const vouched = meta?.sizes?.[kind] === Number(f.size) && !!metaFile?.modifiedTime && !!f.modifiedTime && f.modifiedTime <= metaFile.modifiedTime;
+    if (!vouched && !(await isOwn[kind](f))) return unclear;
   }
+  // Another Mac's import has only just begun.
+  if (!meta && at(originNameFor(eventId))) return unclear;
   return null;
 }
 
@@ -1521,7 +1545,7 @@ export async function removeArchived(eventId: string, now: ArchivedNow): Promise
     // All gone; or another Mac's came just now, and the edits are that one's.
     if (!changed) changed = await filesOf(api, eventId).then(written, () => false);
   } catch (e) { error = e instanceof Error ? e.message : String(e); }
-  try { fs.rmSync(cacheDir(eventId), { recursive: true, force: true }); } catch { /* best-effort */ }
+  forgetCached(eventId);
   return { driveDeleted, changed, ...(error ? { error } : {}) };
 }
 

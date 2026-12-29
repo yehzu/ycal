@@ -13,10 +13,13 @@ export function deleteQuestion(title: string, driveOnly: { from?: string } | und
     + "edits — on this Mac and from Google Drive. If the note on Google Drive is another Mac's, only this Mac's recording is removed. It can't be undone.";
 }
 
+/** What deleteNote is told they were looking at: the time of the note on Drive, null for a row with a recording here. */
+export const seenOf = (driveOnly: { at?: string } | undefined): string | null => (driveOnly ? driveOnly.at ?? '' : null);
+
 /** null = all of it is gone, nothing to say. */
 export function deleteOutcome(res: { removed?: number; keptOn?: string; kept?: string }): string | null {
   const here = res.removed ? 'This Mac’s recording is deleted. ' : '';
   if (res.keptOn) return `${here}The note on Google Drive was made on ${res.keptOn} and stays, with its edits. To remove that one too, delete it again.`;
-  if (res.kept) return `${here}The note on Google Drive was left alone, with its edits: ${res.kept}. To remove it too, delete it again later.`;
+  if (res.kept) return `${here}What is still on Google Drive for this meeting stays, with your edits: ${res.kept}. To remove that too, delete it again later.`;
   return null;
 }

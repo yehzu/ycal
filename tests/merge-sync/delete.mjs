@@ -9,14 +9,16 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as esbuild from 'esbuild';
 import { fileURLToPath } from 'node:url';
-import { N, OV, REC, body, cleanup, drive, names, on, reset, retry, rows, signed, take, time } from './macs.mjs';
+import { N, OV, REC, USERDATA, body, cleanup, drive, names, on, reset, retry, rows, signed, take, time } from './macs.mjs';
 
+const seenOf = (o) => (o ? o.at ?? '' : null);   // as in @shared/noteDelete, checked at the end
 let pass = 0, fail = 0;
 const check = (name, ok, got) => { if (ok) { pass++; console.log(`ok       ${name}`); } else { fail++; console.error(`FAIL     ${name}\n  got ${JSON.stringify(got)}`); } };
 const F = (k) => `meet__cal.${k}`, KINDS = ['transcript.txt', 'summary.md', 'audio.m4a', 'meta.json'];
 const there = () => [...drive.keys()].filter((k) => k.includes('meet__cal.')).map((k) => k.replace('meet__cal.', '')).sort().join();
 const uuid = (c) => `${c.repeat(8)}-${c.repeat(4)}-4${c.repeat(3)}-8${c.repeat(3)}-${c.repeat(12)}`;
 const meta = (m, over = {}) => JSON.stringify({ eventId: 'cal', title: 'Club', accountId: 'acct', uploadedAt: 'x', sizes: {}, audioBytes: 7777, hostname: `mac-${m}`, deviceId: uuid({ A: '1', B: '2' }[m]), ...over });
+const sent = (f) => ({ sizes: { transcript: f['transcript.txt'].length, summary: f['summary.md'].length, audio: f['audio.m4a'].length } });
 const theirs = { 'transcript.txt': '[00:01] Me: said on mac-A\n', 'summary.md': 'summary by mac-A', 'audio.m4a': 'a'.repeat(7777), 'meta.json': meta('A') };
 const put = (files, kinds = KINDS) => { for (const k of kinds) if (files[k] !== undefined) drive.put(F(k), files[k]); };
 const whole = (kinds = KINDS) => kinds.every((k) => body(F(k)) === theirs[k]);
@@ -24,7 +26,7 @@ const hereB = () => fs.readdirSync(REC).filter((n) => n.includes('__cal.')).leng
 const edited = () => JSON.stringify(OV.getNotesOverlayFile().notes.cal ?? {}).includes('by hand');
 const start = () => { reset(); on('B'); OV.deleteNoteOverlay('cal'); OV.applyOverlayOps('cal', [{ field: 'summary', value: ['by hand'] }]); };
 /** B's own note, up on Drive with its audio; `m` = what its metadata says instead, `redone` = the text here is another by now. */
-const mine = async (m, redone) => { const stem = take('1001', 'cal', { size: 900 }); await retry(); const said = JSON.parse(body(F('meta.json'))); drive.put(F('audio.m4a'), 'x'.repeat(900)); drive.put(F('meta.json'), JSON.stringify({ ...said, ...m })); if (redone) { for (const x of ['transcript.txt', 'summary.md']) fs.writeFileSync(path.join(REC, `${stem}.${x}`), 'done again'); fs.rmSync(path.join(REC, `${stem}.sent.json`), { force: true }); } return stem; };
+const mine = async (m, redone) => { const stem = take('1001', 'cal', { size: 900 }); await retry(); const said = JSON.parse(body(F('meta.json'))); drive.put(F('audio.m4a'), 'x'.repeat(900)); drive.put(F('meta.json'), JSON.stringify({ ...said, sizes: { ...said.sizes, audio: 900 }, ...m })); if (redone) { for (const x of ['transcript.txt', 'summary.md']) fs.writeFileSync(path.join(REC, `${stem}.${x}`), 'done again'); fs.rmSync(path.join(REC, `${stem}.sent.json`), { force: true }); } return stem; };
 const stub = (size = 12) => take('1001', 'cal', { size, pending: false });
 
 // ── whose note it is ─────────────────────────────────────────────────────
@@ -60,12 +62,49 @@ for (const [what, m] of [['with this Mac\'s name', { hostname: 'mac-B' }], ['wit
 {
   start(); put(theirs); stub(); const old = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith('__cal.m4a'))); fs.utimesSync(old, 1000, 1000);
   for (let i = 0; i < 500; i++) fs.writeFileSync(path.join(REC, `2026-12-19_1000__Club__x${i}.m4a`), 'x');
-  const d = await N.deleteNote('cal', 'acct');
-  check('the recording here is older than the 500 newest: it still counts as one, and the other Mac\'s note stays', d.keptOn === 'mac-A' && whole(), { d });
+  const r = (await rows()).find((x) => x.eventId === 'cal'), d = await N.deleteNote('cal', 'acct', seenOf(r.driveOnly));
+  check('the recording here is older than the 500 newest: the row does not say there is none, the other Mac\'s note stays', r.driveOnly === undefined && d.keptOn === 'mac-A' && whole() && hereB() === 0, { r, d });
 }
 {
-  start(); put({ ...theirs, 'meta.json': meta('A', { origin: 'meet-recording' }) }); stub(); const d = await N.deleteNote('cal', 'acct');
+  start(); put({ ...theirs, 'meta.json': meta('A', { origin: 'meet-recording', ...sent(theirs) }) }); stub(); const d = await N.deleteNote('cal', 'acct');
   check('a note made from the Meet recording is nobody\'s: it goes, whichever Mac made it', d.ok && !d.keptOn && !d.kept && there() === '', { d, there: there() });
+}
+
+// ── this Mac's upload went over another's, not with every file ───────────
+const audioUp = (yes) => { for (const m of ['A', 'B']) { on(m); fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: yes } })); } };
+const A = ['transcript.txt', 'summary.md', 'audio.m4a', 'note.json'];
+for (const audio of [true, false]) for (const [what, lost, hook] of [
+  ['its transcription failed', ['transcript.txt', 'summary.md', 'note.json']],
+  ['its summary failed', ['summary.md', 'note.json']],
+  ['its transcript did not get through', [], /transcript/], ['its summary did not', [], /summary/], ['its audio did not', [], /audio/],
+]) {
+  start(); audioUp(audio); on('A'); take('1000', 'cal', { size: 9000, note: true }); await retry(); const was = Object.fromEntries(A.map((k) => [k, body(F(k))]));
+  on('B'); const s = take('1001', 'cal', { size: 8900 }); for (const k of lost) fs.rmSync(path.join(REC, `${s}.${k}`), { force: true });
+  time.off += 5000; if (hook) drive.hook = (op, n) => { if (op === 'upsert' && hook.test(n)) throw new Error('timeout'); };
+  await retry(); drive.hook = null;
+  const left = A.filter((k) => drive.has(F(k)) && body(F(k)) === was[k]), overIt = /mac-B/.test(body(F('meta.json')));
+  const d = await N.deleteNote('cal', 'acct', null), still = left.every((k) => body(F(k)) === was[k]), text = left.some((k) => k !== 'note.json');
+  check(`this Mac's upload went over another's, but ${what}${audio ? '' : ' (no audio is uploaded)'}: what is left of the other's stays, with the edits`,
+    overIt && d.ok && (text ? !!d.kept && still && edited() : there() === ''), { left, overIt, d, there: there(), edits: edited() });
+}
+audioUp(false);
+{
+  start(); drive.put(F('origin.json'), '{"origin":"meet-recording"}'); stub(); const d = await N.deleteNote('cal', 'acct', null);
+  check('another Mac has just begun to import the Meet recording: its marker stays', !!d.kept && there() === 'origin.json', { d, there: there() });
+}
+
+// ── two accounts ─────────────────────────────────────────────────────────
+for (const how of ['this one\'s is in one', 'nothing of this one\'s went up', 'no recording here']) {
+  start(); signed.B = ['acct', 'other']; const o = (k) => `other|${F(k)}`; for (const k of KINDS) drive.put(o(k), theirs[k]);
+  take('1001', 'cal', { size: 900, pending: how[0] === 't' || how === 'no recording here' }); await retry();
+  let seen = null; if (how === 'no recording here') { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(REC, f)); seen = drive.get(F('meta.json')).at; }
+  const d = await N.deleteNote('cal', 'acct', seen);
+  check(`another Mac's note is in the user's other account (${how}): it stays, and so do the edits`, d.ok && /another of your/.test(d.kept) && KINDS.every((k) => body(o(k)) === theirs[k]) && ![...drive.keys()].some((k) => k.startsWith('meet__')) && edited(), { d, keys: [...drive.keys()] });
+}
+
+{
+  start(); await mine({}); signed.B = ['acct', 'other']; drive.away.add('other'); const d = await N.deleteNote('cal', 'acct', null);
+  check('the user\'s other account does not answer: this Mac\'s note goes, the edits stay, and it says so', d.ok && /could not be checked/.test(d.kept) && there() === '' && edited(), { d });
 }
 
 // ── another Mac half-way through ─────────────────────────────────────────
@@ -74,6 +113,10 @@ for (const kind of ['transcript.txt', 'summary.md', 'audio.m4a']) {
   check(`another Mac's ${kind} is there, the metadata still this Mac's: nothing is deleted on Drive`, d.ok && d.kept && d.driveDeleted === 0 && whole([kind]) && hereB() === 0 && edited(), { d, there: there() });
   start(); put(theirs, [kind]); stub(); const e = await N.deleteNote('cal', 'acct');
   check(`…${kind} and no metadata at all: the same`, e.ok && e.kept && e.driveDeleted === 0 && whole([kind]), { e, there: there() });
+}
+{
+  start(); await mine({}); const same = body(F('transcript.txt')).replace('mac-B', 'mac-A'); drive.put(F('transcript.txt'), same); const d = await N.deleteNote('cal', 'acct');
+  check('another Mac\'s transcript of the very same length came after the metadata: it stays', same.includes('mac-A') && d.kept && body(F('transcript.txt')) === same, { d });
 }
 {
   start(); await mine({}); drive.delete(F('meta.json')); const d = await N.deleteNote('cal', 'acct');
@@ -133,6 +176,16 @@ for (const [what, kinds] of [['its whole note', KINDS], ['its transcript, the re
   check('…but this Mac\'s own is', g.ok && there() === '', { g });
 }
 
+{
+  start(); put(theirs); const [r] = await rows(); stub(); const d = await N.deleteNote('cal', 'acct', seenOf(r.driveOnly));
+  check('the row was only on Drive, a recording was made here since: neither goes unasked', !d.ok && hereB() > 0 && whole() && edited(), { d });
+}
+for (const drv of ['nothing', 'another Mac\'s note']) {
+  start(); take('1001', 'cal', { size: 900 }); await retry(); const c = path.join(USERDATA, 'meeting-cache', 'cal'), had = fs.existsSync(c);
+  for (const k of [...drive.keys()]) drive.delete(k); if (drv !== 'nothing') put(theirs); const d = await N.deleteNote('cal', 'acct', null);
+  check(`Drive holds ${drv} by now: this Mac's cached copy of its note goes with the recording`, had && d.ok && !fs.existsSync(c), { had, d });
+}
+
 // ── what the window says ─────────────────────────────────────────────────
 {
   start(); put(theirs); const [r] = await rows(); stub(); const [q] = await rows();
@@ -140,9 +193,9 @@ for (const [what, kinds] of [['its whole note', KINDS], ['its transcript, the re
   start(); await mine({}); for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(REC, f)); const [o] = await rows();
   check('…and names no other Mac for this Mac\'s own', !!o.driveOnly && o.driveOnly.from === undefined, { o });
   const built = await esbuild.build({ entryPoints: [path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src/shared/noteDelete.ts')], bundle: true, format: 'esm', write: false });
-  const { deleteQuestion: Q, deleteOutcome: O } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
+  const { deleteQuestion: Q, deleteOutcome: O, seenOf: S } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
   check('before: with a recording here, another Mac\'s note is said to stay; without one, whose note goes', /another Mac's, only this Mac's recording is removed/.test(Q('T', undefined)) && /recorded on mac-A/.test(Q('T', { from: 'mac-A' })) && /for all your Macs/.test(Q('T', {})), [Q('T', undefined), Q('T', { from: 'mac-A' }), Q('T', {})]);
-  check('after: says what stayed and why; nothing when all of it is gone', /made on mac-A and stays/.test(O({ removed: 3, keptOn: 'mac-A' })) && /left alone.*because/.test(O({ removed: 3, kept: 'because' })) && !/This Mac’s/.test(O({ removed: 0, kept: 'x' })) && O({ removed: 3 }) === null, [O({ removed: 3, keptOn: 'mac-A' })]);
+  check('after: says what stayed and why; nothing when all of it is gone', /made on mac-A and stays/.test(O({ removed: 3, keptOn: 'mac-A' })) && /stays, with your edits: because/.test(O({ removed: 3, kept: 'because' })) && !/This Mac’s/.test(O({ removed: 0, kept: 'x' })) && O({ removed: 3 }) === null && S(undefined) === null && S({}) === '' && S({ at: 'x' }) === 'x', [O({ removed: 3, keptOn: 'mac-A' })]);
 }
 
 names.B = undefined; cleanup();
