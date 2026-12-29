@@ -211,6 +211,14 @@ for (const drv of ['nothing', 'another Mac\'s note']) {
   check(`Drive holds ${drv} by now: this Mac's cached copy of its note goes with the recording`, had && d.ok && !fs.existsSync(c), { had, d });
 }
 
+{
+  start(); take('1001', 'cal', { size: 900 }); let go, up; const held = new Promise((r) => { go = r; });
+  // The upload begins on the delete's own first question.
+  drive.hook = async (op) => { if (op === 'upsert') return held; if (!up) { up = retry(); await new Promise((r) => setTimeout(r, 50)); } };
+  const d = await N.deleteNote('cal', 'acct', null), still = hereB(); go(); await up; drive.hook = null;
+  check('…nor when that upload begins while Drive is being asked', !d.ok && /being uploaded/.test(d.error) && still > 0 && edited(), { d, still });
+}
+
 // ── what the window says ─────────────────────────────────────────────────
 {
   start(); put(theirs); const [r] = await rows(); stub(); const [q] = await rows();
@@ -220,7 +228,7 @@ for (const drv of ['nothing', 'another Mac\'s note']) {
   const built = await esbuild.build({ entryPoints: [path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src/shared/noteDelete.ts')], bundle: true, format: 'esm', write: false });
   const { deleteQuestion: Q, deleteOutcome: O, seenOf: S } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
   check('before: with a recording here, another Mac\'s note is said to stay; without one, whose note goes', /another Mac's, only this Mac's recording is removed/.test(Q('T', undefined)) && /recorded on mac-A/.test(Q('T', { from: 'mac-A' })) && /for all your Macs/.test(Q('T', {})), [Q('T', undefined), Q('T', { from: 'mac-A' }), Q('T', {})]);
-  check('after: says what stayed and why; nothing when all of it is gone', /made on mac-A and stays/.test(O({ removed: 3, keptOn: 'mac-A' })) && /stays, with your edits: because/.test(O({ removed: 3, kept: 'because' })) && !/This Mac’s/.test(O({ removed: 0, kept: 'x' })) && O({ removed: 3 }) === null && /The note is deleted. Your edits were kept/.test(O({ removed: 3, editsKept: 'x' })) && S(undefined) === null && S({}) === '' && S({ at: 'x' }) === 'x', [O({ removed: 3, keptOn: 'mac-A' })]);
+  check('after: says what stayed and why; nothing when all of it is gone', /made on mac-A and stays/.test(O({ removed: 3, keptOn: 'mac-A' })) && /Anything still on Google Drive .* stays, with your edits: because/.test(O({ removed: 3, kept: 'because' })) && !/This Mac’s/.test(O({ removed: 0, kept: 'x' })) && O({ removed: 3 }) === null && /The note is deleted. Your edits were kept/.test(O({ removed: 3, editsKept: 'x' })) && S(undefined) === null && S({}) === '' && S({ at: 'x' }) === 'x', [O({ removed: 3, keptOn: 'mac-A' })]);
 }
 
 names.B = undefined; cleanup();

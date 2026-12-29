@@ -576,9 +576,8 @@ export async function deleteNote(
     return { ok: false, removed: 0, driveDeleted: 0, error: 'this Mac has a recording of it by now. Have another look, then delete it again' };
   }
   // An upload of ours under way would put the note back.
-  if (uploadRunning(eventId)) {
-    return { ok: false, removed: 0, driveDeleted: 0, error: 'it is being uploaded to Google Drive right now. Try again when that is done' };
-  }
+  const uploading = { ok: false, removed: 0, driveDeleted: 0, error: 'it is being uploaded to Google Drive right now. Try again when that is done' };
+  if (uploadRunning(eventId)) return uploading;
   let there: ArchivedNow | null = null, others: string | null = null, kept = '';
   try {
     // Listed before anything is judged: what is written from here on is noticed.
@@ -598,6 +597,7 @@ export async function deleteNote(
     else if (seen && there && recordedSince(there, seen)) kept = 'the note on Drive changed since this list was made. Have another look, then delete it again';
   }
   if (kept && !own.count) return { ok: false, removed: 0, driveDeleted: 0, error: kept };
+  if (uploadRunning(eventId)) return uploading;   // begun while Drive was asked
   const local = deleteLocalRecording(eventId);
   if (!local.ok) {
     return { ok: false, removed: 0, driveDeleted: 0, error: local.error };
