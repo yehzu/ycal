@@ -85,6 +85,14 @@ check('dry run: nothing changed', dry.ok && /DRY RUN/.test(dry.text) && fs.readd
 const hint = (o) => fs.writeFileSync(`${b}.split-hint.json`, JSON.stringify({ version: 1, eventId: 'ev2', title: 'Ada / Bo', quietSec: 170, ...o })), shown = () => MR.splitHintOf(`${b}.m4a`);
 hint({}); check('proposed: to the minute until the recording was read, then exactly', shown()?.cutSec === 170 && (hint({ cutSec: 180.4, untilSec: 290 }), JSON.stringify(shown()) === '{"eventId":"ev2","title":"Ada / Bo","cutSec":180.4,"untilSec":290}'), shown());
 fs.writeFileSync(path.join(REC, '2026-01-05_1100__x__ev2.m4a'), 'x'); check('not while it could not be done: the next meeting has a recording', shown() === null); fs.rmSync(path.join(REC, '2026-01-05_1100__x__ev2.m4a'));
+// A quit cut the recording off before its sound was read: its work goes on at the next launch, and so does this.
+hint({}); fs.writeFileSync(`${b}.post-pending.json`, JSON.stringify({ eventId: 'ev1', title: 'Harbor Weekly', accountId: 'acct', summaryOnly: false, explicit: false, mergeRun: false }));
+const saved = Object.fromEntries(['transcript.txt', 'summary.md', 'note.json'].map((e) => [e, fs.readFileSync(`${b}.${e}`)]));
+MR.resumePendingPostProcess(); check('gone on with after a quit: where to cut is read then', await until(() => shown()?.cutSec !== undefined && JSON.parse(fs.readFileSync(`${b}.split-hint.json`, 'utf8')).cutSec !== undefined), shown());
+await until(() => !fs.readdirSync(REC).some((f) => /-pending\.json$/.test(f))); await new Promise((r) => setTimeout(r, 300));
+for (const [e, body] of Object.entries(saved)) fs.writeFileSync(`${b}.${e}`, body);
+for (const f of fs.readdirSync(REC)) if (/\.(segment|note|summary|transcript|m4a|split-hint)/.test(f) === false) fs.rmSync(path.join(REC, f));
+fs.rmSync(path.join(HOME, 'runs'), { force: true }); D.ups.length = 0; D.notes = { ev1: { transcript: OLD, summary: '## TL;DR\nboth meetings\n' } }; hint({});
 MR.dismissSplitHint('ev1'); check('turned down: not proposed again', shown() === null); hint({});
 
 const [r, two] = await Promise.all([go(), go({ cutSec: 100 })]); check('split', r.ok, r);

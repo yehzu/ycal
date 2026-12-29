@@ -394,6 +394,7 @@ export function NotesView({
     if (selSummary) void store.ensureNote(selSummary.id, selSummary.accountId);
   }, [selSummary?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const selectedNow = useRef(selectedId); selectedNow.current = selectedId;
   const base = selectedId ? store.bases[selectedId] : null;
 
   // Permanently delete a recording (local files + Drive + overlay), after a
@@ -444,7 +445,10 @@ export function NotesView({
           onReload={() => { void store.reloadNote(base.id, base.accountId ?? null); }}
           eventsBetween={eventsBetween}
           me={me}
-          onMerged={(id, gone) => { void store.recordingsChanged(id, gone).then(() => onSelectId(id)); }}
+          onMerged={(id, gone) => {
+            const here = selectedNow.current === base.id;   // not when another note was opened meanwhile
+            void store.recordingsChanged(id, gone).then(() => { if (here) onSelectId(id); });
+          }}
           onUnmerged={() => { void store.recordingsChanged(base.id, [base.id]); }}
           mergedOn={selSummary?.mergedOn}
         />
@@ -946,8 +950,11 @@ function NoteDoc({
       r = await window.ycal.recordingsUnsplit(base.id, true);
     }
     setUnmerging(false);
-    if (!r.ok) window.alert('沒有還原：' + r.error);
-    onMerged(base.id, [base.splitOther!.eventId]);
+    if (!r.ok) { window.alert('沒有還原：' + r.error); onMerged(base.id, []); return; }
+    if (r.notes?.length) window.alert('已還原。\n\n' + r.notes.join('\n\n'));
+    // The first part's note is the one that stays.
+    const ids = [base.id, base.splitOther!.eventId], [first, second] = base.splitOther!.part === 'first' ? ids : ids.reverse();
+    onMerged(first, [second]);
   };
   const [adding, setAdding] = useState<string | null>(null);
   const addOutside = async (key: string): Promise<void> => {

@@ -1423,8 +1423,8 @@ export interface MeetingNote extends MeetingNoteSummary {
   outside?: OutsideTake[];      // …and the recordings of its event that are not in it
   // This recording may go on into the next meeting (@shared/splitHint). Absent = no, or turned down.
   splitHint?: SplitHint;
-  // One part of a recording that was cut in two: the other meeting.
-  splitOther?: { eventId: string; title: string };
+  // One part of a recording that was cut in two: the other meeting, and which part this is.
+  splitOther?: { eventId: string; title: string; part: 'first' | 'second' };
 }
 
 export interface SplitHint { eventId: string; title: string; cutSec: number; untilSec?: number }

@@ -21,6 +21,9 @@ const SCENARIOS = {
   alone: { name: 'no next meeting: nothing', next: 'none', minutes: RAN_ON, want: null },
   two: { name: 'two next meetings: nobody can say which', next: 'two', minutes: RAN_ON, want: null },
   seen: { name: 'its window stays in sight: nothing', next: 'one', minutes: [[1, 38, true, -18], [39, 60, true, -91]], want: null },
+  talk: { name: 'it is heard again for minutes, its window still out of sight: taken back', next: 'one', minutes: [...RAN_ON, [61, 64, false, -18]], want: null, noted: true },
+  unread: { name: 'a calendar did not answer: nobody can say it is the only one', next: 'one', failures: true, minutes: RAN_ON, want: null },
+  hang: { name: 'the calendar takes for ever: the levels are looked at all the same, for a silent recording to be stopped', next: 'one', hang: true, minutes: RAN_ON, want: null },
   playing: { name: 'the computer is heard: nothing', next: 'one', minutes: [[1, 36, true, -18], [37, 60, false, -30]], want: null },
 };
 
@@ -51,7 +54,9 @@ async function parent() {
   for (const [sc, res, err] of await Promise.all(Object.keys(SCENARIOS).map(run))) {
     const { name, want } = SCENARIOS[sc];
     // Heard for the last time in minute 38.
-    const ok = !err && res?.started && res.recording && same(res.hint?.eventId ?? null, want) && (want === null || res.hint.quietSec >= 2220 && res.hint.quietSec <= 2340) && (sc !== 'back' || res.noted);
+    const ok = !err && res?.started && res.recording && same(res.hint?.eventId ?? null, want) && (want === null || res.hint.quietSec >= 2220 && res.hint.quietSec <= 2340) && (!(sc === 'back' || SCENARIOS[sc].noted) || res.noted) && res.levels >= 55
+      // Asked again every five minutes, not every minute: 17 minutes of signs.
+      && (sc !== 'alone' || (res.asked >= 2 && res.asked <= 5));
     if (ok) { pass++; console.log(`ok       ${name}`); }
     else { fail++; console.error(`FAIL     ${name}\n  ${err || JSON.stringify(res)}`); }
   }
@@ -66,7 +71,7 @@ async function child(sc) {
     console.error(`STOP: HOME not switched (${HOME})`);
     process.exit(2);
   }
-  const { next, minutes } = SCENARIOS[sc];
+  const { next, minutes, failures, hang } = SCENARIOS[sc];
   const USERDATA = path.join(HOME, 'userData'), STATE = path.join(HOME, '.ycal', 'recordings');
   const BIN = path.join(HOME, 'bin'), STUB = path.join(HOME, 'stub'), PID = path.join(HOME, 'capture.pid');
   for (const d of [USERDATA, REC, STATE, path.join(HOME, '.ycal', 'bin'), BIN, STUB]) fs.mkdirSync(d, { recursive: true });
@@ -146,7 +151,7 @@ const ev = {
 export function listAccountSummaries() { return [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }]; }
 export async function listAllCalendars() { return [{ id: 'cal-1', accountId: 'acc-1', summary: 'Me', selected: true, primary: true, color: '#000', accessRole: 'owner' }]; }
 const other = (id) => ({ ...ev, id, title: id, meetUrl: null, start: '${iso(30)}', end: '${iso(60)}', attendees: [{ email: 'ada@example.test', name: null, organizer: false, self: false, rsvp: 'accepted', optional: false, resource: false, additionalGuests: 0 }] });
-export async function listEvents() { return { events: [ev, ...${JSON.stringify(next === 'none' ? [] : next === 'one' ? ['evt-two'] : ['evt-two', 'evt-three'])}.map(other)], errors: [] }; }
+export async function listEvents() { if (globalThis.__count && /lookForTwoMeetings/.test(new Error().stack)) globalThis.__asked = (globalThis.__asked ?? 0) + 1; ${hang ? 'if (globalThis.__count) return new Promise(() => {});' : ''} return { failures: ${failures ? "[{ accountId: 'acc-2', calendarId: null }]" : '[]'}, events: [ev, ...${JSON.stringify(next === 'none' ? [] : next === 'one' ? ['evt-two'] : ['evt-two', 'evt-three'])}.map(other)], errors: [] }; }
 export function cachedEventSeries() { return null; }
 export function findEventAccount() { return 'acc-1'; }
 `),
@@ -190,7 +195,7 @@ export function findEventAccount() { return 'acc-1'; }
   const hint = () => { try { return JSON.parse(fs.readFileSync(file().replace(/\.m4a$/, '.split-hint.json'), 'utf8')); } catch { return null; } };
   const see = () => globalThis.__fire({ inMeet: true, title: 'Meet - Weekly', source: 'title', micInCall: true, micHeldSince: now - MIN });
   const levels = () => log().filter((l) => l.includes(`levels(${id})`)).length;
-  let noted = false;
+  let noted = false; globalThis.__count = true;
   for (const [from, to, window, db] of minutes) for (let m = from; m <= to; m++) {
     ahead = (m - 1) * MIN; level(db);
     if (window) see(); else lose();
@@ -201,6 +206,6 @@ export function findEventAccount() { return 'acc-1'; }
     noted ||= !!hint();
   }
   const recording = MR.listRecordings().find((x) => x.eventId === id)?.state === 'recording';
-  fs.writeFileSync(path.join(HOME, 'result.json'), JSON.stringify({ started, recording, noted, hint: hint(), log: log().filter((l) => /split hint|grace\(|stopRec/.test(l)).map((l) => l.slice(0, 200)).slice(-6) }));
+  fs.writeFileSync(path.join(HOME, 'result.json'), JSON.stringify({ started, recording, noted, levels: levels(), asked: globalThis.__asked ?? 0, hint: hint(), log: log().filter((l) => /split hint|grace\(|stopRec/.test(l)).map((l) => l.slice(0, 200)).slice(-6) }));
   process.exit(0);
 }

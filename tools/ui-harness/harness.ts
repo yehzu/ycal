@@ -233,11 +233,11 @@ async function boot(): Promise<void> {
       const { splitHint, ...n } = data.noteBodies[eventId], row = data.notes.find((x: Json) => x.id === eventId);
       const at = n.startedAt + req.cutSec * 1000, name = { eventId: req.into, title: splitHint.title };
       const two = { id: req.into, eventId: req.into, title: splitHint.title, startedAt: at, durationSec: (req.untilSec ?? n.durationSec) - req.cutSec, split: 'second' };
-      data.noteBodies[eventId] = { ...n, durationSec: req.cutSec, splitOther: name };
-      data.noteBodies[req.into] = { ...n, ...two, summary: ['How the first month went, and what to take over next.'], decisions: ['Weekly check-in stays on Tuesdays'], actions: [], splitOther: { eventId, title: n.title } };
+      data.noteBodies[eventId] = { ...n, durationSec: req.cutSec, splitOther: { ...name, part: 'first' } };
+      data.noteBodies[req.into] = { ...n, ...two, summary: ['How the first month went, and what to take over next.'], decisions: ['Weekly check-in stays on Tuesdays'], actions: [], splitOther: { eventId, title: n.title, part: 'second' } };
       Object.assign(row, { split: 'first', durationSec: req.cutSec });
       data.notes.unshift({ ...row, ...two, summaryHead: 'How the first month went, and what to take over next.' });
-      r({ ok: true });
+      r({ ok: true, notes: new URLSearchParams(location.search).get('split') === 'later' ? ['not finished yet (disk full); yCal goes on with it by itself'] : [] });
     }, 300)),
     recordingsUnsplit: (eventId: string, force?: boolean) => {
       const other = data.noteBodies[eventId].splitOther.eventId, [first, second] = data.notes.find((x: Json) => x.id === eventId).split === 'first' ? [eventId, other] : [other, eventId];
@@ -246,7 +246,7 @@ async function boot(): Promise<void> {
       delete data.notes.find((x: Json) => x.id === first).split; data.notes.splice(data.notes.findIndex((x: Json) => x.id === second), 1);
       return ok({});
     },
-    recordingsSplitDismiss: (eventId: string) => { delete data.noteBodies[eventId].splitHint; return ok({}); },
+    recordingsSplitDismiss: (eventId: string) => { if (new URLSearchParams(location.search).get('split') === 'refused') return Promise.resolve({ ok: false, error: 'ENOSPC' }); delete data.noteBodies[eventId].splitHint; return ok({}); },
     noteGet: ({ eventId }: Json) => (data.noteBodies[eventId]
       ? ok({ note: data.noteBodies[eventId] })
       : Promise.resolve({ ok: false, error: 'no note' })),

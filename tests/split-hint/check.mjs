@@ -52,6 +52,10 @@ same('a reading that failed neither counts nor starts over', go([min(1, -20), ..
 same('a quiet call is not no call', go([min(1, -20), ...Array.from({ length: 9 }, (_, i) => min(2 + i, -70))]).quietAt, null);
 same('heard again with its window in sight: the first meeting is on', [go([min(1, -20), ...zeros(2, 6), min(8, -20, { lostSince: null })]).back, go([min(1, -20), ...zeros(2, 6), min(8, -20)]).back], [true, false]);
 
+same('talk again for three minutes, its window still not in sight: on, too', go([min(1, -20), ...zeros(2, 6), min(8, -20), min(9, -20), min(10, -20)]).back, true);
+same('…not for a chime a minute, nor for the noise of a quiet line', [go([min(1, -20), ...zeros(2, 6), min(8, -20), min(9, -91), min(10, -20), min(11, -91), min(12, -20)]).back, go([min(1, -20), ...zeros(2, 6), ...Array.from({ length: 6 }, (_, i) => min(8 + i, -70))]).back], [false, false]);
+same('minutes nobody measured (the Mac slept) are not minutes of silence', [go([min(1, -20), min(2, -91), min(30, -91)]).quietAt, go([min(1, -20), min(2, -91), ...zeros(30, 6)]).quietAt], [null, 29 * MIN]);
+
 // ── which meeting is next ──
 const T0 = Date.UTC(2026, 0, 5, 2, 0), iso = (m) => new Date(T0 + m * MIN).toISOString();
 const ev = (id, from, to, o = {}) => ({ id, title: id, start: iso(from), end: iso(to), allDay: false, rsvp: 'accepted', attendees: [{ email: 'a@example.com', self: false, resource: false, rsvp: 'accepted' }], ...o });

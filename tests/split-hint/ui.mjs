@@ -58,11 +58,26 @@ try {
   }
   a.accept = true; await a.press('還原成一份'); await sleep(400);
   eq('undone: one note again, and it is not proposed again', [await a.rows(), await a.text('.nt-title'), await a.text('.nt-split')], [n, title, null]);
+  // From the second part's note, too: the first is the one that is left.
+  const go = async (o, t) => { await o.p.evaluate((x) => [...document.querySelectorAll('.b-left button')].find((e) => e.textContent.includes(x)).click(), t); await sleep(300); };
+  const e = await open('split=later'); await e.press('切開', '.nt-split'); await e.press('確定切開'); await sleep(500);
+  T.check('cut, but not finished yet: said', e.said.some((x) => /已切開。[^]*goes on with it by itself/.test(x)), e.said);
+  await go(e, 'Ada / Bo 1:1'); eq('…the second part is open', await e.text('.nt-title'), 'Ada / Bo 1:1');
+  await e.press('還原成一份'); await sleep(500);
+  eq('undone from the second part: its row is gone, the first is open', [await e.rows(), await e.text('.nt-title'), await e.p.$$eval('.b-left button', (l) => l.some((x) => x.textContent.includes('Ada / Bo 1:1')))], [n, title, false]);
+  // Another note is opened while the cut is under way.
+  const names = await a.p.evaluate(async () => (await window.ycal.notesList()).notes.map((x) => x.title)), elsewhere = names.find((x) => x !== title);
+  const f = await open('split=1'); await f.press('切開', '.nt-split'); await f.press('確定切開'); await go(f, elsewhere); await sleep(500);
+  eq('another note opened meanwhile: it stays open', [await f.rows(), await f.text('.nt-title')], [n + 1, elsewhere]);
+  const g = await open('split=refused'); await g.press('切開', '.nt-split'); await g.press('確定切開'); await go(g, elsewhere); await sleep(500);
+  T.check('…and a refusal is said all the same', g.said.some((x) => x.includes(title) && /沒有切開：Drive can't be asked/.test(x)), g.said);
+  const h = await open('split=refused'); await h.press('不用', '.nt-split'); await sleep(200);
+  T.check('不用 that could not be kept: said as that, not as a cut that failed', /這行提醒沒有收掉：ENOSPC/.test(await h.text('.nt-split')) && !/沒有切開/.test(await h.text('.nt-split')), await h.text('.nt-split'));
   const b = await open('split=1'); await b.press('不用', '.nt-split'); await sleep(200);
   eq('不用: gone, nothing cut', [await b.text('.nt-split'), await b.rows()], [null, n]);
   const c = await open('split=refused'); await c.press('切開', '.nt-split'); await c.press('確定切開'); await sleep(500);
   T.check('refused: said on the page, and it can be tried again', /沒有切開：Drive can't be asked/.test(await c.text('.nt-split')) && await c.rows() === n, await c.text('.nt-split'));
   const d = await open('x=1'); eq('no proposal, no line', await d.text('.nt-split'), null);
-  eq('no errors on the page', [a, b, c, d].flatMap((x) => x.errors), []);
+  eq('no errors on the page', [a, b, c, d, e, f, g, h].flatMap((x) => x.errors), []);
 } finally { await browser.close(); await server.close(); fs.rmSync(profile, { recursive: true, force: true }); }
 T.done();

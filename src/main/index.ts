@@ -828,13 +828,13 @@ function registerIpc() {
   ipcMain.handle(IPC.RecordingsSplit, async (_e, eventId: string, req: SplitRecordingRequest) => {
     try {
       const r = await splitRecordingCli(eventId, { cutSec: Number(req.cutSec), untilSec: req.untilSec === undefined ? undefined : Number(req.untilSec), into: String(req.into), dryRun: false });
-      return r.ok ? { ok: true as const } : { ok: false as const, error: why(r.text) };
+      return r.ok ? { ok: true as const, notes: r.notes ?? [] } : { ok: false as const, error: why(r.text) };
     } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
   });
   ipcMain.handle(IPC.RecordingsUnsplit, async (_e, eventId: string, force?: boolean): Promise<UnmergeResult> => {
     try {
       const r = await unsplitRecordingCli(eventId, { dryRun: false, force: force === true });
-      return r.ok ? { ok: true as const } : { ok: false as const, error: why(r.text), ...(r.edited ? { edited: r.edited } : {}) };
+      return r.ok ? { ok: true as const, notes: r.notes ?? [] } : { ok: false as const, error: why(r.text), ...(r.edited ? { edited: r.edited } : {}) };
     } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
   });
   ipcMain.handle(IPC.RecordingsSplitDismiss, (_e, eventId: string) => {

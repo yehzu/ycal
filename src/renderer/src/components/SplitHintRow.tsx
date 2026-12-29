@@ -1,7 +1,7 @@
 // "This recording may hold two meetings", on the note of the first
 // (@shared/splitHint). Only says so: nothing is cut until 切開 is confirmed.
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { SplitHint } from '@shared/types';
 import { clockOf, secondsOf } from '@shared/splitHint';
 
@@ -14,18 +14,24 @@ export function SplitHintRow({ hint, eventId, title, busy, onPlay, onDone }: {
   const [state, setState] = useState<'idle' | 'working' | 'gone'>('idle');
   const [error, setError] = useState('');
   const cutSec = secondsOf(cut), untilSec = until.trim() ? secondsOf(until) : undefined;
+  // Another note may be opened while this one is being cut: what there is to say is then said in a dialog.
+  const shown = useRef(true);
+  useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
   if (state === 'gone') return null;
+  const failed = (what: string): void => { if (shown.current) setError(what); else window.alert(`「${title}」${what}`); };
 
   const split = async (): Promise<void> => {
     if (cutSec === null || untilSec === null) return;
     setState('working'); setError('');
     // Unchanged = as proposed, which is finer than a second.
     const r = await window.ycal.recordingsSplit(eventId, { cutSec: cut === clockOf(hint.cutSec) ? hint.cutSec : cutSec, untilSec, into: hint.eventId });
-    if (r.ok) { setState('gone'); onDone(); } else { setState('idle'); setError(r.error); }
+    if (!r.ok) { setState('idle'); failed(`沒有切開：${r.error}`); return; }
+    if (r.notes?.length) window.alert(`「${title}」已切開。\n\n${r.notes.join('\n\n')}`);
+    setState('gone'); onDone();
   };
   const dismiss = async (): Promise<void> => {
     const r = await window.ycal.recordingsSplitDismiss(eventId);
-    if (r.ok) { setState('gone'); onDone(); } else setError(r.error);
+    if (r.ok) { setState('gone'); onDone(); } else failed(`這行提醒沒有收掉：${r.error}`);
   };
 
   return (
@@ -52,7 +58,7 @@ export function SplitHintRow({ hint, eventId, title, busy, onPlay, onDone }: {
           </div>
         </div>
       )}
-      {error && <p className="nt-split-error" role="alert">沒有切開：{error}</p>}
+      {error && <p className="nt-split-error" role="alert">{error}</p>}
     </div>
   );
 }

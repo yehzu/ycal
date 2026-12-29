@@ -755,7 +755,7 @@ export async function getNote(
     ...(noSound ? { noSound } : {}),
     ...(merged ? { merged } : {}),
     ...(splitHint ? { splitHint } : {}),
-    ...(other ? { splitOther: { eventId: other.eventId, title: other.title } } : {}),
+    ...(part && other ? { splitOther: { eventId: other.eventId, title: other.title, part: part.part } } : {}),
     ...(linesLeftOut.length ? { linesLeftOut } : {}),
     ...(outside.length ? { outside, outsideCount: outside.length } : {}),
     ...(noteJson && parseIntentGuesses(noteJson.intents).length

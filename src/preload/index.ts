@@ -317,7 +317,7 @@ const api = {
     ipcRenderer.invoke(IPC.RecordingsMergeCandidates, eventId),
   recordingsMerge: (req: MergeRequest): Promise<MergeResult> => ipcRenderer.invoke(IPC.RecordingsMerge, req),
   recordingsUnmerge: (eventId: string, force?: boolean): Promise<UnmergeResult> => ipcRenderer.invoke(IPC.RecordingsUnmerge, eventId, force),
-  recordingsSplit: (eventId: string, req: SplitRecordingRequest): Promise<Result<{}>> => ipcRenderer.invoke(IPC.RecordingsSplit, eventId, req),
+  recordingsSplit: (eventId: string, req: SplitRecordingRequest): Promise<Result<{ notes?: string[] }>> => ipcRenderer.invoke(IPC.RecordingsSplit, eventId, req),
   recordingsUnsplit: (eventId: string, force?: boolean): Promise<UnmergeResult> => ipcRenderer.invoke(IPC.RecordingsUnsplit, eventId, force),
   recordingsSplitDismiss: (eventId: string): Promise<Result<{}>> => ipcRenderer.invoke(IPC.RecordingsSplitDismiss, eventId),
   recordingsAddToMerge: (eventId: string, key: string, sure?: boolean): Promise<AddToMergeResult> => ipcRenderer.invoke(IPC.RecordingsAddToMerge, eventId, key, sure),

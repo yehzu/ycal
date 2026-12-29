@@ -684,8 +684,8 @@ async function checkSilence(eventId: string, audioFile: string): Promise<void> {
     // one is not a silent meeting (the floor the finished file gets, too).
     const cfg = status.systemAudioLostSince === undefined ? settings
       : { ...settings, silenceDb: Math.min(settings.silenceDb, MIC_ONLY_MEAN_DB_THRESHOLD) };
-    await lookForTwoMeetings(status, sysDb).catch((e) => rlog(`split hint(${eventId}) failed: ${e instanceof Error ? e.message : String(e)}`));
-    if (status.state !== 'recording') return;
+    // Not waited for: it may ask the calendar, and a silent recording is stopped on time.
+    void lookForTwoMeetings(status, sysDb).catch((e) => rlog(`split hint(${eventId}) failed: ${e instanceof Error ? e.message : String(e)}`));
     const facts = sessionFacts(status, roomSessions.get(eventId)?.eventEndsAt);
     const verdict = nextSilence({ facts, micDb, sysDb, silentMin: silenceRun.get(eventId) ?? 0, settings: cfg, now: Date.now() });
     if (!verdict.measure) return;
@@ -705,6 +705,9 @@ async function checkSilence(eventId: string, audioFile: string): Promise<void> {
 // Does this recording go on into the next meeting (@shared/splitHint)? Only
 // noted beside it, for its note to say so: nothing is stopped or cut.
 const hintRuns = new Map<string, HintRun>();
+/** When the calendar was last asked for the next meeting: not every minute again. */
+const hintAsked = new Map<string, number>();
+const HINT_ASK_MS = 5 * 60_000;
 async function lookForTwoMeetings(s: RecordingStatus, sysDb: number | null): Promise<void> {
   if (!s.audioFile || s.room !== undefined) return;
   const now = Date.now(), lost = signalLostSince.get(s.eventId);
@@ -717,9 +720,13 @@ async function lookForTwoMeetings(s: RecordingStatus, sysDb: number | null): Pro
     dropHint(s.audioFile);
     rlog(`split hint(${s.eventId}) taken back — the meeting is on again`);
   }
-  if (quietAt === null || readHint(s.audioFile)) return;
-  const next = nextMeeting(await fetchCandidates(getUiSettings()), { currentId: s.eventId, recordingSince: s.startedAt, quietAt, now });
-  if (!next || s.state !== 'recording') return;
+  if (quietAt === null || readHint(s.audioFile) || now - (hintAsked.get(s.eventId) ?? 0) < HINT_ASK_MS) return;
+  hintAsked.set(s.eventId, now);
+  const { events, complete } = await readCandidates(getUiSettings());
+  // A calendar that did not answer may hold another meeting of that time.
+  const next = complete ? nextMeeting(events, { currentId: s.eventId, recordingSince: s.startedAt, quietAt, now }) : null;
+  // It may have been heard again, or stopped, meanwhile.
+  if (!next || s.state !== 'recording' || hintRuns.get(s.eventId)?.zeroSince !== run.zeroSince) return;
   const quietSec = Math.round((quietAt - s.startedAt) / 1000);
   writeHint(s.audioFile, { version: 1, eventId: next.id, title: next.title, quietSec });
   rlog(`split hint(${s.eventId}) may go on into ${next.id} since ${quietSec} s — no Meet in sight, the browser holds the mic, the meeting is not heard`);
@@ -2703,9 +2710,13 @@ function askToStart(
 // already under way (title, event id) on a bad network — never for deciding to
 // start or ask, since such an event may have been cancelled since.
 async function fetchCandidates(ui: UiSettings, lastKnown = false): Promise<CalendarEvent[]> {
+  return (await readCandidates(ui, lastKnown)).events;
+}
+/** `complete` = every calendar that counts did answer. */
+async function readCandidates(ui: UiSettings, lastKnown = false): Promise<{ events: CalendarEvent[]; complete: boolean }> {
   const keep = lastKnown ? { keep: 'events' as const } : {};
   const accounts = listAccountSummaries();
-  if (accounts.length === 0) return [];
+  if (accounts.length === 0) return { events: [], complete: true };
   const allCals = await listAllCalendars(keep);
   const targets = allCals.filter((c) => {
     if (ui.accountsActive[c.accountId] === false) return false;
@@ -2715,12 +2726,12 @@ async function fetchCandidates(ui: UiSettings, lastKnown = false): Promise<Calen
     const role = ui.calRoles[k] ?? 'normal';
     return role === 'normal';
   });
-  if (targets.length === 0) return [];
+  if (targets.length === 0) return { events: [], complete: true };
   const calendarIds = Array.from(new Set(targets.map((c) => c.id)));
   const pairKeys = new Set(targets.map((c) => `${c.accountId}|${c.id}`));
 
   const now = Date.now();
-  const { events } = await listEvents({
+  const { events, failures } = await listEvents({
     timeMin: new Date(now - LOOK_BEHIND_MS).toISOString(),
     timeMax: new Date(now + LOOK_AHEAD_MS).toISOString(),
     calendarIds,
@@ -2728,7 +2739,7 @@ async function fetchCandidates(ui: UiSettings, lastKnown = false): Promise<Calen
   }, keep);
   let filtered = events.filter((ev) => pairKeys.has(`${ev.accountId}|${ev.calendarId}`));
   filtered = dedupEvents(filtered, allCals, ui.mergeCriteria ?? DEFAULT_MERGE_CRITERIA);
-  return filtered;
+  return { events: filtered, complete: failures.length === 0 };
 }
 
 // ── Start / stop / post-process ─────────────────────────────────────────
@@ -3297,7 +3308,7 @@ async function stopRecording(
     // What a later merge (recordingMerge.ts) needs to know about this take.
     const heard = loudMinutes.get(eventId) ?? 0;
     loudMinutes.delete(eventId);
-    hintRuns.delete(eventId);
+    hintRuns.delete(eventId); hintAsked.delete(eventId);
     if (audioFile && fs.existsSync(audioFile)) {
       try {
         writeSegmentInfo(audioFile, {
@@ -3325,7 +3336,6 @@ async function stopRecording(
     const elapsedMs = skipGates ? 0 : Math.max(0, Date.now() - status.startedAt);
     if (await nothingRecorded(status, audioFile, elapsedMs, opts.handOver === true)) return;
 
-    void refineHint(audioFile, buildScriptEnv()).catch((e) => rlog(`split hint(${eventId}) not refined: ${e instanceof Error ? e.message : String(e)}`));
     void postProcess(eventId, audioFile, status.title, status.accountId);
   };
   if (!opts.handOver) {
@@ -3730,7 +3740,7 @@ function goOnWithSplitsSoon(): void {
  * `ycal recordings split` (cli.ts), and the app's button. Answers once the two
  * recordings are in place; their notes follow, as after a meeting.
  */
-export async function splitRecordingCli(take: string, opts: { cutSec: number; untilSec?: number; into: string; dryRun: boolean }): Promise<{ ok: boolean; text: string; second?: string }> {
+export async function splitRecordingCli(take: string, opts: { cutSec: number; untilSec?: number; into: string; dryRun: boolean }): Promise<{ ok: boolean; text: string; second?: string; notes?: string[] }> {
   const no = (why: string): { ok: false; text: string } => ({ ok: false, text: `REFUSED: ${why}\n` });
   if (splitting) return no('another recording is being split — try again when it is done');
   splitting = true;
@@ -3767,11 +3777,12 @@ export async function splitRecordingCli(take: string, opts: { cutSec: number; un
       into: { eventId: ev.id, title: ev.title, accountId: intoAccount, endsAt: Number.isFinite(endsAt) ? endsAt : null, context: body },
     }, { audio: splitAudio, notes: notesPort, busy: splitBusy }, { dryRun: opts.dryRun });
     if (!r.ok) return no(r.refused);
-    const text = `${opts.dryRun ? 'DRY RUN — nothing changed\n' : ''}${r.lines.join('\n')}\n${r.later ? `not finished yet (${r.later}); yCal goes on with it by itself\n` : ''}`;
+    const notes = r.later ? [`not finished yet (${r.later}); yCal goes on with it by itself`] : [];
+    const text = `${opts.dryRun ? 'DRY RUN — nothing changed\n' : ''}${[...r.lines, ...notes].join('\n')}\n`;
     if (opts.dryRun) return { ok: true, text, second: ev.id };
     rlog(`split(${seg.eventId}) at ${Math.round(opts.cutSec)} s into ${ev.id}${r.later ? ` — not finished yet: ${r.later}` : ''}`);
     // The parts are not all in place: their work begins when they are.
-    if (r.record.state === 'moving') return { ok: true, text, second: ev.id };
+    if (r.record.state === 'moving') return { ok: true, text, second: ev.id, notes };
     // Neither row is of what is there now.
     recordings.delete(seg.eventId);
     const second = path.join(dir, `${r.record.second.key}.m4a`);
@@ -3780,7 +3791,7 @@ export async function splitRecordingCli(take: string, opts: { cutSec: number; un
     void retryPendingSummaries();
     // Not `explicit`: another Mac's longer note of that meeting, uploaded meanwhile, is not replaced.
     void postProcess(ev.id, second, ev.title, intoAccount);
-    return { ok: true, text, second: ev.id };
+    return { ok: true, text, second: ev.id, notes };
   } catch (e) {
     return no(e instanceof Error ? e.message : String(e));
   } finally { splitting = false; goOnWithSplitsSoon(); }
@@ -3799,7 +3810,7 @@ export function dismissSplitHint(eventId: string): void {
 }
 
 /** `ycal recordings unsplit`: the one recording again, as it was. The second meeting's note goes from Drive first. */
-export async function unsplitRecordingCli(id: string, opts: { dryRun: boolean; force?: boolean }): Promise<{ ok: boolean; text: string; edited?: string[] }> {
+export async function unsplitRecordingCli(id: string, opts: { dryRun: boolean; force?: boolean }): Promise<{ ok: boolean; text: string; edited?: string[]; notes?: string[] }> {
   const dir = recordingsDir();
   const ask = (): ReturnType<typeof planUnsplit> => planUnsplit(dir, id, { notes: notesPort, busy: splitBusy }, opts.force);
   const p = ask();
@@ -3840,7 +3851,7 @@ export async function unsplitRecordingCli(id: string, opts: { dryRun: boolean; f
     pushStatus();
     rlog(`unsplit(${r.eventId}): one recording again`);
     const kept = extra.some((x) => x.startsWith('Drive holds'));
-    return { ok: true, text: `${[...p.lines.filter((l) => !kept || !l.startsWith('the note of')), ...extra].join('\n')}\n` };
+    return { ok: true, text: `${[...p.lines.filter((l) => !kept || !l.startsWith('the note of')), ...extra].join('\n')}\n`, notes: extra };
   } catch (e) {
     return { ok: false, text: `REFUSED: ${e instanceof Error ? e.message : String(e)} — nothing was undone on this Mac\n` };
   } finally {
@@ -4007,6 +4018,8 @@ async function postProcess(
   // Its transcript is read before anything is made of it. Not when the user
   // asked for one all the same.
   const check = summaryOnly || explicit ? undefined : letThrough.get(audioFile);
+  // Here, not where a recording is stopped: one that a quit cut off comes by here, too.
+  if (!summaryOnly) void refineHint(audioFile, buildScriptEnv()).catch((e) => rlog(`split hint(${eventId}) not refined: ${e instanceof Error ? e.message : String(e)}`));
   letThrough.delete(audioFile);
   // A background summary retry leaves no post-pending marker: its
   // summary-pending marker already guarantees another try, and a resume at
