@@ -2,6 +2,8 @@
 // after a split, through the REAL meetRecorder.ts, meetingArchive.ts and
 // notesStore.ts (Drive is a Map, post-meet.sh and the calendar are stubs).
 //   fail    the first part's summary can't be made: the old one, of both meetings, must not stay
+//   nowhisper  the second part can't be transcribed, then the split is undone: its sound must not stay
+//   again   the second meeting is recorded once more after the split, then it is undone: that note stays
 //   other   another Mac uploads its own, longer note of the second meeting meanwhile: it stays
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -20,6 +22,7 @@ fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStora
 fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: true } }));
 fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
 base="\${1%.m4a}"
+[ -e "$HOME/nowhisper" ] && [ "$YCAL_SUMMARY_ONLY" != 1 ] && { echo "whisper failed" >&2; exit 1; }
 [ "$YCAL_SUMMARY_ONLY" = 1 ] || printf '[00:03] SPK1: a talk\\n[01:12] SPK2: crates\\n' > "$base.transcript.txt"
 [ "$YCAL_SUMMARY_ONLY" = 1 ] && [ -e "$HOME/noclaude" ] && { echo login >&2; exit 1; }
 printf 'summary of %s\\n' "$(basename "$base")" > "$base.summary.md"
@@ -86,6 +89,7 @@ fs.writeFileSync(`${b}.upload-pending.json`, JSON.stringify({ eventId: 'ev1', ti
 const whole = on('ev1', 'audio')?.length;
 check('before: the one note is on Drive', /BOTH/.test(String(on('ev1', 'summary'))) && whole > 1e6, [...drive.keys()]);
 if (mode === 'fail') fs.writeFileSync(path.join(HOME, 'noclaude'), '');
+if (mode === 'nowhisper') fs.writeFileSync(path.join(HOME, 'nowhisper'), '');
 const r = await MR.splitRecordingCli('ev1', { cutSec: 180, into: 'ev2', dryRun: false }); check('split', r.ok, r);
 if (mode === 'other') {
   put('meet__ev2.transcript.txt', '[00:01] Me: recorded on the other Mac'); put('meet__ev2.summary.md', 'THE OTHER MAC'); put('meet__ev2.audio.m4a', Buffer.alloc(9_000_000));
@@ -94,6 +98,21 @@ if (mode === 'other') {
 await until(() => !pend().some((f) => /post-pending/.test(f)) && (mode === 'fail' ? /"attempts": 2/.test(fs.readFileSync(`${b}.summary-pending.json`, 'utf8')) : !pend().length));
 await until(() => (mode === 'fail' ? on('ev2', 'summary') : true)); await MR.retryPendingUploads(); await until(() => !pend().some((f) => /upload-pending/.test(f)));
 check('the short sound and transcript of the first are on Drive', on('ev1', 'audio').length < whole * 0.7 && !/next door/.test(String(on('ev1', 'transcript'))), on('ev1', 'audio')?.length);
+if (mode === 'nowhisper' || mode === 'again') {
+  const of2 = () => [...drive.keys()].filter((k) => k.includes('ev2'));
+  if (mode === 'again') {
+    const t = path.join(REC, '2026-01-05_1010__Ada-Bo__ev2');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'anoisesrc=d=400:a=0.2', '-ac', '2', '-c:a', 'aac', '-b:a', '128k', `${t}.m4a`]);
+    fs.writeFileSync(`${t}.transcript.txt`, '[00:05] Me: the rest of it\n'); fs.writeFileSync(`${t}.summary.md`, 'THE LONGER TAKE');
+    fs.writeFileSync(`${t}.segment.json`, JSON.stringify({ version: 1, eventId: 'ev2', title: 'Ada / Bo', meetCode: null, startedAt: START + 600_000, endedAt: START + 1_000_000, reason: 'x' }));
+    fs.writeFileSync(`${t}.upload-pending.json`, JSON.stringify({ eventId: 'ev2', title: 'Ada / Bo', accountId: 'acct', startedAt: START + 600_000 })); await MR.retryPendingUploads();
+  } else check('its sound alone is on Drive', of2().some((k) => /audio/.test(k)) && !on('ev2', 'transcript'), of2());
+  const u = await MR.unsplitRecordingCli('ev1', { dryRun: false }); await until(() => !pend().length); await MR.retryPendingUploads();
+  check('undo', u.ok && /BOTH/.test(String(on('ev1', 'summary'))), u);
+  if (mode === 'again') check('the later recording\'s note stays, and it says so', String(on('ev2', 'summary')) === 'THE LONGER TAKE' && /left as it is/.test(u.text) && !/goes/.test(u.text), [of2(), u.text]);
+  else check('nothing of the second is left', of2().length === 0, of2());
+  fs.rmSync(HOME, { recursive: true, force: true }); console.log(`archive (${mode}): ${bad ? `${bad} FAILED` : 'ok'}`); process.exit(bad ? 1 : 0);
+}
 const n = await getNote('ev1', 'acct', { markdown: true });
 if (mode === 'fail') {
   check('no summary of both meetings is left, on Drive or in Notes', !/BOTH/.test([...drive.values()].map(String).join()) && !/BOTH/.test(JSON.stringify([n.summary, n.markdown ?? null])), [[...drive.keys()], n.summary]);

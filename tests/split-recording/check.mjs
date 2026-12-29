@@ -218,6 +218,30 @@ for (const how of ['unreadable', 'fails to be written']) {
   check('labels: the first part\'s are the original\'s, until it is transcribed again', !M.relabelled(w.dir, M.splitRecords(w.dir)[0]) && (file(w, `${KEY}.transcript.txt`, '[00:05] SPK1: a\n'), M.relabelled(w.dir, M.splitRecords(w.dir)[0])));
 }
 
+{ // Finder leaves its own file in a folder the user looked into
+  const w = world(); fs.mkdirSync(path.join(w.dir, 'split-originals')); file(w, 'split-originals/.DS_Store', 'x');
+  check('a file of Finder\'s among the originals stops nothing', (await M.splitRecording(w.dir, REQ, w.ports)).ok && M.finishSplits(w.dir, w.notes).said.length === 0);
+}
+{ // the first note was deleted: its files and its entry are gone, the original is not
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w);
+  for (const f of live(w.dir)) if (f.startsWith(KEY)) fs.rmSync(path.join(w.dir, f));
+  const o = w.notes.overlay('ev1'); w.notes.apply('ev1', M.rules.overlayOps(o, undefined));
+  const r = M.splitRecords(w.dir)[0]; check('a part that is gone: nobody can say its labels are the original\'s', M.relabelled(w.dir, r));
+  M.unsplitRecording(w.dir, r, w.notes, Date.now(), ['ev2']);
+  same('undo after the first note was deleted: every edit of the original is back', content(w.notes.overlay('ev1')), overlay);
+}
+{
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w);
+  const ap = w.notes.apply; w.notes.apply = () => { throw new Error('no'); };
+  try { M.unsplitRecording(w.dir, M.planUnsplit(w.dir, 'ev1', w.ports).record, w.notes, Date.now(), ['ev2']); } catch { /* goes on later */ } w.notes.apply = ap;
+  same('an undo finished later: whose voices go is still known, and until then nothing of it goes to Drive', [[...M.undoingEvents(w.dir)], M.finishSplits(w.dir, w.notes).voices, [...M.undoingEvents(w.dir)]], [['ev1', 'ev2'], ['ev2'], []]);
+}
+{
+  const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w); file(w, `${TWO}.transcript.txt`, NEW2);
+  file(w, `${TWO}.summary-pending.json`, '{"attempts":6,"gaveUp":true}'); M.finishSplits(w.dir, w.notes);
+  same('no summary for good: the corrections go on its lines all the same', w.notes.overlay('ev2').segHtml, { g2: 'twelve crates by Friday' });
+}
+
 // ── a quit at every single write ─────────────────────────────────────────
 // The process is gone at the n-th change to the disk; the next launch goes on.
 const REAL = { renameSync: fs.renameSync, writeFileSync: fs.writeFileSync, rmSync: fs.rmSync, mkdirSync: fs.mkdirSync, copyFileSync: fs.copyFileSync };

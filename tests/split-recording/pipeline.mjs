@@ -48,8 +48,8 @@ export async function archiveWrittenSince() { return false; } export async funct
 export class NobodysNote extends Error {} export const archivedTranscriptName = (id) => id; export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }`);
 fs.writeFileSync(path.join(STUB, 'mergeSyncDrive.mjs'), 'export const syncDrive = { accountIds: () => [], list: async () => [], read: async () => null, put: async () => {}, remove: async () => {} };');
 fs.writeFileSync(path.join(STUB, 'calendar.mjs'), `const ev = (id, title, a, b) => ({ id, title, accountId: 'acct', calendarId: 'c', start: a, end: b, allDay: false, attendees: [], location: null, description: null });
-export async function listEvents() { return { events: [{ ...ev('ev2', 'Ada / Bo', ${JSON.stringify(iso(3))}, ${JSON.stringify(iso(6))}), accountId: 'colleague', calendarId: 'shared' }, ev('ev1', 'Harbor Weekly', ${JSON.stringify(iso(0))}, ${JSON.stringify(iso(3))}), ev('ev2', 'Ada / Bo', ${JSON.stringify(iso(3))}, ${JSON.stringify(iso(6))}), { ...ev('day', 'Fair', '2026-01-05', '2026-01-06'), allDay: true }], failures: [], read: [] }; }
-export async function findEventAccount() { return globalThis.__noAccount ? null : 'acct'; } export * from ${JSON.stringify(path.join(ROOT, 'src/main/calendar.ts'))};`);
+export async function listEvents() { return { events: [{ ...ev('ev1', 'Harbor Weekly', ${JSON.stringify(iso(0))}, ${JSON.stringify(iso(3))}), accountId: 'colleague', calendarId: 'shared' }, { ...ev('ev2', 'Ada / Bo', ${JSON.stringify(iso(3))}, ${JSON.stringify(iso(6))}), accountId: 'colleague', calendarId: 'shared' }, ev('ev1', 'Harbor Weekly', ${JSON.stringify(iso(0))}, ${JSON.stringify(iso(3))}), ev('ev2', 'Ada / Bo', ${JSON.stringify(iso(3))}, ${JSON.stringify(iso(6))}), { ...ev('day', 'Fair', '2026-01-05', '2026-01-06'), allDay: true }], failures: [], read: [] }; }
+export async function findEventAccount(id) { return globalThis.__noAccount === true || globalThis.__noAccount === id ? null : 'acct'; } export * from ${JSON.stringify(path.join(ROOT, 'src/main/calendar.ts'))};`);
 fs.writeFileSync(path.join(STUB, 'tokenStore.mjs'), `export * from ${JSON.stringify(path.join(ROOT, 'src/main/tokenStore.ts'))}; export const listAccounts = () => [{ id: 'acct', email: 'me@example.com' }, { id: 'colleague', email: 'other@example.org' }];`);
 const file = path.join(STUB, 'r.mjs');
 const entry = path.join(STUB, 'entry.ts');
@@ -108,6 +108,22 @@ D.ups.length = 0;
 const u = await MR.unsplitRecordingCli('ev2', { dryRun: false }); check('undo', u.ok, u);
 check('undo: the whole recording\'s note is back on Drive, the second\'s is gone', await until(() => D.notes.ev1.transcript === OLD && /both meetings/.test(D.notes.ev1.summary) && !fs.readdirSync(REC).some((f) => /-pending\.json$/.test(f))) && !D.notes.ev2 && D.ups.every((x) => x.id === 'ev1'), D);
 check('undo: here too, with its edits', fs.readFileSync(`${b}.transcript.txt`, 'utf8') === OLD && Object.keys(over('ev1').segHtml).join() === 'g2,g4' && !over('ev2').segHtml && !fs.readdirSync(REC).some((f) => f.includes('__ev2')), fs.readdirSync(REC));
+
+// ── an undo that can't go on, and the first event's account not known ──
+{
+  const F = (await import('node:module')).createRequire(import.meta.url)('node:fs'), mkdir = F.mkdirSync; D.ups.length = 0; globalThis.__noAccount = 'ev1';
+  check('split, though nobody can say whose event the first is now', (await go()).ok && await until(() => D.notes.ev2?.summary));
+  await until(() => fs.readdirSync(REC).some((f) => /ev1\.upload-pending/.test(f)));
+  check('…its part goes to nobody\'s Drive by guess, and stays owed', D.ups.every((x) => x.id !== 'ev1') && fs.existsSync(`${b}.upload-pending.json`), D.ups);
+  globalThis.__noAccount = false; await MR.retryPendingUploads(); await settledDown();
+  check('…until it is known', D.ups.some((x) => x.id === 'ev1' && x.account === 'acct'), D.ups);
+  F.mkdirSync = (p, o) => { if (String(p).includes('undone-')) throw new Error('ENOSPC'); return mkdir(p, o); };
+  const half = await MR.unsplitRecordingCli('ev2', { dryRun: false }); F.mkdirSync = mkdir;
+  await new Promise((r) => setTimeout(r, 400));
+  check('an undo that stops half-way: said, and the second note does not go back up meanwhile', half.ok && /goes on with it by itself/.test(half.text) && !D.notes.ev2, [half, Object.keys(D.notes)]);
+  MR.goOnWithSplits(); await MR.retryPendingUploads(); await settledDown();
+  check('…and then it is done, here and on Drive', !D.notes.ev2 && D.notes.ev1.transcript === OLD && !fs.readdirSync(REC).some((f) => f.includes('__ev2')), Object.keys(D.notes));
+}
 
 // ── the first summary fails, the notes file is gone at a launch, a part is deleted ──
 fs.writeFileSync(path.join(HOME, 'noclaude'), '');

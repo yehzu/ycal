@@ -1349,7 +1349,7 @@ export interface IntoDrive {
   accountIds(): string[];
   /** The archive for this event in that account's appdata, null if none. Throws when Drive can't be asked. */
   archive(eventId: string, accountId: string): Promise<{
-    has: { transcript: boolean; summary: boolean };
+    has: { transcript: boolean; summary: boolean; audio?: boolean };
     meta: { hostname?: string; deviceId?: string; uploadedAt?: string } | null;
     /** Drive's own time (ISO) for the newest of its files. */
     modifiedAt?: string | null;
@@ -1661,7 +1661,8 @@ export function rememberSent(audioFile: string, transcript: string): void {
   fs.writeFileSync(`${base}.sent.json`, JSON.stringify({ transcripts: [...known.filter((h) => h !== hash), hash].slice(-SENT_KEPT) }));
 }
 /** The transcripts one recording has or had: as it is now, its own from before a merge, and what was sent. */
-function hashesOf(base: string): string[] {
+/** The transcripts one recording has, or sent to Drive before (hashes). */
+export function hashesOf(base: string): string[] {
   const here = [`${base}.transcript.txt`, `${base}.segment-transcript.txt`].flatMap((f) => {
     try { return [textHash(fs.readFileSync(f, 'utf8'))]; } catch { return []; }
   });

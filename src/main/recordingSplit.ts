@@ -60,6 +60,8 @@ export interface SplitRecord {
   settled?: { first?: boolean; second?: boolean };
   /** Both entries as the undo found them: what differs from this later was typed since. */
   undoFrom?: { first: NoteOverlay | null; second: NoteOverlay | null };
+  /** Events whose stored voices the undo makes wrong. */
+  dropVoices?: string[];
 }
 
 const readJson = <T = Record<string, unknown>>(f: string): T | null => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; } catch { return null; } };
@@ -100,6 +102,7 @@ function dropUnbegun(dir: string): string[] {
   let names: string[] = [];
   try { names = fs.readdirSync(path.join(dir, ORIGINALS)); } catch { return []; }
   return names.filter((n) => {
+    if (!fs.statSync(home(dir, n), { throwIfNoEntry: false })?.isDirectory()) return false;   // Finder's .DS_Store
     const state = readJson<SplitRecord>(recordPath(dir, n))?.state;
     if ((state !== undefined && state !== 'making') || n.includes(UNDONE) || filesOf(home(dir, n), n).length
       || fs.readdirSync(home(dir, n)).some((f) => /^(undone|edits)-/.test(f))) return false;
@@ -293,10 +296,11 @@ function finish(dir: string, r: SplitRecord, notes: NotesPort): boolean {
 /**
  * At launch, and now and then: what a quit or a failed write left in the
  * middle. `said` = one line per split it went on with, `tell` = what the user
- * should know, `placed` = the parts' work can begin.
+ * should know, `placed` = the parts' work can begin, `voices` = events whose
+ * stored voices go with an undo that is done now.
  */
-export function finishSplits(dir: string, notes: NotesPort): { said: string[]; tell: string[]; placed: boolean } {
-  const said = dropUnbegun(dir).map((k) => `${k}: a split that had not begun to change anything was dropped`), tell: string[] = [];
+export function finishSplits(dir: string, notes: NotesPort): { said: string[]; tell: string[]; placed: boolean; voices: string[] } {
+  const said = dropUnbegun(dir).map((k) => `${k}: a split that had not begun to change anything was dropped`), tell: string[] = [], voices: string[] = [];
   let placed = false;
   for (const r of splitRecords(dir)) {
     try {
@@ -307,20 +311,25 @@ export function finishSplits(dir: string, notes: NotesPort): { said: string[]; t
       }
       // An edits file that can't be read looks empty, and would be written over as such.
       if (r.state === 'undoing') {
-        if (notes.readable()) { undo(dir, r, notes, r.at); said.push(`${r.key}: undoing the split finished`); } else said.push(`${r.key}: undoing the split waits for the note edits to be readable`);
+        if (notes.readable()) { undo(dir, r, notes, r.at); voices.push(...(r.dropVoices ?? [])); said.push(`${r.key}: undoing the split finished`); } else said.push(`${r.key}: undoing the split waits for the note edits to be readable`);
       }
       if (r.state === 'done') {
         for (const key of [r.key, r.second.key]) {
           const has = (ext: string): boolean => fs.existsSync(path.join(dir, `${key}.${ext}`));
-          if (!has('summary.md') || has('summary-pending.json') || has('post-pending.json')) continue;
+          // Without a summary for good, the corrections still go on its lines.
+          const gaveUp = readJson<{ gaveUp?: boolean }>(path.join(dir, `${key}.summary-pending.json`))?.gaveUp === true;
+          if (has('post-pending.json') || (!gaveUp && (!has('summary.md') || has('summary-pending.json')))) continue;
           const s = settleSplitEdits(dir, path.join(dir, `${key}.m4a`), notes);
           if (s) { said.push(s.line); if (s.tell) tell.push(s.tell); }
         }
       }
     } catch (e) { said.push(`${r.key}: not finished yet: ${e instanceof Error ? e.message : String(e)}`); }
   }
-  return { said, tell, placed };
+  return { said, tell, placed, voices };
 }
+
+/** Events of splits whose undo has begun: nothing of theirs goes to Drive until it is done. */
+export const undoingEvents = (dir: string): Set<string> => new Set(splitRecords(dir).filter((r) => r.state === 'undoing').flatMap((r) => [r.eventId, r.second.eventId]));
 
 /** Is any split still to be gone on with? */
 export const splitsUnfinished = (dir: string): boolean => splitRecords(dir).some((r) => r.state === 'moving' || r.state === 'placed' || r.state === 'undoing');
@@ -382,20 +391,20 @@ export function planUnsplit(dir: string, id: string, p: { notes: NotesPort; busy
 }
 
 /** Throws when it can't be finished now; it has begun all the same, and finishSplits goes on with it. */
-export function unsplitRecording(dir: string, r: SplitRecord, notes: NotesPort, now = Date.now()): void {
+export function unsplitRecording(dir: string, r: SplitRecord, notes: NotesPort, now = Date.now(), dropVoices: string[] = []): void {
   const at = new Date(now).toISOString();
   const found = { first: notes.overlay(r.eventId) ?? null, second: notes.overlay(r.second.eventId) ?? null };
   writeJson(path.join(home(dir, r.key), `edits-${now}.json`), { at, ...found });
-  r.state = 'undoing'; r.at = at; r.undoFrom = found;
+  r.state = 'undoing'; r.at = at; r.undoFrom = found; r.dropVoices = dropVoices;
   save(dir, r);
   undo(dir, r, notes, at);
 }
 
-/** The first part was transcribed again since: its speakers' labels are not the original's. */
+/** The first part was transcribed again since (or is gone, and nobody can say): its speakers' labels are not the original's. */
 export function relabelled(dir: string, r: SplitRecord): boolean {
   const who = (t: string): string => parseTranscript(t).lines.map((l) => `${l.t} ${l.label}`).join('\n');
   const now = readText(path.join(dir, `${r.key}.transcript.txt`));
-  return !!now && who(now) !== who(transcriptUntil(readText(path.join(home(dir, r.key), `${r.key}.transcript.txt`)), r.cutSec));
+  return !now || who(now) !== who(transcriptUntil(readText(path.join(home(dir, r.key), `${r.key}.transcript.txt`)), r.cutSec));
 }
 
 function undo(dir: string, r: SplitRecord, notes: NotesPort, at: string): void {
@@ -413,8 +422,8 @@ function undo(dir: string, r: SplitRecord, notes: NotesPort, at: string): void {
   const file = path.join(dir, `${r.key}.m4a`);
   // Drive has the short one; the whole one is owed again.
   if (!fs.existsSync(uploadPendingPath(file))) writeJson(uploadPendingPath(file), { eventId: r.eventId, title: r.title, accountId: r.accountId, startedAt: r.startedAt, endsAt: r.endsAt, force: true, asked: at, error: 'split undone: the whole recording is not on Drive yet', failedAt: at });
-  carryOver(notes, r.eventId, r.undoFrom?.first ?? r.after.first, r.before.first);
-  carryOver(notes, r.second.eventId, r.undoFrom?.second ?? r.after.second, r.before.second);
+  carryOver(notes, r.eventId, r.undoFrom ? r.undoFrom.first : r.after.first, r.before.first);
+  carryOver(notes, r.second.eventId, r.undoFrom ? r.undoFrom.second : r.after.second, r.before.second);
   // Out of the way of another split of the same recording, in one step; what is left in it stays.
   fs.renameSync(keep, `${keep}${UNDONE}${Date.parse(at)}`);
 }

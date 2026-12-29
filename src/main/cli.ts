@@ -1274,7 +1274,7 @@ async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
     const dryRun = args.flags['dry-run'] === true;
     const r = await splitRecordingCli(id, { cutSec, untilSec: time(args.flags.until), into, dryRun });
     (r.ok ? io.out : io.err).write(r.text);
-    if (r.ok && !dryRun) io.out.write(`\nSplit. Both notes are being written now (some minutes; a failed one is retried). Undo it with: ycal recordings unsplit ${id}\n`);
+    if (r.ok && !dryRun) io.out.write(`\nSplit. Both notes are being written now (some minutes; a summary that fails is tried again, a transcription that fails needs a Reprocess in Notes). Undo it with: ycal recordings unsplit ${id}\n`);
     return r.ok ? 0 : 1;
   }
   if (args.positional[0] === 'unsplit') {
