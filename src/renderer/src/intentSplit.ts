@@ -9,7 +9,7 @@ import {
   type MeetingSplit, type NoteLine, type SplitCommand, type SplitIndex, type SplitPart, type SplitStatus, type SplitView, type TargetContext,
 } from '@shared/intentSegments';
 import { noteFixes } from '@shared/noteActions';
-import { splitLines } from '@shared/splitLines';
+import { pieceNow, splitLines } from '@shared/splitLines';
 import { applyTextFixes, type TextFix } from '@shared/noteMarkdown';
 import type { IntentsStore } from './intents';
 
@@ -121,8 +121,8 @@ export function meetingParts(eventId: string, m: MeetingSplit | undefined, ctx: 
         pieces: p.refs.map((r, i) => {
           const l = byKey.get(r.line)!;
           // A piece cut out of a line starts and ends where the punctuation did.
-          const t = r.from || r.to < l.text.length ? raw[i].replace(/^[\s;；,，、。.]+|(?:[\s;；,，、]+(?:and|和|以及))?[\s;；,，、]*$/gu, '') : l.shown ?? raw[i];
-          return { key: `${r.line}:${r.from}`, kind: l.kind, text: applyTextFixes(t, fixes), owner: l.owner && nameOf(applyTextFixes(l.owner, fixes)) };
+          const t = r.from || r.to < l.text.length ? raw[i].replace(/^[\s;；,，、。.]+|(?:[\s;；,，、]+(?:and|和|以及))?[\s;；,，、]*$/gu, '') : raw[i];
+          return { key: `${r.line}:${r.from}`, kind: l.kind, text: applyTextFixes(pieceNow(l, t, r.to === l.text.length), fixes), owner: l.owner && nameOf(applyTextFixes(l.owner, fixes)) };
         }),
       };
     }),

@@ -45,8 +45,8 @@ export interface NoteLists {
 
 export interface NoteLine {
   key: string; kind: LineKind; text: string; owner: string | null;
-  /** What the whole line says now, when only what is not its words changed (an action's date). */
-  shown?: string;
+  /** An action's date by hand: what it was where `text` was written ('' = not in it), and what it is now. */
+  date?: { was: string; now: string };
 }
 
 /** 53-bit string hash (cyrb53), base 36. Not for security: it names a line. */

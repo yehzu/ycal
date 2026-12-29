@@ -178,7 +178,7 @@ check('an older claude without the flags is asked the plain way', !at().failed &
   const n = asked(), r = await cli('intents', 'split', DAILY);
   const base = await M.getNote(DAILY, null, { markdown: true }), ctx = { intents: M.intentsFromFile(M.peekIntentState().intents) };
   const shown = M.meetingParts(DAILY, at(), ctx, base, M.getNotesOverlayFile().notes[DAILY]);
-  check('an action edited by hand: its part keeps it in the window, with the new owner and date', M.getNotesOverlayFile().notes[DAILY]?.actionsOwn === true && !shown.stale && shown.parts.length === 1 && JSON.stringify(shown.parts[0].pieces.slice(1).map((x) => [x.text, x.owner])) === JSON.stringify([['Send the wireframe (today)', 'Cat'], ['Book a room (due 2/2)', 'Bob']]), shown);
+  check('an action edited by hand: its part keeps it in the window, with the new owner and date', M.getNotesOverlayFile().notes[DAILY]?.actionsOwn === true && !shown.stale && shown.parts.length === 1 && JSON.stringify(shown.parts[0].pieces.slice(1).map((x) => [x.text, x.owner])) === JSON.stringify([['Send the wireframe (today)', 'Cat'], ['Book a room (2/2)', 'Bob']]), shown);
   check('…and the splitter sees the same lines: claude is not asked again', asked() === n, r);
   fs.rmSync(path.join(HOME, 'acts'));
   fs.rmSync(NOTES);

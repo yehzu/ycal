@@ -11,13 +11,42 @@
 
 import type { MeetingNote, NoteAction, NoteOverlay } from './types';
 import { noteLines, textKey, type LineKind, type NoteLine } from './intentSegments';
-import { noteFixes, ownActionList, ownActions, ownList, pairRows } from './noteActions';
+import { likeness, noteFixes, ownActionList, ownActions, ownList } from './noteActions';
 import { applyTextFixes, sectionToList, splitSections, type TextFix } from './noteMarkdown';
 
 type Base = Pick<MeetingNote, 'summary' | 'decisions' | 'actions' | 'openQuestions' | 'followups' | 'terms' | 'markdown' | 'glossaryFixes'>;
 type Item = Pick<NoteAction, 'text' | 'owner'> & { id?: string; due?: string | null };
 /** A way an item of the structured list is written: there, or in the full text. */
 type Form = Item & { at: number };
+
+/** A list of one is stored with its bullet, a longer one without. */
+const bare = (s: string): string => s.replace(/^[-*+] +/, '');
+
+/**
+ * Which structured decision each one of the full text is, or -1. There it
+ * often goes on after its point ("**Point**: why"), so the point alone counts
+ * too. Never by its place: a wrong pair would show one decision as another.
+ */
+function pairDecisions(written: readonly string[], items: readonly string[]): number[] {
+  const out = written.map(() => -1);
+  const pairs = written.flatMap((t, w) => {
+    const point = /^\*\*(.+?)\*\*/.exec(t)?.[1] ?? /^[^:：]+(?=[:：])/.exec(t)?.[0] ?? t;
+    return items.map((x, i) => ({ w, i, s: Math.max(likeness(t, x), likeness(point, x)) }));
+  }).filter((p) => p.s >= 0.5).sort((a, b) => b.s - a.s || a.w - b.w || a.i - b.i);
+  for (const p of pairs) if (out[p.w] < 0 && !out.includes(p.i)) out[p.w] = p.i;
+  return out;
+}
+
+/** What a piece of a line says now: as it was, but for a date changed by hand. */
+export function pieceNow(l: NoteLine, piece: string, last: boolean): string {
+  if (!l.date) return piece;
+  const { was, now } = l.date;
+  const at = was ? piece.toLowerCase().lastIndexOf(was.toLowerCase()) : -1;
+  if (at < 0) return last && now ? `${piece} (due ${now})` : piece;
+  const head = piece.slice(0, at), tail = piece.slice(at + was.length);
+  if (now) return head + now + tail;
+  return (/[(（]$/.test(head) && /^[)）]/.test(tail) ? head.slice(0, -1).trimEnd() + tail.slice(1) : head.trimEnd() + tail).trim();
+}
 
 /**
  * Which structured item each own one still is, or undefined. The surest matches
@@ -27,7 +56,7 @@ type Form = Item & { at: number };
 function find(own: readonly Item[], forms: readonly Form[], fixes: readonly TextFix[]): Array<number | undefined> {
   const out: Array<number | undefined> = own.map(() => undefined);
   const used = new Set<number>();
-  const written = forms.map((f) => ({ ...f, fixed: applyTextFixes(f.text, fixes) }));
+  const written = forms.map((f) => ({ ...f, text: bare(f.text), fixed: bare(applyTextFixes(f.text, fixes)) }));
   const due = (a: Item): string => a.due ?? '';
   const who = (a: Item): string => a.owner ?? '';
   const id = (o: Item, f: Form): boolean => !!o.id && o.id === f.id;
@@ -39,7 +68,7 @@ function find(own: readonly Item[], forms: readonly Form[], fixes: readonly Text
   ];
   for (const same of passes) own.forEach((o, i) => {
     if (out[i] !== undefined) return;
-    const f = written.find((x) => !used.has(x.at) && (x.text === o.text || x.fixed === o.text) && same(o, x));
+    const f = written.find((x) => !used.has(x.at) && (x.text === bare(o.text) || x.fixed === bare(o.text)) && same(o, x));
     if (f) { out[i] = f.at; used.add(f.at); }
   });
   return out;
@@ -62,26 +91,27 @@ export function splitLines(base: Base, ov: NoteOverlay | undefined): NoteLine[] 
     const at = find(mine, forms, fixes);
     return mine.flatMap((o, i): NoteLine[] => {
       if (!o.text.trim()) return [];
-      const dated = o.due ? `${o.text} (due ${o.due})` : o.text;
       if (at[i] !== undefined) {
         const l = lineOf.get(at[i]!)!;
-        const asIs = forms.some((f) => f.at === at[i] && (f.due ?? '') === (o.due ?? '') && (f.text === o.text || applyTextFixes(f.text, fixes) === o.text));
-        return [{ ...l, owner: o.owner, ...(asIs ? {} : { shown: dated }) }];
+        const was = full.find((f) => f.at === at[i])?.due ?? '', now = o.due ?? '';
+        // A list kept by an older version has the date in the text, as the structured one does.
+        const changed = was !== now && !(!now && o.text === l.text);
+        return [{ ...l, owner: o.owner, ...(changed ? { date: { was, now } } : {}) }];
       }
       let key = textKey(`${kind}|${o.text}`);
       for (let n = 1; taken.has(key); n++) key = textKey(`${kind}|${o.text}|${n}`);
       taken.add(key);
-      return [{ key, kind, text: o.text, owner: o.owner, ...(o.due ? { shown: dated } : {}) }];
+      return [{ key, kind, text: o.text, owner: o.owner, ...(o.due ? { date: { was: '', now: o.due } } : {}) }];
     });
   };
 
   const body = own.d && base.markdown ? splitSections(base.markdown).find((s) => s.key === 'decisions')?.body : undefined;
-  const written = plain(body ? sectionToList(body) : []);
-  const pair = pairRows(written.map((x) => ({ ...x, owner: null, due: null })), plain(base.decisions));
+  const written = body ? sectionToList(body).map(bare) : [];
+  const pair = pairDecisions(written, base.decisions);
   const rows = own.a ? ownActions(base).items : [];
   return [
     ...read('s', plain(base.summary), own.s && plain(own.s), []),
-    ...read('d', plain(base.decisions), own.d && plain(own.d), written.map((x, i) => ({ ...x, at: pair[i] }))),
+    ...read('d', plain(base.decisions), own.d && plain(own.d), plain(written).map((x, i) => ({ ...x, at: pair[i] }))),
     ...read('a', base.actions, own.a, rows.map((r) => ({ ...r, at: r.baseIdx ?? -1 }))),
     ...all.filter((l) => l.kind === 'q' || l.kind === 'f'),
   ];
