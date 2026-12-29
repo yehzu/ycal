@@ -141,8 +141,9 @@ other microphone, so what is compared is **your own mic while each remote
 speaker talks**. All of this has to hold, or not one line changes:
 
 - the lag between the channels was measured;
-- the voice on the mic most like yours is yours (≥ 0.65), and ≥ 80 % of it lies
-  under speech online (0.84–0.95 in five such meetings, at most 0.55 in others);
+- the voice on the mic most like yours is yours (≥ 0.65), and ≥ 70 % of it lies
+  under speech online (0.80–0.95 in six such meetings, at most 0.55 in ten
+  others);
 - your print stands on at least 3 samples;
 - at least two remote speakers talked long enough to compare, and during one's
   turns the mic sounds like you (≥ 0.65), by at least 0.20 more than during
