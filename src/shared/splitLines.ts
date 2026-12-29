@@ -37,17 +37,18 @@ function pairDecisions(written: readonly string[], items: readonly string[]): nu
   return out;
 }
 
-/** What a piece of a line says now: as it was, but for a date changed by hand. */
+/**
+ * What a piece of a line says now: as it was, but for a date changed by hand.
+ * Only a date in brackets, "(Monday)", is taken for the old one and replaced;
+ * the sentence itself is never touched ("Call May" is not a date), and the new
+ * date then follows its last piece.
+ */
 export function pieceNow(l: NoteLine, piece: string, last: boolean): string {
   if (!l.date) return piece;
   const { was, now } = l.date;
-  const find = (s: string): number => (was ? s.toLowerCase().lastIndexOf(was.toLowerCase()) : -1);
-  const at = find(piece);
-  // Not in this piece: another one shows it, unless the line never said it.
-  if (at < 0) return last && now && find(l.text) < 0 ? `${piece} (due ${now})` : piece;
-  const head = piece.slice(0, at), tail = piece.slice(at + was.length);
-  if (now) return head + now + tail;
-  return (/[(（]$/.test(head) && /^[)）]/.test(tail) ? head.slice(0, -1).trimEnd() + tail.slice(1) : head.trimEnd() + tail).trim();
+  const old = was ? new RegExp(`\\s*([(（])(due\\s+)?${was.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([)）])`, 'i') : null;
+  if (old?.test(l.text)) return piece.replace(old, (all, open: string, due: string | undefined, close: string) => (now ? `${/^\s*/.exec(all)![0]}${open}${due ?? ''}${now}${close}` : ''));
+  return last && now ? `${piece} (due ${now})` : piece;
 }
 
 /**
