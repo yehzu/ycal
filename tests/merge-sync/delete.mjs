@@ -5,11 +5,12 @@
 // The way this is wrong: deleting a worthless recording here takes another
 // Mac's note of the same meeting off Drive (there is no trash there), or this
 // Mac's own note can no longer be deleted. A recorded the meeting, B deletes.
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as esbuild from 'esbuild';
 import { fileURLToPath } from 'node:url';
-import { N, OV, REC, USERDATA, body, cleanup, drive, names, on, reset, retry, rows, signed, take, time } from './macs.mjs';
+import { AR, N, OV, REC, USERDATA, body, cleanup, drive, names, on, reset, retry, rows, signed, take, time } from './macs.mjs';
 
 const seenOf = (o) => (o ? o.at ?? '' : null);   // as in @shared/noteDelete, checked at the end
 let pass = 0, fail = 0;
@@ -65,9 +66,33 @@ for (const [what, m] of [['with this Mac\'s name', { hostname: 'mac-B' }], ['wit
   const r = (await rows()).find((x) => x.eventId === 'cal'), d = await N.deleteNote('cal', 'acct', seenOf(r.driveOnly));
   check('the recording here is older than the 500 newest: the row does not say there is none, the other Mac\'s note stays', r.driveOnly === undefined && d.keptOn === 'mac-A' && whole() && hereB() === 0, { r, d });
 }
+for (const who of ['A', 'B']) {
+  start(); put({ ...theirs, 'meta.json': meta(who, { origin: 'meet-recording', ...sent(theirs) }) }); stub(); const d = await N.deleteNote('cal', 'acct', null);
+  check(`a silent recording here beside a note made from the Meet recording by ${who === 'A' ? 'another Mac: that note stays' : 'this Mac: both go'}`, d.ok && (who === 'A' ? d.keptOn === 'mac-A' && there().split(',').length === 4 && edited() : !d.keptOn && !d.kept && there() === ''), { d, there: there() });
+}
 {
-  start(); put({ ...theirs, 'meta.json': meta('A', { origin: 'meet-recording', ...sent(theirs) }) }); stub(); const d = await N.deleteNote('cal', 'acct');
-  check('a note made from the Meet recording is nobody\'s: it goes, whichever Mac made it', d.ok && !d.keptOn && !d.kept && there() === '', { d, there: there() });
+  start(); put({ ...theirs, 'meta.json': meta('A', { deviceId: undefined, hostname: 'mac-B', ...sent(theirs) }) }); stub(); const d = await N.deleteNote('cal', 'acct', null);
+  check('another Mac of the same name, from before the install id: its recording has a size this Mac has none of, so it stays', d.ok && !!(d.kept ?? d.keptOn) && d.driveDeleted === 0 && edited(), { d });
+}
+for (const marked of [false, true]) {
+  // B's upload, without a transcript, went over A's; then the times of the transcript that is there are corrected.
+  start(); on('A'); take('1000', 'cal', { size: 9000, summary: false }); await retry(); on('B'); const s = take('1001', 'cal', { size: 8900, summary: false }); fs.rmSync(path.join(REC, `${s}.transcript.txt`)); time.off += 5000; await retry(); time.off += 5000;
+  const was = body(F('transcript.txt')), h = createHash('sha256').update(was).digest('hex');
+  if (marked) await AR.settleArchivedTranscript('cal', 'acct', h, true); else await AR.replaceArchivedTranscript('cal', 'acct', h, was.replace('00:01', '00:02'), { real: true, own: true });
+  const now = body(F('transcript.txt')), d = await N.deleteNote('cal', 'acct', null);
+  check(`…and its times were ${marked ? 'only marked' : 'corrected'} by this Mac: the other's transcript stays all the same`, /transcriptTimes/.test(body(F('meta.json'))) && now.includes('mac-A') && !!d.kept && body(F('transcript.txt')) === now && edited(), { d, there: there() });
+}
+{
+  // Drive lists the metadata first, and another Mac deletes a file between the look and the delete.
+  start(); await mine({}); drive.listing = (l) => [...l].sort((a, b) => Number(b.name.includes('.meta.')) - Number(a.name.includes('.meta.'))); let n = 0;
+  drive.hook = (op) => { if (op === 'delete' && ++n === 2) throw new Error('timeout'); }; const d = await N.deleteNote('cal', 'acct', null), left = there();
+  drive.hook = (op) => { if (op === 'delete') throw Object.assign(new Error('File not found'), { response: { status: 404 } }); }; const e = await N.deleteNote('cal', 'acct', undefined); drive.hook = drive.listing = null;
+  check('the metadata goes last whatever the order of the listing; a file that is gone already is no error', !!d.kept && left.includes('meta.json') && e.ok && !e.kept && !edited(), { d, left, e });
+}
+{
+  start(); take('1001', 'cal', { size: 900 }); let go; const held = new Promise((r) => { go = r; }); drive.hook = (op) => (op === 'upsert' ? held : undefined); const up = retry(); await new Promise((r) => setTimeout(r, 50));
+  const d = await N.deleteNote('cal', 'acct', null), still = hereB(); go(); await up; drive.hook = null; const e = await N.deleteNote('cal', 'acct', null);
+  check('this Mac is uploading that very note: not deleted until it is done', !d.ok && /being uploaded/.test(d.error) && still > 0 && e.ok && there() === '', { d, e, there: there() });
 }
 
 // ── this Mac's upload went over another's, not with every file ───────────
@@ -104,7 +129,7 @@ for (const how of ['this one\'s is in one', 'nothing of this one\'s went up', 'n
 
 {
   start(); await mine({}); signed.B = ['acct', 'other']; drive.away.add('other'); const d = await N.deleteNote('cal', 'acct', null);
-  check('the user\'s other account does not answer: this Mac\'s note goes, the edits stay, and it says so', d.ok && /could not be checked/.test(d.kept) && there() === '' && edited(), { d });
+  check('the user\'s other account does not answer: this Mac\'s note goes, the edits stay, and it says so', d.ok && !d.kept && /could not be checked/.test(d.editsKept) && there() === '' && edited() && drive.declined.includes('cal'), { d });
 }
 
 // ── another Mac half-way through ─────────────────────────────────────────
@@ -195,7 +220,7 @@ for (const drv of ['nothing', 'another Mac\'s note']) {
   const built = await esbuild.build({ entryPoints: [path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src/shared/noteDelete.ts')], bundle: true, format: 'esm', write: false });
   const { deleteQuestion: Q, deleteOutcome: O, seenOf: S } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
   check('before: with a recording here, another Mac\'s note is said to stay; without one, whose note goes', /another Mac's, only this Mac's recording is removed/.test(Q('T', undefined)) && /recorded on mac-A/.test(Q('T', { from: 'mac-A' })) && /for all your Macs/.test(Q('T', {})), [Q('T', undefined), Q('T', { from: 'mac-A' }), Q('T', {})]);
-  check('after: says what stayed and why; nothing when all of it is gone', /made on mac-A and stays/.test(O({ removed: 3, keptOn: 'mac-A' })) && /stays, with your edits: because/.test(O({ removed: 3, kept: 'because' })) && !/This Mac’s/.test(O({ removed: 0, kept: 'x' })) && O({ removed: 3 }) === null && S(undefined) === null && S({}) === '' && S({ at: 'x' }) === 'x', [O({ removed: 3, keptOn: 'mac-A' })]);
+  check('after: says what stayed and why; nothing when all of it is gone', /made on mac-A and stays/.test(O({ removed: 3, keptOn: 'mac-A' })) && /stays, with your edits: because/.test(O({ removed: 3, kept: 'because' })) && !/This Mac’s/.test(O({ removed: 0, kept: 'x' })) && O({ removed: 3 }) === null && /The note is deleted. Your edits were kept/.test(O({ removed: 3, editsKept: 'x' })) && S(undefined) === null && S({}) === '' && S({ at: 'x' }) === 'x', [O({ removed: 3, keptOn: 'mac-A' })]);
 }
 
 names.B = undefined; cleanup();

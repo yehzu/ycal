@@ -35,7 +35,7 @@ export interface NotesStore {
   ensureNote: (eventId: string, accountId?: string | null) => Promise<void>;
   reloadNote: (eventId: string, accountId?: string | null) => Promise<void>;
   patchOverlay: (eventId: string, fn: (cur: NoteOverlay) => NoteOverlay) => void;
-  deleteNote: (eventId: string, accountId?: string | null, driveOnly?: MeetingNoteSummary['driveOnly']) => Promise<{ ok: boolean; removed?: number; keptOn?: string; kept?: string; error?: string }>;
+  deleteNote: (eventId: string, accountId?: string | null, driveOnly?: MeetingNoteSummary['driveOnly']) => Promise<{ ok: boolean; removed?: number; keptOn?: string; kept?: string; editsKept?: string; error?: string }>;
   // After a merge / unmerge in main: `gone` rows leave at once (the full list
   // confirms later), the note at `eventId` is read again.
   recordingsChanged: (eventId: string, gone: string[]) => Promise<void>;
@@ -174,13 +174,13 @@ export function useMeetingNotes(): NotesStore {
     });
     const prev = overlayRef.current;
     // The note on Drive stays (another Mac's, or it can't be told): so do its edits.
-    if (!res.keptOn && !res.kept && eventId in prev.notes) {
+    if (!res.keptOn && !res.kept && !res.editsKept && eventId in prev.notes) {
       const notes = { ...prev.notes }; delete notes[eventId];
       overlayRef.current = { ...prev, notes, updatedAt: Date.now() };
       setOverlay(overlayRef.current);
     }
     void refreshList();
-    return { ok: true as const, removed: res.removed, keptOn: res.keptOn, kept: res.kept };
+    return { ok: true as const, removed: res.removed, keptOn: res.keptOn, kept: res.kept, editsKept: res.editsKept };
   }, [refreshList]);
 
   const recordingsChanged = useCallback(async (eventId: string, gone: string[]) => {

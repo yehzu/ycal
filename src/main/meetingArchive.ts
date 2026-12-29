@@ -1350,7 +1350,7 @@ export async function replaceArchivedTranscript(eventId: string, accountId: stri
   if (opts.real && !opts.own && !(metaFile?.modifiedTime && file.modifiedTime && metaFile.modifiedTime >= file.modifiedTime)) throw new Error('an upload of this note is under way, or was cut short');
   if (meta) {
     if (opts.real) meta.transcriptTimes = { sha: textHash(text) }; else delete meta.transcriptTimes;
-    if (meta.sizes) meta.sizes.transcript = Buffer.byteLength(text);
+    if (meta.sizes?.transcript !== undefined) meta.sizes.transcript = Buffer.byteLength(text);   // else it is not that upload's (archiveOwner)
     if (opts.real) await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
   }
   await drive.put(nameFor(eventId, 'transcript'), text);
@@ -1373,7 +1373,7 @@ export async function settleArchivedTranscript(eventId: string, accountId: strin
   if (!text || !metaFile || textHash(text) !== was) throw new Error('the note on Drive changed meanwhile');
   const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as ArchiveMeta;
   if (real) meta.transcriptTimes = { sha: was }; else delete meta.transcriptTimes;
-  if (meta.sizes) meta.sizes.transcript = Buffer.byteLength(text);
+  if (meta.sizes?.transcript !== undefined) meta.sizes.transcript = Buffer.byteLength(text);
   await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
 }
 
@@ -1476,8 +1476,8 @@ export function forgetCached(eventId: string): void {
 export const recordedSince = (now: ArchivedNow, at: string): boolean => now.files.some((f) => parseName(f.name) !== null && !!f.modifiedTime && f.modifiedTime > at);
 
 /**
- * Whose are they? null = this Mac's (or a Meet import's, which is nobody's),
- * so this Mac may delete them. Stricter than otherMacsNote, which only decides
+ * Whose are they? null = this Mac's, so it may delete them. A Meet import is
+ * the Mac's that made it: often the only note, beside a silent recording here. Stricter than otherMacsNote, which only decides
  * about writing over a note: the metadata's Mac counts, and without an install
  * id in it (archives before 2026-12-22) its name, or something in the note
  * that is this Mac's. It speaks only for the files its own upload wrote
@@ -1501,10 +1501,11 @@ export async function archiveOwner(eventId: string, now: ArchivedNow, own: OwnTa
   const kinds = Object.keys(isOwn) as ArtifactKind[];
   const metaFile = at(metaNameFor(eventId));
   const meta = metaFile ? JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta> : null;
-  if (meta && meta.origin !== MEET_IMPORT_ORIGIN) {
+  if (meta) {
     const transcript = at(nameFor(eventId, 'transcript'));
     const mine = meta.deviceId ? meta.deviceId === peekDeviceId()
-      : meta.hostname === os.hostname() || (meta.audioBytes !== undefined && own.audioBytes.includes(meta.audioBytes)) || (!!transcript && await isOwn.transcript(transcript));
+      // Two Macs can share a name: not when it speaks of a recording this one doesn't have.
+      : (meta.audioBytes === undefined ? meta.hostname === os.hostname() : own.audioBytes.includes(meta.audioBytes)) || (!!transcript && await isOwn.transcript(transcript));
     if (!mine) return { hostname: meta.hostname ?? null, uploadedAt: meta.uploadedAt ?? null, known: !!(meta.deviceId || meta.hostname) };
   }
   for (const kind of kinds) {
@@ -1517,6 +1518,8 @@ export async function archiveOwner(eventId: string, now: ArchivedNow, own: OwnTa
   if (!meta && at(originNameFor(eventId))) return unclear;
   return null;
 }
+
+const isGone = (e: unknown): boolean => { const x = e as { code?: unknown; response?: { status?: unknown } } | null; return Number(x?.response?.status ?? x?.code) === 404; };
 
 /**
  * Permanently deletes exactly these files (what archivedNow gave, judged by
@@ -1538,9 +1541,11 @@ export async function removeArchived(eventId: string, now: ArchivedNow): Promise
       const there = await filesOf(api, eventId);
       if (written(there)) { changed = true; break; }
       if (!there.some((x) => x.id === f.id)) continue;   // another Mac deleted it
-      if (await api.modifiedTime(f.id) !== seen.get(f.id)) { changed = true; break; }
-      await api.delete(f.id);
-      driveDeleted += 1;
+      try {
+        if (await api.modifiedTime(f.id) !== seen.get(f.id)) { changed = true; break; }
+        await api.delete(f.id);
+        driveDeleted += 1;
+      } catch (e) { if (!isGone(e)) throw e; }
     }
     // All gone; or another Mac's came just now, and the edits are that one's.
     if (!changed) changed = await filesOf(api, eventId).then(written, () => false);

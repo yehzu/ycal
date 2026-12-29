@@ -77,7 +77,7 @@ import {
 import { mergedNoteOfAnother } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
 import { textHash } from './textHash';
-import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir } from './meetRecorder';
+import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir, uploadRunning } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, ownTranscripts, supersededTakes, takesOutside } from './recordingMerge';
 import { mergedParts } from './mergeEditsStore';
@@ -554,7 +554,8 @@ function ownTakes(eventId: string): OwnTakes & { count: number } {
 // Drive holds ONE note per event, shared by all the user's Macs. With a
 // recording of its own here, a Mac deletes there only what it can tell is its
 // own (archiveOwner): another Mac's note stays, with the edits (`keptOn`), and
-// so does one that can't be placed or asked about (`kept` says why). With no
+// so does one that can't be placed or asked about (`kept` says why;
+// `editsKept` = the note is gone, only the edits stay). With no
 // recording here the row IS the note on Drive, so that is what goes — again
 // only the files that were there when it was looked at (removeArchived).
 // `seen` = what the user was looking at: the time of the note on Drive for a row
@@ -562,7 +563,7 @@ function ownTakes(eventId: string): OwnTakes & { count: number } {
 // list can be minutes old: a note that came since is not the one they meant.
 export async function deleteNote(
   eventId: string, accountId?: string | null, seen?: string | null,
-): Promise<{ ok: boolean; removed: number; driveDeleted: number; keptOn?: string; kept?: string; error?: string }> {
+): Promise<{ ok: boolean; removed: number; driveDeleted: number; keptOn?: string; kept?: string; editsKept?: string; error?: string }> {
   // Deleting a merged note would leave the recordings behind it hidden with
   // nothing left to unmerge.
   const audio = localSourcesFor(eventId)?.audioFile;
@@ -573,6 +574,10 @@ export async function deleteNote(
   // They were asked about the note on Drive, not about a recording here.
   if (own.count && typeof seen === 'string') {
     return { ok: false, removed: 0, driveDeleted: 0, error: 'this Mac has a recording of it by now. Have another look, then delete it again' };
+  }
+  // An upload of ours under way would put the note back.
+  if (uploadRunning(eventId)) {
+    return { ok: false, removed: 0, driveDeleted: 0, error: 'it is being uploaded to Google Drive right now. Try again when that is done' };
   }
   let there: ArchivedNow | null = null, others: string | null = null, kept = '';
   try {
@@ -585,7 +590,7 @@ export async function deleteNote(
       others = mark ? mark.hostname || 'another Mac' : audio ? await mergedNoteThere(eventId, acct, audio) : null;
       const owner = others || !there ? null : await archiveOwner(eventId, there, own);
       if (owner?.known) others = owner.hostname?.replace(/\.local$/, '') || 'another Mac';
-      else if (owner) kept = 'it does not say which Mac it is from';
+      else if (owner) kept = 'it can’t be told which Mac all of it is from';
     }
   } catch (e) { kept = `Drive could not be checked (${e instanceof Error ? e.message : String(e)})`; }
   if (!own.count && !kept) {
@@ -604,13 +609,20 @@ export async function deleteNote(
   const res = there ? await removeArchived(eventId, there) : { driveDeleted: 0, changed: false };
   if (res.changed) kept = 'another Mac is uploading to it right now';
   else if (res.error) kept = `Drive stopped answering (${res.error})`;
-  else {
-    // The edits are the event's, whichever account its note is in.
-    kept = await archivedElsewhere(eventId, there?.accountId ?? null).then((y) => (y ? 'another of your Google accounts has a note of this meeting too' : ''),
-      (e) => `another of your Google accounts could not be checked (${e instanceof Error ? e.message : String(e)})`);
-  }
-  // The edits go with the note: as long as any of it is there, they stay.
+  // As long as any of it is there, the edits stay.
   if (kept) return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, kept };
+
+  // Deleted means deleted: the Meet-recording importer must not bring it back.
+  // In the background — it is a Drive round trip per account — and never for
+  // an ad-hoc Meet (`meet-…`), which no calendar event carries a recording for.
+  if (!isAdhocRecordingId(eventId)) void markMeetImportDeclined(eventId).catch(() => { /* best-effort */ });
+
+  // The edits are the event's, whichever account its note is in.
+  try {
+    if (await archivedElsewhere(eventId, there?.accountId ?? null)) return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, kept: 'another of your Google accounts has a note of this meeting too' };
+  } catch (e) {
+    return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, editsKept: `another of your Google accounts could not be checked (${e instanceof Error ? e.message : String(e)})` };
+  }
 
   // Drop the correction overlay so a re-record of the same event id starts
   // clean (and the deleted note doesn't linger as a phantom overlay). The
@@ -621,11 +633,6 @@ export async function deleteNote(
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
-  // Deleted means deleted: the Meet-recording importer must not bring it back.
-  // In the background — it is a Drive round trip per account — and never for
-  // an ad-hoc Meet (`meet-…`), which no calendar event carries a recording for.
-  if (!isAdhocRecordingId(eventId)) void markMeetImportDeclined(eventId).catch(() => { /* best-effort */ });
-
   return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, error };
 }
 

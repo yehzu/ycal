@@ -4647,6 +4647,7 @@ function readUploadPending(audioFile: string): UploadPendingMarker | null {
 /// unmerge and an upload of the same note never cross.
 const unmerging = new Set<string>();
 const uploadsRunning = new Map<string, number>();
+export const uploadRunning = (eventId: string): boolean => uploadsRunning.has(eventId);
 
 function markUploadPending(input: UploadArtifactsInput, error: string, unclearSince?: number): void {
   const left = readUploadPending(input.audioFile);
