@@ -238,6 +238,14 @@ def run_model(audio_path: str) -> list[dict] | int:
     return raw
 
 
+def read_mic_turns(args) -> list[dict] | int:
+    """The mic's speaker turns, once per run: two steps want them."""
+    if getattr(args, "_mic_turns", None) is None:
+        args._mic_turns = (json.loads(Path(args.mic_turns).read_text(encoding="utf-8")) if args.mic_turns
+                           else run_model(args.mic_audio))
+    return args._mic_turns
+
+
 def split_room(args, segments: list[dict], sys_raw: list[dict], label_at) -> tuple[dict, list | None]:
     """The voices on the mic (voiceprint.py#split_mic): other people in the
     user's room, and the loudspeakers. Relabels the [Me] entries of `segments`
@@ -260,13 +268,10 @@ def split_room(args, segments: list[dict], sys_raw: list[dict], label_at) -> tup
         marked = [d for d in segments if d["label"] == "Me?" and d.get("dur")] if args.relabel_playback or args.playback_report else []
         if not mine and not marked:
             return {}, speech
-        if args.mic_turns:
-            raw = json.loads(Path(args.mic_turns).read_text(encoding="utf-8"))
-        else:
-            raw = run_model(args.mic_audio)
-            if isinstance(raw, int):
-                say(f"the mic could not be diarized (exit {raw}) — nothing changed")
-                return {}, speech
+        raw = read_mic_turns(args)
+        if isinstance(raw, int):
+            say(f"the mic could not be diarized (exit {raw}) — nothing changed")
+            return {}, speech
         turns: dict[int, list[tuple[float, float]]] = defaultdict(list)
         for s in raw:
             if s["End"] > s["Start"]:
@@ -351,6 +356,89 @@ def split_room(args, segments: list[dict], sys_raw: list[dict], label_at) -> tup
         return {}, speech
 
 
+def name_owner_online(args, segments: list[dict], sys_raw: list[dict], intervals, label_at) -> str | None:
+    """The user among the remote speakers (voiceprint.py#find_owner_online): a
+    room device in the same call sends their voice back. Puts the label to show
+    on the entry ("who"); "label" stays what it was, which channel a line is
+    from. No line is taken out. Returns their [SPKn], or None when nothing
+    changed; speakers.log always says why."""
+    def say(msg: str) -> None:
+        print(f"[diarize] owner online: {msg}", file=sys.stderr, flush=True)
+        if args.speakers_log:
+            with open(args.speakers_log, "a", encoding="utf-8") as f:
+                f.write(f"owner online: {msg}\n")
+
+    try:
+        if args.bleed_lag_ms is None:
+            say("nothing changed: the lag between the channels was not measured")
+            return None
+        raw = read_mic_turns(args)
+        if isinstance(raw, int):
+            say(f"nothing changed: the mic could not be diarized (exit {raw})")
+            return None
+        mic_turns: dict[int, list[tuple[float, float]]] = defaultdict(list)
+        for s in raw:
+            if s["End"] > s["Start"]:
+                mic_turns[s["Speaker"]].append((float(s["Start"]), float(s["End"])))
+        # Same numbering as make_labeler; the turns on their own clock.
+        offset_s, lag_s = max(0, args.sys_offset_ms) / 1000.0, args.bleed_lag_ms / 1000.0
+        names: dict[int, str] = {}
+        speakers: dict[str, list[tuple[float, float]]] = defaultdict(list)
+        for s, e, spk in intervals:
+            names.setdefault(spk, f"SPK{len(names) + 1}")
+        for s in sys_raw:
+            if s["End"] > s["Start"] and s["Speaker"] in names:
+                speakers[names[s["Speaker"]]].append((float(s["Start"]), float(s["End"])))
+        if not mic_turns or not speakers:
+            say("nothing changed: nobody speaks on one of the channels")
+            return None
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import voiceprint
+        library = json.loads(Path(args.voice_library).read_text(encoding="utf-8"))
+        if not any(p.get("owner") and p.get("centroid") for p in library.get("people") or []):
+            say("nothing changed: no print of your voice yet")
+            return None
+        audio, embed = voiceprint.read_mono(args.mic_audio), voiceprint.load_embedder()
+        found, why = voiceprint.find_owner_online(
+            audio=audio, embed=embed, library=library, mic_turns=dict(mic_turns),
+            sys_turns=[(float(s["Start"]), float(s["End"])) for s in sys_raw if s["End"] > s["Start"]],
+            speakers=dict(speakers), lag_s=lag_s)
+        if found is None:
+            say(f"nothing changed: {why}")
+            return None
+        rows, lines = [], []
+        for d in segments:
+            if "removed" in d or not d.get("dur"):
+                continue
+            t, dur = d["off"] / 1000.0, d["dur"] / 1000.0
+            if d["label"] in ("Me", "Me?"):
+                rows.append(d)
+                lines.append({"at": (t, t + dur), "label": d["label"]})
+            elif d["label"] == "Other" and "at" not in d and label_at(t) == found["label"]:
+                # An online line's time is the system channel's, moved by the offset.
+                on = t + offset_s - lag_s
+                rows.append(d)
+                lines.append({"at": (on, on + dur), "label": found["label"]})
+        new = voiceprint.relabel_owner_online(
+            lines, found=found, audio=audio, embed=embed, mic_turns=dict(mic_turns),
+            speakers=dict(speakers), lag_s=lag_s, th=library["thresholds"])
+        count: dict[tuple[str, str], int] = defaultdict(int)
+        for ln, lab in zip(lines, new):
+            count[(ln["label"], lab or ln["label"])] += 1
+        # All worked out before the first line changes: a failure changes none.
+        for d, lab in zip(rows, new):
+            if lab is not None:
+                d["who"] = lab
+        say(why)
+        say(", ".join(f"{n} {a} → {b}" if a != b else f"{n} {a} kept" for (a, b), n in sorted(count.items())))
+        return found["label"]
+    except Exception as e:  # noqa: BLE001 — the transcript without this step is what it always was
+        for d in segments:
+            d.pop("who", None)
+        say(f"nothing changed: failed ({e})")
+        return None
+
+
 def take_out(args, segments: list[dict], label_at) -> str | None:
     """Keep the lines marked "removed" in --removed-out, then say so in a line
     for the top of the transcript. Kept on disk first; what cannot be kept is
@@ -422,7 +510,7 @@ def write_playback_report(path: str, segments: list[dict], label_at) -> None:
     Path(path).write_text(json.dumps({"version": 1, "me": mine, "lines": rows}, ensure_ascii=False), encoding="utf-8")
 
 
-def write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech) -> None:
+def write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech, owner_online=None) -> None:
     """Voiceprints for this meeting (voiceprint.py). Never fatal: the
     transcript is already written, and a failure here only means this
     meeting teaches and recognises nobody."""
@@ -440,11 +528,14 @@ def write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech)
         for s in raw:
             if s["End"] > s["Start"] and s["Speaker"] in keep:
                 turns[names[s["Speaker"]]].append((float(s["Start"]), float(s["End"])))
+        # The user heard through the room's device: no [SPKn] of that name is in
+        # the transcript, and that copy is no sample of anybody.
+        turns.pop(owner_online, None)
         me_segments: list[tuple[float, float]] = []
         for d in segments:
             if "playback" in d and d["playback"]["keep"] != "own":
                 continue   # not (surely) the user's voice, relabelled or not
-            if d.get("label") == "Me" and d.get("dur"):
+            if d.get("label") == "Me" and d.get("who", "Me") == "Me" and d.get("dur"):
                 me_segments.append((d["off"] / 1000.0, (d["off"] + d["dur"]) / 1000.0))
         voiceprint.compute(
             mode=args.voice_mode,
@@ -495,6 +586,9 @@ def main() -> int:
                     help="online meeting: mic lines that are the loudspeakers beyond doubt are taken out of the"
                          " transcript and kept in --removed-out; the user alone at the mic, the other playback"
                          " lines become [Me?] (needs what --room-speakers needs)")
+    ap.add_argument("--owner-online", action="store_true",
+                    help="the user's room has a device in the same call, which sends their voice back:"
+                         " find them among the remote speakers and label those lines [Me]")
     ap.add_argument("--removed-out", help="text file for the lines --relabel-playback takes out")
     ap.add_argument("--playback-report", help="write those lines here as JSON, relabelled or not")
     ap.add_argument("--speakers-log", help="post-meet.sh's decision log, appended to")
@@ -574,10 +668,13 @@ def main() -> int:
             if "removed" in d:
                 continue
             t, lab, txt = d["off"] / 1000.0, d["label"], d["text"]
+            if "who" in d:   # name_owner_online
+                lab = d["who"]
+                upgraded += d["label"] == "Other"
             # The mic's lines are not this channel's to name. [Me?] is the
             # merge's mark for a mic line that is probably playback;
             # [Room·n] / [Unsure] come from split_room.
-            if lab == "Other":
+            elif lab == "Other":
                 at = d.get("at", t)  # when to look the speaker up
                 lab = label_at(at) if at is not None else None
                 if lab:
@@ -597,14 +694,21 @@ def main() -> int:
     # Written before the mic is looked at: should the system kill this process
     # there (memory), post-meet.sh still has the remote speakers' labels.
     upgraded, unmatched, written = write_out()
+    first_line = None
     if ((args.room_speakers or args.relabel_playback or args.playback_report)
             and args.mic_audio and args.voice_library and args.voice_mode != "room"):
         room_vectors, mic_speech = split_room(args, segments, raw, label_at)
         if args.playback_report:
             write_playback_report(args.playback_report, segments, label_at)
-        upgraded, unmatched, written = write_out(take_out(args, segments, label_at))
+        first_line = take_out(args, segments, label_at)
+        upgraded, unmatched, written = write_out(first_line)
+    owner_online = None
+    if args.owner_online and args.mic_audio and args.voice_library and args.voice_mode != "room" and segments:
+        owner_online = name_owner_online(args, segments, raw, intervals, label_at)
+        if owner_online:
+            upgraded, unmatched, written = write_out(first_line)
     if args.voices_out and args.voice_library:
-        write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech)
+        write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech, owner_online)
     print(
         f"[diarize] upgraded {upgraded} [Other] segments, "
         f"{unmatched} unmatched (kept as [Other]); {written} lines written",

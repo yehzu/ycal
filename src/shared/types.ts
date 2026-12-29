@@ -323,6 +323,13 @@ export interface UiSettings {
   recorderRoomSpeakers?: {
     enabled: boolean;
   };
+  // Online meetings in a room whose own device is in the call: the user is one
+  // of the remote speakers there; label those lines [Me]. On unless switched
+  // off (`ycal config set recorderOwnerOnline.enabled false`). Needs
+  // recorderVoiceprint too.
+  recorderOwnerOnline?: {
+    enabled: boolean;
+  };
   // No headphones: mic lines that are the loudspeakers beyond doubt are taken
   // out of the transcript (kept in <base>.removed.txt), likely ones become
   // [Me?]. Off unless switched on — it changes nearly every such meeting's

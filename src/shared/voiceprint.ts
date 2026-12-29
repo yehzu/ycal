@@ -89,6 +89,15 @@ export const PLAYBACK_MAX_FOREIGN_S = 0.3;
 export const PLAYBACK_EXTRA_DB = 5;
 export const PLAYBACK_MAX_EXTRA_S = 0.08;
 
+// The user among the remote speakers, through a room device in the same call
+// (voiceprint.py#find_owner_online, only with recorderOwnerOnline).
+/** Share of the user's speech on the mic with speech online under it. Real
+ *  meetings (2026-12): 0.84–0.95 with a device in the room, at most 0.55
+ *  without (7 meetings, usually under 0.12). */
+export const OWNER_ONLINE_MIN_COVER = 0.8;
+/** Share of a line a speaker's turn must hold for the line to be theirs. */
+export const OWNER_ONLINE_LINE_SHARE = 0.3;
+
 export const VOICE_THRESHOLDS = {
   auto: VOICE_AUTO_SCORE,
   lead: VOICE_AUTO_LEAD,
@@ -107,6 +116,8 @@ export const VOICE_THRESHOLDS = {
   playbackMaxForeignS: PLAYBACK_MAX_FOREIGN_S,
   playbackExtraDb: PLAYBACK_EXTRA_DB,
   playbackMaxExtraS: PLAYBACK_MAX_EXTRA_S,
+  ownerOnlineMinCover: OWNER_ONLINE_MIN_COVER,
+  ownerOnlineLineShare: OWNER_ONLINE_LINE_SHARE,
 } as const;
 
 export const VOICEPRINTS_FILE = 'voiceprints.json';

@@ -213,6 +213,9 @@ export function setUiSettings(patch: Partial<UiSettings>): void {
   if (patch.recorderRoomSpeakers !== undefined) {
     next.recorderRoomSpeakers = { enabled: patch.recorderRoomSpeakers.enabled !== false };
   }
+  if (patch.recorderOwnerOnline !== undefined) {
+    next.recorderOwnerOnline = { enabled: patch.recorderOwnerOnline.enabled !== false };
+  }
   if (patch.recorderRelabelPlayback !== undefined) {
     next.recorderRelabelPlayback = { enabled: patch.recorderRelabelPlayback.enabled === true };
   }

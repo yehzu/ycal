@@ -249,6 +249,14 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     patch: (_s, v) => ({ ui: { recorderRoomSpeakers: { enabled: v as boolean } } }),
   },
   {
+    key: 'recorderOwnerOnline.enabled',
+    type: 'boolean',
+    default: true,
+    description: 'Online meeting in a room whose own device is in the call: the speaker who is you is labelled Me, and what others said near your microphone goes to them. Takes no line out (needs recorderVoiceprint.enabled). Applies to recordings transcribed from now on, a Reprocess of an old one included.',
+    read: (s) => s.ui.recorderOwnerOnline?.enabled,
+    patch: (_s, v) => ({ ui: { recorderOwnerOnline: { enabled: v as boolean } } }),
+  },
+  {
     key: 'recorderRelabelPlayback.enabled',
     type: 'boolean',
     default: false,

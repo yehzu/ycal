@@ -4001,6 +4001,7 @@ async function postProcess(
               envExtras.YCAL_VOICEPRINT = '1';
               envExtras.YCAL_VOICE_LIBRARY = voiceLibraryFile;
               if (getUiSettings().recorderRoomSpeakers?.enabled !== false) envExtras.YCAL_ROOM_SPEAKERS = '1';
+              if (getUiSettings().recorderOwnerOnline?.enabled !== false) envExtras.YCAL_OWNER_ONLINE = '1';
               if (getUiSettings().recorderRelabelPlayback?.enabled === true) envExtras.YCAL_RELABEL_PLAYBACK = '1';
               voiceprintOn = true;
             }
