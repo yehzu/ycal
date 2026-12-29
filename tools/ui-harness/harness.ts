@@ -237,6 +237,8 @@ async function boot(): Promise<void> {
       data.noteBodies[req.into] = { ...n, ...two, summary: ['How the first month went, and what to take over next.'], decisions: ['Weekly check-in stays on Tuesdays'], actions: [], splitOther: { eventId, title: n.title, part: 'second' } };
       Object.assign(row, { split: 'first', durationSec: req.cutSec });
       data.notes.unshift({ ...row, ...two, summaryHead: 'How the first month went, and what to take over next.' });
+      // =later: not finished yet, and a newer note is on top of the list by then.
+      if (new URLSearchParams(location.search).get('split') === 'later') { data.noteBodies.newer = { ...n, id: 'newer', eventId: 'newer', title: 'Newer one' }; data.notes.unshift({ ...row, id: 'newer', eventId: 'newer', title: 'Newer one', split: undefined }); }
       r({ ok: true, notes: new URLSearchParams(location.search).get('split') === 'later' ? ['not finished yet (disk full); yCal goes on with it by itself'] : [] });
     }, 300)),
     recordingsUnsplit: (eventId: string, force?: boolean) => {

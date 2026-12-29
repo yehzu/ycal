@@ -64,7 +64,7 @@ try {
   T.check('cut, but not finished yet: said', e.said.some((x) => /已切開。[^]*goes on with it by itself/.test(x)), e.said);
   await go(e, 'Ada / Bo 1:1'); eq('…the second part is open', await e.text('.nt-title'), 'Ada / Bo 1:1');
   await e.press('還原成一份'); await sleep(500);
-  eq('undone from the second part: its row is gone, the first is open', [await e.rows(), await e.text('.nt-title'), await e.p.$$eval('.b-left button', (l) => l.some((x) => x.textContent.includes('Ada / Bo 1:1')))], [n, title, false]);
+  eq('undone from the second part: its row is gone, the first is open', [await e.rows(), await e.text('.nt-title'), await e.p.$$eval('.b-left button', (l) => l.some((x) => x.textContent.includes('Ada / Bo 1:1')))], [n + 1, title, false]);   // + the newer one
   // Another note is opened while the cut is under way.
   const names = await a.p.evaluate(async () => (await window.ycal.notesList()).notes.map((x) => x.title)), elsewhere = names.find((x) => x !== title);
   const f = await open('split=1'); await f.press('切開', '.nt-split'); await f.press('確定切開'); await go(f, elsewhere); await sleep(500);
