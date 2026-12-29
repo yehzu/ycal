@@ -1250,17 +1250,25 @@ kill -9 $pid; wait $pid
   check('owner online: the copy through the room is no sample of anybody, the others\' stay', !on.voices.speakers.SPK2 && !!off.voices.speakers.SPK2 && !!on.voices.speakers.SPK3 && eq(on.voices.speakers.SPK3, off.voices.speakers.SPK3), JSON.stringify(Object.keys(on.voices.speakers)));
 
   {
-    // The model gives a stretch of the colleague's to the user's channel online.
-    const turns = [{ Start: 5, End: 25, Speaker: 0 }, { Start: 30, End: 50, Speaker: 1 }, { Start: 55, End: 66, Speaker: 2 }, { Start: 66, End: 75, Speaker: 1 }, { Start: 80, End: 95, Speaker: 1 }];
-    const m = label(meeting({ turns }), { segs: [...said, L(67, 74, 'Other', 'colleague late')].sort((a, b) => a.off - b.off) });
-    check('owner online: a line on the user\'s turn in somebody else\'s voice is Me?, never Me', m.of('user one') === 'Me' && m.of('colleague late') === 'Me?' && m.of('mic-colleague two') === 'Me?', m.text + m.log);
+    // The model gives a stretch of the colleague's to the user's channel online:
+    // 5 s beside the user's 35, well over four in five the user's (at a fifth
+    // the whole meeting stays as it is, below).
+    const turns = [{ Start: 5, End: 25, Speaker: 0 }, { Start: 30, End: 50, Speaker: 1 }, { Start: 55, End: 70, Speaker: 2 }, { Start: 70, End: 75, Speaker: 1 }, { Start: 80, End: 95, Speaker: 1 }];
+    const m = label(meeting({ turns }), { segs: [...said.filter((x) => x.text !== 'mic-colleague two'), L(70.5, 74.5, 'Other', 'colleague late'), L(70.5, 74.5, 'Me?', 'mic-colleague two')].sort((a, b) => a.off - b.off) });
+    check('owner online: a line on the user\'s turn in somebody else\'s voice is Me?, never Me', m.of('user one') === 'Me' && m.of('user two') === 'Me' && m.of('far one') === 'SPK1' && m.of('colleague one') === 'SPK3' && m.of('colleague late') === 'Me?' && m.of('mic-colleague two') === 'Me?', m.text + m.log);
     // The colleague has no turns of their own online at all: there is nobody
     // else's voice in this recording to be nearer to, only the user's print.
-    const swallowed = { turns: [{ Start: 5, End: 25, Speaker: 0 }, { Start: 30, End: 50, Speaker: 1 }, { Start: 55, End: 65, Speaker: 1 }, { Start: 80, End: 95, Speaker: 1 }], who: [scene[0], scene[1], [55, 65, COLLEAGUE, 1], scene[3]] };
-    const segs = said.filter((x) => x.text !== 'mic-colleague two').map((x) => (/colleague/.test(x.text) ? { ...x, dur: 8000 } : x));
-    for (const [name, micTurns] of [['their own voice on the mic', undefined], ['one voice with the user on the mic too', [{ Start: 5, End: 25, Speaker: 0 }, { Start: 30, End: 50, Speaker: 1 }, { Start: 55, End: 65, Speaker: 1 }, { Start: 80, End: 95, Speaker: 1 }]]]) {
-      const got = label(meeting({ ...swallowed, micTurns }), { segs });
-      check(`owner online: a colleague taken for the user online, ${name} — their words are Me?`, got.of('user one') === 'Me' && got.of('colleague one') === 'Me?' && got.of('mic-colleague one') === 'Me?', got.text + got.log);
+    const swallowed = (to) => {
+      const turns = [{ Start: 5, End: 25, Speaker: 0 }, { Start: 30, End: 50, Speaker: 1 }, { Start: 55, End: to, Speaker: 1 }, { Start: 80, End: 95, Speaker: 1 }];
+      return { turns, who: [scene[0], scene[1], [55, to, COLLEAGUE, 1], scene[3]] };
+    };
+    const segs = said.filter((x) => x.text !== 'mic-colleague two').map((x) => (/colleague/.test(x.text) ? { ...x, dur: 3500 } : x));
+    for (const [name, onOne] of [['their own voice on the mic', false], ['one voice with the user on the mic too', true]]) {
+      const m = (to) => meeting({ ...swallowed(to), micTurns: onOne ? swallowed(to).turns : undefined });
+      const got = label(m(60), { segs });
+      check(`owner online: a colleague taken for the user online, ${name} — their words are Me?`, got.of('user one') === 'Me' && got.of('user two') === 'Me' && got.of('far one') === 'SPK1' && got.of('colleague one') === 'Me?' && got.of('mic-colleague one') === 'Me?', got.text + got.log);
+      // 23 of 29 pieces are the user's: under four in five.
+      same(`a colleague taken for the user online for a fifth of the time, ${name}`, m(65), /nothing changed: SPK2 also talks when you do not: .* 23 of 29 pieces/, { segs });
     }
     // A short word in the user's turn online while the mic hears no user.
     const word = label(meeting({ micTurns: meeting().micTurns.map((t) => (t.Start === 80 ? { ...t, Start: 84 } : t)) }), { segs: [...said.filter((x) => x.text !== 'user two'), L(81, 81.7, 'Other', 'short word'), L(85, 90, 'Other', 'user two')].sort((a, b) => a.off - b.off) });
