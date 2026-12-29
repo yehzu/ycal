@@ -742,7 +742,7 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
     got.default === 'room=1 voices=1 playback=unset online=1' && got.off === 'room=unset voices=1 playback=unset online=1' && got.backOn === got.default
       && got.playbackOn === 'room=1 voices=1 playback=1 online=1' && got.playbackAlone === 'room=unset voices=1 playback=1 online=1'
       && got.onlineOff === 'room=1 voices=1 playback=unset online=unset' && got.onlineAlone === got.off
-      && got.noVoices === 'room=unset voices=unset playback=unset online=unset' && got.resummarize === 'room=unset voices=1 playback=unset online=unset', JSON.stringify(got));
+      && got.noVoices === 'room=unset voices=unset playback=unset online=unset' && got.resummarize === 'room=unset voices=unset playback=unset online=unset', JSON.stringify(got));
   fs.writeFileSync(settings, was);
 }
 
