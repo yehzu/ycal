@@ -148,9 +148,10 @@ speaker talks**. All of this has to hold, or not one line changes:
   turns the mic sounds like you (≥ 0.65), by at least 0.20 more than during
   anybody else's, and more like you than like anybody else you have named;
 - your voice is on the mic for ≥ 70 % of that speaker's time (0.79–0.96 in the
-  five meetings). It is not when you talk over somebody, or when the far end
-  echoes you and the model takes echo and speaker for one;
-- the merge did not find the far end echoing you.
+  five meetings), and ≥ 70 % of that time, in pieces of 1.5 s, sounds like your
+  print (≥ 0.45; 87–94 %, anybody else at most 11 %). Not so when you talk over
+  somebody, or when the far end echoes you and the model takes echo and speaker
+  for one.
 
 Then a line is `Me` only when the turns name you and nobody else, and the mic
 sounds like your print there (≥ 0.50). A mic line somebody else said goes to
@@ -158,7 +159,7 @@ them. Everything else is `Me?`: a voice nearer to somebody else's, two people
 in one line, nobody to name. No line is taken out, so the same words can appear
 twice. `<audio>.speakers.log` always has an `owner online:` line with
 the reason and the scores. Known gaps: diarization split you into two `SPKn` →
-nothing changes; a line under 0.8 s goes by the turns alone; you and one
+nothing changes; a line under 0.8 s goes by the turns alone, online and on the mic; you and one
 colleague alone on the line with nobody else speaking for 8 s → nothing changes;
 talking over one person for more than 70 % of all they say looks the same as
 the room's device.

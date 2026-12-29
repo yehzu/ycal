@@ -1262,6 +1262,9 @@ kill -9 $pid; wait $pid
       const got = label(meeting({ ...swallowed, micTurns }), { segs });
       check(`owner online: a colleague taken for the user online, ${name} — their words are Me?`, got.of('user one') === 'Me' && got.of('colleague one') === 'Me?' && got.of('mic-colleague one') === 'Me?', got.text + got.log);
     }
+    // A short word in the user's turn online while the mic hears no user.
+    const word = label(meeting({ micTurns: meeting().micTurns.map((t) => (t.Start === 80 ? { ...t, Start: 84 } : t)) }), { segs: [...said.filter((x) => x.text !== 'user two'), L(81, 81.7, 'Other', 'short word'), L(85, 90, 'Other', 'user two')].sort((a, b) => a.off - b.off) });
+    check('owner online: a word too short for the voice needs the mic\'s turns too', word.of('user two') === 'Me' && word.of('short word') === 'Me?', word.text + word.log);
     // Both at once: neither the user's nor the colleague's.
     const both = label(meeting({ turns: [...meeting().turns, { Start: 31, End: 41, Speaker: 2 }] }));
     check('owner online: two people talking at once is nobody\'s line', both.of('user two') === 'Me' && both.of('mic-user one') === 'Me?' && both.of('user one') !== 'SPK3', both.text + both.log);
@@ -1301,6 +1304,13 @@ kill -9 $pid; wait $pid
     const mic = track(LEN); voice(mic, 10, 25, { f0: USER, seed: 50 }); noise(mic, 0.0005, 24);
     return { ...m, channels: [mic, m.channels[1]] };
   })(), /nothing changed: SPK1 also talks when you do not: your voice is on the mic for 50% of their time/);
+  // …and the mic's model takes the loudspeakers and the user for one voice, so
+  // that voice is there all the time the far one talks.
+  same('the user talking over a remote speaker, one voice on the mic', (() => {
+    const m = meeting({ who: [[5, 35, FAR, 0], [60, 80, COLLEAGUE, 1]], turns: [{ Start: 5, End: 35, Speaker: 0 }, { Start: 60, End: 80, Speaker: 1 }], micTurns: [{ Start: 5, End: 35, Speaker: 0 }] });
+    const mic = track(LEN); voice(mic, 10, 25, { f0: USER, seed: 50 }); voice(mic, 5, 35, { f0: FAR, seed: 40, amp: 0.01 }); noise(mic, 0.0005, 24);
+    return { ...m, channels: [mic, m.channels[1]] };
+  })(), /nothing changed: SPK1 also talks when you do not: your voice is on the mic for 100% of their time, 1\d of 20 pieces/);
   same('the lag was not measured', meeting(), /nothing changed: the lag between the channels was not measured/, { lag: null });
   same('the mic cannot be read', { ...meeting(), micTurns: 'not json' }, /nothing changed: failed/);
   {

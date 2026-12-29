@@ -1191,11 +1191,7 @@ SPEAKERS_PY
           fi
           # The room's device is in the call too: the user is one of the
           # remote speakers.
-          if [[ "${YCAL_OWNER_ONLINE:-}" == "1" && "$skip_mic" != "1" ]] && grep -q '"distrusted"' "$speakers_json" 2>/dev/null; then
-            # The merge heard the far end send the user's voice back: somebody
-            # else's loudspeakers, not a device in the user's room.
-            echo "owner online: nothing changed: the far end echoes you (audio bleed, above)" >> "$speakers_log" || true
-          elif [[ "${YCAL_OWNER_ONLINE:-}" == "1" && "$skip_mic" != "1" ]]; then
+          if [[ "${YCAL_OWNER_ONLINE:-}" == "1" && "$skip_mic" != "1" ]]; then
             voice_args+=(--owner-online)
             [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" || "${YCAL_RELABEL_PLAYBACK:-}" == "1" ]] || voice_args+=(--speakers-log "$speakers_log")
           fi

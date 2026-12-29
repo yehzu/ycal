@@ -98,6 +98,10 @@ export const OWNER_ONLINE_MIN_COVER = 0.8;
 /** … and the other way round: share of that remote speaker's time with the
  *  user's voice on the mic. The same five meetings: 0.79–0.96. */
 export const OWNER_ONLINE_MIN_HEARD = 0.7;
+/** The same share again by the print alone, over pieces of 1.5 s: a piece is the
+ *  user's from this likeness on. There: 87–94 % of the user's pieces, at most
+ *  11 % of the others'. */
+export const OWNER_ONLINE_PIECE_MATCH = 0.45;
 /** Share of a line a speaker's turn must hold for the line to be theirs. */
 export const OWNER_ONLINE_LINE_SHARE = 0.3;
 
@@ -121,6 +125,7 @@ export const VOICE_THRESHOLDS = {
   playbackMaxExtraS: PLAYBACK_MAX_EXTRA_S,
   ownerOnlineMinCover: OWNER_ONLINE_MIN_COVER,
   ownerOnlineMinHeard: OWNER_ONLINE_MIN_HEARD,
+  ownerOnlinePieceMatch: OWNER_ONLINE_PIECE_MATCH,
   ownerOnlineLineShare: OWNER_ONLINE_LINE_SHARE,
 } as const;
 

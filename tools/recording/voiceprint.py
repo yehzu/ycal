@@ -70,6 +70,8 @@ MAX_EMBED_S = 120.0
 BLEED_GUARD_S = 0.3
 # relabel_owner_online: a line shorter than this goes by the turns alone.
 OWNER_LINE_MIN_S = 0.8
+# find_owner_online: fewer pieces of speech than this say nothing.
+OWNER_ONLINE_MIN_PIECES = 5
 # From this many samples on, the owner print is trusted to refuse a new one
 # (before that a bad first sample would lock the real voice out).
 OWNER_SETTLED_SAMPLES = 3
@@ -595,9 +597,11 @@ def find_owner_online(*, audio, embed, library, mic_turns, sys_turns, speakers, 
        (lead) and more than anybody else in the library. The mic's own voices
        are not enough: the model puts two people with alike voices on one
        channel.
-    4. The other way round, that voice is on the mic for most of the remote
-       speaker's time. It is not when the user talks over somebody, or when the
-       far end echoes them and the model takes echo and speaker for one.
+    4. The other way round, the user is on the mic for most of the remote
+       speaker's time: by the mic's turns, and piece by piece by the print (the
+       model may take loudspeakers and user for one voice). They are not when
+       the user talks over somebody, or when the far end echoes them and the
+       model takes echo and speaker for one.
     """
     th = library["thresholds"]
     owner = next((p for p in library.get("people") or [] if p.get("owner") and p.get("centroid")), None)
@@ -643,10 +647,17 @@ def find_owner_online(*, audio, embed, library, mic_turns, sys_turns, speakers, 
     n = int(max([e for _, e in theirs] + [e for _, e in mic_turns[channel]]) * 50) + 2
     turns = _mask(theirs, n)
     under = float((turns & _mask(mic_turns[channel], n)).sum()) / max(1, int(turns.sum()))
-    if under < th["ownerOnlineMinHeard"]:
-        return None, f"{label} also talks when you do not: your voice is on the mic for {under:.0%} of their time (the mic while each talks, likeness to you: {each}; {heard})"
+    pieces = [(s + i * PIECE_S, s + (i + 1) * PIECE_S) for s, e in ((max(0.0, a), b) for a, b in merge_spans(theirs))
+              for i in range(int((e - s) // PIECE_S) if e > s else 0)]
+    heard_in = [embed(audio[int(s * SR):int(e * SR)]) for s, e in pieces]
+    yours = sum(1 for x in heard_in if x and cosine(x, owner["centroid"]) >= th["ownerOnlinePieceMatch"])
+    if len(pieces) < OWNER_ONLINE_MIN_PIECES:
+        return None, f"{label} talks in stretches too short to check ({len(pieces)} pieces of {PIECE_S} s; {heard})"
+    counted = f"{yours} of {len(pieces)} pieces of {PIECE_S} s sound like you"
+    if min(under, yours / len(pieces)) < th["ownerOnlineMinHeard"]:
+        return None, f"{label} also talks when you do not: your voice is on the mic for {under:.0%} of their time, {counted} (the mic while each talks, likeness to you: {each}; {heard})"
     return ({"label": label, "channel": channel, "vectors": vectors, "print": owner["centroid"]},
-            f"{label} is you (the mic while each talks, likeness to you: {each}; {heard}; your voice on the mic for {under:.0%} of {label}'s time)")
+            f"{label} is you (the mic while each talks, likeness to you: {each}; {heard}; your voice on the mic for {under:.0%} of {label}'s time, {counted})")
 
 
 def _share(spans, s, e):
@@ -685,13 +696,14 @@ def relabel_owner_online(lines, *, found, audio, embed, mic_turns, speakers, lag
         # Two people in one line, one after the other or at once: nobody's.
         who = there[0] if len(there) == 1 else None
         sounds = near == me and own >= th["candidate"]
-        if ln["label"] == me:
-            mine = sounds and there in ([], [me]) or near is None and who == me
-            out.append("Me" if mine else "Me?")
-            continue
         heard = {c: _share(v, s, e) for c, v in mic_turns.items()}
         ch = max(heard, key=lambda c: heard[c])
         on_channel = ch == found["channel"] and heard[ch] >= part
+        if ln["label"] == me:
+            # Too short to go by the voice: then the mic's turns must agree.
+            mine = sounds and there in ([], [me]) or near is None and who == me and on_channel
+            out.append("Me" if mine else "Me?")
+            continue
         if who == me:
             new = "Me" if sounds or near is None and on_channel else "Me?"
         elif not there:
