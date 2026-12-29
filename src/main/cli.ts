@@ -1221,7 +1221,7 @@ async function cmdCheckPlayback(args: ParsedArgs, io: CliIo): Promise<number> {
 // put on the recording's own time (fixTimes.ts). Runs in the app; --status reads it.
 async function cmdFixTimes(args: ParsedArgs, io: CliIo): Promise<number> {
   const ids = args.positional.slice(1), format = getFormat(args), f = args.flags;
-  const usage = 'usage: ycal recordings fix-times [<event-id | file-stem> …] [--apply [--all]] [--from-drive] | --status | --restore <event-id> [--only <file-stem | drive>]  (ids go before the flags)';
+  const usage = 'usage: ycal recordings fix-times [<event-id | file-stem> …] [--apply [--all]] [--from-drive] | --status | --restore <event-id> [--only <file-stem | drive | drive:<account>>]  (ids go before the flags)';
   // A flag takes the word after it: `--apply <id>` would drop the id and fix everything.
   if (Object.keys(f).some((k) => !['apply', 'all', 'from-drive', 'status', 'restore', 'only', 'format'].includes(k))
     || [f.apply, f.all, f['from-drive'], f.status].some((x) => x !== undefined && x !== true)) throw new CliError(usage);

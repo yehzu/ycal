@@ -260,7 +260,7 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
     const line = (t) => `[${t}] Me: hello\n`, once = judge(line('10:00')).text, twice = judge(once).text;
     const stem = (h) => path.join(dir, `2026-06-01_${h}__T__pair`), [p1, p2] = [stem('1000'), stem('1100')];
     for (const [p, x] of [[p1, line('10:00')], [p2, once.replace('hello', 'second')]]) { fs.writeFileSync(`${p}.m4a`, 'x'); fs.writeFileSync(`${p}.transcript.txt`, x); }
-    note('pair', { text: once.replace('hello', 'second') });
+    fs.writeFileSync(`${p2}.m4a`, 'xx'); note('pair', { text: once.replace('hello', 'second'), takeBytes: 2 });
     await run({ apply: true, ids: [path.basename(p1)] });
     const second = await run({ apply: true, ids: ['pair'] });
     check('C: the other recording of the event is not taken for the moved one, here or on Drive', once !== line('10:00') && twice !== once && file(p1) === once && file(p2) === twice.replace('hello', 'second') && drive.get('pair').text === twice.replace('hello', 'second'), { once, twice, p1: file(p1), p2: file(p2), drive: drive.get('pair').text, rows: second.rows });
@@ -278,6 +278,71 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
     for (const n of fs.readdirSync(bd)) if (n.endsWith('.txt')) fs.appendFileSync(path.join(bd, n), 'x'); else { const e = JSON.parse(fs.readFileSync(path.join(bd, n), 'utf8')); e.decoded[1]++; fs.writeFileSync(path.join(bd, n), JSON.stringify(e)); }
     const now = file(b), d2 = await T.restoreTimes(deps, 'dented');
     check('C: …when that would not be the same text: nothing is written', file(b) === now && now !== LINES && d2.every((x) => x.outcome !== 'fixed'), d2);
+  }
+  // Anything says it was moved before, and it can't be told for the text from before that: not moved. However it came about.
+  {
+    const S = '[00:00] Me: hello\n[00:10] SPK1: yes\n[28:30] Other: half\n', M = judge(S).text, twice = judge(M).text;
+    const at = (id, h = '1000') => path.join(dir, `2026-06-01_${h}__T__${id}`), rec = (b, t, bytes = 10) => { fs.writeFileSync(`${b}.m4a`, 'x'.repeat(bytes)); fs.writeFileSync(`${b}.transcript.txt`, t); return b; };
+    const kept = (id, re) => fs.readdirSync(path.join(backupDir, id)).filter((n) => re.test(n)).map((n) => path.join(backupDir, id, n)), last = (t) => t.trim().split('\n').at(-1).slice(0, 7);
+    const why = (r, where = 'local') => r.rows.filter((x) => x.where === where && x.outcome !== 'fine').map((x) => `${x.outcome}:${x.why ?? ''}`).join('|');
+    const bad = [], want = (what, ok, got) => { if (!ok) bad.push([what, got]); };
+    { const b = rec(at('d1'), S); note('d1', { text: S }); await run({ apply: true, ids: ['d1'] }); fs.writeFileSync(`${b}.transcript.txt`, M.replace('[00:10] SPK1: yes\n', '')); fs.rmSync(`${b}.times.json`);
+      const x = await run({ apply: true, ids: ['d1'] }); want('a line taken out, its record lost', last(file(b)) === '[30:00]' && why(x) === 'skip:changed-since-its-times-were-moved', x.rows); }
+    { const b = rec(at('d2'), S); await run({ apply: true, ids: ['d2'] }); fs.writeFileSync(`${b}.transcript.txt`, M.replace('[00:10]', '[00:11]')); fs.rmSync(path.join(backupDir, 'd2'), { recursive: true });
+      const x = await run({ apply: true, ids: ['d2'] }); want('a time changed, no backup but a record', last(file(b)) === '[30:00]' && why(x) === 'skip:changed-since-its-times-were-moved', x.rows); }
+    { const b = rec(at('d3'), S), n = b.replace('__T__', '__New__'); await run({ apply: true, ids: ['d3'] }); for (const e of ['.m4a', '.transcript.txt']) fs.renameSync(b + e, n + e);
+      const x = await run({ apply: true, ids: ['d3'] }); want('under another name', file(n) === M && /^skip:/.test(why(x)), x.rows);
+      fs.writeFileSync(`${n}.transcript.txt`, M.replace('hello', 'hallo')); const y = await run({ apply: true, ids: ['d3'] }); want('under another name, a word changed', file(n) === M.replace('hello', 'hallo') && why(y) === 'skip:can-be-a-moved-recording-under-another-name', y.rows);
+      fs.writeFileSync(`${n}.transcript.txt`, S); await run({ apply: true, ids: ['d3'] }); want('…but the text from before is moved', file(n) === M, file(n)); }
+    { const b = rec(at('d4'), S); await run({ apply: true, ids: ['d4'] }); note('d4', { text: M, takeBytes: 10, audioBytes: 10 }); fs.rmSync(`${b}.m4a`);
+      const x = await run({ apply: true, fromDrive: true, ids: ['d4'] }); want('its recording gone, Drive has the moved text without the word of it', drive.get('d4').text === M && drive.get('d4').marked, x.rows);
+      Object.assign(drive.get('d4'), { text: M.replace('hello', 'hallo'), marked: false }); const y = await run({ apply: true, fromDrive: true, ids: ['d4'] }); want('…and a word changed', drive.get('d4').text === M.replace('hello', 'hallo'), y.rows); }
+    { const b = rec(at('d5'), S); await run({ apply: true, ids: ['d5'] }); for (const f of kept('d5', /json$/)) fs.truncateSync(f, 40); fs.rmSync(`${b}.times.json`);
+      const x = await run({ apply: true, ids: ['d5'] }); want('the backup torn, the record lost', file(b) === M && why(x) === 'skip:a-backup-of-it-cannot-be-read', x.rows);
+      for (const f of kept('d5', /json$/)) fs.rmSync(f); const y = await run({ apply: true, ids: ['d5'] }); want('…only its text left', file(b) === M && why(y) === 'skip:a-backup-of-it-cannot-be-read', y.rows);
+      fs.writeFileSync(`${b}.transcript.txt`, S); await run({ apply: true, ids: ['d5'] }); want('…but the text it kept is moved', file(b) === M, file(b)); }
+    { const t = '[28:30] Me: hi\n', p1 = rec(at('d6'), t), p2 = rec(at('d6', '1100'), t, 20), was = deps.probe; note('d6', { text: t, takeBytes: 20 });
+      deps.probe = async (f) => (/_1100__/.test(f) ? packets(3600, (i) => i % 5 === 1) : HOLED); const x = await run({ apply: true, ids: ['d6'] });
+      want('two recordings with one text: Drive goes with the one whose size it names', file(p1) !== file(p2) && drive.get('d6').text === file(p2), [file(p1), file(p2), drive.get('d6').text]);
+      for (const p of [p1, p2]) { fs.writeFileSync(`${p}.transcript.txt`, t.replace('hi', 'ho')); fs.rmSync(`${p}.times.json`); } fs.rmSync(path.join(backupDir, 'd6'), { recursive: true }); Object.assign(drive.get('d6'), { text: t.replace('hi', 'ho'), marked: false, takeBytes: null });
+      const z = await run({ apply: true, ids: [path.basename(p1)] }); want('…also when only one of them is asked for, and the other is not touched', drive.get('d6').text === t.replace('hi', 'ho') && file(p2) === t.replace('hi', 'ho') && !z.rows.some((q) => q.stem === path.basename(p2)), z.rows);
+      const y = await run({ apply: true, ids: ['d6'] }); deps.probe = was; want('…and with neither when it names none', drive.get('d6').text === t.replace('hi', 'ho') && why(y, 'drive') === 'skip:cannot-tell-which-recording-it-is-of', y.rows); void x; }
+    { const o = judge('[10:00] Me: hi\n').text, p1 = rec(at('d7'), '[10:00] Me: hi\n'), p2 = rec(at('d7', '1100'), o, 20); await run({ apply: true, ids: [path.basename(p1)] }); note('d7', { text: o });
+      const x = await run({ apply: true, ids: ['d7'] }); want('the other recording\'s text is this one\'s moved text: it is moved, and Drive, which can be either\'s, is not touched or called moved', file(p2) === judge(o).text && drive.get('d7').text === o && !drive.get('d7').marked, x.rows); }
+    { const R = (t) => `1 lines\n\n[${t}] Me: x\n`, p1 = rec(at('d8'), S), p2 = rec(at('d8', '1100'), S.replace('hello', 'b')); fs.writeFileSync(`${p1}.removed.txt`, R('28:30')); fs.writeFileSync(`${p2}.removed.txt`, R('30:00'));
+      await run({ apply: true, ids: ['d8'] }); want('the lines left out of the other recording: moved too', fs.readFileSync(`${p2}.removed.txt`, 'utf8') === R('32:00'), fs.readFileSync(`${p2}.removed.txt`, 'utf8')); }
+    { const R = (t) => `1 lines\n\n[${t}] Me: x\n`, b = rec(at('d10'), S), n = b.replace('__T__', '__New__'); fs.writeFileSync(`${b}.removed.txt`, R('28:30')); await run({ apply: true, ids: ['d10'] });
+      for (const e of ['.m4a', '.transcript.txt', '.removed.txt']) fs.renameSync(b + e, n + e); fs.writeFileSync(`${n}.transcript.txt`, S.replace('hello', 'again')); const x = await run({ apply: true, ids: ['d10'] });
+      want('under another name and transcribed again, the lines left out still the moved ones: not moved with it', fs.readFileSync(`${n}.removed.txt`, 'utf8') === R('30:00'), x.rows); }
+    { const o = judge('[10:00] Me: hi\n').text, p1 = rec(at('d11'), '[10:00] Me: hi\n'), p2 = rec(at('d11', '1100'), o, 20); await run({ apply: true, ids: ['d11'] }); for (const e of ['.m4a', '.transcript.txt']) fs.renameSync(p1 + e, p1.replace('__T__', '__New__') + e);
+      const x = await run({ apply: true, ids: ['d11'] }); want('under another name, and its moved text is what another recording\'s was before', file(p1.replace('__T__', '__New__')) === o && file(p2) === judge(o).text, x.rows); }
+    { rec(at('d12'), S); note('d12', { text: '[00:00] Me: hello\n[28:30] Other: other words of the same recording\n', takeBytes: 10 }); const dry = await run({ ids: ['d12'] }), x = await run({ apply: true, ids: ['d12'] });
+      want('another transcript of the same recording on Drive: what the dry run says is what is done', eq(dry.rows.map((q) => q.outcome), ['fix', 'fix']) && eq(x.rows.map((q) => q.outcome), ['fixed', 'fixed']) && last(drive.get('d12').text) === '[30:00]', [dry.rows, x.rows]); }
+    { const b = rec(at('d9'), S); await run({ apply: true, ids: ['d9'] }); await T.restoreTimes(deps, 'd9'); fs.writeFileSync(`${b}.transcript.txt`, S.replace('hello', 'hallo')); await run({ apply: true, ids: ['d9'] });
+      want('put back, a word changed: moved again', file(b) === M.replace('hello', 'hallo'), file(b)); }
+    check('C: not known to be the text from before it was moved: never moved again, and said', bad.length === 0 && twice !== M, bad);
+  }
+  {
+    const S = LINES, M = fixed, at = (id, h = '1000') => path.join(dir, `2026-06-01_${h}__T__${id}`), rec = (b, t) => { fs.writeFileSync(`${b}.m4a`, 'x'); fs.writeFileSync(`${b}.transcript.txt`, t); return b; };
+    const kept = (id, re) => fs.readdirSync(path.join(backupDir, id)).filter((n) => re.test(n)).map((n) => path.join(backupDir, id, n)), rm = (b) => fs.readFileSync(`${b}.removed.txt`, 'utf8'), R = '1 lines\n\n[28:30] Me: half\n', RM = '1 lines\n\n[30:00] Me: half\n';
+    const bad = [], want = (what, ok, got) => { if (!ok) bad.push([what, got]); };
+    { const now = deps.now; deps.now = () => new Date(0); const p1 = rec(at('r1'), S), p2 = rec(at('r1', '1100'), S); await run({ apply: true, ids: ['r1'] }); deps.now = now;
+      const x = await T.restoreTimes(deps, 'r1'); want('two recordings with one text, in the same millisecond', file(p1) === S && file(p2) === S && x.length === 2, x); }
+    { const b = rec(at('r2'), S); fs.writeFileSync(`${b}.removed.txt`, R); await run({ apply: true, ids: ['r2'] }); fs.writeFileSync(`${b}.transcript.txt`, M.replace('[30:00]', '[30:01]'));
+      const x = await T.restoreTimes(deps, 'r2', path.basename(b)); want('--only: the transcript and the lines left out of it, or neither', rm(b) === RM && x.every((y) => y.outcome !== 'fixed') && x.some((y) => /as it was first: .*txt/.test(y.why)), x); }
+    { const b = rec(at('r3'), S); note('r3', { text: S }); await run({ apply: true, ids: ['r3'] }); for (const f of kept('r3', /local.*json$/)) fs.rmSync(f);
+      const x = await T.restoreTimes(deps, 'r3'); want('a record gone, its text there: said with where it is, nothing written', file(b) === M && drive.get('r3').text === M && x.some((y) => y.outcome === 'failed' && y.why.includes(kept('r3', /local.*txt$/)[0])), x);
+      const y = await T.restoreTimes(deps, 'r3', path.basename(b)); want('…also for that copy by name', y.length === 1 && y[0].why.includes('put back by hand'), y);
+      const z = await T.restoreTimes(deps, 'r3', 'drive'); want('…and the other copy by name is put back, with nothing called failed', drive.get('r3').text === S && z.every((q) => q.outcome === 'fixed'), z); }
+    { const b = rec(at('r4'), S); await run({ apply: true, ids: ['r4'] }); fs.writeFileSync(`${b}.transcript.txt`, M.replace('hello', 'hallo')); for (const f of kept('r4', /json$/)) { const j = JSON.parse(fs.readFileSync(f, 'utf8')); j.decoded[2] = 1; fs.writeFileSync(f, JSON.stringify(j)); }
+      const x = await T.restoreTimes(deps, 'r4'); want('a record that is not what was written', file(b) === M.replace('hello', 'hallo'), x); }
+    { const b = rec(at('r5'), S); note('r5', { text: S }); await run({ apply: true, ids: ['r5'] }); const d = drive.get('r5'); drive.delete('r5'); const x = await T.restoreTimes(deps, 'r5'); drive.set('r5', d);
+      want('Drive does not have it (its account signed out): this Mac\'s stays too', file(b) === M && x.some((y) => /signed out/.test(y.why)), x); await T.restoreTimes(deps, 'r5'); want('…and later both are put back', file(b) === S && d.text === S, d); }
+    { const b = rec(at('r6'), S); await run({ apply: true, ids: ['r6'] }); await T.restoreTimes(deps, 'r6'); for (const f of kept('r6', /json$/)) fs.rmSync(f); await run({ apply: true, ids: ['r6'] });
+      const x = await T.restoreTimes(deps, 'r6'); want('a backup cut short before its record, made again: in nobody\'s way', file(b) === S && x.every((y) => y.outcome === 'fixed'), x); }
+    { const b = rec(at('r7'), S); note('r7', { text: S }); await run({ apply: true, ids: ['r7'] }); let no = ''; try { await T.restoreTimes(deps, 'r7', 'drive:b'); } catch (e) { no = e.message; }
+      await T.restoreTimes(deps, 'r7', 'drive:a'); want('--only one account on Drive', /no copy/.test(no) && drive.get('r7').text === S && file(b) === M, no); }
+    check('C: put back whole or not at all, and what is in the way is said', bad.length === 0, bad);
   }
   // the loudspeaker lines left out of the transcript
   {
@@ -322,7 +387,7 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
     // moved twice by an older version: a chain of two backups
     const b = put('twice', SHORT); await run({ apply: true, ids: ['twice'] }); const once = file(b), v2 = judge(once), at = '2026-12-23T23-00-00-000Z';
     if (v2.kind === 'fix') {
-      const e = { v: 1, at, eventId: 'twice', stem: path.basename(b), where: 'local', file: `${at}.local.x.txt`, before: T.textHash(once), after: T.textHash(v2.text), decoded: v2.record.decoded, real: v2.record.real };
+      const e = { v: 2, at, eventId: 'twice', stem: path.basename(b), where: 'local', file: `${at}.local.x.txt`, before: T.textHash(once), after: T.textHash(v2.text), decoded: v2.record.decoded, real: v2.record.real, sum: T.textHash(JSON.stringify([v2.record.decoded, v2.record.real])) };
       fs.writeFileSync(path.join(backupDir, 'twice', e.file), once); fs.writeFileSync(path.join(backupDir, 'twice', `${at}.local.x.json`), JSON.stringify(e)); fs.writeFileSync(`${b}.transcript.txt`, v2.text);
     }
     const t = await T.restoreTimes(deps, 'twice');
@@ -416,7 +481,7 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
   {
     // Its words end long before its sound does: times moved twice would still be inside the recording.
     const [all, early] = [old, made].map((t) => t.split('\n').slice(0, 20).join('\n') + '\n');
-    const start = () => { fs.writeFileSync(`${h}.transcript.txt`, all); drive.put('meet__ev-holed.transcript.txt', all); drive.put('meet__ev-holed.meta.json', JSON.stringify(meta('ev-holed'))); };
+    const start = () => { fs.rmSync(path.join(USERDATA, 'transcript-times-backup'), { recursive: true, force: true }); fs.writeFileSync(`${h}.transcript.txt`, all); drive.put('meet__ev-holed.transcript.txt', all); drive.put('meet__ev-holed.meta.json', JSON.stringify(meta('ev-holed'))); };
     start();
     const bad = [];
     for (const at of [1, 2, 3]) {
@@ -436,6 +501,7 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
     await FT.undoFixTimes('ev-holed');
     check('D: …and putting it back again makes the metadata good too', there('ev-holed') === all && !('transcriptTimes' in meta('ev-holed')) && drive.at.get('meet__ev-holed.meta.json') > drive.at.get('meet__ev-holed.transcript.txt'), meta('ev-holed'));
     fs.writeFileSync(`${h}.transcript.txt`, old); drive.put('meet__ev-holed.transcript.txt', old); drive.put('meet__ev-holed.meta.json', JSON.stringify(meta('ev-holed')));
+    fs.rmSync(path.join(USERDATA, 'transcript-times-backup'), { recursive: true, force: true });
   }
   {
     const before = [text(h), there('ev-holed')], no = [FT.startFixTimes({ apply: true }), FT.startFixTimes({ apply: true, ids: [] }), FT.startFixTimes({ apply: true, ids: [''] }), FT.startFixTimes({ apply: true, all: true, ids: ['ev-holed'] })];
