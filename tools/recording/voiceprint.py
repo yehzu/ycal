@@ -379,7 +379,7 @@ def speaker_vector(audio, spans, embed):
 
 def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
             mic_audio=None, me_segments=None, sys_turns_raw=None,
-            sys_offset_s=0.0, lag_s=None, room_vectors=None, mic_speech=None):
+            sys_offset_s=0.0, lag_s=None, room_vectors=None, mic_speech=None, not_a_sample=None):
     """Vectors + matches for one meeting → out_path. Raises on failure;
     diarize.py catches, logs, and leaves the transcript untouched."""
     library = json.loads(Path(library_path).read_text(encoding="utf-8"))
@@ -391,6 +391,10 @@ def compute(*, mode, diar_audio, turns_by_label, library_path, out_path,
     speakers, refused = {}, {}
     audio = read_mono(diar_audio)
     for lab, spans in sorted(clean_turns(turns_by_label).items()):
+        # Only now: until here their turns kept them out of the others' speech.
+        if lab == not_a_sample:
+            log(f"{lab}: the user, through the room's device — no vector")
+            continue
         total = sum(e - s for s, e in spans)
         if total < min_speech:
             log(f"{lab}: {total:.1f} s of clean speech < {min_speech} s — no vector")
@@ -581,19 +585,26 @@ def find_owner_online(*, audio, embed, library, mic_turns, sys_turns, speakers, 
     the worse mistake), else {"label", "channel", "vectors"}; `why` is one line
     with the scores for speakers.log.
 
-    1. The voice on the mic most like the user's is theirs (auto), and speech
+    1. The user's print stands on enough samples to be trusted.
+    2. The voice on the mic most like the user's is theirs (auto), and speech
        online lies under nearly all of it. At a desk of their own it does not:
        without this test the colleague of a quick one-to-one passes, because
        the user answers inside their lines.
-    2. While that remote speaker talks the mic hears the user (auto), clearly
-       more so than under any other remote speaker (lead) and more than anybody
-       else in the library. The mic's own voices are not enough: the model puts
-       two people with alike voices on one channel.
+    3. At least two remote speakers can be compared, and while one of them talks
+       the mic hears the user (auto), clearly more so than under any other
+       (lead) and more than anybody else in the library. The mic's own voices
+       are not enough: the model puts two people with alike voices on one
+       channel.
+    4. The other way round, that voice is on the mic for most of the remote
+       speaker's time. It is not when the user talks over somebody, or when the
+       far end echoes them and the model takes echo and speaker for one.
     """
     th = library["thresholds"]
     owner = next((p for p in library.get("people") or [] if p.get("owner") and p.get("centroid")), None)
     if owner is None:
         return None, "no print of your voice yet"
+    if owner.get("n", 0) < OWNER_SETTLED_SAMPLES:
+        return None, f"your print stands on {owner.get('n', 0)} samples, fewer than {OWNER_SETTLED_SAMPLES}"
     vector_of = lambda spans: speaker_vector(audio, spans, embed)
     kinds, _, _, scores = classify_mic(mic_turns, sys_turns, lag_s, vector_of, library)
     if "owner" in kinds.values():
@@ -616,11 +627,11 @@ def find_owner_online(*, audio, embed, library, mic_turns, sys_turns, speakers, 
         v, _ = vector_of(moved)
         if v:
             vectors[label], like[label] = v, cosine(v, owner["centroid"])
-    if not like:
-        return None, f"no remote speaker talked long enough to compare ({heard})"
+    if len(like) < 2:
+        return None, f"{len(like)} remote speakers talked long enough to compare, it takes two ({heard})"
     order = sorted(like, key=lambda k: -like[k])
     label = order[0]
-    second = like[order[1]] if len(order) > 1 else 0.0
+    second = like[order[1]]
     each = ", ".join(f"{k} {like[k]:.2f}" for k in order)
     known = max((cosine(vectors[label], p["centroid"]) for p in library["people"]
                  if not p.get("owner") and p.get("centroid")), default=0.0)
@@ -628,8 +639,14 @@ def find_owner_online(*, audio, embed, library, mic_turns, sys_turns, speakers, 
         return None, f"no remote speaker is clearly you (the mic while each talks, likeness to you: {each}; {heard})"
     if known >= like[label]:
         return None, f"{label} is closer to somebody else you named ({known:.2f}; the mic while each talks, likeness to you: {each})"
-    return ({"label": label, "channel": channel, "vectors": vectors},
-            f"{label} is you (the mic while each talks, likeness to you: {each}; {heard})")
+    theirs = [(s - lag_s, e - lag_s) for s, e in speakers[label]]
+    n = int(max([e for _, e in theirs] + [e for _, e in mic_turns[channel]]) * 50) + 2
+    turns = _mask(theirs, n)
+    under = float((turns & _mask(mic_turns[channel], n)).sum()) / max(1, int(turns.sum()))
+    if under < th["ownerOnlineMinHeard"]:
+        return None, f"{label} also talks when you do not: your voice is on the mic for {under:.0%} of their time (the mic while each talks, likeness to you: {each}; {heard})"
+    return ({"label": label, "channel": channel, "vectors": vectors, "print": owner["centroid"]},
+            f"{label} is you (the mic while each talks, likeness to you: {each}; {heard}; your voice on the mic for {under:.0%} of {label}'s time)")
 
 
 def _share(spans, s, e):
@@ -641,42 +658,48 @@ def relabel_owner_online(lines, *, found, audio, embed, mic_turns, speakers, lag
     user online (None = keep). lines: [{"at": (start, end) on the mic's clock,
     "label": "Me" | "Me?" for a mic line, or the [SPKn] of an online one}].
 
-    [Me] needs the online turns to name the user and the voice not to disagree,
-    or (turns and whisper's lines do not end together) the line to begin on the
-    user's turn or be on the mic already and sound like them. A line whose voice
-    is nearer to another speaker is never [Me]. A mic line said by somebody
-    else goes to them: the room's device picked them up as well."""
-    me, vectors = found["label"], found["vectors"]
+    [Me] needs the online turns to name the user and nobody else, and the voice
+    on the mic to be theirs: like their stored print, not only like what this
+    recording holds of that remote speaker, which may have a colleague's words
+    in it. A mic line said by somebody else goes to them: the room's device
+    picked them up as well. Whatever is left is [Me?]."""
+    me, vectors, part = found["label"], found["vectors"], th["ownerOnlineLineShare"]
     online = {k: [(s - lag_s, e - lag_s) for s, e in v] for k, v in speakers.items()}
     out = []
     for ln in lines:
-        s, e = ln["at"]
+        s, e = max(0.0, ln["at"][0]), ln["at"][1]
         if ln["label"].startswith("SPK") and ln["label"] != me:
             out.append(None)
             continue
-        near = own = None
+        if e <= s:   # before the mic began: nothing to listen to
+            out.append("Me?")
+            continue
+        near, own = None, None
         if e - s >= OWNER_LINE_MIN_S:
-            v = embed(audio[int(max(0.0, s) * SR):int(e * SR)])
+            v = embed(audio[int(s * SR):int(e * SR)])
             if v:
                 like = {k: cosine(v, x) for k, x in vectors.items()}
-                near, own = max(like, key=lambda k: like[k]), like[me]
+                near, own = max(like, key=lambda k: like[k]), cosine(v, found["print"])
         share = {k: _share(v, s, e) for k, v in online.items()}
-        who = max(share, key=lambda k: share[k])
-        if share[who] < th["ownerOnlineLineShare"]:
-            who = None
-        mine = near == me and own >= th["candidate"]
+        there = [k for k in share if share[k] >= part]
+        # Two people in one line, one after the other or at once: nobody's.
+        who = there[0] if len(there) == 1 else None
+        sounds = near == me and own >= th["candidate"]
         if ln["label"] == me:
-            out.append("Me" if (who == me and near in (None, me)) or mine else "Me?")
+            mine = sounds and there in ([], [me]) or near is None and who == me
+            out.append("Me" if mine else "Me?")
             continue
         heard = {c: _share(v, s, e) for c, v in mic_turns.items()}
         ch = max(heard, key=lambda c: heard[c])
-        on_channel = ch == found["channel"] and heard[ch] >= th["ownerOnlineLineShare"]
+        on_channel = ch == found["channel"] and heard[ch] >= part
         if who == me:
-            new = "Me" if (on_channel and near in (None, me)) or mine else "Me?"
-        elif who is None:
-            new = ln["label"] if mine else "Me?"
+            new = "Me" if sounds or near is None and on_channel else "Me?"
+        elif not there:
+            new = ln["label"] if sounds else "Me?"
+        elif who is not None and not on_channel and near in (None, who):
+            new = who
         else:
-            new = who if not on_channel and near in (None, who) else "Me?"
+            new = "Me?"
         out.append(new)
     return out
 

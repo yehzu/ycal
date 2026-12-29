@@ -364,9 +364,12 @@ def name_owner_online(args, segments: list[dict], sys_raw: list[dict], intervals
     changed; speakers.log always says why."""
     def say(msg: str) -> None:
         print(f"[diarize] owner online: {msg}", file=sys.stderr, flush=True)
-        if args.speakers_log:
-            with open(args.speakers_log, "a", encoding="utf-8") as f:
-                f.write(f"owner online: {msg}\n")
+        try:
+            if args.speakers_log:
+                with open(args.speakers_log, "a", encoding="utf-8") as f:
+                    f.write(f"owner online: {msg}\n")
+        except OSError as e:
+            print(f"[diarize] owner online: could not write the log: {e}", file=sys.stderr, flush=True)
 
     try:
         if args.bleed_lag_ms is None:
@@ -528,9 +531,6 @@ def write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech,
         for s in raw:
             if s["End"] > s["Start"] and s["Speaker"] in keep:
                 turns[names[s["Speaker"]]].append((float(s["Start"]), float(s["End"])))
-        # The user heard through the room's device: no [SPKn] of that name is in
-        # the transcript, and that copy is no sample of anybody.
-        turns.pop(owner_online, None)
         me_segments: list[tuple[float, float]] = []
         for d in segments:
             if "playback" in d and d["playback"]["keep"] != "own":
@@ -552,6 +552,8 @@ def write_voices(args, raw, keep, intervals, segments, room_vectors, mic_speech,
             lag_s=(args.bleed_lag_ms / 1000.0) if args.bleed_lag_ms is not None else None,
             room_vectors=room_vectors,
             mic_speech=mic_speech,
+            # No [SPKn] of that name is in the transcript.
+            not_a_sample=owner_online,
         )
         print(f"[diarize] voiceprints written to {args.voices_out}", file=sys.stderr, flush=True)
     except Exception as e:  # noqa: BLE001 — any failure only costs the voiceprints

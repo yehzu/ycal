@@ -95,6 +95,9 @@ export const PLAYBACK_MAX_EXTRA_S = 0.08;
  *  meetings (2026-12): 0.84–0.95 with a device in the room, at most 0.55
  *  without (7 meetings, usually under 0.12). */
 export const OWNER_ONLINE_MIN_COVER = 0.8;
+/** … and the other way round: share of that remote speaker's time with the
+ *  user's voice on the mic. The same five meetings: 0.79–0.96. */
+export const OWNER_ONLINE_MIN_HEARD = 0.7;
 /** Share of a line a speaker's turn must hold for the line to be theirs. */
 export const OWNER_ONLINE_LINE_SHARE = 0.3;
 
@@ -117,6 +120,7 @@ export const VOICE_THRESHOLDS = {
   playbackExtraDb: PLAYBACK_EXTRA_DB,
   playbackMaxExtraS: PLAYBACK_MAX_EXTRA_S,
   ownerOnlineMinCover: OWNER_ONLINE_MIN_COVER,
+  ownerOnlineMinHeard: OWNER_ONLINE_MIN_HEARD,
   ownerOnlineLineShare: OWNER_ONLINE_LINE_SHARE,
 } as const;
 
