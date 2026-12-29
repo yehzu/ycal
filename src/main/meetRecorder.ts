@@ -5324,10 +5324,10 @@ export async function retryPendingSummaries(): Promise<SummarySweepReport> {
       //     which runs it in full; a summary-only retry beside it would be
       //     a second post-meet.sh on the same files.
       isBusy: (eventId, audioFile) => fs.existsSync(postPendingPath(audioFile))
-        || beingUndone(eventId)   // its files are about to move, and nothing of it may go to Drive
         || [...recordings.values()].some((r) =>
           (r.audioFile === audioFile || r.eventId === eventId)
-          && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading')),
+          && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading'))
+        || beingUndone(eventId),   // its files are about to move, and nothing of it may go to Drive
       run: async (job) => {
         // Shows the row as processing — and touches nothing else. Not the
         // skip list: see beginAutomaticRetry.
