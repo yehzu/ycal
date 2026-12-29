@@ -419,8 +419,28 @@ const WANT = await (async () => { const m = T.timeMap(await T.probePacketTimes(h
     const jump = path.join(WORK, 'jump.m4a');
     sh('ffmpeg', ['-v', 'error', '-y', '-i', full, '-c', 'copy', '-bsf:a', "setts=ts='if(gte(N\\,9000)\\,PTS+48000*40000\\,PTS)'", ...frag, jump]);
     const p = await T.probePacketTimes(jump, process.env), j = take('ev-jump', jump);
+    const logged = (id) => { const f = path.join(HOME, 'Library/Logs/yCal/recorder.log'); return (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '').split('\n').filter((l) => l.includes(`(${id})`)); };
     await MR.reprocessRecording('ev-jump', `${j}.m4a`, 'Sync', 'acct');
-    check('D: a new recording with packet times that can\'t be right: its transcript keeps whisper\'s times', Math.max(...p.pts) > 40_000 && eq(T.stampsOf(text(j)), decoded) && !fs.existsSync(`${j}.times.json`), { max: Math.max(...p.pts), got: T.stampsOf(text(j)).slice(-3) });
+    check('D: a new recording with packet times that can\'t be right: its transcript keeps whisper\'s times, every line', Math.max(...p.pts) > 40_000 && eq(T.stampsOf(text(j)), decoded) && !fs.existsSync(`${j}.times.json`), { max: Math.max(...p.pts), got: T.stampsOf(text(j)).slice(-3) });
+    check('D: …and recorder.log says why, in one line', logged('ev-jump').filter((l) => /can't be right/.test(l)).length === 1 && !logged('ev-whole').some((l) => /can't be right/.test(l)), logged('ev-jump'));
+    // The same with long silences cut from what whisper hears: they are looked for by the file's times.
+    const settings = path.join(USERDATA, 'settings.json'), was = fs.readFileSync(settings, 'utf8');
+    fs.writeFileSync(settings, JSON.stringify({ ui: { ...JSON.parse(was).ui, recorderContinuous: { gapCut: true, gapCutMinutes: 1 } } }));
+    // a minute and a half of silence where no beep is
+    const quiet = path.join(WORK, 'quiet.m4a'), quietJump = path.join(WORK, 'quiet-jump.m4a');
+    sh('ffmpeg', ['-v', 'error', '-y', '-i', full, '-af', "volume=0:enable='between(t,295,385)'", '-c:a', 'aac', '-b:a', '96k', ...frag, quiet]);
+    sh('ffmpeg', ['-v', 'error', '-y', '-i', quiet, '-c', 'copy', '-bsf:a', "setts=ts='if(gte(N\\,9000)\\,PTS+48000*40000\\,PTS)'", ...frag, quietJump]);
+    const g = take('ev-quiet', quiet);
+    const cutting = fs.readFileSync(settings, 'utf8'); fs.writeFileSync(settings, was);
+    await MR.reprocessRecording('ev-quiet', `${g}.m4a`, 'Sync', 'acct');
+    const asIs = text(g);   // the same sound with sound times, nothing cut
+    fs.writeFileSync(settings, cutting);
+    const gj = take('ev-quiet-jump', quietJump);
+    await MR.reprocessRecording('ev-quiet', `${g}.m4a`, 'Sync', 'acct'); await MR.reprocessRecording('ev-quiet-jump', `${gj}.m4a`, 'Sync', 'acct');
+    check('D: long silences cut, a sound recording: the gap is marked', (text(g).match(/^\[gap /gm) ?? []).length === 1 && logged('ev-quiet').some((l) => /gapCut.*cut 1 silent/.test(l)), logged('ev-quiet'));
+    check('D: …packet times that can\'t be right: nothing is cut or moved by them, and the log says why', eq(T.stampsOf(text(gj)), T.stampsOf(asIs)) && !/^\[gap /m.test(text(gj)) && !fs.existsSync(`${gj}.times.json`) && !fs.existsSync(`${gj}.gaps.json`)
+      && logged('ev-quiet-jump').filter((l) => /can't be right/.test(l)).length === 1, { diff: T.stampsOf(asIs).map((x, i) => [x, T.stampsOf(text(gj))[i]]).filter(([a, b]) => a !== b).slice(0, 5), n: [T.stampsOf(asIs).length, T.stampsOf(text(gj)).length, decoded.length], got: text(gj).split('\n').filter((l) => /^\[/.test(l)).map((l) => l.slice(0, 14)).slice(-4), log: logged('ev-quiet-jump') });
+    fs.writeFileSync(settings, was);
   }
 
   // Two recordings of one event, by the real archive. `other`: 100 bytes more, no holes, not on this Mac.
