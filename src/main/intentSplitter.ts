@@ -6,8 +6,8 @@
 import { createSerialQueue } from '@shared/backToBack';
 import { intentsFromFile, resolveAssignment, type IntentState, type LwwFile, type LwwOp } from '@shared/intents';
 import {
-  buildSplitPrompt, correctionOps, indexSplits, noteLines, readSplitAnswer, splitDoneOps, splitFailedOps, splitIsStale, splitTargets,
-  type NoteLists, type SplitCommand, type SplitFailure, type TargetContext,
+  buildSplitPrompt, correctionOps, indexSplits, readSplitAnswer, splitDoneOps, splitFailedOps, splitIsStale, splitTargets,
+  type NoteLine, type SplitCommand, type SplitFailure, type TargetContext,
 } from '@shared/intentSegments';
 
 export interface AskUsage { inputTokens: number; outputTokens: number; costUsd: number | null }
@@ -21,7 +21,7 @@ export interface SplitterDeps {
   /** The event's own recurringEventId, or null. */
   series(eventId: string): string | null;
   /** The note as the user sees it (their edits included), or null when there is none to split. */
-  loadNote(eventId: string): Promise<{ title: string; lists: NoteLists } | null>;
+  loadNote(eventId: string): Promise<{ title: string; lines: NoteLine[] } | null>;
   ask(prompt: string): Promise<AskResult>;
   file(): LwwFile;
   /** False while the file can't be written (still syncing): asked before the model is. */
@@ -120,7 +120,7 @@ export class IntentSplitter {
   private async noteChanged(eventId: string, job: Job): Promise<boolean> {
     try {
       const note = await this.deps.loadNote(eventId);
-      return linesKey(note ? noteLines(note.lists) : []) !== job.asked;
+      return linesKey(note?.lines ?? []) !== job.asked;
     } catch { return true; }
   }
 
@@ -134,7 +134,7 @@ export class IntentSplitter {
     const why = this.refusal(eventId, true);
     if (why) return { eventId, result: 'skipped', why };
     const note = await this.deps.loadNote(eventId);
-    const lines = note ? noteLines(note.lists) : [];
+    const lines = note?.lines ?? [];
     if (!note || !lines.length) return { eventId, result: 'skipped', why: 'no-note' };
     const known = indexSplits(this.deps.file()).get(eventId);
     if (!job.force && known?.record && !splitIsStale(known.record, lines)) return { eventId, result: 'skipped', why: 'unchanged' };

@@ -34,6 +34,10 @@ printf '[00:01] SPK1: hello\\n' > "$base.transcript.txt"
 printf '## TL;DR\\nok\\n' > "$base.summary.md"
 printf '{"summary":["The wireframe is done"],"decisions":["Ship it%s"],"actions":[]}' "$(cat '${HOME}/words' 2>/dev/null)" > "$base.note.json"
 cat "$YCAL_INTENTS_BLOCK" > '${HOME}/block'
+if [ -f '${HOME}/acts' ]; then
+  printf '## TL;DR\\nok\\n\\n## Action items\\n| Owner | What | Due |\\n|---|---|---|\\n| Ann | Send the wireframe | today |\\n| Bob | Book a room | 1/8 |\\n' > "$base.summary.md"
+  printf '{"summary":["The wireframe is done"],"decisions":[],"actions":[{"text":"Send the wireframe (today)","owner":"Ann"},{"text":"Book a room (1/8)","owner":"Bob"}]}' > "$base.note.json"
+fi
 echo "$base.summary.md"
 `, { mode: 0o755 });
 const ASKED = path.join(HOME, 'asked'), ARGS = path.join(HOME, 'args'), REPLY = path.join(HOME, 'reply');
@@ -162,6 +166,24 @@ check('an older claude without the flags is asked the plain way', !at().failed &
   const t0 = Date.now(); let was = -1;
   while (Date.now() - t0 < 6000 && (M.splitter.running().length || was !== asked())) { was = asked(); await new Promise((r) => setTimeout(r, 700)); }
   check('CLI range: the caller is gone (Ctrl-C) = no further note is asked about', asked() - n - 2 >= 0 && asked() - n - 2 <= 1, asked() - n - 2);
+}
+{
+  // An action changed by hand: Notes stores the whole list as it shows it, Due apart from the text.
+  const NOTES = path.join(USERDATA, 'meeting-notes.json');
+  fs.writeFileSync(path.join(HOME, 'acts'), '');
+  reply([{ heading: 'Wireframe', intent: 'ai', lines: ['s1', 'a1', 'a2'] }]);
+  await finish(DAILY, daily);
+  const mine = [{ id: 'r-0', text: 'Send the wireframe', owner: 'Cat', done: false, due: 'today' }, { id: 'r-1', text: 'Book a room', owner: 'Bob', done: false, due: '2/2' }];
+  fs.writeFileSync(NOTES, JSON.stringify({ version: 1, updatedAt: 1, notes: { [DAILY]: { updatedAt: 1, actions: mine, actionsOwn: true } } }));
+  const n = asked(), r = await cli('intents', 'split', DAILY);
+  const base = await M.getNote(DAILY, null, { markdown: true }), ctx = { intents: M.intentsFromFile(M.peekIntentState().intents) };
+  const shown = M.meetingParts(DAILY, at(), ctx, base, M.getNotesOverlayFile().notes[DAILY]);
+  check('an action edited by hand: its part keeps it in the window, with the new owner and date', M.getNotesOverlayFile().notes[DAILY]?.actionsOwn === true && !shown.stale && shown.parts.length === 1 && JSON.stringify(shown.parts[0].pieces.slice(1).map((x) => [x.text, x.owner])) === JSON.stringify([['Send the wireframe (today)', 'Cat'], ['Book a room (2/2)', 'Bob']]), shown);
+  check('…and the splitter sees the same lines: claude is not asked again', asked() === n, r);
+  fs.rmSync(path.join(HOME, 'acts'));
+  fs.rmSync(NOTES);
+  reply([{ heading: 'Wireframe', intent: 'ai', lines: ['s1', 'd1'] }]);
+  await finish(DAILY, daily);
 }
 {
   // A term fix made in 0.8.76 or before left a copy of the lists with the word replaced. The window
