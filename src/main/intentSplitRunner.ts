@@ -3,7 +3,7 @@
 
 import { BrowserWindow, ipcMain } from 'electron';
 import { seriesIdFromEventId } from '@shared/intents';
-import { ownActionList, ownList } from '@shared/noteActions';
+import { splitLists } from '@shared/noteActions';
 import type { SplitCommand } from '@shared/intentSegments';
 import { IPC, type IntentSplitState } from '@shared/types';
 import { knownEventSeries } from './calendar';
@@ -43,9 +43,7 @@ export const splitter: IntentSplitter = new IntentSplitter({
     return {
       title: ov?.title ?? base.title,
       lists: {
-        summary: ownList(base, ov, 'summary') ?? base.summary,
-        decisions: ownList(base, ov, 'decisions') ?? base.decisions,
-        actions: ownActionList(base, ov) ?? base.actions,
+        ...splitLists(base, ov),
         openQuestions: base.openQuestions, followups: base.followups,
       },
     };

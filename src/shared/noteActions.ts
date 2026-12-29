@@ -11,7 +11,7 @@
 
 import type { MeetingNote, NoteAction, NoteOverlay } from './types';
 import { actionKeys } from './noteActionDone';
-import { addTextFixes, applyTextFixes, isCopyOf, readActionTable, splitSections, type ActionRow, type TextFix } from './noteMarkdown';
+import { addTextFixes, applyTextFixes, isCopyOf, readActionTable, sectionToList, splitSections, type ActionRow, type TextFix } from './noteMarkdown';
 
 export interface ShownAction extends NoteAction {
   /** Its key in the overlay's `actionDone`; absent on a hand-edited list. */
@@ -137,6 +137,56 @@ export function ownActionList(base: Lists, ov: NoteOverlay | undefined): NoteAct
   const list = ov?.actions;
   if (list && ov?.actionsOwn) return list;
   return list?.length && !copiedWith(base, ov, 'actions') ? list : null;
+}
+
+/** Which item of `from` each own text still is, word for word (fixed words aside), or -1. Each is taken once. */
+function unchanged(own: readonly string[], from: readonly string[], fixes: readonly TextFix[]): number[] {
+  const used = new Set<number>();
+  return own.map((t) => {
+    const at = from.findIndex((s, i) => !used.has(i) && (s === t || applyTextFixes(s, fixes) === t));
+    if (at >= 0) used.add(at);
+    return at;
+  });
+}
+
+/**
+ * The lists a note is split by (@shared/intentSegments): the user's own where
+ * they made one, but an item they left as it was stays the structured list's.
+ * Notes stores a whole list on any change, in summary.md's words (an action's
+ * Due apart from its text), so without this one new owner made every other
+ * item a line the split had never seen.
+ */
+export function splitLists(base: Lists, ov: NoteOverlay | undefined): Pick<MeetingNote, 'summary' | 'decisions' | 'actions'> {
+  const fixes = noteFixes(base, ov);
+  const texts = (k: 'summary' | 'decisions'): string[] => {
+    const own = ownList(base, ov, k);
+    if (!own) return base[k];
+    const direct = unchanged(own, base[k], fixes);
+    const body = k === 'decisions' && base.markdown ? splitSections(base.markdown).find((s) => s.key === k)?.body : undefined;
+    const written = body ? sectionToList(body) : [];
+    const pair = pairRows(written.map((text) => ({ text, owner: null, due: null })), base[k].map((text) => ({ text, owner: null })));
+    const viaText = unchanged(own, written, fixes).map((w) => (w >= 0 ? pair[w] : -1));
+    const used = new Set(direct);
+    return own.map((t, i) => {
+      if (direct[i] >= 0) return base[k][direct[i]];
+      const at = viaText[i];
+      if (at < 0 || used.has(at)) return t;
+      used.add(at);
+      return base[k][at];
+    });
+  };
+  const own = ownActionList(base, ov);
+  let actions = base.actions;
+  if (own) {
+    const rows = ownActions(base).items;
+    const at = unchanged(own.map((a) => a.text), rows.map((r) => r.text), fixes);
+    actions = own.map((a, i) => {
+      const row = rows[at[i]];
+      // Another date is the user's change too: the note's line has the old one in it.
+      return row?.baseIdx === undefined || (row.due ?? '') !== (a.due ?? '') ? a : { ...a, text: base.actions[row.baseIdx].text };
+    });
+  }
+  return { summary: texts('summary'), decisions: texts('decisions'), actions };
 }
 
 /** What Notes shows: the user's own list if they made one, else the note's with ticks and word fixes. */

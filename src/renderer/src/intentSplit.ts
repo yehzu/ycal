@@ -8,7 +8,7 @@ import {
   indexSplits, noteLines, splitIsStale, splitStatus, splitTargets, splitView,
   type MeetingSplit, type NoteLine, type SplitCommand, type SplitIndex, type SplitPart, type SplitStatus, type SplitView, type TargetContext,
 } from '@shared/intentSegments';
-import { noteFixes, ownActionList, ownList } from '@shared/noteActions';
+import { noteFixes, splitLists } from '@shared/noteActions';
 import { applyTextFixes, type TextFix } from '@shared/noteMarkdown';
 import type { IntentsStore } from './intents';
 
@@ -94,13 +94,11 @@ export interface ShownPart extends SplitPart {
 /** `no-intents`: the tree has no intent a part could go to, so splitting makes no sense yet. */
 export interface MeetingParts { eventId: string; status: SplitStatus | 'no-intents'; why: string | null; stale: boolean; parts: ShownPart[]; lost: SplitView['lost'] }
 
-/** The lines as main split them: the user's own lists win, word fixes are not in them. */
+/** The lines as main split them: what the user changed wins, word fixes are not in them. */
 function linesOf(base: MeetingNote, ov: NoteOverlay | undefined): { lines: NoteLine[]; fixes: TextFix[] } {
   return {
     lines: noteLines({
-      summary: ownList(base, ov, 'summary') ?? base.summary,
-      decisions: ownList(base, ov, 'decisions') ?? base.decisions,
-      actions: ownActionList(base, ov) ?? base.actions,
+      ...splitLists(base, ov),
       openQuestions: base.openQuestions, followups: base.followups,
     }),
     fixes: noteFixes(base, ov),
