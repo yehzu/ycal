@@ -119,14 +119,6 @@ export class DriveAppDataAPI {
     return res.data.modifiedTime ?? null;
   }
 
-  /// Of the file itself, like modifiedTime: what is in it right now.
-  async md5(fileId: string): Promise<string | null> {
-    const res = await withNetworkTimeout(`drive.md5(${fileId})`, () =>
-      this.drive.files.get({ fileId, fields: 'md5Checksum' }, { timeout: NETWORK_TIMEOUT_MS }),
-    );
-    return res.data.md5Checksum ?? null;
-  }
-
   async read(fileId: string): Promise<Buffer> {
     // alt=media downloads the raw body; default returns metadata.
     const res = await withNetworkTimeout(`drive.read(${fileId})`, () =>

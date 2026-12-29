@@ -1386,6 +1386,10 @@ export interface MeetingNoteSummary {
   // A merged note whose recordings are on another Mac: only there can it be
   // unmerged.
   mergedOn?: { hostname: string };
+  // No recording of it on this Mac: the row is the note on Drive, and deleting
+  // it deletes that. `from` = the Mac that recorded it, when it says another;
+  // `at` = Drive's time for it, so that a newer one is not deleted unseen.
+  driveOnly?: { from?: string; at?: string };
 }
 
 /** Notes split by intent, as main has it. `running`: meetings waiting for their split. */

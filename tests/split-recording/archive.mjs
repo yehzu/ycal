@@ -57,9 +57,8 @@ const stubs = {
   './tokenStore': `const a = { id: 'acct', email: 'a@example.com' }; export const listAccounts = () => [a]; export const getAccount = () => a;`,
   './driveAppData': `const d = globalThis.__ycalSplit; export class DriveAppDataAPI {
     async list() { if (d.down) throw new Error('offline'); return [...d].map(([name, b]) => ({ id: name, name, size: String(b.length), modifiedTime: d.at.get(name), md5Checksum: d.md5(b) })); }
-    async md5(id) { await d.onAsk?.(id); return d.has(id) ? d.md5(d.get(id)) : null; }
     async file(name) { return d.has(name) ? { id: name, name, size: String(d.get(name).length), modifiedTime: d.at.get(name) } : null; }
-    async modifiedTime(id) { return d.at.get(id); }
+    async modifiedTime(id) { await d.onAsk?.(id); return d.at.get(id); }
     async read(id) { return d.get(id); }
     async upsert(name, body) { return (await this.write(name, body)).id; }
     async write(name, body) { await d.onUpsert?.(name); if (d.down) throw new Error('offline'); d.put(name, body); return { id: name, modifiedTime: d.at.get(name) }; }
@@ -187,7 +186,7 @@ if (mode === 'fail') {
   await MR.retryPendingUploads(); check('…tried again: still', stays());
   const was = state(), u = await MR.unsplitRecordingCli('ev2', { dryRun: false, force: true });
   check('undo: refused, nothing is taken anywhere', !u.ok && /did not put there/.test(u.text) && state() === was, u);
-  const d = await deleteNote('ev2', 'acct'); check('the part deleted for good: only here, the other Mac\'s note stays', d.ok && stays() && !fs.readdirSync(REC).some((f) => /__ev2\./.test(f)), d);
+  let d; await until(() => false, 300); d = await deleteNote('ev2', 'acct', null); check('the part deleted for good: only here, the other Mac\'s note stays', d.ok && stays() && !fs.readdirSync(REC).some((f) => /__ev2\./.test(f)), d);
   check('the first has its own summary', /summary of .*__ev1/.test(String(on('ev1', 'summary'))), String(on('ev1', 'summary')));
 }
 fs.rmSync(HOME, { recursive: true, force: true });

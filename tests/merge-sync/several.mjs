@@ -290,7 +290,7 @@ for (const [size, how] of [[9000, 'here'], [900, 'here'], [9000, 'offline'], [0,
   drive.down = how === 'offline'; const d = await N.deleteNote('cal', 'acct'); drive.down = false;
   const gone = !fs.readdirSync(REC).some((n) => n.includes('__cal.')), there = joined() === 'meet-a,meet-b';
   check(size ? `a Mac deletes its own ${size > 1000 ? 'bigger' : 'smaller'} recording of an event another Mac merged${how === 'offline' ? ', offline' : ''}: the merged note and its edits stay` : '…with no recording of its own, it is the merged note that is deleted, as asked',
-    had && d.ok && gone && (size ? there && edits() && d.driveDeleted === 0 && (how === 'offline' ? !!d.error : d.keptOn === 'mac-A') : !there && !edits() && d.driveDeleted > 0), { had, d, gone, there, edits: edits() });
+    had && d.ok && gone && (size ? there && edits() && d.driveDeleted === 0 && (how === 'offline' ? !!d.kept : d.keptOn === 'mac-A') : !there && !edits() && d.driveDeleted > 0), { had, d, gone, there, edits: edits() });
 }
 
 // ── merged with the CLI ──────────────────────────────────────────────────

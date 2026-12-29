@@ -156,6 +156,11 @@ Add more accounts via the **+** in the account stack. Each account's calendars a
   Needs Drive read permission: accounts signed in before it existed show
   *Sign in again to enable* in Settings → Recording. Off with
   `ycal config set recorderMeetImport.enabled false`.
+- **Deleting a note** — Google Drive holds one note per meeting for all your
+  Macs. When another Mac recorded the meeting too and the note on Drive is that
+  one's, deleting here removes only this Mac's recording, and yCal says whose
+  note stays; delete it again to remove that one as well. It also stays when
+  Drive can't be reached or doesn't say which Mac it is from.
 - **Cross-calendar duplicate merging.** Events with the same title and time slot across multiple calendars collapse into a single rendering with a `×N` badge; the popover lists all source calendars. Duplicates are matched on `title + start + end + allDay` (case-insensitive title, trimmed). Color of the kept rendering prefers the primary calendar's.
 - **Seven-day weather strip** powered by [weather-in-calendar.com](https://weather-in-calendar.com). Generate your per-location iCal feed at that site, paste the URL into the sidebar's *Forecast · Seven Days* section, and the strip updates with daily glyph + high/low. Click the **✎ change** link to update the location (re-generate at the site → paste new URL). The feed is cached for 30 minutes per fetch.
 - **Auto-update against GitHub releases.** On startup, every 30 minutes, and whenever the window comes back into focus, yCal polls the repo's latest release via the GitHub API. When a newer version is found a toast appears; clicking **Install & restart** downloads the arch-matched `.zip`, extracts it, strips macOS' Gatekeeper quarantine attribute, swaps the bundle in place, and relaunches — no manual `xattr -cr` or drag-into-Applications step. The flow is robust against unsigned builds (no Apple Developer Program required); on failure the previous bundle is restored so the user is never appless. Skipping a version with **Later** suppresses the toast for that version only.

@@ -40,7 +40,8 @@ fs.writeFileSync(path.join(STUB, 'meetingArchive.mjs'), `import * as fs from 'no
 import { createHash } from 'node:crypto';
 const md5 = (s) => createHash('md5').update(s).digest('hex');
 export async function archivedFiles(id) { if (D.offline) throw new Error('offline'); const n = D.notes[id] ?? {}; return [['transcript.txt', n.transcript], ['summary.md', n.summary]].filter(([, b]) => b != null).map(([what, b]) => ({ id: id + '/' + what, name: 'meet__' + id + '.' + what, what, md5: md5(b), read: async () => Buffer.from(b) })); }
-export async function removeArchivedFiles(id) { delete D.notes[id]; D.onDelete?.(id); }
+export async function archivedNow(id, a) { const files = (await archivedFiles(id)).map((f) => ({ id: f.id, name: f.name })); return files.length ? { accountId: a, files } : null; } export const filesIn = async (id, now) => (now ? archivedFiles(id) : []);
+export async function archiveOwner() { return null; } export async function keepCopies() {} export async function removeArchived(id) { delete D.notes[id]; D.onDelete?.(id); return { driveDeleted: 1, changed: false }; }
 const D = globalThis.__drive = { notes: {}, ups: [], offline: false, onDelete: null }; const rd = (f) => (f ? fs.readFileSync(f, 'utf8') : null);
 export async function uploadMeetingArtifacts(i) { if (D.offline) throw new Error('offline'); D.ups.push({ id: i.eventId, account: i.accountId, force: !!(i.force || i.outranked), bytes: i.audioFile ? fs.statSync(i.audioFile).size : 0, asked: i.asked, owed: i.owed });
   if (i.ledger) { const foreign = (await archivedFiles(i.eventId)).filter((f) => !i.ledger.has(f.md5)).map((f) => f.what); if (foreign.length) return { uploaded: {}, errors: {}, skipped: 'x', foreign }; for (const f of [i.transcriptFile, i.summaryFile]) if (f) i.ledger.add(md5(rd(f))); }
@@ -87,7 +88,7 @@ globalThis.__noAccount = true; check('nobody can say whose event it is: refused'
 const dry = await go({ dryRun: true });
 check('dry run: nothing changed', dry.ok && /DRY RUN/.test(dry.text) && fs.readdirSync(REC).length === 5 && !fs.existsSync(path.join(HOME, 'runs')), dry);
 
-globalThis.__voices = 'ev2';
+globalThis.__voices = 'ev2'; check('voices are stored for that meeting: refused, the part\'s would replace them', /voices stored/.test((await go()).text)); globalThis.__voices = null;
 const [r, two] = await Promise.all([go(), go({ cutSec: 100 })]); check('split', r.ok, r);
 check('two at once: the second is refused', !two.ok && /being split/.test(two.text), two);
 check('both notes go up', await until(() => /next|plan/.test(D.notes.ev1.summary) && D.notes.ev2?.summary && !fs.readdirSync(REC).some((f) => /-pending\.json$/.test(f))), [D, fs.readdirSync(REC)]);
@@ -113,7 +114,7 @@ const t2 = path.join(REC, fs.readdirSync(REC).find((f) => /ev2\.transcript\.txt$
 fs.writeFileSync(t2, fs.readFileSync(t2, 'utf8').replace('fridey', 'Friday'));
 D.ups.length = 0;
 const u = await MR.unsplitRecordingCli('ev2', { dryRun: false }); check('undo', u.ok, u);
-check('undo: voices stored for the second meeting before the split are not dropped', !(globalThis.__dropped ?? []).includes('ev2'), globalThis.__dropped); globalThis.__voices = null;
+check('undo: the voices of the second part go', (globalThis.__dropped ?? []).includes('ev2'), globalThis.__dropped);
 check('undo: the whole recording\'s note is back on Drive, the second\'s is gone', await until(() => D.notes.ev1.transcript === OLD && /both meetings/.test(D.notes.ev1.summary) && !fs.readdirSync(REC).some((f) => /-pending\.json$/.test(f))) && !D.notes.ev2 && D.ups.every((x) => x.id === 'ev1'), D);
 check('undo: here too, with its edits', fs.readFileSync(`${b}.transcript.txt`, 'utf8') === OLD && Object.keys(over('ev1').segHtml).join() === 'g2,g4' && !over('ev2').segHtml && !fs.readdirSync(REC).some((f) => f.includes('__ev2')), fs.readdirSync(REC));
 

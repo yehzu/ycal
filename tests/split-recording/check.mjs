@@ -214,7 +214,7 @@ for (const how of ['unreadable', 'fails to be written']) {
   same('missing sound is known for each part, from its own start', [KEY, TWO].map((k) => J(w.dir, `${k}.system-audio.json`)), [{ version: 1, startedAt: START, gaps: [{ from: START + 100_000, to: at }] }, { version: 1, startedAt: at, gaps: [{ from: at, to: START + 200_000 }], micGaps: [{ from: START + 250_000, to: START + 280_000 }] }]);
   check('the first owes a summary, and until then Drive\'s is of both; the second replaces nobody\'s longer one', J(w.dir, `${KEY}.summary-pending.json`).unmerged === true && J(w.dir, `${TWO}.post-pending.json`).explicit === false);
   same('the parts are known by their events', [...M.splitEvents(w.dir)], [['ev1', 'first'], ['ev2', 'second']]);
-  same('a part that is still there was not deleted', [M.originalsAfterDelete(w.dir, 'ev2'), [...M.lastParts(w.dir)]], [{ kept: [KEY], gone: [] }, []]);
+  same('a part that is still there was not deleted', [M.originalsAfterDelete(w.dir, 'ev2', [TWO]), [...M.lastParts(w.dir)]], [{ kept: [KEY], gone: [] }, []]);
   check('labels: the first part\'s are the original\'s, until it is transcribed again', !M.relabelled(w.dir, M.splitRecords(w.dir)[0]) && (file(w, `${KEY}.transcript.txt`, '[00:05] SPK1: a\n'), M.relabelled(w.dir, M.splitRecords(w.dir)[0])));
 }
 
@@ -262,10 +262,11 @@ for (const how of ['unreadable', 'fails to be written']) {
   const orig = (w) => fs.existsSync(path.join(w.dir, 'split-originals', KEY, `${KEY}.m4a`));
   const w = world(); await M.splitRecording(w.dir, REQ, w.ports); donePost(w);
   del(w, KEY); M.finishSplits(w.dir, w.notes); same('a part that is merely missing was not deleted', [orig(w), [...M.lastParts(w.dir)]], [true, []]);
-  const first = M.originalsAfterDelete(w.dir, 'ev1');
+  M.originalsAfterDelete(w.dir, 'ev1', []); same('…nor when a delete took no sound of it', [orig(w), [...M.lastParts(w.dir)]], [true, []]);
+  const first = M.originalsAfterDelete(w.dir, 'ev1', [KEY]);
   same('one part deleted: the original stays, and the other is known to be the last', [first, orig(w), [...M.lastParts(w.dir)]], [{ kept: [KEY], gone: [] }, true, ['ev2']]);
   fs.mkdirSync(path.join(w.dir, 'split-originals', KEY, 'in-the-way')); fs.writeFileSync(path.join(w.dir, 'split-originals', KEY, 'in-the-way', '1-x.txt'), 'not the split\'s');
-  del(w, TWO); const last = M.originalsAfterDelete(w.dir, 'ev2'), left = fs.readdirSync(path.join(w.dir, 'split-originals'), { recursive: true }).filter((f) => /\./.test(path.basename(f)) && !/\.undone-in-the-way-\d+$/.test(f));
+  del(w, TWO); const last = M.originalsAfterDelete(w.dir, 'ev2', [TWO]), left = fs.readdirSync(path.join(w.dir, 'split-originals'), { recursive: true }).filter((f) => /\./.test(path.basename(f)) && !/\.undone-in-the-way-\d+$/.test(f));
   same('both deleted: the original goes; what was only in the way stays', [last, orig(w), left.map((f) => path.basename(f))], [{ kept: [], gone: [KEY] }, false, ['1-x.txt']]);
 }
 {
@@ -276,7 +277,7 @@ for (const how of ['unreadable', 'fails to be written']) {
 
 // ── a quit at every single write ─────────────────────────────────────────
 // The process is gone at the n-th change to the disk; the next launch goes on.
-const REAL = { renameSync: fs.renameSync, writeFileSync: fs.writeFileSync, rmSync: fs.rmSync, mkdirSync: fs.mkdirSync, copyFileSync: fs.copyFileSync };
+const REAL = { rmdirSync: fs.rmdirSync, renameSync: fs.renameSync, writeFileSync: fs.writeFileSync, rmSync: fs.rmSync, mkdirSync: fs.mkdirSync, copyFileSync: fs.copyFileSync };
 const cfs = createRequire(import.meta.url)('node:fs');
 class Quit extends Error {}
 const dieAt = (at) => { let i = 0, dead = false; for (const k of Object.keys(REAL)) cfs[k] = (...a) => { if (dead || i++ === at) { dead = true; throw new Quit(); } return REAL[k](...a); }; };
