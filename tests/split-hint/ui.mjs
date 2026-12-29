@@ -41,6 +41,7 @@ try {
   await a.shot('1-reminder');
   await a.press('切開', '.nt-split');
   eq('切開 only opens the times to look at', [await a.rows(), await a.p.$$eval('.nt-split-form input', (l) => l.map((i) => i.value))], [n, ['38:31', '1:19:26']]);
+  T.check('what comes after the second part is said to stay in the original only', /1:19:26 之後的部分不放進任何一份/.test(await a.text('.nt-split-form')));
   await a.shot('2-confirm');
   const type = async (i, v) => { const el = (await a.p.$$('.nt-split-form input'))[i]; await el.click({ clickCount: 3 }); await el.type(v); };
   await type(0, '38:7x'); eq('a time that is none: can\'t be confirmed', await a.p.$eval('.nt-split-go .primary', (b) => b.disabled), true);
@@ -51,6 +52,10 @@ try {
   await a.shot('3-after');
   a.accept = false; await a.press('Delete', '.nt-status-actions');
   T.check('deleting a part says that the whole recording stays', /The whole recording.*stays on this Mac/.test(a.said.at(-1)), a.said);
+  if (shots) {   // the system's own dialog can't be photographed: its words, in a box of the test's
+    await a.p.evaluate((t) => { const d = document.createElement('div'); d.id = 'shot'; d.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0005;display:grid;place-items:center'; const b = document.createElement('div'); b.style.cssText = 'width:440px;padding:22px;border-radius:12px;background:#f4f4f4;color:#111;font:14px/1.5 -apple-system;white-space:pre-wrap;box-shadow:0 12px 40px #0006'; b.textContent = t; const r = document.createElement('div'); r.style.cssText = 'margin-top:18px;text-align:right'; r.textContent = '[ Cancel ]   [ OK ]'; b.append(r); d.append(b); document.body.append(d); }, a.said.at(-1));
+    await a.shot('4-delete'); await a.p.evaluate(() => document.getElementById('shot').remove());
+  }
   a.accept = true; await a.press('還原成一份'); await sleep(400);
   eq('undone: one note again, and it is not proposed again', [await a.rows(), await a.text('.nt-title'), await a.text('.nt-split')], [n, title, null]);
   const b = await open('split=1'); await b.press('不用', '.nt-split'); await sleep(200);

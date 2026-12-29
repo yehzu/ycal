@@ -43,6 +43,7 @@ export function SplitHintRow({ hint, eventId, title, busy, onPlay, onDone }: {
           <ul>
             <li>「{title}」留下 0:00–{cutSec === null ? '？' : clockOf(cutSec)}，逐字稿不變，摘要重做。</li>
             <li>「{hint.title}」拿到 {cutSec === null ? '？' : clockOf(cutSec)}–{untilSec ? clockOf(untilSec) : '錄音結束'}，重新轉成文字，另做一份筆記。</li>
+            {!!untilSec && <li>{clockOf(untilSec)} 之後的部分不放進任何一份，只留在原本的錄音裡。</li>}
             <li>原本的錄音會完整保留，切錯可以還原。</li>
           </ul>
           <div className="nt-split-go">
