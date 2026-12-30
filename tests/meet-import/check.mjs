@@ -644,7 +644,7 @@ console.log('\n── tripwires');
   truthy('…and never lands on a recorded note', /archive\.exists && archive\.origin !== MEET_IMPORT_ORIGIN/.test(up));
   truthy('an import uploads no audio', /const uploadAudio = imported \? false/.test(up));
   truthy('an import\'s upload is marked pending BEFORE its first request (a quit mid-upload keeps the take)',
-    /if \(imported\) \{[\s\S]{0,600}markUploadPending\(input, 'upload in progress'\);\s*const archive = await archiveStateAnywhere/.test(up));
+    /if \(!left \|\| input\.force\) markUploadPending\([^\n]*'upload in progress'\);\s*try \{ return await sendArtifacts\(/.test(up));
   const arch = src('src/main/meetingArchive.ts');
   const anywhere = arch.slice(arch.indexOf('export async function archiveStateAnywhere'));
   truthy('every account is asked: a recorded note anywhere outranks an import, "maybe" outranks an import',
