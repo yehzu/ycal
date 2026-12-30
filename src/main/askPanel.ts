@@ -18,7 +18,7 @@ const LINK = 'https://ask.invalid/';
 
 const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-const panels = new WeakSet<BrowserWindow>();
+const panels = new Map<BrowserWindow, number>();   // → its place, from the top
 /** Not a window of the app proper: with only this open, the calendar is closed. */
 export function isAskPanel(win: BrowserWindow): boolean { return panels.has(win); }
 
@@ -52,12 +52,16 @@ export function showAskPanel(opts: {
   onFailed: (why: string) => void;
 }): AskPanel | null {
   let win: BrowserWindow;
+  let slot = 0;
+  while ([...panels.values()].includes(slot)) slot++;
   try {
     const area = electron.screen.getDisplayNearestPoint(electron.screen.getCursorScreenPoint()).workArea;
     win = new BrowserWindow({
       type: 'panel',   // clicked without bringing yCal forward
       width: WIDTH, height: HEIGHT,
-      x: area.x + area.width - WIDTH - MARGIN, y: area.y + MARGIN,
+      x: area.x + area.width - WIDTH - MARGIN, 
+      // Below one already there: a double click must not answer both.
+      y: area.y + MARGIN + slot * (HEIGHT + 8),
       show: false, frame: false, transparent: true, hasShadow: true,
       resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
       skipTaskbar: true, acceptFirstMouse: true, focusable: false,
@@ -72,12 +76,13 @@ export function showAskPanel(opts: {
     console.error('[askPanel] no window', e);
     return null;
   }
-  panels.add(win);
+  panels.set(win, slot);
   let over = false;
   const close = (): void => {
     if (over) return;
     over = true;
     clearInterval(timer);
+    panels.delete(win);
     if (!win.isDestroyed()) win.destroy();
     opts.onClosed();
   };

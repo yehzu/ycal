@@ -865,7 +865,8 @@ function onSystemSuspend(): void {
     if (s.state === 'recording') void stopRecording(id, 'system-suspend');
   }
   // Cancel any pending "start" confirmations the user wasn't around to
-  // answer; we'd just re-notify them on wake otherwise.
+  // answer; we'd just re-notify them on wake otherwise. A question on screen
+  // stays: a room meeting is asked about only once.
   pendingConfirm.clear();
 }
 
@@ -1423,6 +1424,7 @@ async function tick(): Promise<void> {
     // feature, so we shouldn't keep "deferred-recording" state for
     // events the recorder no longer cares about.
     pendingConfirm.clear();
+    for (const q of [...openQuestions.values()]) q.close();
     return;
   }
   if (!scriptsInstalled()) return;
@@ -1579,6 +1581,7 @@ async function tick(): Promise<void> {
   for (const [id, p] of pendingConfirm) {
     const end = Date.parse(p.event.end);
     if (Number.isFinite(end) && now >= end) {
+      openQuestions.get(id)?.close();
       pendingConfirm.delete(id);
       skipped.add(id);
     }
@@ -1638,10 +1641,20 @@ async function handleMeetSignal(
   // clears nothing (trackTabAbsence).
   const absence = trackTabAbsence(meetTabsAbsentSince, observeTabs(signal), Date.now());
   meetTabsAbsentSince = absence.absentSince;
-  if (absence.gone && (meetSkipLogged.size > 0 || roomModeEndedCodes.size > 0)) {
-    rlog(`no Meet tab for ${Math.round((Date.now() - (absence.absentSince ?? Date.now())) / 1000)}s — forgetting ${roomModeEndedCodes.size} ended room(s)`);
+  // A Zen / Firefox tab behind another one leaves no trace in the signal: ask
+  // for the ended rooms by name, or coming back to one would record it again.
+  // Only those asked about are forgotten: one may end meanwhile.
+  const closed: string[] = [];
+  if (absence.gone) {
+    for (const code of [...roomModeEndedCodes.keys()]) {
+      if (await probeMeetCodeOpen(code, { firefox: true }) === false) closed.push(code);
+    }
+    if (closed.length < roomModeEndedCodes.size) meetTabsAbsentSince = null;   // asked again after another debounce
+  }
+  if (absence.gone && (meetSkipLogged.size > 0 || closed.length > 0)) {
+    rlog(`no Meet tab for ${Math.round((Date.now() - (absence.absentSince ?? Date.now())) / 1000)}s — forgetting ${closed.length} ended room(s)`);
     meetSkipLogged.clear();
-    roomModeEndedCodes.clear();
+    for (const code of closed) roomModeEndedCodes.delete(code);
     rememberOnDisk();
   }
   for (const code of signal.roomTab?.frontCodes ?? []) roomFrontSeen.set(code, Date.now());
@@ -1708,7 +1721,7 @@ async function handleMeetSignal(
       if (s.state !== 'recording' || (s.room !== 'tab' && s.room !== 'prompt')) continue;
       const info = roomInfoFor(s.eventId);
       const promotion = judgeRoomPromotion({
-        sessionCode: s.meetCode, signalCode, micInCall: signal.micInCall,
+        sessionCode: s.meetCode, signalCode: signalCode ?? signal.fileRoom, micInCall: signal.micInCall,
         since: info.micSince ?? null, now: Date.now(),
       });
       info.micSince = promotion.since;
@@ -1717,6 +1730,8 @@ async function handleMeetSignal(
       info.micSince = null;
       info.handoverAt = undefined;
       s.room = undefined;
+      // Zen / Firefox: from here on only a title can say the call moved on.
+      if (!signalCode) roomUnconfirmed.add(s.eventId);
       roomTabGoneSince.delete(s.eventId);
       persistRecordingMeta(s);
       rlog(`${info.origin} session ${s.eventId} — browser has held the mic in room ${s.meetCode} for the debounce, now following the mic`);
@@ -1898,7 +1913,7 @@ async function handleMeetSignal(
       // recording that lost it minutes after starting, tab still open and
       // event still running, went from the green room into Companion mode —
       // it carries on as a room session (judgeMicReleased has the rule).
-      if (signal.micInCall === false && s.room !== 'tab') {
+      if ((signal.micInCall === false || roomTab?.hidden) && s.room !== 'tab') {
         const presence = sampleUserPresence();
         const verdict = judgeMicReleased({
           origin: info.origin,
@@ -1938,13 +1953,17 @@ async function handleMeetSignal(
           stoppedAny = true;
           continue;
         }
-        rlog(`mic released under ${id} — not a Companion-mode switch (selected=${roomTab?.activeCodes.join(',') || 'none'} idleState=${presence.idleState} ageSec=${Math.round((now - s.startedAt) / 1000)}); stopping`);
-        // Every room this recording stood for — its event's, and those seen
-        // or adopted for it — and nothing the detector merely found.
-        endedCallCodes.push(...sessionRoomCodes(s.meetCode, activeMeetKeysByEventId.get(id)));
-        void stopRecording(id, 'inMeet-false-mic-released');
-        stoppedAny = true;
-        continue;
+        // Out of sight, the mic closed: no proof the call was left. That is for
+        // the mic, the calendar and the grace below, as for any lost signal.
+        if (!roomTab?.hidden) {
+          rlog(`mic released under ${id} — not a Companion-mode switch (selected=${roomTab?.activeCodes.join(',') || 'none'} idleState=${presence.idleState} ageSec=${Math.round((now - s.startedAt) / 1000)}); stopping`);
+          // Every room this recording stood for — its event's, and those seen
+          // or adopted for it — and nothing the detector merely found.
+          endedCallCodes.push(...sessionRoomCodes(s.meetCode, activeMeetKeysByEventId.get(id)));
+          void stopRecording(id, 'inMeet-false-mic-released');
+          stoppedAny = true;
+          continue;
+        }
       }
       // The second look at a session a mic release moved into room mode.
       if (s.room === 'tab' && info.handoverAt !== undefined && !info.checkpointDone) {
@@ -2596,8 +2615,8 @@ function synthesizeMeetEvent(signal: MeetSignal): CalendarEvent {
 // pendingConfirm so subsequent polls don't ask again — one shot per event.
 //
 // Not a notification: a Focus sends those straight to Notification Center,
-// and without one the silent banner is gone in seconds. 32 questions in a
-// row went unanswered that way. It is the fallback if no window opens.
+// and without one the silent banner is gone in seconds. It is the fallback
+// if no window opens.
 //
 // `onStart` replaces what the Start button does (default: record the
 // event). `neverAutoStart` is for a caller that must not record without an
@@ -2607,10 +2626,20 @@ function askToStart(
   event: CalendarEvent,
   opts: { onStart?: () => void; neverAutoStart?: boolean } = {},
 ): { close(): void } | null {
-  const start = opts.onStart ?? ((): void => { void startRecording(event); });
+  // Answered a while later, perhaps: not once the event is over, nor beside
+  // another recording. (The room prompt's onStart checks the same.)
+  const start = opts.onStart ?? ((): void => {
+    const may = mayStartFromPrompt([...recordings.values()], event.id);
+    if (Date.now() < Date.parse(event.end) && may === 'ok') { void startRecording(event); return; }
+    skipped.add(event.id);
+    rlog(`askToStart(${event.id}) Start ignored — ${may === 'ok' ? 'the event is over' : may}`);
+    if (may !== 'ok') notify('yCal · not started', `${event.title || 'Meeting'} — another recording is running or being processed`);
+  });
   pendingConfirm.set(event.id, { event, notifiedAt: Date.now() });
   const time = new Date(event.start).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   openQuestions.get(event.id)?.close();
+  let fallback: Notification | null = null;
+  const question = { close: (): void => { panel?.close(); fallback?.close(); openQuestions.delete(event.id); } };
   const panel = showAskPanel({
     title: event.title || 'Meeting',
     detail: `Started ${time} · not being recorded`,
@@ -2621,12 +2650,15 @@ function askToStart(
       if (answer === 'start') start();
       else skipped.add(event.id);
     },
-    onClosed: () => { if (openQuestions.get(event.id) === panel) openQuestions.delete(event.id); },
-    onFailed: (why) => { rlog(`askToStart(${event.id}) window failed (${why}) — asking with a notification`); askByNotification(event, start, opts.neverAutoStart === true); },
+    onClosed: () => { if (openQuestions.get(event.id) === question) openQuestions.delete(event.id); },
+    onFailed: (why) => { rlog(`askToStart(${event.id}) window failed (${why}) — asking with a notification`); fallback = askByNotification(event, start, opts.neverAutoStart === true); if (fallback) openQuestions.set(event.id, question); },
   });
-  if (!panel) return askByNotification(event, start, opts.neverAutoStart === true);
-  openQuestions.set(event.id, panel);
-  return panel;
+  if (!panel) {
+    fallback = askByNotification(event, start, opts.neverAutoStart === true);
+    if (!fallback) return null;
+  }
+  openQuestions.set(event.id, question);
+  return question;
 }
 
 function askByNotification(event: CalendarEvent, start: () => void, neverAutoStart: boolean): Notification | null {

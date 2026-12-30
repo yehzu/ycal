@@ -30,7 +30,10 @@ const LEFT = 'inMeet-false-mic-released', EARLY = 'mic-released-early', GONE = '
 // step: [until minute, what changes at its beginning, recording at its end?, { asks }]
 // What changes carries over to the next step:
 //   tabs — Zen's tabs ('meet', 'next', 'docs'); on — the one in front; app — the frontmost app
-//   mic — a browser holds it; file — the session file: 'ok', 'broken', 'gone'
+//   mic — a browser holds it; file — the session file: 'ok', 'broken', 'locked', 'gone'
+//   chrome — the room of a Chrome tab in front ('' = none; not running unless given)
+//   stop — stopped by hand; off — auto-record switched off
+//   sleep — the Mac sleeps and wakes
 //   click — answer the question. asks — how many are on screen at the step's end.
 const JOINED = [0, { tabs: ['docs', 'meet'], on: 'meet', mic: true }, true];
 const SCENARIOS = {
@@ -57,13 +60,59 @@ const SCENARIOS = {
     name: 'into Companion mode with another tab in front: stops for now, and records again once the tab is back in front',
     steps: [JOINED, [2, { mic: false, on: 'docs' }, false], [6, { on: 'meet' }, true]], starts: ['ev', 'ev'], stops: [EARLY],
   },
+  handStop: {
+    name: 'stopped by hand, another tab in front for a while, then back: not recorded again',
+    steps: [JOINED, [1, { mic: false }, true], [10, {}, true], [11, { stop: true }, false], [15, { on: 'docs' }, false], [18, { on: 'meet' }, false]], starts: ['ev'], stops: ['manual-ipc'],
+  },
+  leftBack: {
+    name: 'the call left with its tab open, another tab in front, then back: not recorded again',
+    steps: [JOINED, [20, {}, true], [24, { mic: false }, false], [28, { on: 'docs' }, false], [31, { on: 'meet' }, false]], starts: ['ev'], stops: [LEFT],
+  },
+  loading: {
+    name: 'one look before the page has the mic: an ordinary call, which stops when it is left',
+    steps: [[1, { tabs: ['meet'], on: 'meet' }, false], [20, { mic: true }, true], [24, { mic: false }, false]], starts: ['ev'], stops: [LEFT],
+  },
+  blip: {
+    name: 'a call out of sight, the mic gone for a moment: goes on',
+    steps: [JOINED, [10, {}, true], [11.4, { on: 'docs' }, true], [11.5, { mic: false }, true], [14, { mic: true }, true]], starts: ['ev'], stops: [],
+  },
+  chromeAgain: {
+    name: 'Chrome: its tab closed and opened again within the grace, another room open in Zen: one recording',
+    steps: [[0, { chrome: 'meet', tabs: ['docs', 'next'], on: 'docs', mic: true }, true], [10, {}, true], [12, { chrome: '', mic: false }, true], [14, { chrome: 'meet', mic: true }, true]],
+    starts: ['ev'], stops: [],
+  },
+  chromeClosed: {
+    name: 'Chrome: a Companion tab closed while Zen can\'t be read: stops',
+    steps: [[1, { chrome: 'meet', app: 'Google Chrome', file: 'gone' }, true], [10, {}, true], [14, { chrome: '', app: 'zen' }, false]], starts: ['ev'], stops: [GONE],
+  },
+  askOff: {
+    name: 'auto-record switched off while the question is up: gone',
+    steps: [[5, {}, false, { asks: 1 }], [8, { off: true }, false, { asks: 0 }]], starts: [], stops: [],
+  },
   nextOpen: {
     name: 'the next meeting\'s tab open behind: this one is recorded; a tab left behind another app since before does not start one',
     steps: [[1, { tabs: ['meet', 'next'], on: 'meet', app: 'Slack' }, false], [2, { app: 'zen' }, true], [20, {}, true]], starts: ['ev'], stops: [],
   },
+  thenNotes: {
+    name: 'Companion mode on screen for half a minute, then another tab in front: asks, and records again once the tab is back',
+    steps: [JOINED, [1, {}, true], [1.5, { mic: false }, true], [6, { on: 'docs' }, false, { asks: 1 }], [9, { on: 'meet' }, true, { asks: 0 }]], starts: ['ev', 'ev'], stops: [EARLY],
+  },
+  thenMic: {
+    name: 'Companion mode, then a call with the mic, still on past the event\'s end and its half hour: goes on',
+    steps: [[1, { tabs: ['meet'], on: 'meet' }, false], [3, {}, true], [6, { mic: true }, true], [100, {}, true]], starts: ['ev'], stops: [],
+  },
+  thenNext: {
+    name: 'the same, then straight into the next meeting with the mic held: a recording of its own',
+    next: true, steps: [[1, { tabs: ['meet'], on: 'meet' }, false], [3, {}, true], [6, { mic: true }, true], [60, {}, true], [66, { tabs: ['next'], on: 'next' }, true]],
+    starts: ['ev', 'nx'], stops: ['meet-room-changed'],
+  },
+  askSleep: {
+    name: 'the Mac asleep and awake again with the question up: still there',
+    steps: [[5, {}, false, { asks: 1 }], [6, { sleep: true }, false, { asks: 1 }], [15, {}, false, { asks: 1 }]], starts: [], stops: [],
+  },
   direct: {
     name: 'Companion mode without the mic ever held: recorded from the start',
-    steps: [[1, { tabs: ['meet'], on: 'meet' }, true], [30, {}, true]], starts: ['ev'], stops: [],
+    steps: [[1, { tabs: ['meet'], on: 'meet' }, false], [1.5, {}, true], [30, {}, true]], starts: ['ev'], stops: [],
   },
   broken: {
     name: 'the session file unreadable: unknown, not left — stops, but the question is asked, and Start records',
@@ -73,6 +122,10 @@ const SCENARIOS = {
   missing: {
     name: 'no session file at all: the same',
     steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'gone' }, true], [2, { mic: false }, false], [5, {}, false, { asks: 1 }]], starts: ['ev'], stops: [EARLY],
+  },
+  locked: {
+    name: 'a session file yCal may not open: the same',
+    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'locked' }, true], [2, { mic: false }, false], [5, {}, false, { asks: 1 }]], starts: ['ev'], stops: [EARLY], said: 1,
   },
   askSkip: {
     name: 'a meeting with no tab: asked in a window that stays; Skip closes it for good',
@@ -223,9 +276,17 @@ exit 0`);
   script(path.join(BIN, 'ffmpeg'), 'exit 1');
   script(path.join(BIN, 'pgrep'), '[ "$2" = zen ]');
   // Zen as macOS shows it: one window title, and which app is in front.
-  const TITLE = path.join(HOME, 'title'), FRONT = path.join(HOME, 'front');
+  const TITLE = path.join(HOME, 'title'), FRONT = path.join(HOME, 'front'), CHROME = path.join(HOME, 'chrome');
   script(path.join(BIN, 'osascript'), `case "$2" in
-  *'application "Google Chrome"'*|*'application "Arc"'*) echo "Application isn't running. (-600)" >&2; exit 1 ;;
+  *'application "Google Chrome"'*)
+    [ -f '${CHROME}' ] || { echo "Application isn't running. (-600)" >&2; exit 1; }
+    u=$(cat '${CHROME}')
+    case "$2" in
+      *'front|'*) [ -z "$u" ] || printf 'front|%s\\ntab|%s\\n' "$u" "$u" ;;
+      *'yes:chrome:'*) [ -n "$u" ] && echo "yes:chrome:$u" || echo no ;;
+      *) [ -n "$u" ] && echo yes || echo no ;;
+    esac ;;
+  *'application "Arc"'*) echo "Application isn't running. (-600)" >&2; exit 1 ;;
   *'frontmost is true'*) cat '${FRONT}' ;;
   *'whose name is "zen"'*) [ "$(cat '${FRONT}')" = zen ] && echo true || echo false; cat '${TITLE}' ;;
   *'yes:title:'*) t=$(cat '${TITLE}'); case "$t" in 'Meet - '*) echo "yes:title:$t" ;; *) echo no ;; esac ;;
@@ -239,13 +300,16 @@ esac`);
     status: 'confirmed', eventType: 'default', rsvp: 'accepted', meetUrl: `https://meet.google.com/${ROOM}`,
     attendees: [{ email: 'other@example.test', rsvp: 'accepted' }],
   }];
+  if (SCENARIOS[sc].next) {
+    events.push({ ...events[0], id: 'nx', title: 'Beta weekly', start: events[0].end, end: new Date(now + 120 * MIN).toISOString(), meetUrl: URLS.next });
+  }
   const stub = (name, text) => { const f = path.join(STUB, name); fs.writeFileSync(f, text); return f; };
   const electron = stub('electron.mjs', `
 const noop = () => {};
 export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
 export class Notification { show() {} on() {} close() {} static isSupported() { return true; } }
 export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false };
-export const powerMonitor = { on: noop, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
+export const powerMonitor = { on: (n, f) => { (globalThis.__power ??= {})[n] = f; }, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
 export const shell = { openPath: async () => '', openExternal: async () => {} };
 export const screen = { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1000, height: 800 } }) };
 const shown = globalThis.__asks = new Set();
@@ -281,7 +345,7 @@ export function cachedEventSeries() { return null; }
 export function findEventAccount() { return 'acc-1'; }
 `),
   };
-  const code = await bundle({ entryPoints: [path.join(ROOT, 'src/main/meetRecorder.ts')] }, {
+  const code = await bundle({ stdin: { contents: "export * from './src/main/meetRecorder'; export { setUiSettings } from './src/main/settings';", resolveDir: ROOT, loader: 'ts' } }, {
     alias: { electron },
     plugins: [{ name: 'stubs', setup(b) { b.onResolve({ filter: /^\.\/(micUsage|calendar)$/ }, (a) => ({ path: stubs[a.path] })); } }],
   });
@@ -314,20 +378,26 @@ export function findEventAccount() { return 'acc-1'; }
   let writes = 0;
   const apply = () => {
     globalThis.__mic = zen.mic;
-    fs.writeFileSync(TITLE, zen.on === 'meet' ? 'Meet - Alpha weekly' : 'Secret page');
+    fs.writeFileSync(TITLE, { meet: 'Meet - Alpha weekly', next: 'Meet - Beta weekly' }[zen.on] ?? 'Secret page');
     fs.writeFileSync(FRONT, zen.app);
+    if (zen.chrome !== undefined) fs.writeFileSync(CHROME, zen.chrome && URLS[zen.chrome]);
     const f = path.join(BACKUPS, 'recovery.jsonlz4');
     if (zen.file === 'gone') { fs.rmSync(f, { force: true }); return; }
+    if (fs.existsSync(f)) fs.chmodSync(f, 0o600);
     fs.writeFileSync(f, mozLz4(zen.file === 'broken' ? `{${PAD}"${PRIVATE}` : session(zen)));
+    if (zen.file === 'locked') fs.chmodSync(f, 0);
     const at = new Date(now + ++writes * SEC);
     fs.utimesSync(f, at, at);
   };
   const live = () => MR.listRecordings().some((x) => x.state === 'recording' && x.audioFile);
   const seen = [];
   let at = null;
-  for (const [min, { click, ...change }, want] of SCENARIOS[sc].steps) {
+  for (const [min, { click, stop, off, sleep: nap, ...change }, want] of SCENARIOS[sc].steps) {
     Object.assign(zen, change);
     apply();
+    if (nap) { globalThis.__power.suspend(); globalThis.__power.resume(); }
+    if (stop) await MR.stopRecordingManual('ev');
+    if (off) MR.setUiSettings({ autoRecordMeetings: false });
     if (click) [...globalThis.__asks][0]?.click(click);
     // Every 10 s for the first four minutes, as in a call; then by the minute.
     const to = min * MIN;

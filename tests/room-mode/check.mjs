@@ -803,16 +803,16 @@ const CASES = [
 
   // ── Wiring (source-level): the recorder still routes through the rules ─
   ['the detector reports a mic-closed Meet tab instead of dropping it',
-    () => /if \(micInCall === false\) \{\s*const roomTab = await probeRoomTab\(tab\);\s*return \{ inMeet: false,[^}]*micInCall, roomTab, tabProbe: 'ok' \};/.test(DET),
+    () => /if \(micInCall === false\) \{\s*[\s\S]*?const roomTab = await probeRoomTab\(tab, firstLook\);[\s\S]*?return \{ inMeet: false,[^}]*micInCall, roomTab, tabProbe: 'ok' \};/.test(DET),
     true],
   ['a probe that could not look says so, and only the off-transition is marked as a call ending',
     () => [DET.includes("tabProbe: looked ? 'ok' : 'unknown'"), DET.split('leftCall: true').length - 1],
     [true, 1]],
   ['the ended-rooms table is cleared in one place, behind the absence tracker',
     () => [
-      REC.split('roomModeEndedCodes.clear()').length - 1,
+      REC.split('roomModeEndedCodes.delete(').length - 1,
       before(HANDLE, 'trackTabAbsence(meetTabsAbsentSince, observeTabs(signal)', 'if (absence.gone'),
-      before(HANDLE, 'if (absence.gone', 'roomModeEndedCodes.clear()'),
+      before(HANDLE, 'if (absence.gone', 'roomModeEndedCodes.delete('),
     ], [1, true, true]],
   ['room mode is considered only on the mic-closed branch, after the stops',
     () => LEFT_MEET.includes('if (roomTab) await considerRoomModeStart(ui, roomTab);')
@@ -831,12 +831,14 @@ const CASES = [
     true],
   ['a mic release stops a recording only through judgeMicReleased, and never a room session',
     () => {
-      const guard = LEFT_MEET.indexOf("if (signal.micInCall === false && s.room !== 'tab') {");
+      const guard = LEFT_MEET.indexOf("if ((signal.micInCall === false || roomTab?.hidden) && s.room !== 'tab') {");
       const stop = LEFT_MEET.indexOf("stopRecording(id, 'inMeet-false-mic-released')");
       return guard >= 0 && stop > guard
         && before(LEFT_MEET.slice(guard, stop), 'judgeMicReleased(', "if (verdict === 'revert' || verdict === 'handover') {")
         && LEFT_MEET.split("'inMeet-false-mic-released'").length - 1 === 1;
     }, true],
+  ['a Meet out of sight may become Companion mode; it is never by itself a call left',
+    () => before(LEFT_MEET, 'if (!roomTab?.hidden) {', "stopRecording(id, 'inMeet-false-mic-released')"), true],
   ['every automatic move into room mode announces itself with a Stop button',
     () => [
       before(LEFT_MEET, "if (verdict === 'revert' || verdict === 'handover') {", "if (back === 'tab') notifyRoomMode(s);"),
