@@ -1952,7 +1952,7 @@ async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
     emit(
       { command: 'recorder', action: 'rehome', dryRun, plans },
       getFormat(args),
-      () => plans.map((p) => `${p.eventId}: ${p.action}${p.owner ? ` → ${p.owner}` : ''}${p.mergedOn ? ` (the note in ${p.misplacedIn.join(', ')} is a merged one from ${p.mergedOn} — run this there)` : p.action === 'could-not-check' ? ' (Drive did not answer — try again)' : p.misplacedIn.length ? ` (remove from ${p.misplacedIn.join(', ')})` : ''}`).join('\n')
+      () => plans.map((p) => `${p.eventId}: ${p.action}${p.owner ? ` → ${p.owner}` : ''}${p.mergedOn ? ` (the note in ${p.misplacedIn.join(', ')} is a merged one from ${p.mergedOn} — run this there)` : p.notOurs ? ` (the note in ${p.notOurs.account} ${p.notOurs.mac ? `is from ${p.notOurs.mac}` : 'may be another Mac\'s'} — nothing is moved)` : p.action === 'could-not-check' ? ' (Drive did not answer — try again)' : p.misplacedIn.length ? ` (remove from ${p.misplacedIn.join(', ')})` : ''}`).join('\n')
         + (dryRun ? '' : '\nQueued in the app; see recorder.log (rehome / upload lines).'),
       io,
     );
@@ -2371,13 +2371,15 @@ COMMANDS
                             after retrying failed uploads. Flags: --dry-run
                             (report only), --reprocess (also queue recordings
                             with no transcript through the full pipeline,
-                            serially, inside the app).
+                            serially, inside the app). Another Mac's note
+                            is never written over.
   recorder rehome <eventId>...
                             Move an event's Drive archive to the account that
                             owns the event (re-upload the local recording
                             there, then delete other accounts' copies).
-                            A copy that is another Mac's merged note is never
-                            deleted: run this on the Mac that merged.
+                            Another Mac's note is never written over or
+                            deleted: with one there, or one it can't tell
+                            whose it is, nothing is moved. Run it on that Mac.
                             Flag: --dry-run.
 
 CALENDAR FILTERING

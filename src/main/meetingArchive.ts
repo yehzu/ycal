@@ -485,6 +485,9 @@ export interface UploadInput {
   beforeFirst?: () => Promise<void>;
   // The transcript's hash, when its times were moved to the recording's (`<base>.times.json`).
   realTimes?: string;
+  // Nobody asked for this note itself (rehome, backfill): it never goes over a
+  // note there that is not known to be this Mac's (archiveOwner), forced or not.
+  keepOthers?: OwnTakes;
   // Made from the event's Meet recording (MEET_IMPORT_ORIGIN). Such a take
   // has no capture of its own: no audioBytes is recorded, so the overwrite
   // guard never protects it from a real recording uploaded later.
@@ -665,6 +668,19 @@ export async function uploadMeetingArtifacts(input: UploadInput): Promise<Upload
   let forced = input.force || (!!input.asked && !(await archivedAfter(api, input.eventId, input.asked, localAudioBytes, input.ownTranscripts ?? [])));
   const others = (): Promise<OtherMacsNote | null> => otherMacsNote(input.eventId, input.accountId, { audioBytes: localAudioBytes, transcripts: input.ownTranscripts });
   if (forced && input.owed && !input.merged && (await others())?.known) forced = false;
+  if (input.keepOthers) {
+    // Listed after `drive` began: what another Mac writes from here on stops the upload.
+    const there = await archivedNow(input.eventId, input.accountId);
+    const other = there && await archiveOwner(input.eventId, there, input.keepOthers);
+    if (there && other) {
+      if (there.files.some((f) => ['transcript', 'summary'].includes(parseName(f.name)?.kind ?? ''))) {
+        const reason = other.known ? `the note on Drive is another Mac's (${other.hostname ?? 'it does not say which'})` : 'it can\'t be told which Mac the note on Drive is from';
+        rlog(`upload(${input.eventId}) skipped — ${reason}`);
+        return refusal(input, reason);
+      }
+      forced = false;   // only its recording is there: the bigger one stays, as ever
+    }
+  }
   if (input.merged && (!forced || input.mergeRun)) {
     const other = await others();
     if (other && !other.known) throw new NobodysNote();
@@ -1452,6 +1468,19 @@ export async function archivedNow(eventId: string, accountId: string | null): Pr
   }
   if (failed) throw failed;
   return null;
+}
+
+/** Is there a finished note of the event (transcript and summary) in any account? Throws when none was found and one can't be asked. */
+export async function archivedWhole(eventId: string): Promise<boolean> {
+  let failed: unknown = null;
+  for (const { id } of listAccounts()) {
+    try {
+      const kinds = (await filesOf(await apiFor(id), eventId)).map((f) => parseName(f.name)?.kind);
+      if (kinds.includes('transcript') && kinds.includes('summary')) return true;
+    } catch (e) { failed ??= e; }
+  }
+  if (failed) throw failed;
+  return false;
 }
 
 /** Has another of the user's accounts a note of the event too? Throws when one can't be asked. */

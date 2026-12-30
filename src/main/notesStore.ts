@@ -70,16 +70,14 @@ import {
   archiveOwner,
   removeArchived,
   type ArchivedNow,
-  type OwnTakes,
   cachedArchivePath,
   archivedTranscriptName,
 } from './meetingArchive';
 import { mergedNoteOfAnother } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
-import { textHash } from './textHash';
-import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir, uploadRunning } from './meetRecorder';
+import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, ownTakes, recordingsDir, uploadRunning } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
-import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, ownTranscripts, supersededTakes, takesOutside } from './recordingMerge';
+import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes, takesOutside } from './recordingMerge';
 import { mergedParts } from './mergeEditsStore';
 import { type MergeMark, mergesSeen } from '@shared/noteMerge';
 import { peekDeviceId } from './device';
@@ -531,17 +529,6 @@ function readFileSafe(p: string | null): string | null {
 // The overlay itself (per-key merge, clocks, tombstones) lives in
 // notesOverlayStore; re-exported so callers keep one Notes entry point.
 export { applyOverlayOps, getNotesOverlayFile, setNoteOverlay } from './notesOverlayStore';
-
-/** What this Mac has of the event: all its takes, whichever of them the note shows. */
-function ownTakes(eventId: string): OwnTakes & { count: number } {
-  const recs = listRecentRecordings(Infinity).filter((r) => r.eventId === eventId);
-  return {
-    count: recs.length,
-    audioBytes: recs.map((r) => r.sizeBytes).filter((n) => n > 0),
-    transcripts: [...new Set(recs.flatMap((r) => ownTranscripts(r.audioFile)))],
-    summaries: recs.map((r) => readFileSafe(r.summaryFile)).filter((t): t is string => t !== null).map(textHash),
-  };
-}
 
 // Permanently delete one meeting note across every layer that feeds the
 // Notes list, so a deleted (or garbage) recording actually disappears and
