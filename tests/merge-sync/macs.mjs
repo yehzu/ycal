@@ -51,6 +51,7 @@ const stubs = {
     export default { app, Notification, powerSaveBlocker, powerMonitor, shell, BrowserWindow, safeStorage, ipcMain };`,
   './auth': 'export const authClientForAccount = (a) => a;',
   './tokenStore': `const d = globalThis.__ycalMacs; const mk = (id) => ({ id, email: id + '@example.com' }); export const listAccounts = () => d.signedIn().map(mk); export const getAccount = (id) => (d.signedIn().includes(id) ? mk(id) : null); export const accountsFileReadable = () => true;`,
+  './meetImportDrive': 'export const markMeetImportDeclined = async (id) => { (globalThis.__ycalMacs.declined ??= []).push(id); };',
   './driveAppData': `const d = globalThis.__ycalMacs; const f = (k) => ({ id: k, name: k.split('|').at(-1), size: String(d.get(k).body.length), modifiedTime: d.get(k).at, createdTime: d.get(k).born });
     const h = async (op, n) => { d.calls.push(op + ' ' + n); if (d.down) throw new Error('offline'); await d.hook?.(op, n); };
     export class DriveAppDataAPI {
@@ -72,6 +73,8 @@ const built = await esbuild.build({
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   plugins: [{ name: 'stubs', setup(b) {
     b.onResolve({ filter: /^(electron|\.\/(auth|tokenStore|driveAppData))$/ }, (x) => (x.path === 'electron' || /(meetingArchive|meetRecorder|mergeSyncDrive|notesStore)\.ts$/.test(x.importer) ? { path: x.path, namespace: 'stub' } : undefined));
+    // Its own Drive client; what matters here is that it was told (drive.declined).
+    b.onResolve({ filter: /^\.\/meetImportDrive$/ }, (x) => (/notesStore\.ts$/.test(x.importer) ? { path: x.path, namespace: 'stub' } : undefined));
     b.onLoad({ filter: /.*/, namespace: 'stub' }, (x) => ({ contents: stubs[x.path], loader: 'js' }));
   } }],
 });
@@ -102,5 +105,5 @@ export const rows = async () => (await N.listNotesWithRemote()).notes;
 export const rowIds = async () => (await rows()).map((n) => n.eventId).sort().join();
 export const body = (n) => String(drive.get(n)?.body ?? '(none)');
 export const pendings = () => fs.readdirSync(REC).filter((n) => n.endsWith('.upload-pending.json')).map((n) => n.slice(16, -20));
-export const reset = () => { drive.clear(); clk = 0; drive.owner = null; drive.hook = drive.listing = drive.after = null; drive.untimed = false; drive.told = []; drive.away.clear(); for (const m of Object.keys(signed)) delete signed[m]; for (const m of Object.keys(names)) delete names[m]; drive.down = false; drive.calls.length = 0; time.off = 0; for (const m of ['A', 'B', 'C', 'D']) { on(m); for (const n of fs.readdirSync(REC)) fs.rmSync(path.join(REC, n), { force: true, recursive: true }); fs.rmSync(path.join(USERDATA, 'meeting-cache'), { recursive: true, force: true }); } on('A'); };
+export const reset = () => { drive.clear(); clk = 0; drive.owner = null; drive.hook = drive.listing = drive.after = null; drive.untimed = false; drive.told = []; drive.declined = []; drive.away.clear(); for (const m of Object.keys(signed)) delete signed[m]; for (const m of Object.keys(names)) delete names[m]; drive.down = false; drive.calls.length = 0; time.off = 0; for (const m of ['A', 'B', 'C', 'D']) { on(m); for (const n of fs.readdirSync(REC)) fs.rmSync(path.join(REC, n), { force: true, recursive: true }); fs.rmSync(path.join(USERDATA, 'meeting-cache'), { recursive: true, force: true }); } on('A'); };
 export const cleanup = () => fs.rmSync(HOME, { recursive: true, force: true });

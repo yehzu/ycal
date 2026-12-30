@@ -62,15 +62,24 @@ import {
   findAccountForArchive,
   readCachedMeta,
   fetchArchiveMeta,
-  deleteMeetingArchive,
+  archivedElsewhere,
+  archivedNow,
+  forgetCached,
+  recordedSince,
+  fromThisMac,
+  archiveOwner,
+  removeArchived,
+  type ArchivedNow,
+  type OwnTakes,
   cachedArchivePath,
   archivedTranscriptName,
 } from './meetingArchive';
 import { mergedNoteOfAnother } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
-import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir } from './meetRecorder';
+import { textHash } from './textHash';
+import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir, uploadRunning } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
-import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, supersededTakes, takesOutside } from './recordingMerge';
+import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, ownTranscripts, supersededTakes, takesOutside } from './recordingMerge';
 import { mergedParts } from './mergeEditsStore';
 import { type MergeMark, mergesSeen } from '@shared/noteMerge';
 import { peekDeviceId } from './device';
@@ -523,68 +532,108 @@ function readFileSafe(p: string | null): string | null {
 // notesOverlayStore; re-exported so callers keep one Notes entry point.
 export { applyOverlayOps, getNotesOverlayFile, setNoteOverlay } from './notesOverlayStore';
 
+/** What this Mac has of the event: all its takes, whichever of them the note shows. */
+function ownTakes(eventId: string): OwnTakes & { count: number } {
+  const recs = listRecentRecordings(Infinity).filter((r) => r.eventId === eventId);
+  return {
+    count: recs.length,
+    audioBytes: recs.map((r) => r.sizeBytes).filter((n) => n > 0),
+    transcripts: [...new Set(recs.flatMap((r) => ownTranscripts(r.audioFile)))],
+    summaries: recs.map((r) => readFileSafe(r.summaryFile)).filter((t): t is string => t !== null).map(textHash),
+  };
+}
+
 // Permanently delete one meeting note across every layer that feeds the
 // Notes list, so a deleted (or garbage) recording actually disappears and
 // stays gone:
 //   1. local recording files in ~/Recordings/yCal + its in-memory status
 //   2. the Drive appdata archive + the local meeting-cache
 //   3. the correction overlay entry in meeting-notes.json
-// Step 1 refuses while the recording is still in flight (returns an
-// error). Steps 2-3 are best-effort — if Drive is offline the local copy
-// is still removed and the row won't come back from the cache.
+// Step 1 refuses while the recording is still in flight (returns an error).
+//
+// Drive holds ONE note per event, shared by all the user's Macs. With a
+// recording of its own here, a Mac deletes there only what it can tell is its
+// own (archiveOwner): another Mac's note stays, with the edits (`keptOn`), and
+// so does one that can't be placed or asked about (`kept` says why;
+// `editsKept` = the note is gone, only the edits stay). With no
+// recording here the row IS the note on Drive, so that is what goes — again
+// only the files that were there when it was looked at (removeArchived).
+// `seen` = what the user was looking at: the time of the note on Drive for a row
+// that is only there (driveOnly.at), null for one with a recording here. The
+// list can be minutes old: a note that came since is not the one they meant.
 export async function deleteNote(
-  eventId: string, accountId?: string | null,
-): Promise<{ ok: boolean; removed: number; driveDeleted: number; keptOn?: string; error?: string }> {
+  eventId: string, accountId?: string | null, seen?: string | null,
+): Promise<{ ok: boolean; removed: number; driveDeleted: number; keptOn?: string; kept?: string; editsKept?: string; error?: string }> {
   // Deleting a merged note would leave the recordings behind it hidden with
   // nothing left to unmerge.
   const audio = localSourcesFor(eventId)?.audioFile;
   if (audio && isMergedRecord(audio)) {
     return { ok: false, removed: 0, driveDeleted: 0, error: `This note joins several recordings, so it can’t be deleted. Unmerge it first, then delete the ones you don’t want.` };
   }
-  // This Mac's own recording of an event another Mac merged: the note on
-  // Drive, and the edits, are the merged one's. Only the recording here goes.
-  let others: string | null = null, unclear = '';
-  if (audio) {
-    try {
-      const acct = accountId ?? await findAccountForArchive(eventId);
-      if (acct) {
-        const mark = await mergedNoteOfAnother(eventId, acct, { drive: syncDrive, deviceId: peekDeviceId(), now: Date.now, transcriptName: archivedTranscriptName });
-        // No mark, or only a claim: the note itself says whether it is a merged one.
-        others = mark ? mark.hostname || 'another Mac' : await mergedNoteThere(eventId, acct, audio);
-      }
-    } catch (e) { unclear = `Google Drive could not be checked, so what is there was left alone (${e instanceof Error ? e.message : String(e)})`; }
+  const own = ownTakes(eventId);
+  // They were asked about the note on Drive, not about a recording here.
+  if (own.count && typeof seen === 'string') {
+    return { ok: false, removed: 0, driveDeleted: 0, error: 'this Mac has a recording of it by now. Have another look, then delete it again' };
   }
+  // An upload of ours under way would put the note back.
+  const uploading = { ok: false, removed: 0, driveDeleted: 0, error: 'it is being uploaded to Google Drive right now. Try again when that is done' };
+  if (uploadRunning(eventId)) return uploading;
+  let there: ArchivedNow | null = null, others: string | null = null, kept = '';
+  try {
+    // Listed before anything is judged: what is written from here on is noticed.
+    there = await archivedNow(eventId, accountId ?? null);
+    const acct = accountId ?? there?.accountId;
+    if ((own.count || seen === null) && acct) {
+      const mark = await mergedNoteOfAnother(eventId, acct, { drive: syncDrive, deviceId: peekDeviceId(), now: Date.now, transcriptName: archivedTranscriptName });
+      // No mark, or only a claim: the note itself says whether it is a merged one.
+      others = mark ? mark.hostname || 'another Mac' : audio ? await mergedNoteThere(eventId, acct, audio) : null;
+      const owner = others || !there ? null : await archiveOwner(eventId, there, own);
+      if (owner?.known) others = owner.hostname?.replace(/\.local$/, '') || 'another Mac';
+      else if (owner) kept = 'it can’t be told which Mac all of it is from';
+    }
+  } catch (e) { kept = `Drive could not be checked (${e instanceof Error ? e.message : String(e)})`; }
+  if (!own.count && !kept) {
+    if (others) kept = `it was made on ${others}, and this Mac has no recording of it any more. Have another look, then delete it again`;
+    else if (seen && there && recordedSince(there, seen)) kept = 'the note on Drive changed since this list was made. Have another look, then delete it again';
+  }
+  if (kept && !own.count) return { ok: false, removed: 0, driveDeleted: 0, error: kept };
+  if (uploadRunning(eventId)) return uploading;   // begun while Drive was asked
   const local = deleteLocalRecording(eventId);
   if (!local.ok) {
     return { ok: false, removed: 0, driveDeleted: 0, error: local.error };
   }
-  if (others) return { ok: true, removed: local.removed, driveDeleted: 0, keptOn: others };
-  if (unclear) return { ok: true, removed: local.removed, driveDeleted: 0, error: unclear };
+  if (others) { forgetCached(eventId); return { ok: true, removed: local.removed, driveDeleted: 0, keptOn: others }; }
+  if (kept) return { ok: true, removed: local.removed, driveDeleted: 0, kept };
 
-  let driveDeleted = 0;
-  let error: string | undefined;
-  try {
-    const res = await deleteMeetingArchive(eventId, accountId ?? null);
-    driveDeleted = res.driveDeleted;
-    error = res.error;
-  } catch (e) {
-    error = e instanceof Error ? e.message : String(e);
-  }
+  if (!there) forgetCached(eventId);
+  const res = there ? await removeArchived(eventId, there) : { driveDeleted: 0, changed: false };
+  if (res.changed) kept = 'it is being uploaded to right now';
+  else if (res.error) kept = `Drive stopped answering (${res.error})`;
+  // As long as any of it is there, the edits stay.
+  if (kept) return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, kept };
 
-  // Drop the correction overlay so a re-record of the same event id starts
-  // clean (and the deleted note doesn't linger as a phantom overlay). The
-  // tombstone keeps a peer's stale copy from bringing it back.
-  try {
-    deleteNoteOverlay(eventId);
-  } catch (e) {
-    if (!error) error = e instanceof Error ? e.message : String(e);
-  }
   // Deleted means deleted: the Meet-recording importer must not bring it back.
   // In the background — it is a Drive round trip per account — and never for
   // an ad-hoc Meet (`meet-…`), which no calendar event carries a recording for.
   if (!isAdhocRecordingId(eventId)) void markMeetImportDeclined(eventId).catch(() => { /* best-effort */ });
 
-  return { ok: true, removed: local.removed, driveDeleted, error };
+  // The edits are the event's, whichever account its note is in.
+  try {
+    if (await archivedElsewhere(eventId, there?.accountId ?? null)) return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, kept: 'there is another note of this meeting, in this Google account or in another of yours' };
+  } catch (e) {
+    return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, editsKept: `another of your Google accounts could not be checked (${e instanceof Error ? e.message : String(e)})` };
+  }
+
+  // Drop the correction overlay so a re-record of the same event id starts
+  // clean (and the deleted note doesn't linger as a phantom overlay). The
+  // tombstone keeps a peer's stale copy from bringing it back.
+  let error: string | undefined;
+  try {
+    deleteNoteOverlay(eventId);
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
+  }
+  return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, error };
 }
 
 // Build a full structured note for one event. Reads local files first,
@@ -875,6 +924,8 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
     archives.map((a) => ({ eventId: a.eventId, accountId: a.accountId, hasTranscript: a.has.transcript, hasSummary: a.has.summary, transcriptAt: a.transcriptAt ?? null })),
     marks, new Set([...byEvent.keys(), ...hiddenMerged]), peekDeviceId(),
   );
+  // All of them: the list itself shows the 500 newest.
+  const here = new Set(listRecentRecordings(Infinity).map((r) => r.eventId));
   for (const a of archives) {
     if (hiddenMerged.has(a.eventId) || seen.hidden.has(a.eventId)) continue;
     const existing = byEvent.get(a.eventId);
@@ -923,6 +974,10 @@ export async function listNotesWithRemote(): Promise<{ notes: MeetingNoteSummary
       ...(sig.summaryHead ? { summaryHead: sig.summaryHead } : {}),
       ...(a.meta?.origin === MEET_IMPORT_ORIGIN ? { origin: MEET_IMPORT_ORIGIN } : {}),
       ...(seen.merged.has(a.eventId) ? { mergedOn: seen.merged.get(a.eventId)! } : {}),
+      ...(here.has(a.eventId) ? {} : { driveOnly: {
+        ...(a.modifiedAt ? { at: a.modifiedAt } : {}),
+        ...(a.meta?.hostname && a.meta.origin !== MEET_IMPORT_ORIGIN && !fromThisMac(a.meta) ? { from: a.meta.hostname.replace(/\.local$/, '') } : {}),
+      } }),
     });
   }
 
