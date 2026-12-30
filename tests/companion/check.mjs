@@ -196,6 +196,14 @@ const SCENARIOS = {
     name: '…in Chrome: the same question, and on until the tab is closed',
     noEvent: true, steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true }, true], [2, { mic: false, chrome: 'behind' }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [12, {}, true, { asks: 0 }], [16, { chrome: '' }, false, { asks: 0 }]], starts: ['meet'], stops: [GONE],
   },
+  chromeAlone: {
+    name: 'Chrome with neither Zen nor Firefox running: not taken for closed; asks, and goes on until the tab is closed',
+    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true, quit: true }, true], [2, { mic: false, chrome: 'behind' }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [20, {}, true, { asks: 0 }], [24, { chrome: '' }, false, { asks: 0 }]], starts: ['ev'], stops: [GONE],
+  },
+  adHocChromeAlone: {
+    name: '…and without a calendar event',
+    noEvent: true, steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true, quit: true }, true], [2, { mic: false, chrome: 'behind' }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [12, {}, true, { asks: 0 }], [16, { chrome: '' }, false, { asks: 0 }]], starts: ['meet'], stops: [GONE],
+  },
   twoLooks: {
     name: 'two looks at once while the session file is slow to answer: one question',
     grace: 0, steps: [JOINED, [1, {}, true], [2, { on: 'docs' }, true, { asks: 0 }], [6, { mic: false, slowZen: true }, true, { asks: 1 }]], starts: ['ev'], stops: [],
