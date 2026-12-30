@@ -277,6 +277,11 @@ export function pickEventForRoom(
 // calendar supplies what the browser can't: a title that is exactly one
 // event's stands for that event's room.
 
+/** How long before an event a recording may start and still be that event's. */
+const START_EARLY_MS = 15 * 60_000;
+/** The same when the window title is exactly the event's name. */
+const TITLE_EARLY_MS = 30 * 60_000;
+
 /** What a "Meet - …" window title says the meeting is called; null for any other title. */
 export function meetTitleSubject(title: string | null | undefined): string | null {
   const m = /^Meet\s*[-–]\s*(.+)$/s.exec((title ?? '').normalize('NFC').trim());
@@ -287,6 +292,9 @@ export function meetTitleSubject(title: string | null | undefined): string | nul
  * The one calendar event a window title names, in the window every activeMeet
  * start uses (15 min early to 60 min late). null when nothing on the calendar
  * has that title or two meetings share it.
+ *
+ * With none of that name in the window, one up to TITLE_EARLY_MS ahead will do:
+ * the exact name says more than the clock. Again only if it is the only one.
  */
 export function eventNamedByTitle(
   events: readonly CalendarEvent[],
@@ -295,12 +303,23 @@ export function eventNamedByTitle(
 ): CalendarEvent | null {
   const subject = meetTitleSubject(title);
   if (!subject) return null;
-  const named = events.filter((ev) => {
+  const named = (earlyMs: number): CalendarEvent[] => events.filter((ev) => {
     if (ev.rsvp === 'declined' || ev.allDay || !meetCodeOf(ev.meetUrl)) return false;
     if (ev.title.normalize('NFC').replace(/\s+/g, ' ').trim() !== subject) return false;
-    return now >= Date.parse(ev.start) - 15 * 60_000 && now <= Date.parse(ev.end) + 60 * 60_000;
+    return now >= Date.parse(ev.start) - earlyMs && now <= Date.parse(ev.end) + 60 * 60_000;
   });
-  return named.length === 1 ? named[0] : null;
+  let found = named(START_EARLY_MS);
+  if (found.length === 0) found = named(TITLE_EARLY_MS);
+  return found.length === 1 ? found[0] : null;
+}
+
+/**
+ * Did this recording begin before its event's ordinary window (only a title
+ * gets it that far ahead) and stop before the event did? Then its end says
+ * nothing about the meeting: "record?" may still be asked once that begins.
+ */
+export function endedAheadOfEvent(startedAt: number, eventStart: number | undefined, now: number): boolean {
+  return eventStart !== undefined && startedAt < eventStart - START_EARLY_MS && now < eventStart;
 }
 
 /**

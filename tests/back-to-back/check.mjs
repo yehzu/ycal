@@ -31,7 +31,7 @@ const built = await esbuild.build({
 const {
   blocksNewRecording, takeStillInPipeline, sessionRoomCodes, judgeMeetSwitch,
   switchWorthProbing, judgeMicOverrun, judgeCodeAdoption, pickSelectedRoomCode,
-  eventForMeetTitle, eventNamedByTitle, judgeTitleSwitch, meetTitleSubject, titleSwitchSince, TITLE_LOOK_GAP_MAX_MS,
+  endedAheadOfEvent, eventForMeetTitle, eventNamedByTitle, judgeTitleSwitch, meetTitleSubject, titleSwitchSince, TITLE_LOOK_GAP_MAX_MS,
   mayResumeQuitTake, mayStartAfterPick, settleWithin, pickEventForRoom, createSerialQueue,
   MEET_SWITCH_DEBOUNCE_MS, MEET_SWITCH_BACK_TTL_MS,
 } = await import(
@@ -84,6 +84,7 @@ const tsw = (over = {}) => judgeTitleSwitch({
 });
 const RECORDING = { eventId: 'evA', startedAt: NOW - 60 * MIN };
 const named = (events, title = 'Meet - Meeting B', now = NOW, current = RECORDING) => eventForMeetTitle(events, title, now, current)?.event.id ?? null;
+const startsAs = (events, title = 'Meet - Meeting B') => eventNamedByTitle(events, title, NOW)?.id ?? null;
 const pick = (events, code = B) => pickEventForRoom(events, code, NOW)?.id ?? null;
 
 // tick() at a mic-held recording's scheduled end, as wired: the switch
@@ -218,9 +219,20 @@ const CASES = [
     ['evB', null, null]],
   ['…and with no event for the recording, after it began',
     () => [NOW - 2 * MIN, NOW - MIN].map((startedAt) => named([event()], undefined, NOW, { eventId: 'meet-x', startedAt })), ['evB', null]],
-  ['which event a recording starts as: the one its title names, before its start too',
-    () => [eventNamedByTitle([event({ start: iso(NOW + 14 * MIN) })], 'Meet - Meeting B', NOW)?.id ?? null, eventNamedByTitle([event({ start: iso(NOW + 16 * MIN) })], 'Meet - Meeting B', NOW)],
-    ['evB', null]],
+  ['which event a recording starts as: the one its title names, 14, 15, 21 and 30 min before its start too; 31 → none',
+    () => [14, 15, 21, 30, 31].map((m) => startsAs([event({ start: iso(NOW + m * MIN) })])), ['evB', 'evB', 'evB', 'evB', null]],
+  ['21 min early with two meetings of that name → none',
+    () => startsAs([event({ start: iso(NOW + 21 * MIN) }), event({ id: 'twin', start: iso(NOW + 25 * MIN) })]), null],
+  ['21 min early with a title only close to the event\'s, or an event declined, all-day or without a Meet link → none',
+    () => [{ title: 'Meeting B2' }, { rsvp: 'declined' }, { allDay: true }, { meetUrl: null }].map((o) => startsAs([event({ start: iso(NOW + 21 * MIN), ...o })])), [null, null, null, null]],
+  ['within 15 min as before: another of that name 21 min ahead changes nothing, two within it → none',
+    () => [startsAs([event({ start: iso(NOW + 5 * MIN) }), event({ id: 'later', start: iso(NOW + 21 * MIN) })]),
+      startsAs([event({ start: iso(NOW + 5 * MIN) }), event({ id: 'twin', start: iso(NOW + 10 * MIN) }), event({ id: 'later', start: iso(NOW + 21 * MIN) })])], ['evB', null]],
+  ['a room code alone still gets 15 min',
+    () => [15, 21].map((m) => pickEventForRoom([event({ start: iso(NOW + m * MIN) })], B, NOW)?.id ?? null), ['evB', null]],
+  ['a take that began over 15 min early and ended before its event says nothing about it; any other does',
+    () => [endedAheadOfEvent(NOW - 21 * MIN, NOW, NOW - 19 * MIN), endedAheadOfEvent(NOW - 21 * MIN, NOW, NOW), endedAheadOfEvent(NOW - 15 * MIN, NOW, NOW - 10 * MIN), endedAheadOfEvent(NOW, undefined, NOW)],
+    [true, false, false, false]],
   ['looks at a title: one wait while they follow each other, a new one after a long time without any',
     () => [TITLE_LOOK_GAP_MAX_MS, TITLE_LOOK_GAP_MAX_MS + 1].map((gap) => titleSwitchSince({ since: NOW - 5 * MIN, lastSeenAt: NOW - gap }, NOW)).concat(titleSwitchSince(null, NOW)),
     [NOW - 5 * MIN, null, null]],
