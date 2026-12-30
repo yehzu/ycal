@@ -4867,17 +4867,19 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       return [];
     }
     if (res.otherWriter) throw new Error(OTHER_WRITER);   // what is there now is not ours to complete
-    // Nor is it when none of our files got through: the note there is whosever it
-    // was, and note.json below would sit beside another Mac's transcript.
-    if (Object.keys(res.uploaded).length === 0 && Object.keys(res.errors).length > 0) throw new Error(`nothing got through: ${JSON.stringify(res.errors).slice(0, 400)}`);
     // Push the structured note.json sidecar (the Notes view's source of
     // truth) alongside the trio when post-meet.sh emitted one. Best-effort
     // — a missing or unreadable note.json just means the Notes view falls
-    // back to parsing summary.md on this + other Macs.
+    // back to parsing summary.md on this + other Macs. Not when our transcript
+    // or summary didn't get through: what is there may be another Mac's, and
+    // note.json would sit beside it. The retry sends all of it.
     const noteFile = input.audioFile.replace(/\.m4a$/, '.note.json');
-    const sidecar = fs.existsSync(noteFile) || !!res.uploaded.summary || (!input.summaryFile && awaitsOwnSummary(input.audioFile));
+    const textIsUp = !res.errors.transcript && !res.errors.summary && (Object.keys(res.uploaded).length > 0 || Object.keys(res.errors).length === 0);
+    const sidecar = textIsUp && (fs.existsSync(noteFile) || !!res.uploaded.summary || (!input.summaryFile && awaitsOwnSummary(input.audioFile)));
     if (sidecar && res.unchanged && !(await res.unchanged())) throw new Error(OTHER_WRITER);
-    if (fs.existsSync(noteFile)) {
+    if (!textIsUp) {
+      // Left to the retry.
+    } else if (fs.existsSync(noteFile)) {
       await uploadMeetingNoteSidecar(input.eventId, accountId, fs.readFileSync(noteFile, 'utf-8'));
     } else if (res.uploaded.summary) {
       await removeMeetingNoteSidecar(input.eventId, accountId);   // throws → pending, tried again

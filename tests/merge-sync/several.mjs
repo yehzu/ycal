@@ -23,23 +23,24 @@ const seenByC = async () => { on('C'); return rowIds(); };
 const missing = async () => { const ids = await seenByC(), t = body('meet__cal.transcript.txt'); return [...drive.keys()].map((n) => /^meet__(meet-\w+)\.meta/.exec(n)?.[1]).filter((x) => x && !ids.includes(x) && !(t.startsWith('[merged') && t.includes(`__${x}`))); };
 const MIN = 60_000;
 
-// ── none of an upload's files got through ────────────────────────────────
+// ── the text of an upload did not get through ────────────────────────────
 {
-  // note.json, which Notes shows first, goes up after the other files: with none of those through it must not go either.
-  const NOTE = 'meet__cal.note.json', all = () => [...new Set(['transcript.txt', 'summary.md', 'note.json'].map(from))].join();
-  const recorded = (m, size) => { on(m); return take('1001', 'cal', { size, note: true }); };
-  const failing = (kinds, then) => { let n = 0; drive.hook = (op, name) => { if (op !== 'upsert' || !kinds.test(name)) return; if (++n === 2) then?.(); throw new Error('timeout'); }; };
-  const TEXT = /transcript|summary/;
-  for (const when of ['while this one is offline', 'before']) {
-    reset(); recorded('A', 1000); await retry(); const theirs = [...drive]; if (when !== 'before') drive.clear();
-    recorded('B', 1000); const back = () => { for (const [k, v] of theirs) drive.set(k, v); };
-    failing(TEXT, when === 'before' ? null : back); await retry(); drive.hook = null;
-    check(`another Mac's whole note got there ${when}, and none of this one's files did: its note.json is not written over, and the upload stays pending`, all() === 'mac-A' && pendings().length === 1, { transcript: body('meet__cal.transcript.txt'), note: body(NOTE), pending: pendings() });
+  // note.json, which Notes shows first, goes up after the other files: without this Mac's text there it must not go either.
+  const all = () => ['transcript.txt', 'summary.md', 'note.json'].map(from).join();
+  const recorded = (m, audio) => { on(m); fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: audio } })); return take('1001', 'cal', { size: 1000, note: true }); };
+  const failing = (kinds, then) => { let n = 0; drive.hook = (op, name) => { if (op !== 'upsert' || !kinds.test(name)) return; if (++n === 1) then?.(); throw new Error('timeout'); }; };
+  for (const audio of [false, true]) for (const when of ['while this one is offline', 'before']) for (const [what, kinds, there] of [
+    ['none of this one\'s files got through', /transcript|summary|audio/, 'mac-A,mac-A,mac-A'], ['this one\'s transcript and summary did not get through', /transcript|summary/, 'mac-A,mac-A,mac-A'], ['this one\'s transcript did not get through', /transcript/, 'mac-A,mac-B,mac-A']]) {
+    if (when !== 'before' && what !== 'none of this one\'s files got through') continue;   // seen by the check before each file
+    reset(); recorded('A', audio); await retry(); const theirs = [...drive]; if (when !== 'before') drive.clear();
+    recorded('B', audio); failing(kinds, when === 'before' ? null : () => { for (const [k, v] of theirs) drive.set(k, v); }); await retry(); drive.hook = null; const was = all(), pending = pendings().length;
+    await retry();
+    check(`another Mac's whole note got there ${when}${audio ? ', audio goes to Drive too' : ''}; ${what}: the other's note.json stays beside its transcript; the retry sends all of this one's`, was === there && pending === 1 && all() === 'mac-B,mac-B,mac-B' && pendings().length === 0, { was, pending, then: all() });
   }
-  reset(); recorded('B', 1000); failing(TEXT); await retry(); const nothing = drive.size === 0 && pendings().length === 1; drive.hook = null; await retry();
-  check('none of them got through and nobody else was there: nothing is on Drive; the retry sends all of it', nothing && all() === 'mac-B' && whole() === 'mac-B' && pendings().length === 0, { nothing, there: [...drive.keys()] });
-  reset(); recorded('B', 1000); failing(/transcript/); await retry(); drive.hook = null; const some = from('summary.md') === 'mac-B' && from('note.json') === 'mac-B' && pendings().length === 1;
-  check('one of them did: note.json goes with it, as before', some, { there: [...drive.keys()], pending: pendings() });
+  reset(); recorded('B', false); failing(/transcript|summary/); await retry(); const nothing = drive.size === 0 && pendings().length === 1; drive.hook = null; await retry();
+  check('none of them got through and nobody else was there: nothing is on Drive; the retry sends all of it', nothing && all() === 'mac-B,mac-B,mac-B' && whole() === 'mac-B' && pendings().length === 0, { nothing, there: [...drive.keys()] });
+  reset(); recorded('B', true); failing(/audio/); await retry(); drive.hook = null;
+  check('only the audio did not: note.json goes with the text, as before, and the upload stays pending', all() === 'mac-B,mac-B,mac-B' && pendings().length === 1, { there: [...drive.keys()], pending: pendings() });
 }
 
 // ── both merged the same event ───────────────────────────────────────────
