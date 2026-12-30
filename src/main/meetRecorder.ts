@@ -66,7 +66,7 @@ import { getIntentState, runIntentCommand } from './intentsStore';
 import { intentPromptBlockForEvent, seriesIdFromEventId, seriesRule } from '@shared/intents';
 import { createResummarizeBatch, type ResummarizeItem } from '@shared/resummarizeBatch';
 import {
-  OFF_DEBOUNCE_MS, type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
+  type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
   onMeetChange, probeMeetCodeOpen, probeMeetWindowTitles, probeRoomTabs, startMeetDetector, stopMeetDetector,
 } from './meetDetector';
 import { showAskPanel } from './askPanel';
@@ -83,7 +83,7 @@ import {
 } from './summaryRetrySweep';
 import {
   ROOM_OVERRUN_MAX_MS, type RoomEnded,
-  asksAfterEarlyRelease, findRoomModeEvent, initialEnds, judgeHandoverCheckpoint, judgeMicReleased,
+  OFF_DEBOUNCE_MS, asksAfterEarlyRelease, promptGoesOnAsCall, findRoomModeEvent, initialEnds, judgeHandoverCheckpoint, judgeMicReleased,
   findRoomHandOverEvent, judgeRoomHandOver, judgeRoomModeStart, judgeRoomOverrun,
   judgeRoomPrompt, judgeRoomPromotion, judgeRoomTabGone, mayStartFromPrompt, observeTabs, promptOpenFor,
   recoveredOriginalEndsAt, roomAutoStartAllowed, roomPromptBlockedNow, roomsClosedByLeaving,
@@ -1454,6 +1454,18 @@ async function tick(): Promise<void> {
     // the only automatic ceiling; otherwise the user stops them by hand.
     if (s.manual) continue;
     if (s.endsAt == null || now < s.endsAt) continue;
+
+    // Started from the question, and by now its call is on here with the mic:
+    // from here on it is that call, extended and ended like one.
+    const over = getMeetSignal();
+    if (s.room === 'prompt' && ui.recordingTrigger === 'activeMeet' && promptGoesOnAsCall({
+      inMeet: over.inMeet, micInCall: over.micInCall, source: over.source, signalCode: signalRoomCode(over), sessionCode: s.meetCode,
+    })) {
+      s.room = undefined;
+      if (!signalRoomCode(over)) roomUnconfirmed.add(id);
+      persistRecordingMeta(s);
+      rlog(`overrun(${id}) started from the question, its event is over and the browser holds the mic — now following the mic`);
+    }
 
     // Which rule decides (@shared/continuousRecording#overrunPath). A Meet
     // the detector follows is never stopped by its scheduled end alone —
@@ -2879,10 +2891,11 @@ async function startRecording(
   // a manual start on an already-ended event, would self-terminate early.
   // An activeMeet start is stopped by the detector or the overrun ceiling,
   // so ffmpeg gets that ceiling: event-duration + slack would cut the audio
-  // the moment an overrun extension ran past the slack.
+  // the moment an overrun extension ran past the slack. One started from the
+  // question may turn into such a call at its event's end.
   const maxSecs = manual
     ? MANUAL_MAX_SECS
-    : opts.activeMeet
+    : opts.activeMeet || opts.room === 'prompt'
     ? ACTIVE_MEET_MAX_SECS
     : Math.max(
         Math.ceil((remainingMs + STOP_SLACK_MS) / 1000),
@@ -3292,6 +3305,7 @@ async function stopRecording(
     const ask = asksAfterEarlyRelease({
       reason, nameless: roomGuessed && roomSessions.get(eventId)?.nameless === true,
       startedAt: status.startedAt ?? Date.now(), lostAt: lastThere,
+      eventStartsAt: roomSessions.get(eventId)?.eventStartsAt,
       eventEndsAt: status.accountId ? roomSessions.get(eventId)?.eventEndsAt : undefined, now: Date.now(),
     });
     eventLastStop.set(eventId, ask ? 'mic-released-early' : reason);
@@ -3306,7 +3320,10 @@ async function stopRecording(
   // Every stop starts the activeMeet cooldown — not just the inMeet=false
   // path, or a cap stop is followed by a restart seconds later.
   lastActiveMeetStopAt = Date.now();
-  if (LATCHING_STOP_REASONS.has(reason) && getMeetSignal().inMeet) {
+  // One started from the question never followed the Meet that is on now: that
+  // is another meeting, and must be recorded.
+  const notItsMeet = status.room === 'prompt' && reason === 'tick-endsAt-reached';
+  if (LATCHING_STOP_REASONS.has(reason) && getMeetSignal().inMeet && !notItsMeet) {
     activeMeetLatched = true;
     rlog(`activeMeet latched after ${reason} — no auto-start until the Meet signal drops`);
   }

@@ -358,6 +358,7 @@ export function findEventAccount() { return 'acc-1'; }
   globalThis.setTimeout = () => ({ unref() {}, ref() {} });
   MR.startMeetRecorder({ isDestroyed: () => true, webContents: { send() {} } });
   globalThis.setTimeout = later;
+  MR.resumePendingPostProcess();   // its look a minute in; no question is put before it
   const ticks = [...timers];
   const send = (title, { windows, code, tabs, unanswered = false, mic = true, tick = false, then } = {}) => {
     globalThis.__mic = mic;

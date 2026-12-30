@@ -130,6 +130,27 @@ export const ROOM_INCIDENTAL_STOP_REASONS: ReadonlySet<string> = new Set([
   'mic-released-early',
 ]);
 
+/** No Meet for this long, look after look, and the detector says the call is gone. */
+export const OFF_DEBOUNCE_MS = 90_000;
+
+/**
+ * A recording started from the "record?" question ends with its event. At that
+ * moment, is its own call on here, running over? Then it goes on as any call
+ * does. Another room is another meeting. In Zen and Firefox only a title says
+ * which; a wrong guess there is put right like any call's, once the calendar
+ * names the title as the next meeting's (judgeTitleSwitch).
+ */
+export function promptGoesOnAsCall(input: {
+  inMeet: boolean;
+  micInCall: boolean | null | undefined;
+  source: string | null | undefined;
+  signalCode: string | null | undefined;
+  sessionCode: string | null | undefined;
+}): boolean {
+  if (!input.inMeet || input.micInCall !== true || !input.sessionCode) return false;
+  return input.signalCode ? input.signalCode === input.sessionCode : input.source === 'title';
+}
+
 /** The stops that say "the mic was let go and no tab vouches for the call". */
 const CALL_LEFT_REASONS: ReadonlySet<string> = new Set([
   'inMeet-false-mic-released',
@@ -151,12 +172,15 @@ export function asksAfterEarlyRelease(input: {
   startedAt: number;
   /** When the call was last there. */
   lostAt: number;
+  eventStartsAt: number | undefined;
   /** The calendar event's real end; undefined for an ad-hoc Meet. */
   eventEndsAt: number | undefined;
   now: number;
 }): boolean {
   if (!input.nameless || !CALL_LEFT_REASONS.has(input.reason)) return false;
   if (input.eventEndsAt === undefined || !(input.now < input.eventEndsAt)) return false;
+  // Joined and left well before it: nothing says it is being attended.
+  if (input.eventStartsAt === undefined || input.now < input.eventStartsAt - ROOM_NEXT_EVENT_LEAD_MS) return false;
   return input.lostAt - input.startedAt < ROOM_HANDOVER_MAX_MS;
 }
 

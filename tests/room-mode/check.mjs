@@ -41,7 +41,7 @@ const {
   judgeRoomTabGone, judgeRoomOverrun, judgeRoomPrompt, roomPromptBlockedNow,
   roomStopIsDeliberate, recoveredOriginalEndsAt, targetedProbeVerdict, createSingleFlight,
   judgeRoomHandOver, findRoomHandOverEvent, promptOpenFor, mayStartFromPrompt,
-  unknownProbeLeftToTick, asksAfterEarlyRelease, roomAutoStartAllowed, settleWithin, ROOM_AUTO_START_MAX,
+  unknownProbeLeftToTick, asksAfterEarlyRelease, promptGoesOnAsCall, roomAutoStartAllowed, settleWithin, ROOM_AUTO_START_MAX,
   ROOM_HANDOVER_DEBOUNCE_MS, ROOM_NEXT_EVENT_LEAD_MS, ROOM_FRONT_EARLY_MS, ROOM_END_PROBE_RETRY_MS,
   emptyRecorderMemory, pruneRecorderMemory, parseRecorderMemory,
   ROOM_OVERRUN_MAX_MS, ROOM_TAB_GONE_DEBOUNCE_MS, ROOM_HANDOVER_MAX_MS,
@@ -907,8 +907,13 @@ const CASES = [
     () => bodyOf(REC, 'function askByNotification(').split('if (neverAutoStart) {').length - 1, 2],
   ['the mic let go within minutes in a browser that names no room: may be asked about; a named room, an ad-hoc Meet, a later release, another reason or an event that is over may not',
     () => {
-      const ask = (over) => asksAfterEarlyRelease({ reason: 'inMeet-false-mic-released', nameless: true, startedAt: NOW - 4.5 * MIN, lostAt: NOW - 1.5 * MIN, eventEndsAt: NOW + 30 * MIN, now: NOW, ...over });
-      return [ask({}), ask({ startedAt: NOW - 8.4 * MIN }), ask({ startedAt: NOW - 8.5 * MIN }), ask({ nameless: false }), ask({ eventEndsAt: undefined }), ask({ eventEndsAt: NOW }), ask({ reason: 'manual-ipc' }), ask({ reason: 'meet-room-changed' })];
+      const ask = (over) => asksAfterEarlyRelease({ reason: 'inMeet-false-mic-released', nameless: true, startedAt: NOW - 4.5 * MIN, lostAt: NOW - 1.5 * MIN, eventStartsAt: NOW - 10 * MIN, eventEndsAt: NOW + 30 * MIN, now: NOW, ...over });
+      return [ask({}), ask({ startedAt: NOW - 8.4 * MIN }), ask({ startedAt: NOW - 8.5 * MIN }), ask({ nameless: false }), ask({ eventEndsAt: undefined }), ask({ eventEndsAt: NOW }), ask({ reason: 'manual-ipc' }), ask({ reason: 'meet-room-changed' }), ask({ eventStartsAt: NOW + 5 * MIN }), ask({ eventStartsAt: NOW + 6 * MIN })];
+    }, [true, true, false, false, false, false, false, false, true, false]],
+  ['started from the question, at its event\'s end: goes on only as its own call with the mic held',
+    () => {
+      const on = (over) => promptGoesOnAsCall({ inMeet: true, micInCall: true, source: 'title', signalCode: null, sessionCode: ROOM, ...over });
+      return [on({}), on({ source: 'chrome', signalCode: ROOM }), on({ source: 'chrome', signalCode: OTHER }), on({ source: 'proc' }), on({ micInCall: false }), on({ micInCall: null }), on({ inMeet: false }), on({ sessionCode: undefined })];
     }, [true, true, false, false, false, false, false, false]],
   ['a room session at its event end extends through judgeRoomOverrun only, re-checking what it is after the probe',
     () => before(TICK, "s.room === 'tab'", "if (s.state !== 'recording' || s.room !== 'tab') continue;")

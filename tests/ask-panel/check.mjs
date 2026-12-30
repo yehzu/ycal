@@ -27,13 +27,14 @@ const LEFT = 'inMeet-false-mic-released', GONE = 'inMeet-false-targetedProbe-con
 
 // step: [until minute, what changes at its beginning, recording at its end?, questions on screen at its end]
 // What changes carries over to the next step:
-//   on — Zen's tab in front ('meet', 'docs'), or 'app': Meet's own app; app — the frontmost app; mic — a browser holds it
+//   on — Zen's tab in front ('meet', 'next', 'docs'), or 'app': Meet's own app; app — the frontmost app; mic — a browser holds it
 //   chrome — the room of a Chrome tab in front ('' = none, 'stuck' = no answer; not running unless given)
 //   stop — stopped by hand; auto — auto-record switched off or on
 //   sleep — the Mac sleeps and wakes; relaunch — yCal quits and starts again
 //   through — with slow: the processing of the first part is over
 //   late — the clock already there, nothing looked at since
 //   click — answer the first question
+//   hold — calendar reads begun now don't come back until letGo
 const JOINED = [0, { on: 'meet', mic: true }, true, 0];
 const SCENARIOS = {
   // ── Zen lets go of the mic within minutes ─────────────────────────────
@@ -46,6 +47,21 @@ const SCENARIOS = {
     name: '…and a stop by hand ends that one, and is not asked about',
     steps: [JOINED, [1, {}, true, 0], [6, { mic: false }, false, 1], [7, { click: 'start' }, true, 0], [20, { stop: true }, false, 0], [30, {}, false, 0]],
     starts: ['ev', 'ev'], stops: [LEFT, 'manual-ipc'],
+  },
+  thenNext: {
+    name: '…the next meeting joined two minutes before that end: recorded, as a recording of its own',
+    next: true, steps: [JOINED, [1, {}, true, 0], [6, { mic: false }, false, 1], [7, { click: 'start' }, true, 0], [58, {}, true, 0], [63, { on: 'next', mic: true }, true, 0], [80, {}, true, 0]],
+    starts: ['ev', 'ev', 'nx'], stops: [LEFT, 'meet-room-changed'],
+  },
+  thenNextNoLink: {
+    name: '…also when the first has no Meet of its own: it stops at its end, and the next is recorded',
+    next: true, noLink: true, steps: [[5, {}, false, 1], [6, { click: 'start' }, true, 0], [58, {}, true, 0], [64, { on: 'next', mic: true }, true, 0], [80, {}, true, 0]],
+    starts: ['ev', 'nx'], stops: [END],
+  },
+  runsOver: {
+    name: '…back on the mic and running over: goes on past the end, and stops when the call is left',
+    steps: [JOINED, [1, {}, true, 0], [6, { mic: false }, false, 1], [7, { click: 'start' }, true, 0], [40, { mic: true }, true, 0], [85, {}, true, 0], [92, { mic: false }, false, 0]],
+    starts: ['ev', 'ev'], stops: [LEFT, LEFT],
   },
   earlyHidden: {
     name: 'the same with another tab in front by then: stops after the usual grace, then asks',
@@ -105,6 +121,12 @@ const SCENARIOS = {
     name: '…also when yCal is started again meanwhile',
     slow: true, steps: [JOINED, [1, {}, true, 0], [6, { mic: false }, false, 0], [7, { relaunch: true }, false, 0], [10, {}, false, 0], [13, { through: true }, false, 1]],
     starts: ['ev'], stops: [LEFT],
+  },
+  // ── Asked just as a recording begins ──────────────────────────────────
+  startsMeanwhile: {
+    name: 'a recording begins while the calendar is being read for a question: the other meeting then is not asked about',
+    twin: true, steps: [[1.5, {}, false, 0], [4, { hold: true }, false, 0], [5, { hold: false, on: 'meet', mic: true }, true, 0], [6, { letGo: true }, true, 0]],
+    starts: ['ev'], stops: [],
   },
   // ── The window itself ─────────────────────────────────────────────────
   askSkip: {
@@ -260,7 +282,7 @@ async function child(sc) {
     rm -f '${STATE}'/"$2.pid" ;;
 esac
 exit 0`);
-  script(path.join(HOME, '.ycal', 'post-meet.sh'), `${slow ? `n=0; while [ ! -f '${THROUGH}' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done` : ':'}\nexit 1`);
+  script(path.join(HOME, '.ycal', 'post-meet.sh'), `${slow ? `n=0; while [ ! -f '${THROUGH}' ] && [ $n -lt 900 ]; do sleep 0.1; n=$((n+1)); done` : ':'}\nexit 1`);
   script(path.join(BIN, 'ffmpeg'), 'exit 1');
   // Zen as macOS shows it: one window title, and which app is in front.
   const TITLE = path.join(HOME, 'title'), FRONT = path.join(HOME, 'front'), CHROME = path.join(HOME, 'chrome');
@@ -288,6 +310,8 @@ esac`);
     attendees: [{ email: 'other@example.test', rsvp: 'accepted' }],
   }];
   if (SCENARIOS[sc].twin) events.push({ ...events[0], id: 'nx', title: 'Beta weekly', meetUrl: URLS.next });
+  if (SCENARIOS[sc].next) events.push({ ...events[0], id: 'nx', title: 'Beta weekly', start: events[0].end, end: new Date(now + 120 * MIN).toISOString(), meetUrl: URLS.next });
+  if (SCENARIOS[sc].noLink) events[0].meetUrl = null;
   const stub = (name, text) => { const f = path.join(STUB, name); fs.writeFileSync(f, text); return f; };
   const electron = stub('electron.mjs', `
 const noop = () => {};
@@ -332,7 +356,7 @@ export async function probeBrowserMic() { return globalThis.__mic; }
     './calendar': stub('calendar.mjs', `
 export function listAccountSummaries() { return [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }]; }
 export async function listAllCalendars() { return [{ id: 'cal-1', accountId: 'acc-1', summary: 'Me', selected: true, primary: true, color: '#000', accessRole: 'owner' }]; }
-export async function listEvents() { return { events: ${JSON.stringify(events)}, errors: [] }; }
+export async function listEvents() { if (globalThis.__hold) await new Promise((r) => (globalThis.__held ??= []).push(r)); return { events: ${JSON.stringify(events)}, errors: [] }; }
 export function cachedEventSeries() { return null; }
 export function findEventAccount() { return 'acc-1'; }
 `),
@@ -379,18 +403,20 @@ export function findEventAccount() { return 'acc-1'; }
   const zen = { on: 'docs', mic: false, app: 'zen' };
   const apply = () => {
     globalThis.__mic = zen.mic;
-    fs.writeFileSync(TITLE, { meet: 'Meet - Alpha weekly', app: 'Google Meet' }[zen.on] ?? 'Some page');
+    fs.writeFileSync(TITLE, { meet: 'Meet - Alpha weekly', next: 'Meet - Beta weekly', app: 'Google Meet' }[zen.on] ?? 'Some page');
     fs.writeFileSync(FRONT, zen.app);
     if (zen.chrome !== undefined) fs.writeFileSync(CHROME, zen.chrome && (URLS[zen.chrome] ?? zen.chrome));
   };
   const live = () => MR.listRecordings().some((x) => x.state === 'recording' && x.audioFile);
   const seen = [];
   let at = null;
-  for (const [min, { click, late, through, stop, auto, sleep: nap, relaunch, ...change }, want] of SCENARIOS[sc].steps) {
+  for (const [min, { click, late, through, stop, auto, sleep: nap, relaunch, hold, letGo, ...change }, want] of SCENARIOS[sc].steps) {
     Object.assign(zen, change);
     apply();
     if (relaunch) { ahead = at ?? 0; await launch(); }
     if (nap) { globalThis.__power.suspend(); globalThis.__power.resume(); }
+    if (hold !== undefined) globalThis.__hold = hold;
+    if (letGo) for (const r of globalThis.__held ?? []) r();
     if (stop) await MR.stopRecordingManual('ev');
     if (auto !== undefined) MR.setUiSettings({ autoRecordMeetings: auto });
     if (through) fs.writeFileSync(THROUGH, '');
