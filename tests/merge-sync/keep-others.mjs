@@ -72,6 +72,15 @@ for (const acct of ['acct2', 'acct']) {
   check('rehome half-way, then another Mac uploads: neither the sweep nor running it again touches that note', p.action === 'other-mac' && whole('acct2', f) && by('acct') === 'B', { p });
 }
 {
+  let n = 0, bad = [], did; const kinds = ['audio.m4a', 'meta.json'];
+  do {
+    start(); await mineIn('acct'); drive.calls.length = 0; const f = theirs(BIG);
+    did = await before(++n, () => put('acct2', f, kinds), () => MR.rehomeArchives(['cal']));
+    if (did && !whole('acct2', f, kinds)) bad.push([n, did]);
+  } while (did);
+  check(`rehome, another Mac has a bigger recording, no text yet, put there before each of ${n - 1} requests in turn: it is whole every time`, n > 15 && bad.length === 0, bad);
+}
+{
   start(); await mineIn('acct'); drive.away.add('acct2'); drive.hook = () => {}; const f = theirs(); const go = MR.rehomeArchives(['cal']); const [p] = await go; await settle(); drive.away.clear(); drive.hook = null;
   check('rehome, the right account does not answer: nothing deleted', p.action === 'could-not-check' && by('acct') === 'B' && f, { p });
 }
@@ -79,11 +88,11 @@ for (const acct of ['acct2', 'acct']) {
   start(); await mineIn('acct'); const [p] = await MR.rehomeArchives(['cal'], { dryRun: true }); await settle();
   check('rehome --dry-run writes nothing, here or on Drive', p.action === 'move' && by('acct') === 'B' && at('acct2') === '', { p });
 }
-{
+for (const gone of ['', '.m4a']) {
   start(); await mineIn('acct'); take('1101', 'late', { size: 9000 }); await retry(); const had = [...drive.keys()].filter((k) => k.includes('meet__late.')).length;
-  drive.hook = (op) => { if (op === 'upsert') { drive.hook = null; for (const n of fs.readdirSync(REC)) if (n.includes('__late.')) fs.rmSync(path.join(REC, n)); } };
+  drive.hook = (op) => { if (op === 'upsert') { drive.hook = null; for (const n of fs.readdirSync(REC)) if (n.includes(`__late${gone || '.'}`)) fs.rmSync(path.join(REC, n)); } };
   const ps = await MR.rehomeArchives(['cal', 'late']); await settle(); const now = [...drive.keys()].filter((k) => k.includes('meet__late.'));
-  check('rehome of two, the second recording is deleted while the first goes up: its note stays where it is', ps[1].action === 'move' && had === 4 && now.length === 4 && now.every((k) => !k.includes('|')) && by('acct2') === 'B', { ps, now });
+  check(`rehome of two, the second recording${gone && '\'s sound'} is deleted while the first goes up: its note stays where it is`, ps[1].action === 'move' && had === 4 && now.length === 4 && now.every((k) => !k.includes('|')) && by('acct2') === 'B', { ps, now });
 }
 
 // ── backfill ─────────────────────────────────────────────────────────────
@@ -144,6 +153,13 @@ for (const [what, size] of [['smaller', 5000], ['bigger', BIG * 2]]) {
   start(); const s = make(); let i = 0; drive.hook = () => { if (++i === 3) for (const n of fs.readdirSync(REC)) fs.rmSync(path.join(REC, n)); };
   await backfill(); drive.hook = null;
   check('backfill, the recording is deleted before its turn: nothing goes up', at('acct2') === '' && at('acct') === '' && s, { b: at('acct2') });
+}
+{
+  // Deleted in Finder: without it there is no size to compare.
+  start(); const s = make();
+  let i = 0; drive.hook = () => { if (++i === 3) fs.rmSync(file(s, 'm4a')); };
+  await backfill(); drive.hook = null;
+  check('backfill, only the recording\'s sound is deleted before its turn: nothing goes up', drive.size === 0 && i >= 3, { b: at('acct2') });
 }
 
 // ── what both leave alone ────────────────────────────────────────────────
