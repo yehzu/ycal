@@ -4,7 +4,7 @@
 // is keep every open tab's address in sessionstore-backups/recovery.jsonlz4,
 // rewritten within about 15 s of a change (src/main/firefoxTabs.ts finds it).
 //
-// Pure (tests/zen-tabs/check.mjs). Only Meet room codes leave this file.
+// Pure (tests/companion/check.mjs). Only Meet room codes leave this file.
 
 import { meetingPageCode } from './roomMode';
 
@@ -16,7 +16,9 @@ export interface SessionRooms {
 }
 
 const MAGIC = 'mozLz40\0';
-const MAX_BYTES = 256 * 1024 * 1024;
+/** Hundreds of tabs are a few MB; past these it is not worth stopping the app to read. */
+export const MAX_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_BYTES = 64 * 1024 * 1024;
 
 /** Mozilla's .jsonlz4: 8 bytes of magic, the length (LE32), one LZ4 block. Throws on anything else. */
 export function decodeMozLz4(file: Buffer): string {
@@ -63,22 +65,35 @@ interface SessionTab { entries?: Array<{ url?: string }>; index?: number; lastAc
  * Zen lists the tabs of every workspace, but its `selected` counts within the
  * current one. The browser's window titles say whether a Meet is on screen
  * (meetDetector.ts), and the time each tab was last looked at says which.
+ *
+ * Throws unless it reads as tabs with addresses: "no Meet open" ends a
+ * recording, so a format that changed must not pass for it. A file with no
+ * tab at all counts as none only if it says the windows were closed.
  */
 export function roomsOfSession(json: string): SessionRooms {
-  const { windows } = JSON.parse(json) as { windows?: Array<{ tabs?: SessionTab[] }> };
+  const { windows, _closedWindows: shut } = JSON.parse(json) as { windows?: Array<{ tabs?: SessionTab[] }>; _closedWindows?: unknown[] };
   if (!Array.isArray(windows)) throw new Error('session file has no windows');
+  if (windows.length === 0 && Array.isArray(shut) && shut.length > 0) return { codes: [], latest: null };
+  let addresses = 0;
   const codes = new Set<string>();
   let latest: string | null = null;
   let latestAt = -Infinity;
-  for (const tab of windows.flatMap((w) => w.tabs ?? [])) {
-    const entries = tab.entries ?? [];
-    // `index` counts from 1.
-    const url = entries[(tab.index ?? entries.length) - 1]?.url;
-    const code = url ? meetingPageCode(url) : null;
-    if (!code) continue;
-    codes.add(code);
-    const at = tab.lastAccessed ?? 0;
-    if (at > latestAt) { latest = code; latestAt = at; }
+  for (const { tabs } of windows) {
+    if (!Array.isArray(tabs)) throw new Error('session file has a window without tabs');
+    for (const { entries, index, lastAccessed: at } of tabs) {
+      if (!Array.isArray(entries)) throw new Error('session file has a tab without entries');
+      if (entries.length === 0) continue;   // not loaded yet
+      // `index` counts from 1.
+      const url = entries[(index ?? entries.length) - 1]?.url;
+      if (typeof url !== 'string') throw new Error('session file has a tab without an address');
+      addresses++;
+      const code = meetingPageCode(url);
+      if (!code) continue;
+      if (typeof at !== 'number') throw new Error('session file does not say when a tab was looked at');
+      codes.add(code);
+      if (at > latestAt) { latest = code; latestAt = at; }
+    }
   }
+  if (addresses === 0) throw new Error('session file has no tabs');
   return { codes: [...codes], latest };
 }

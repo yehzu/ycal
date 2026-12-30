@@ -25,23 +25,24 @@ const ROOT = path.resolve(path.dirname(SELF), '../..');
 const SEC = 1000, MIN = 60 * SEC;
 const ROOM = 'abc-defg-hij', NEXT = 'xyz-abcd-efg';
 const PRIVATE = 'https://private.example/secret-page';
-const LEFT = 'inMeet-false-mic-released', EARLY = 'mic-released-early', GONE = 'room-tab-gone';
+const LEFT = 'inMeet-false-mic-released', EARLY = 'mic-released-early', GONE = 'room-tab-gone', UNSEEN = 'room-handover-unseen';
 
 // step: [until minute, what changes at its beginning, recording at its end?, { asks }]
 // What changes carries over to the next step:
 //   tabs — Zen's tabs ('meet', 'next', 'docs'); on — the one in front; app — the frontmost app
 //   called — the Meet window's title; beside — it has a window of its own, behind
-//   mic — a browser holds it; file — the session file: 'ok', 'broken', 'locked', 'gone'
+//   mic — a browser holds it; file — the session file: 'ok', 'broken', 'renamed', 'empty', 'huge', 'locked', 'gone'
 //   chrome — the room of a Chrome tab in front ('' = none; not running unless given)
 //   stop — stopped by hand; off — auto-record switched off
 //   sleep — the Mac sleeps and wakes
+//   through — with slow: the processing of the first part is over
 //   late — the clock already there, nothing looked at since
 //   click — answer the first question. asks — how many are on screen at the step's end.
 const JOINED = [0, { tabs: ['docs', 'meet'], on: 'meet', mic: true }, true];
 const SCENARIOS = {
   companion: {
     name: 'green room, then Companion mode: recorded past the mic\'s release, behind other tabs and apps, until the tab is closed',
-    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [20, { app: 'Slack' }, true], [30, { on: 'meet', app: 'zen' }, true],
+    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [8, { on: 'docs' }, true], [14, { on: 'meet' }, true], [20, { on: 'docs' }, true], [26, { app: 'Slack' }, true], [30, { on: 'meet', app: 'zen' }, true],
       [40, {}, true], [43, { tabs: ['docs'], on: 'docs' }, false]],
     starts: ['ev'], stops: [GONE],
   },
@@ -61,6 +62,36 @@ const SCENARIOS = {
   notes: {
     name: 'into Companion mode with another tab in front: stops for now, and records again once the tab is back in front',
     steps: [JOINED, [2, { mic: false, on: 'docs' }, false], [6, { on: 'meet' }, true]], starts: ['ev', 'ev'], stops: [EARLY],
+  },
+  leftSoon: {
+    name: 'the call left within minutes, taken for Companion mode, its tab then out of sight: stops at the second look, asks, and coming back does not record',
+    steps: [JOINED, [5, {}, true], [8, { mic: false }, true], [16, { on: 'docs' }, true], [21, {}, false, { asks: 1 }], [25, { on: 'meet' }, false, { asks: 1 }]], starts: ['ev'], stops: [UNSEEN],
+  },
+  waited: {
+    name: 'the page left waiting for minutes, then a long call: stops when it is left, the tab still up',
+    steps: [[1, { tabs: ['meet'], on: 'meet' }, false], [4, {}, true], [24, { mic: true }, true], [27, { mic: false }, false], [32, { on: 'docs' }, false], [35, { on: 'meet' }, false]], starts: ['ev'], stops: [LEFT],
+  },
+  refreshed: {
+    name: 'Companion mode, the page loaded again and a minute or two with the mic: still Companion mode',
+    steps: [[1, { tabs: ['meet'], on: 'meet' }, false], [15, {}, true], [17.5, { mic: true }, true], [30, { mic: false }, true]], starts: ['ev'], stops: [],
+  },
+  changed: {
+    name: 'Zen\'s file in another format all at once: unknown, a recording under way goes on',
+    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [8, { on: 'docs', file: 'renamed' }, true], [9, { file: 'empty' }, true]], starts: ['ev'], stops: [], said: 1,
+  },
+  huge: {
+    name: 'Zen\'s file absurdly large: never opened, unknown',
+    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'huge' }, true], [2, { mic: false }, false], [5, {}, false, { asks: 1 }]], starts: ['ev'], stops: [EARLY], said: 1, reads: 0,
+  },
+  busy: {
+    name: 'Start pressed while the first part is still being processed: recorded once it is through',
+    slow: true, steps: [JOINED, [2, { mic: false, on: 'docs' }, false], [5, {}, false, { asks: 1 }], [5.2, { click: 'start' }, false, { asks: 1 }], [9, { through: true }, true, { asks: 0 }], [20, {}, true, { asks: 0 }]],
+    starts: ['ev', 'ev'], stops: [EARLY],
+  },
+  busyNo: {
+    name: '…or not, if that is taken back',
+    slow: true, steps: [JOINED, [2, { mic: false, on: 'docs' }, false], [5, {}, false, { asks: 1 }], [5.2, { click: 'start' }, false, { asks: 1 }], [5.4, { click: 'skip' }, false, { asks: 0 }], [9, { through: true }, false, { asks: 0 }]],
+    starts: ['ev'], stops: [EARLY],
   },
   handStop: {
     name: 'stopped by hand, another tab in front for a while, then back: not recorded again',
@@ -151,7 +182,8 @@ const SCENARIOS = {
   broken: {
     name: 'the session file unreadable: unknown, not left — stops, but the question is asked, and Start records',
     steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'broken' }, true], [2, { mic: false }, false], [5, {}, false, { asks: 1 }], [6, { click: 'start' }, true], [30, {}, true]],
-    starts: ['ev', 'ev'], stops: [EARLY], said: 1,
+    // Once per version of the file, not on every look.
+    starts: ['ev', 'ev'], stops: [EARLY], said: 1, reads: 5,
   },
   missing: {
     name: 'no session file at all: the same',
@@ -234,6 +266,12 @@ async function parent() {
   let accepted = 0;
   for (let n = 0; n < good.length; n++) if (!throws(() => decodeMozLz4(good.subarray(0, n)))) accepted++;
   check('cut short anywhere: refused', accepted === 0, `${accepted} lengths accepted`);
+  check('no tabs, or fields under other names: refused, not "no Meet open"', [
+    '{"windows":[]}', '{"windows":[{"tabs":[]}]}', '{"windows":[{"panes":[]}]}', '{"windows":[{"tabs":[{"pages":[]}]}]}', '{"windows":[{"tabs":[{"entries":[{"address":"x"}],"index":1}]}]}',
+    `{"windows":[{"tabs":[{"entries":[{"url":"${URLS.meet}"}],"index":1,"seen":5}]}]}`].every((t) => throws(() => roomsOfSession(t))));
+  check('every window closed, and the file says so: no Meet open', same(roomsOfSession('{"windows":[],"_closedWindows":[{"tabs":[]}]}'), { codes: [], latest: null }));
+  const claims = Buffer.from(good); claims.writeUInt32LE(0xffffffff, 8);
+  check('a length out of all proportion: refused before any memory is taken', throws(() => decodeMozLz4(claims)));
   check('another format: refused', throws(() => decodeMozLz4(Buffer.from('{"windows":[]}  '))) && throws(() => roomsOfSession('{"tabs":[]}')));
 
   const run = (sc) => new Promise((resolve) => {
@@ -260,12 +298,12 @@ async function parent() {
   await Promise.all(Array.from({ length: 11 }, async () => {
     for (let sc = todo.shift(); sc; sc = todo.shift()) results[sc] = await run(sc);
   }));
-  for (const [sc, { name, steps, starts, stops, said = 0 }] of Object.entries(SCENARIOS)) {
+  for (const [sc, { name, steps, starts, stops, said = 0, reads }] of Object.entries(SCENARIOS)) {
     const [res, err] = results[sc];
-    const want = { seen: steps.map(([, , rec, o]) => [rec, ...(o ? [o.asks] : [])]), starts, stops, leaked: false, ...(said ? { said } : {}) };
+    const want = { seen: steps.map(([, , rec, o]) => [rec, ...(o ? [o.asks] : [])]), starts, stops, leaked: false, ...(said ? { said } : {}), ...(reads !== undefined ? { reads } : {}) };
     const got = res && {
       seen: res.seen.map(([rec, asks], i) => [rec, ...(steps[i][3] ? [asks] : [])]),
-      starts: res.starts, stops: res.stops, leaked: res.leaked, ...(said ? { said: res.said } : {}),
+      starts: res.starts, stops: res.stops, leaked: res.leaked, ...(said ? { said: res.said } : {}), ...(reads !== undefined ? { reads: res.reads } : {}),
     };
     check(name, !err && same(got, want), `want ${JSON.stringify(want)}\n  got  ${err || JSON.stringify(got)}\n  ${res?.log.join('\n  ')}`);
   }
@@ -290,11 +328,12 @@ async function child(sc) {
     recorderContinuous: { graceSplit: true },
   } }));
   const script = (file, body) => fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const { slow } = SCENARIOS[sc], THROUGH = path.join(HOME, 'through');
   // The fake capture: a live pid and an audio file, as record-meet.sh leaves.
   script(path.join(HOME, '.ycal', 'record-meet.sh'), `case "$1" in
   start)
     f='${REC}'/"$(date +%Y-%m-%d_%H%M%S)__Meeting__$2.m4a"
-    printf 'audio' > "$f"
+    ${slow ? 'head -c 3000000 /dev/zero' : "printf 'audio'"} > "$f"
     echo "$2" >> '${CALLS}'
     nohup sleep 100 >/dev/null 2>&1 &
     echo $! > '${HOME}'/"$2.capture"
@@ -306,7 +345,7 @@ async function child(sc) {
     rm -f '${STATE}'/"$2.pid" ;;
 esac
 exit 0`);
-  script(path.join(HOME, '.ycal', 'post-meet.sh'), 'exit 1');
+  script(path.join(HOME, '.ycal', 'post-meet.sh'), `${slow ? `n=0; while [ ! -f '${THROUGH}' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done` : ':'}\nexit 1`);
   script(path.join(BIN, 'ffmpeg'), 'exit 1');
   script(path.join(BIN, 'pgrep'), '[ "$2" = zen ]');
   // Zen as macOS shows it: one window title, and which app is in front.
@@ -404,6 +443,9 @@ export function findEventAccount() { return 'acc-1'; }
   let timers = [];
   globalThis.setInterval = (fn, ms) => { const t = { fn, ms, unref() {}, ref() {} }; timers.push(t); return t; };
   globalThis.clearInterval = (t) => { timers = timers.filter((x) => x !== t); };
+  let reads = 0;
+  const { readFile } = fs.promises;
+  fs.promises.readFile = (f, ...a) => { if (String(f).endsWith('recovery.jsonlz4')) reads++; return readFile(f, ...a); };
   const MR = await import(file);
   if (MR.recordingsDir() !== REC) { console.error('STOP: recordings folder not switched'); process.exit(2); }
   // Their first looks, seconds after the start, are left out.
@@ -425,7 +467,9 @@ export function findEventAccount() { return 'acc-1'; }
     const f = path.join(BACKUPS, 'recovery.jsonlz4');
     if (zen.file === 'gone') { fs.rmSync(f, { force: true }); return; }
     if (fs.existsSync(f)) fs.chmodSync(f, 0o600);
-    fs.writeFileSync(f, mozLz4(zen.file === 'broken' ? `{${PAD}"${PRIVATE}` : session(zen)));
+    const renamed = () => session(zen).replaceAll('"entries"', '"pages"');
+    if (zen.file === 'huge') { fs.writeFileSync(f, ''); fs.truncateSync(f, 40 * 1024 * 1024); }
+    else fs.writeFileSync(f, mozLz4({ broken: `{${PAD}"${PRIVATE}`, renamed: renamed(), empty: `{${PAD}"windows":[]}` }[zen.file] ?? session(zen)));
     if (zen.file === 'locked') fs.chmodSync(f, 0);
     const at = new Date(now + ++writes * SEC);
     fs.utimesSync(f, at, at);
@@ -433,12 +477,13 @@ export function findEventAccount() { return 'acc-1'; }
   const live = () => MR.listRecordings().some((x) => x.state === 'recording' && x.audioFile);
   const seen = [];
   let at = null;
-  for (const [min, { click, late, stop, off, sleep: nap, ...change }, want] of SCENARIOS[sc].steps) {
+  for (const [min, { click, late, through, stop, off, sleep: nap, ...change }, want] of SCENARIOS[sc].steps) {
     Object.assign(zen, change);
     apply();
     if (nap) { globalThis.__power.suspend(); globalThis.__power.resume(); }
     if (stop) await MR.stopRecordingManual('ev');
     if (off) MR.setUiSettings({ autoRecordMeetings: false });
+    if (through) fs.writeFileSync(THROUGH, '');
     if (late) { at = late * MIN; ahead = at; }
     if (click) [...globalThis.__asks][0]?.click(click);
     // Every 10 s for the first four minutes, as in a call; then by the minute.
@@ -465,7 +510,7 @@ export function findEventAccount() { return 'acc-1'; }
   let starts = [];
   try { starts = fs.readFileSync(CALLS, 'utf8').trim().split('\n'); } catch { /* none */ }
   fs.writeFileSync(path.join(HOME, 'result.json'), JSON.stringify({
-    seen, starts,
+    seen, starts, reads,
     stops: lines.map((l) => /stopRecording\(\w+, reason=([\w-]+)\)/.exec(l)?.[1]).filter(Boolean),
     said: lines.filter((l) => l.includes('open tabs of zen could not be read')).length,
     leaked: [LOG, ...files(USERDATA), ...files(STATE)].filter((f) => fs.existsSync(f)).some((f) => fs.readFileSync(f, 'utf8').includes('private.example')),

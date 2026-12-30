@@ -130,6 +130,13 @@ export const ROOM_INCIDENTAL_STOP_REASONS: ReadonlySet<string> = new Set([
   'mic-released-early',
 ]);
 
+/**
+ * A handed-over session whose tab was on no screen at the second look: left,
+ * or taking notes in front of it. The room stays closed — coming back to a
+ * "You left" page must not record — but the event may be asked about.
+ */
+export const ROOM_UNSEEN_STOP = 'room-handover-unseen';
+
 export function roomStopIsDeliberate(reason: string): boolean {
   return !ROOM_INCIDENTAL_STOP_REASONS.has(reason);
 }
@@ -795,7 +802,7 @@ export function promptOpenFor(input: {
   lastStopReason: string | undefined;
 }): boolean {
   if (input.prompted || input.capturing) return false;
-  return input.lastStopReason === undefined || !roomStopIsDeliberate(input.lastStopReason);
+  return input.lastStopReason === undefined || input.lastStopReason === ROOM_UNSEEN_STOP || !roomStopIsDeliberate(input.lastStopReason);
 }
 
 // ── What must survive an app restart ────────────────────────────────────

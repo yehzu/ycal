@@ -82,7 +82,7 @@ import {
   sweepPendingSummaries,
 } from './summaryRetrySweep';
 import {
-  ROOM_OVERRUN_MAX_MS, type RoomEnded,
+  ROOM_HANDOVER_MAX_MS, ROOM_OVERRUN_MAX_MS, type RoomEnded,
   findRoomModeEvent, initialEnds, judgeHandoverCheckpoint, judgeMicReleased,
   findRoomHandOverEvent, judgeRoomHandOver, judgeRoomModeStart, judgeRoomOverrun,
   judgeRoomPrompt, judgeRoomPromotion, judgeRoomTabGone, mayStartFromPrompt, observeTabs, promptOpenFor,
@@ -491,6 +491,8 @@ interface RoomSessionInfo {
   // ROOM_HANDOVER_CHECK_MS later.
   handoverAt?: number;
   checkpointDone?: boolean;
+  // Zen / Firefox: when a session begun off a tab went on as a call.
+  callSince?: number;
 }
 const roomSessions = new Map<string, RoomSessionInfo>();
 function roomInfoFor(eventId: string): RoomSessionInfo {
@@ -1368,6 +1370,7 @@ function recoverInFlightRecordings(): void {
       if (typeof meta.eventStartsAt === 'number') info.eventStartsAt = meta.eventStartsAt;
       if (meta.origin === 'tab' || meta.origin === 'prompt') info.origin = meta.origin;
       if (typeof meta.handoverAt === 'number') info.handoverAt = meta.handoverAt;
+      if (typeof meta.callSince === 'number') info.callSince = meta.callSince;
       if (meta.checkpointDone === true) info.checkpointDone = true;
       roomSessions.set(eventId, info);
     } catch { /* meta missing on pre-recovery builds — keep defaults */ }
@@ -1733,6 +1736,7 @@ async function handleMeetSignal(
       // Zen / Firefox: from here on only a title can say the call moved on.
       // The one it has now is this meeting's, whatever the calendar calls it.
       if (!signalCode) {
+        info.callSince = Date.now();
         roomUnconfirmed.add(s.eventId);
         activeMeetKeysByEventId.set(s.eventId, [...new Set([...(activeMeetKeysByEventId.get(s.eventId) ?? []), ...startKeys])]);
       }
@@ -1920,7 +1924,9 @@ async function handleMeetSignal(
       if ((signal.micInCall === false || roomTab?.hidden) && s.room !== 'tab') {
         const presence = sampleUserPresence();
         const verdict = judgeMicReleased({
-          origin: info.origin,
+          // A page left waiting before the call looks like Companion mode at
+          // first; after minutes on the mic its release is the call's end.
+          origin: info.callSince !== undefined && info.origin === 'tab' && now - info.callSince > ROOM_HANDOVER_MAX_MS ? undefined : info.origin,
           meetCode: s.meetCode,
           tab: roomTab,
           presence,
@@ -1932,6 +1938,7 @@ async function handleMeetSignal(
         if (verdict === 'revert' || verdict === 'handover') {
           const back = verdict === 'revert' ? info.origin! : 'tab';
           info.origin = undefined;
+          info.callSince = undefined;
           s.room = back;
           if (back === 'tab') {
             // Either way the mic's release is ambiguous; look again later.
@@ -1974,12 +1981,14 @@ async function handleMeetSignal(
         const checkpoint = judgeHandoverCheckpoint({
           since: info.handoverAt,
           now,
-          selected: roomTab && s.meetCode ? roomTab.activeCodes.includes(s.meetCode) : null,
+          // No Meet on any screen, and the look worked: not selected. (A Zen
+          // tab behind another one shows up in no signal.)
+          selected: roomTab && s.meetCode ? roomTab.activeCodes.includes(s.meetCode) : signal.tabProbe === 'ok' ? false : null,
           presence: sampleUserPresence(),
         });
         if (checkpoint === 'stop') {
           rlog(`room session ${id} — ${Math.round((now - info.handoverAt) / 60_000)}min after the mic was released its tab is not selected or this Mac is locked; stopping`);
-          void stopRecording(id, 'room-handover-unconfirmed');
+          void stopRecording(id, roomTab ? 'room-handover-unconfirmed' : 'room-handover-unseen');
           stoppedAny = true;
           continue;
         }
@@ -2451,12 +2460,10 @@ async function promptForRoomMeetings(ui: UiSettings): Promise<void> {
         // Not while something is capturing, and not onto the status row of
         // an earlier take of this event that is still in the pipeline.
         const may = mayStartFromPrompt([...recordings.values()], ev.id);
-        if (may !== 'ok') {
-          rlog(`room prompt(${ev.id}) Start ignored — ${may === 'recording' ? 'something is already recording' : 'an earlier take of this event is still processing'}`);
-          if (may === 'same-event-busy') notify('yCal · not started', `${ev.title || 'Meeting'} — its earlier recording is still being processed`);
-          return;
-        }
-        void startRecording(ev, { room: 'prompt' });
+        const go = (): void => { void startRecording(ev, { room: 'prompt' }); };
+        if (may === 'same-event-busy') startWhenFree(ev, go);
+        else if (may === 'recording') rlog(`room prompt(${ev.id}) Start ignored — something is already recording`);
+        else go();
       },
     });
     if (shown) roomPromptNotifications.set(ev.id, shown);
@@ -2634,10 +2641,13 @@ function askToStart(
   // another recording. (The room prompt's onStart checks the same.)
   const start = opts.onStart ?? ((): void => {
     const may = mayStartFromPrompt([...recordings.values()], event.id);
-    if (Date.now() < Date.parse(event.end) && may === 'ok') { void startRecording(event); return; }
+    if (Date.now() < Date.parse(event.end)) {
+      if (may === 'ok') { void startRecording(event); return; }
+      if (may === 'same-event-busy') { startWhenFree(event, () => { void startRecording(event); }); return; }
+    }
     skipped.add(event.id);
     rlog(`askToStart(${event.id}) Start ignored — ${may === 'ok' ? 'the event is over' : may}`);
-    if (may !== 'ok') notify('yCal · not started', `${event.title || 'Meeting'} — another recording is running or being processed`);
+    if (may !== 'ok') notify('yCal · not started', `${event.title || 'Meeting'} — another recording is running`);
   });
   pendingConfirm.set(event.id, { event, notifiedAt: Date.now() });
   const time = new Date(event.start).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -2663,6 +2673,42 @@ function askToStart(
   }
   openQuestions.set(event.id, question);
   return question;
+}
+
+// Start was pressed while an earlier take of the same event is transcribed or
+// uploaded; its status row is taken until then. The answer is kept — it is
+// asked for only once — and the recording starts as soon as that is through.
+function startWhenFree(event: CalendarEvent, start: () => void): void {
+  const end = Date.parse(event.end);
+  rlog(`Start(${event.id}) waits — an earlier take of this event is still being processed`);
+  pendingConfirm.set(event.id, { event, notifiedAt: Date.now() });   // not asked about meanwhile
+  let over = false;
+  const close = (): void => {
+    if (over) return;
+    over = true;
+    clearInterval(timer);
+    if (openQuestions.get(event.id) === wait) openQuestions.delete(event.id);
+    pendingConfirm.delete(event.id);
+    panel?.close();
+  };
+  const wait = { close };
+  const timer = setInterval(() => {
+    const may = mayStartFromPrompt([...recordings.values()], event.id);
+    if (Date.now() < end && may === 'same-event-busy') return;
+    close();
+    if (Date.now() < end && may === 'ok') { start(); return; }
+    skipped.add(event.id);
+    rlog(`Start(${event.id}) dropped — ${may === 'recording' ? 'something is already recording' : 'the event is over'}`);
+  }, 2_000);
+  openQuestions.get(event.id)?.close();
+  openQuestions.set(event.id, wait);
+  const say = (): void => notify('yCal · starting soon', `${event.title || 'Meeting'} — once its earlier recording is processed`);
+  const panel = showAskPanel({
+    title: event.title || 'Meeting', detail: 'Recording starts once its first part is processed', waiting: true, until: end,
+    onAnswer: () => { close(); skipped.add(event.id); rlog(`Start(${event.id}) taken back`); },
+    onClosed: () => {}, onFailed: say,
+  });
+  if (!panel) say();
 }
 
 function askByNotification(event: CalendarEvent, start: () => void, neverAutoStart: boolean): Notification | null {

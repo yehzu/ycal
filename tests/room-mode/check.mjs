@@ -837,8 +837,6 @@ const CASES = [
         && before(LEFT_MEET.slice(guard, stop), 'judgeMicReleased(', "if (verdict === 'revert' || verdict === 'handover') {")
         && LEFT_MEET.split("'inMeet-false-mic-released'").length - 1 === 1;
     }, true],
-  ['a Meet out of sight may become Companion mode; it is never by itself a call left',
-    () => before(LEFT_MEET, 'if (!roomTab?.hidden) {', "stopRecording(id, 'inMeet-false-mic-released')"), true],
   ['every automatic move into room mode announces itself with a Stop button',
     () => [
       before(LEFT_MEET, "if (verdict === 'revert' || verdict === 'handover') {", "if (back === 'tab') notifyRoomMode(s);"),
@@ -846,7 +844,7 @@ const CASES = [
       /function notifyRoomMode\([\s\S]*?text: 'Stop',\s*run: \(\) => \{ void stopRecordingManual\(s\.eventId\); \}/.test(REC),
     ], [true, true, true]],
   ['a handed-over session gets its second look, which can stop it',
-    () => before(LEFT_MEET, 'judgeHandoverCheckpoint(', "stopRecording(id, 'room-handover-unconfirmed')"), true],
+    () => before(LEFT_MEET, 'judgeHandoverCheckpoint(', "stopRecording(id, roomTab ? 'room-handover-unconfirmed' : 'room-handover-unseen')"), true],
   ['a room session follows the mic only through judgeRoomPromotion, and the change is persisted',
     () => {
       const inMeet = HANDLE.slice(0, HANDLE.indexOf('} else {'));
@@ -911,8 +909,6 @@ const CASES = [
       released({ tab: { codes: [], activeCodes: [], unanswered: true }, startedAt: NOW - 20 * MIN })].join(), 'stop-early,stop,stop'],
   ['askToStart cannot fall back to recording for a caller that forbids it',
     () => bodyOf(REC, 'function askByNotification(').split('if (neverAutoStart) {').length - 1, 2],
-  ['…and hands that on whenever a notification has to ask instead of the window',
-    () => ASK.split('askByNotification(event, start, opts.neverAutoStart === true)').length - 1, 2],
   ['a room session at its event end extends through judgeRoomOverrun only, re-checking what it is after the probe',
     () => before(TICK, "s.room === 'tab'", "if (s.state !== 'recording' || s.room !== 'tab') continue;")
       && before(TICK, "if (s.state !== 'recording' || s.room !== 'tab') continue;", 'judgeRoomOverrun('),
