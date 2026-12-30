@@ -27,7 +27,7 @@ const LEFT = 'inMeet-false-mic-released', GONE = 'inMeet-false-targetedProbe-con
 
 // step: [until minute, what changes at its beginning, recording at its end?, questions on screen at its end]
 // What changes carries over to the next step:
-//   on — Zen's tab in front ('meet', 'next', 'docs'), or 'app': Meet's own app; app — the frontmost app; mic — a browser holds it
+//   on — Zen's tab in front ('meet', 'next', 'docs'), or 'app': Meet's own app; app — the frontmost app; mic — a browser holds it (null: can't tell)
 //   chrome — the room of a Chrome tab in front ('' = none, 'stuck' = no answer; not running unless given)
 //   stop — stopped by hand; auto — auto-record switched off or on
 //   sleep — the Mac sleeps and wakes; relaunch — yCal quits and starts again
@@ -62,6 +62,11 @@ const SCENARIOS = {
     name: '…and when the next is joined just after that end',
     next: true, steps: [JOINED, [1, {}, true, 0], [6, { mic: false }, false, 1], [7, { click: 'start' }, true, 0], [60.7, {}, false, 0], [62, { on: 'next', mic: true }, true, 0]],
     starts: ['ev', 'ev', 'nx'], stops: [LEFT, END],
+  },
+  micUnknownThen: {
+    name: '…but with no word on the mic, its own tab still up is not taken for a next meeting: the usual pause',
+    steps: [JOINED, [1, {}, true, 0], [6, { mic: false }, false, 1], [7, { click: 'start' }, true, 0], [58, {}, true, 0], [59, { mic: null }, true, 0], [62, {}, false, 0]],
+    starts: ['ev', 'ev'], stops: [LEFT, END],
   },
   runsOver: {
     name: '…back on the mic and running over: goes on past the end, and stops when the call is left',
