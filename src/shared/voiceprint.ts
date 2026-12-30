@@ -102,6 +102,7 @@ export const OWNER_ONLINE_MIN_HEARD = 0.7;
  *  user's from this likeness on. There: 87–94 % of the user's pieces, at most
  *  11 % of the others'. */
 export const OWNER_ONLINE_PIECE_MATCH = 0.45;
+/** … and the share of the pieces (0–1, not how many) that must be the user's. */
 export const OWNER_ONLINE_MIN_PIECES = 0.8;
 /** Share of a line a speaker's turn must hold for the line to be theirs. */
 export const OWNER_ONLINE_LINE_SHARE = 0.3;

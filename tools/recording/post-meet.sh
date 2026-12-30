@@ -1642,23 +1642,22 @@ if grep -q '"mode": "room"' "$speakers_json" 2>/dev/null; then
   } >> "$context_block_file"
 fi
 
-# [Me?] lines: mic segments the audio check judged to be the loudspeakers
-# heard again (see the merge). They are kept, so claude has to be told not
-# to credit them to the user.
-if grep -q '^\[[0-9:]*\] Me?:' "$transcript" 2>/dev/null; then
-  {
-    echo ""
-    echo "Note on [Me?] lines: these were picked up by the user's microphone but are PROBABLY the loudspeakers playing remote participants — usually a second, rougher copy of an adjacent [Other]/[SPKn] line. Do not attribute [Me?] lines to the user (\"You\" above): no decisions, action items or opinions from them. Use one only if it clearly adds something its neighbouring lines lack, and then treat the speaker as unknown."
-    echo ""
-  } >> "$context_block_file"
-fi
-
-# The user found among the remote speakers (diarize.py --owner-online): there a
-# [Me?] line can be the only copy, and people are written down twice.
+# [Me?] lines: claude has to be told not to credit them to the user. What else
+# they are depends on the recording, so it gets one of two notes, never both.
+# The user found among the remote speakers (diarize.py --owner-online): people
+# are written down twice, and a [Me?] line can be the only copy. Otherwise they
+# are mic segments the audio check judged to be the loudspeakers heard again
+# (see the merge).
 if grep -Eq '^owner online: SPK[0-9]+ is you ' "$speakers_log" 2>/dev/null; then
   {
     echo ""
-    echo "Note on this recording: the meeting room's own device was in the call as well, so the same words can appear twice in a row, from two microphones; count them once. Here a [Me?] line can be the only copy of what was said: use its content, but the speaker is unknown — do not attribute it to the user or to anyone by name."
+    echo "Note on this recording: the meeting room's own device was in the call as well, so the same words can appear twice in a row, from two microphones; count them once. A [Me?] line here is either such a second copy or the only copy of what was said: when no neighbouring line says the same, use its content. Either way its speaker is unknown — do not attribute it to the user (\"You\" above) or to anyone by name."
+    echo ""
+  } >> "$context_block_file"
+elif grep -q '^\[[0-9:]*\] Me?:' "$transcript" 2>/dev/null; then
+  {
+    echo ""
+    echo "Note on [Me?] lines: these were picked up by the user's microphone but are PROBABLY the loudspeakers playing remote participants — usually a second, rougher copy of an adjacent [Other]/[SPKn] line. Do not attribute [Me?] lines to the user (\"You\" above): no decisions, action items or opinions from them. Use one only if it clearly adds something its neighbouring lines lack, and then treat the speaker as unknown."
     echo ""
   } >> "$context_block_file"
 fi

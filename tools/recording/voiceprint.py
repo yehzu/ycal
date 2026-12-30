@@ -70,8 +70,9 @@ MAX_EMBED_S = 120.0
 BLEED_GUARD_S = 0.3
 # relabel_owner_online: a line shorter than this goes by the turns alone.
 OWNER_LINE_MIN_S = 0.8
-# find_owner_online: fewer pieces of speech than this say nothing.
-OWNER_ONLINE_MIN_PIECES = 5
+# find_owner_online: fewer pieces of speech than this say nothing. A number of
+# pieces; the share of them that must be the user's is ownerOnlineMinPieces.
+OWNER_ONLINE_MIN_PIECE_COUNT = 5
 # From this many samples on, the owner print is trusted to refuse a new one
 # (before that a bad first sample would lock the real voice out).
 OWNER_SETTLED_SAMPLES = 3
@@ -651,7 +652,7 @@ def find_owner_online(*, audio, embed, library, mic_turns, sys_turns, speakers, 
               for i in range(int((e - s) // PIECE_S) if e > s else 0)]
     heard_in = [embed(audio[int(s * SR):int(e * SR)]) for s, e in pieces]
     yours = sum(1 for x in heard_in if x and cosine(x, owner["centroid"]) >= th["ownerOnlinePieceMatch"])
-    if len(pieces) < OWNER_ONLINE_MIN_PIECES:
+    if len(pieces) < OWNER_ONLINE_MIN_PIECE_COUNT:
         return None, f"{label} talks in stretches too short to check ({len(pieces)} pieces of {PIECE_S} s; {heard})"
     counted = f"{yours} of {len(pieces)} pieces of {PIECE_S} s sound like you"
     if under < th["ownerOnlineMinHeard"] or yours / len(pieces) < th["ownerOnlineMinPieces"]:
