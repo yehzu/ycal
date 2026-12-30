@@ -393,10 +393,10 @@ async function probe(): Promise<MeetSignal> {
   return { ...tab, micInCall, roomCode, fileRoom, micHeldSince };
 }
 
-/** Do Zen and Firefox say for certain that this room is open in no tab? */
+/** Is this room, seen in Zen or Firefox before, certainly open in no tab there? Neither running: it is. */
 export async function firefoxSaysClosed(code: string): Promise<boolean> {
   const { byApp, unanswered } = await probeFirefoxRoomTabs();
-  return !unanswered && byApp.size > 0 && ![...byApp.values()].some((r) => r.codes.includes(code));
+  return !unanswered && ![...byApp.values()].some((r) => r.codes.includes(code));
 }
 
 async function firefoxRoomOnScreen(): Promise<string | null> {

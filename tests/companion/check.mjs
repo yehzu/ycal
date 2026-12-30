@@ -35,6 +35,7 @@ const LEFT = 'inMeet-false-mic-released', GONE = 'room-tab-gone', UNANSWERED = '
 //   mic — a browser holds it; file — the session file: 'ok', 'broken', 'renamed', 'empty', 'huge', 'locked', 'gone'
 //   chrome — the room of a Chrome tab in front ('' = none, 'behind' = the meeting's, behind another tab; not running unless given)
 //   slowTabs — Chrome names its Meet tab, but times out on which one is in front; idle — the Mac's state
+//   slowZen — whether Zen is running takes a while to answer; quit — Zen is gone
 //   stop — stopped by hand; relaunch — yCal is gone and starts again
 //   click — answer the first question. asks — how many are on screen at the step's end.
 const JOINED = [0, { tabs: ['docs', 'meet'], on: 'meet', mic: true }, true];
@@ -182,8 +183,30 @@ const SCENARIOS = {
     noEvent: true, steps: [JOINED, [6, { mic: false, tabs: ['docs'], on: 'docs' }, false, { asks: 0 }]], starts: ['meet'], stops: ['inMeet-false-no-calendar-window'],
   },
   adHocLong: {
-    name: '…an hour in with notes in front: asked again, still recording',
-    noEvent: true, steps: [JOINED, [2, { mic: false }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [58, { on: 'docs' }, true, { asks: 0 }], [62, {}, true, { asks: 1 }], [63, { click: 'start' }, true, { asks: 0 }], [90, {}, true, { asks: 0 }]], starts: ['meet'], stops: [],
+    name: '…asked every hour, its tab in front or not; answered each time, stopped four hours in all the same',
+    noEvent: true, steps: [JOINED, [2, { mic: false }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [58, {}, true, { asks: 0 }], [62, {}, true, { asks: 1 }], [63, { click: 'start' }, true, { asks: 0 }],
+      [118, {}, true, { asks: 0 }], [122, { on: 'docs' }, true, { asks: 1 }], [123, { click: 'start' }, true, { asks: 0 }], [182, {}, true, { asks: 1 }], [183, { click: 'start' }, true, { asks: 0 }], [236, {}, true, { asks: 0 }], [243, {}, false, { asks: 0 }]],
+    starts: ['meet'], stops: ['tick-endsAt-reached'],
+  },
+  adHocForgotten: {
+    name: '…its page still in front an hour in, and nobody there: stops five minutes later',
+    noEvent: true, steps: [JOINED, [2, { mic: false }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [63, {}, true, { asks: 1 }], [68, {}, false, { asks: 0 }]], starts: ['meet'], stops: [UNANSWERED],
+  },
+  adHocChrome: {
+    name: '…in Chrome: the same question, and on until the tab is closed',
+    noEvent: true, steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true }, true], [2, { mic: false, chrome: 'behind' }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [12, {}, true, { asks: 0 }], [16, { chrome: '' }, false, { asks: 0 }]], starts: ['meet'], stops: [GONE],
+  },
+  twoLooks: {
+    name: 'two looks at once while the session file is slow to answer: one question',
+    grace: 0, steps: [JOINED, [1, {}, true], [2, { on: 'docs' }, true, { asks: 0 }], [6, { mic: false, slowZen: true }, true, { asks: 1 }]], starts: ['ev'], stops: [],
+  },
+  quits: {
+    name: 'Zen quit in the first minutes: left; stops, and nothing asks',
+    steps: [JOINED, [1, {}, true], [8, { mic: false, on: 'docs', quit: true }, false, { asks: 0 }]], starts: ['ev'], stops: ['inMeet-false-targetedProbe-confirmed-gone'],
+  },
+  micUnknownWhileAsked: {
+    name: 'the question up, then no word on the mic with the tab in front: it still runs out',
+    steps: [JOINED, [2, { mic: false, on: 'docs' }, true, { asks: 1 }], [3, { mic: null, on: 'meet' }, true, { asks: 1 }], [8, {}, false]], starts: ['ev'], stops: [UNANSWERED],
   },
   leftSoon: {
     name: 'the call left within minutes, taken for Companion mode, its tab then out of sight: asked while it goes on, stops unanswered, asks whether to record again, and coming back does not record',
@@ -348,7 +371,7 @@ async function parent() {
     });
     let err = '';
     p.stderr.on('data', (d) => { err += d; });
-    const t = setTimeout(() => p.kill(), 100_000);
+    const t = setTimeout(() => p.kill(), 240_000);
     p.on('exit', (code) => {
       clearTimeout(t);
       let res = null;
@@ -391,7 +414,7 @@ async function child(sc) {
   fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
   fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: {
     autoRecordMeetings: true, recordingTrigger: 'activeMeet', recordingConfirmBeforeStart: true, recordingUploadAudio: false, calVisible: { 'acc-1|cal-1': true },
-    recorderContinuous: { graceSplit: true },
+    recorderContinuous: { graceSplit: true, ...(SCENARIOS[sc].grace !== undefined ? { graceMinutes: SCENARIOS[sc].grace } : {}) },
   } }));
   const script = (file, body) => fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   // The fake capture: a live pid and an audio file, as record-meet.sh leaves.
@@ -400,7 +423,7 @@ async function child(sc) {
     f='${REC}'/"$(date +%Y-%m-%d_%H%M%S)__Meeting__$2.m4a"
     printf 'audio' > "$f"
     echo "$2" >> '${CALLS}'
-    nohup sleep 100 >/dev/null 2>&1 &
+    nohup sleep 240 >/dev/null 2>&1 &
     echo $! > '${HOME}'/"$2.capture"
     cp '${HOME}'/"$2.capture" '${STATE}'/"$2.pid"
     echo "$f" > '${STATE}'/"$2.file"
@@ -412,7 +435,7 @@ esac
 exit 0`);
   script(path.join(HOME, '.ycal', 'post-meet.sh'), 'exit 1');
   script(path.join(BIN, 'ffmpeg'), 'exit 1');
-  script(path.join(BIN, 'pgrep'), '[ "$2" = zen ]');
+  script(path.join(BIN, 'pgrep'), `[ ! -f '${HOME}/slowZen' ] || sleep 0.6\n[ "$2" = zen ] && [ ! -f '${HOME}/quit' ]`);
   // Zen as macOS shows it: one window title, and which app is in front.
   const TITLE = path.join(HOME, 'title'), FRONT = path.join(HOME, 'front'), CHROME = path.join(HOME, 'chrome');
   script(path.join(BIN, 'osascript'), `case "$2" in
@@ -554,10 +577,12 @@ export function findEventAccount() { return 'acc-1'; }
   const live = () => MR.listRecordings().some((x) => x.state === 'recording' && x.audioFile);
   const seen = [];
   let at = null;
-  for (const [min, { click, stop, relaunch, slowTabs, idle, ...change }, want] of SCENARIOS[sc].steps) {
+  for (const [min, { click, stop, relaunch, slowTabs, idle, slowZen, quit, ...change }, want] of SCENARIOS[sc].steps) {
     Object.assign(zen, change);
     apply();
     if (slowTabs) fs.writeFileSync(`${CHROME}.slow`, '');
+    if (slowZen) fs.writeFileSync(path.join(HOME, 'slowZen'), '');
+    if (quit) fs.writeFileSync(path.join(HOME, 'quit'), '');
     if (idle) globalThis.__idle = idle;
     if (relaunch) { ahead = at ?? 0; await launch(); }
     if (stop) await MR.stopRecordingManual('ev');

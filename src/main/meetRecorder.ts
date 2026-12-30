@@ -146,7 +146,7 @@ const ACTIVE_MEET_COOLDOWN_MS = 3 * 60_000;
 // silence on both channels (silence-timeout), and by the total cap.
 const OVERRUN_EXTEND_MS = 15 * 60_000;
 const ACTIVE_MEET_MAX_SECS = 4 * 60 * 60;
-// A room session without a calendar event is looked at again this often.
+// A room session without a calendar event is asked about again this often.
 const ADHOC_LOOK_MS = 60 * 60_000;
 // Stop reasons that END the current Meet stretch: once one of these stops
 // an activeMeet recording, the detector does not start another until the
@@ -1479,14 +1479,15 @@ async function tick(): Promise<void> {
     // event's scheduled end. The long ffmpeg `-t` cap (MANUAL_MAX_SECS) is
     // the only automatic ceiling; otherwise the user stops them by hand.
     if (s.manual) continue;
-    // "Still in the meeting?" is judged on signals without a call. In another
-    // room's call by now, there are none: its time runs out here.
+    // "Still in the meeting?" runs out here, whatever the signal says: it is
+    // only judged on signals without a call. Not while the browser holds the mic
+    // in this very room: that is about to make it a call again.
     const asked = stillThere.get(id);
     if (asked && now - asked.askedAt >= ROOM_STILL_THERE_MS) {
       const sig = getMeetSignal();
       const room = signalRoomCode(sig) ?? sig.fileRoom;
-      if (sig.inMeet && sig.micInCall === true && room && room !== s.meetCode) {
-        rlog(`room session ${id} — "still in the meeting?" unanswered, and the browser is in room ${room}; stopping`);
+      if (!(sig.inMeet && sig.micInCall === true && s.meetCode && room === s.meetCode)) {
+        rlog(`room session ${id} — "still in the meeting?" unanswered for ${Math.round((now - asked.askedAt) / 60_000)}min; stopping`);
         void stopRecording(id, ROOM_UNANSWERED_STOP);
         continue;
       }
@@ -1518,18 +1519,21 @@ async function tick(): Promise<void> {
     // signal handler owns that stop (after the grace), not the schedule.
     if (decision === 'defer') continue;
     // No calendar event, so no end to run over: while its tab is open it goes
-    // on, up to the total cap, with another look at whether that tab is on
-    // screen (or a question) every hour.
+    // on, up to the total cap, and its owner is asked every hour. Only the
+    // button counts: a "You left" page may be what is on screen.
     if (decision === 'room' && s.room === 'tab' && s.meetCode && !s.accountId && s.endsAt + ADHOC_LOOK_MS <= s.startedAt + ACTIVE_MEET_MAX_SECS * 1000) {
-      const info = roomInfoFor(id);
+      const info = roomInfoFor(id), due = s.endsAt;
       const open = await probeMeetCodeOpen(s.meetCode, { firefox: true, wasThere: info.nameless });
-      if (s.state !== 'recording' || s.room !== 'tab') continue;
+      if (s.state !== 'recording' || s.room !== 'tab' || s.endsAt !== due) continue;   // or another tick was first
       if (open === null && now - s.endsAt < ROOM_END_PROBE_RETRY_MS) continue;   // couldn't say: asked again
       if (open === true) {
         s.endsAt += ADHOC_LOOK_MS;
-        if (!stillThere.has(id)) { info.handoverAt = now - ROOM_HANDOVER_CHECK_MS; info.checkpointDone = false; }
+        info.handoverAt = now;
+        info.checkpointDone = false;
+        info.asking = true;
         persistRecordingMeta(s);
-        rlog(`overrun(${id}) no calendar event, tab still open — looking again, on until ${new Date(s.endsAt).toISOString()}`);
+        rlog(`overrun(${id}) no calendar event, tab still open — asking again, on until ${new Date(s.endsAt).toISOString()} at most`);
+        askStillThere(s, false);
         pushStatus();
         continue;
       }
@@ -2161,8 +2165,11 @@ async function handleMeetSignal(
         if (stillOpen === false) {
           if (await callIsOn(s, now)) continue;
           if (holdForGrace(s, signal, 'inMeet-false-targetedProbe-confirmed-gone', now, 'gone')) continue;
-          if (await mayBeCompanion(s, now)) { carryOnAsking(s, info.seenRoom, true, now); continue; }
-          if (s.state !== 'recording') continue;
+          const wasRoom = s.room;
+          const companion = await mayBeCompanion(s, now);
+          // Another signal may have settled it while the file was read.
+          if (s.state !== 'recording' || s.room !== wasRoom) continue;
+          if (companion) { carryOnAsking(s, info.seenRoom, true, now); continue; }
           console.log(`[yCal recorder] meet code ${s.meetCode} confirmed gone — stopping ${id}`);
           void stopRecording(id, 'inMeet-false-targetedProbe-confirmed-gone');
           stoppedAny = true;
@@ -2184,8 +2191,11 @@ async function handleMeetSignal(
       }
       if (await callIsOn(s, now)) continue;
       if (holdForGrace(s, signal, 'inMeet-false-no-calendar-window', now, s.meetCode ? 'inconclusive' : 'no-code')) continue;
-      if (await mayBeCompanion(s, now)) { carryOnAsking(s, info.seenRoom, true, now); continue; }
-      if (s.state !== 'recording') continue;
+      const wasRoom = s.room;
+      const companion = await mayBeCompanion(s, now);
+      // Another signal may have settled it while the file was read.
+      if (s.state !== 'recording' || s.room !== wasRoom) continue;
+      if (companion) { carryOnAsking(s, info.seenRoom, true, now); continue; }
       void stopRecording(id, 'inMeet-false-no-calendar-window');
       stoppedAny = true;
     }
@@ -2638,6 +2648,7 @@ function carryOnAsking(s: RecordingStatus, room: string | undefined, tabAnswers:
 // open: the recording goes on while its owner is asked (judgeHandoverCheckpoint).
 // `tabAnswers`: whether the tab coming to the front is a yes.
 function askStillThere(s: RecordingStatus, tabAnswers: boolean): void {
+  if (stillThere.has(s.eventId)) return;
   const id = s.eventId, title = s.title || 'Meeting';
   const minutes = ROOM_STILL_THERE_MS / 60_000;
   const keep = (): void => {
