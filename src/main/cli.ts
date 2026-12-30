@@ -57,7 +57,7 @@ import {
   checkForUpdatesNow, getLastUpdateStatus, onUpdateStatus, requestInstall,
 } from './updater';
 import {
-  fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
+  type ArchivedRecording, fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
 } from './meetingArchive';
 import { getNote, listNotes } from './notesStore';
 import { getNotesOverlayFile } from './notesOverlayStore';
@@ -1277,7 +1277,9 @@ async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   if (Number.isNaN(limit) || limit < 1) {
     throw new CliError(`--limit must be a positive integer, got ${args.flags.limit}`);
   }
-  const archives = (await listAllMeetingArchives()).slice(0, limit);
+  // By the meeting's time, not Drive's: correcting an old transcript would make it one of the newest.
+  const when = (a: ArchivedRecording): number => a.meta?.startedAt || (a.modifiedAt ? Date.parse(a.modifiedAt) : 0);
+  const archives = (await listAllMeetingArchives()).sort((a, b) => when(b) - when(a)).slice(0, limit);
   const format = getFormat(args);
   const accounts = new Map(listAccountSummaries().map((a) => [a.id, a]));
   const shaped = archives.map((a) => ({
@@ -2239,8 +2241,8 @@ COMMANDS
   update                    Install the latest yCal release and restart.
   upgrade                   Alias for update.
   recordings                List meeting recordings archived on Google Drive
-                            (per-event-account appdata folder).
-                            Flags: --limit <n>
+                            (per-event-account appdata folder), the latest
+                            meeting first. Flags: --limit <n> (default 50)
   recordings merge <id> <id> [...]
                             Join segments of one Meet recorded separately
                             (local files under the recordings dir; ids =
