@@ -1325,6 +1325,32 @@ kill -9 $pid; wait $pid
     const gone = label(meeting(), { library: path.join(dir, 'no-such-file.json') });
     check('owner online: the voiceprint file is missing — nothing changes', gone.code === 0 && gone.text === off.text && /nothing changed: failed/.test(gone.log), gone.text + gone.log);
   }
+  {
+    // As the app runs it unless told otherwise: with --room-speakers, which
+    // looks at the mic's lines first.
+    const args = ['--owner-online', '--room-speakers'];
+    const roomOnly = label(meeting(), { args: ['--room-speakers'] });
+    const both = label(meeting(), { args });
+    const want = { 'far one': 'SPK1', 'mic-far one': 'SPK1', 'user one': 'Me', 'mic-user one': 'Me', 'colleague one': 'SPK3', 'mic-colleague one': 'SPK3', 'mic-colleague two': 'SPK3', 'user two': 'Me', 'mic-nobody': 'Me?' };
+    const got = Object.fromEntries(Object.keys(want).map((w) => [w, both.of(w)]));
+    check('owner online: with --room-speakers, as the app runs it — every line has the label it should', eq(got, want) && roomOnly.of('user one') === 'SPK2' && roomOnly.of('mic-colleague one') === 'Me'
+      && words(both.text) === words(off.text) && /^room speakers: /m.test(both.log), both.text + both.log);
+    // A voiceprint file that is there but damaged.
+    const file = path.join(dir, 'damaged.json');
+    for (const [name, text] of [['cut off in the middle', JSON.stringify(librarySnapshot(lib)).slice(0, 400)], ['empty', ''], ['without a list of people', '{"version":1,"people":7}']]) {
+      fs.writeFileSync(file, text);
+      const m = label(meeting(), { args, library: file });
+      check(`owner online: the voiceprint file is ${name} — the transcript is there, nothing changes`, m.code === 0 && m.text === off.text && /^owner online: nothing changed: failed/m.test(m.log), m.text + m.log);
+    }
+    // One written by a yCal that did not know a threshold yet.
+    for (const k of ['auto', 'lead', 'candidate', 'ownerOnlineMinCover', 'ownerOnlineMinHeard', 'ownerOnlinePieceMatch', 'ownerOnlineMinPieces', 'ownerOnlineLineShare']) {
+      const l = JSON.parse(JSON.stringify(librarySnapshot(lib)));
+      delete l.thresholds[k];
+      fs.writeFileSync(file, JSON.stringify(l));
+      const m = label(meeting(), { library: file });
+      check(`owner online: the threshold ${k} is missing — nothing changes`, m.code === 0 && m.text === off.text && m.log === `owner online: nothing changed: failed ('${k}')\n`, m.text + m.log);
+    }
+  }
 
   // The whole script: the switch, what the summary is told, and off = as before.
   const post = { ...meeting(), mic: said.filter((l) => l.label !== 'Other').map((l) => seg(l.off / 1000, (l.off + l.dur) / 1000, l.text)), sys: said.filter((l) => l.label === 'Other').map((l) => seg(l.off / 1000, (l.off + l.dur) / 1000, l.text)) };
@@ -1332,6 +1358,15 @@ kill -9 $pid; wait $pid
   const full = runPost({ ...post, env: env({ YCAL_OWNER_ONLINE: '1' }) });
   const without = runPost({ ...post, env: env() });
   check('owner online (pipeline): the step runs only when asked, and always leaves a line in the log', /owner online: /.test(full.log) && !/owner online/.test(without.log + without.prompt), full.log);
+  {
+    // [Me?] lines mean one thing in such a meeting and another in any other:
+    // the summary is told one of the two.
+    const mixed = { ...post, turns: [...post.turns, { Start: 31, End: 41, Speaker: 2 }] };
+    const notes = (x) => [/the only copy of what was said/, /PROBABLY the loudspeakers/].map((re) => re.test(x.prompt));
+    const here = runPost({ ...mixed, env: env({ YCAL_OWNER_ONLINE: '1' }) });
+    const elsewhere = runPost({ ...mixed, env: env() });
+    check('owner online (pipeline): the summary gets one note on [Me?] lines, the one that fits', [here, elsewhere].every((x) => /\] Me\?:/.test(x.transcript)) && eq(notes(here), [true, false]) && eq(notes(elsewhere), [false, true]), JSON.stringify([notes(here), notes(elsewhere)]) + here.transcript + elsewhere.transcript);
+  }
   const only = runPost({ ...post, env: { ...env({ YCAL_OWNER_ONLINE: '1' }), YCAL_ROOM_SPEAKERS: '', YCAL_RELABEL_PLAYBACK: '' } });
   check('owner online (pipeline): works with the other two switches off', /owner online: /.test(only.log) && !/room speakers: /.test(only.log) && !/failed/.test(only.log), only.log);
   const old = path.join(dir, 'old');
