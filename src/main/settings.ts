@@ -186,6 +186,9 @@ export function setUiSettings(patch: Partial<UiSettings>): void {
   if (patch.recordingUploadAudio !== undefined) {
     next.recordingUploadAudio = patch.recordingUploadAudio;
   }
+  if (patch.recordingDefaultAccount !== undefined) {
+    next.recordingDefaultAccount = patch.recordingDefaultAccount.trim() || undefined;
+  }
   if (patch.recordingVoiceProcessing !== undefined) {
     next.recordingVoiceProcessing = patch.recordingVoiceProcessing;
   }
@@ -212,6 +215,9 @@ export function setUiSettings(patch: Partial<UiSettings>): void {
   }
   if (patch.recorderRoomSpeakers !== undefined) {
     next.recorderRoomSpeakers = { enabled: patch.recorderRoomSpeakers.enabled !== false };
+  }
+  if (patch.recorderOwnerOnline !== undefined) {
+    next.recorderOwnerOnline = { enabled: patch.recorderOwnerOnline.enabled !== false };
   }
   if (patch.recorderRelabelPlayback !== undefined) {
     next.recorderRelabelPlayback = { enabled: patch.recorderRelabelPlayback.enabled === true };

@@ -197,6 +197,16 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     { choices: WHISPER_MODELS.map((m) => m.id) }),
   uiScalar('recordingUploadAudio', 'boolean', true,
     'Upload the .m4a to Drive alongside transcript + summary.'),
+  {
+    key: 'recordingDefaultAccount',
+    type: 'string',
+    nullable: true,
+    trim: true,
+    default: null,
+    description: 'Email of the Google account that gets the notes of meetings with no calendar event. Applies to all your Macs; notes already on Drive stay where they are. Empty string: the first signed-in account. `ycal recorder status` says whether it can be used.',
+    read: (s) => s.ui.recordingDefaultAccount,
+    patch: (_s, v) => ({ ui: { recordingDefaultAccount: (v as string | null) ?? '' } }),
+  },
   uiScalar('recordingVoiceProcessing', 'boolean', false,
     'Capture the mic through Apple voice processing (echo cancellation).'),
   {
@@ -247,6 +257,14 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     description: 'Online meeting with others in your room: label them Room·n instead of Me (needs recorderVoiceprint.enabled). Applies to recordings transcribed from now on, a Reprocess of an old one included; Re-summarize changes nothing.',
     read: (s) => s.ui.recorderRoomSpeakers?.enabled,
     patch: (_s, v) => ({ ui: { recorderRoomSpeakers: { enabled: v as boolean } } }),
+  },
+  {
+    key: 'recorderOwnerOnline.enabled',
+    type: 'boolean',
+    default: true,
+    description: 'Online meeting in a room whose own device is in the call: the speaker who is you is labelled Me, and what others said near your microphone goes to them. Takes no line out (needs recorderVoiceprint.enabled). Applies to recordings transcribed from now on, a Reprocess of an old one included.',
+    read: (s) => s.ui.recorderOwnerOnline?.enabled,
+    patch: (_s, v) => ({ ui: { recorderOwnerOnline: { enabled: v as boolean } } }),
   },
   {
     key: 'recorderRelabelPlayback.enabled',

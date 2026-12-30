@@ -501,7 +501,11 @@ transcript is made and sent by *Reprocess → Reprocess everything* in Notes.
 
 Each recording goes to the Google account that owns its calendar
 event; one no signed-in account can see stays pending instead of being
-guessed (an ad-hoc Meet with no calendar event goes to the first account). An upload never replaces a clearly bigger recording of the same
+guessed. An ad-hoc Meet with no calendar event goes to the account named with
+`ycal config set recordingDefaultAccount <email>`, or to the first account when
+none is set. If that account isn't signed in or its sign-in has expired, the
+first account that works gets the note; `ycal recorder status` says so. Notes
+already on Drive stay in the account they are in. An upload never replaces a clearly bigger recording of the same
 meeting already in Drive (a short retake or the other Mac's stray capture).
 When this Mac has a bigger recording of the event, the one Notes shows, even a
 slightly bigger one in Drive stays.
