@@ -278,6 +278,10 @@ export interface UiSettings {
   // summary are uploaded — saves ~30–60 MB per hour-long meeting at the
   // cost of one-machine-only re-process.
   recordingUploadAudio?: boolean;
+  // Email of the account that gets the notes of ad-hoc Meets (no calendar
+  // event, so no owning account). Absent = the first signed-in one. No
+  // Settings UI: `ycal config set recordingDefaultAccount <email>`.
+  recordingDefaultAccount?: string;
   // Route the mic through Apple's Voice-Processing I/O (the AEC / noise-
   // suppression / AGC stack FaceTime & Meet use) instead of raw
   // avfoundation capture. Cancels speaker bleed so an open mic next to

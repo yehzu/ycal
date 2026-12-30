@@ -186,6 +186,9 @@ export function setUiSettings(patch: Partial<UiSettings>): void {
   if (patch.recordingUploadAudio !== undefined) {
     next.recordingUploadAudio = patch.recordingUploadAudio;
   }
+  if (patch.recordingDefaultAccount !== undefined) {
+    next.recordingDefaultAccount = patch.recordingDefaultAccount.trim() || undefined;
+  }
   if (patch.recordingVoiceProcessing !== undefined) {
     next.recordingVoiceProcessing = patch.recordingVoiceProcessing;
   }

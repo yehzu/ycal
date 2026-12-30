@@ -197,6 +197,16 @@ export const CONFIG_KEYS: ConfigKeyDef[] = [
     { choices: WHISPER_MODELS.map((m) => m.id) }),
   uiScalar('recordingUploadAudio', 'boolean', true,
     'Upload the .m4a to Drive alongside transcript + summary.'),
+  {
+    key: 'recordingDefaultAccount',
+    type: 'string',
+    nullable: true,
+    trim: true,
+    default: null,
+    description: 'Email of the Google account that gets the notes of meetings with no calendar event. Applies to all your Macs; notes already on Drive stay where they are. Empty string: the first signed-in account. `ycal recorder status` says whether it can be used.',
+    read: (s) => s.ui.recordingDefaultAccount,
+    patch: (_s, v) => ({ ui: { recordingDefaultAccount: (v as string | null) ?? '' } }),
+  },
   uiScalar('recordingVoiceProcessing', 'boolean', false,
     'Capture the mic through Apple voice processing (echo cancellation).'),
   {
