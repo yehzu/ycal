@@ -89,7 +89,7 @@ import {
   stopLeaves, trackTabAbsence, unknownProbeLeftToTick, ROOM_AUTO_START_MAX,
 } from '@shared/roomMode';
 import {
-  blocksNewRecording, createSerialQueue, eventForMeetTitle, eventNamedByTitle, judgeCodeAdoption, judgeMeetSwitch, judgeTitleSwitch, mayResumeQuitTake, meetTitleSubject,
+  blocksNewRecording, createSerialQueue, endedAheadOfEvent, eventForMeetTitle, eventNamedByTitle, judgeCodeAdoption, judgeMeetSwitch, judgeTitleSwitch, mayResumeQuitTake, meetTitleSubject,
   judgeMicOverrun, mayStartAfterPick, pickEventForRoom, sessionRoomCodes,
   settleWithin, switchWorthProbing, takeStillInPipeline, titleSwitchSince,
   leftRecently,
@@ -481,6 +481,7 @@ const roomFrontSeen = new Map<string, number>();
 interface RoomSessionInfo {
   // The calendar event's real end — never rolled forward like endsAt.
   eventEndsAt?: number;
+  eventStartsAt?: number;
   // What the session was before it began following the mic (promotion).
   origin?: 'tab' | 'prompt';
   // Since when the browser has held the mic in this session's own room.
@@ -1360,6 +1361,7 @@ function recoverInFlightRecordings(): void {
       if (meetKeys.length > 0) activeMeetKeysByEventId.set(eventId, meetKeys);
       const info: RoomSessionInfo = {};
       if (typeof meta.eventEndsAt === 'number') info.eventEndsAt = meta.eventEndsAt;
+      if (typeof meta.eventStartsAt === 'number') info.eventStartsAt = meta.eventStartsAt;
       if (meta.origin === 'tab' || meta.origin === 'prompt') info.origin = meta.origin;
       if (typeof meta.handoverAt === 'number') info.handoverAt = meta.handoverAt;
       if (meta.checkpointDone === true) info.checkpointDone = true;
@@ -2510,7 +2512,8 @@ async function matchActiveMeet(ui: UiSettings, signal: MeetSignal, roomCode: str
   // closest absolute distance from now to ev.start — typically the
   // one the user is "in", even if it's delayed by 10 min or running
   // 20 min over. Unless the window title is exactly one event's name: then
-  // it is that one, however much nearer the next meeting's start is.
+  // it is that one, however much nearer the next meeting's start is, and
+  // from 30 min before its start.
   try {
     const candidates = await fetchCandidates(ui, lastKnown);
     const now = Date.now();
@@ -2825,7 +2828,11 @@ async function startRecording(
   };
   titleCodeEvents.delete(ev.id);
   recordings.set(ev.id, status);
-  roomSessions.set(ev.id, Number.isFinite(eventEnd) ? { eventEndsAt: eventEnd } : {});
+  const eventStart = Date.parse(ev.start);
+  roomSessions.set(ev.id, {
+    ...(Number.isFinite(eventEnd) ? { eventEndsAt: eventEnd } : {}),
+    ...(Number.isFinite(eventStart) ? { eventStartsAt: eventStart } : {}),
+  });
   rememberMeet(resumeKeys(meetCode, null, null));
   rlog(`startRecording(${ev.id}) title="${ev.title}" manual=${manual} room=${opts.room ?? 'no'} endsAt=${Number.isFinite(endsAt) ? new Date(endsAt).toISOString() : 'null'} maxSecs=${maxSecs} meetCode=${meetCode ?? 'none'} accountId=${ev.accountId || 'none'}`);
   // Clear cooldown — explicit start (manual or automatic) means this
@@ -3182,7 +3189,7 @@ async function stopRecording(
   activeMeetKeysByEventId.delete(eventId);
   signalLostSince.delete(eventId);
   roomTabGoneSince.delete(eventId);
-  roomUnconfirmed.delete(eventId);
+  const roomGuessed = roomUnconfirmed.delete(eventId);
   if (meetSwitchPending?.eventId === eventId) meetSwitchPending = null;
   // Room mode must not pick this room up again off a tab that outlives the
   // meeting: how the recording ended is written down, and roomEndBlocks()
@@ -3192,9 +3199,14 @@ async function stopRecording(
     meetCode: status.meetCode, reason, now: Date.now(),
     micHeld: status.room === undefined && !status.manual,
   });
-  if (left.endedRoom) roomModeEndedCodes.set(left.endedRoom.code, left.endedRoom.ended);
-  if (left.manuallyStopped) manuallyStopped.set(eventId, Date.now());
-  eventLastStop.set(eventId, reason);
+  // A take over before its event began, matched that early by title alone,
+  // closes neither the event nor a room only the calendar gave it.
+  const ahead = !status.manual && endedAheadOfEvent(status.startedAt ?? Date.now(), roomSessions.get(eventId)?.eventStartsAt, Date.now());
+  if (left.endedRoom && !(ahead && roomGuessed)) roomModeEndedCodes.set(left.endedRoom.code, left.endedRoom.ended);
+  if (!ahead) {
+    if (left.manuallyStopped) manuallyStopped.set(eventId, Date.now());
+    eventLastStop.set(eventId, reason);
+  }
   if (roomHandOverPending?.eventId === eventId) roomHandOverPending = null;
   roomSessions.delete(eventId);
   rememberOnDisk();

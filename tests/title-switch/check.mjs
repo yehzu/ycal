@@ -168,6 +168,26 @@ const SCENARIOS = {
     name: 'Zen, with Chrome open and not answering: not cut until it does',
     steps: [...hold(32, 34, B, 'a', { tabs: [], unanswered: true }), [34.5, B, 'a'], [35, B, 'a'], [35.6, B, 'b']], stops: [MOVED], logs: ['Chrome or Arc did not answer'],
   },
+  early: {
+    name: 'started 21 min early, title exactly the event\'s: recorded as that event; left before it begins, "record?" is still asked once it runs',
+    ev: [['a', 'Alpha weekly', 21, 81]], steps: [[2, null, 'a', { mic: false }], [4.2, null, null, { mic: false }], [24, null, null, { mic: false, tick: true }]], stops: [`a:${GONE}`], prompts: 1,
+  },
+  earlyStayed: {
+    name: 'the same, left during the meeting: not asked again',
+    ev: [['a', 'Alpha weekly', 21, 81]], steps: [[22, A, 'a'], [30, null, 'a', { mic: false }], [32.2, null, null, { mic: false }], [35, null, null, { mic: false, tick: true }]], stops: [`a:${GONE}`],
+  },
+  usualEarly: {
+    name: 'started 14 min early and left before it begins: not asked, as before',
+    ev: [['a', 'Alpha weekly', 14, 74]], steps: [[2, null, 'a', { mic: false }], [4.2, null, null, { mic: false }], [17, null, null, { mic: false, tick: true }]], stops: [`a:${GONE}`],
+  },
+  earlyTwins: {
+    name: 'started 21 min early with two meetings of that name: no event',
+    ev: [['a', 'Alpha weekly', 21, 81], ['c', 'Alpha weekly', 25, 85]], steps: [[1, A, 'meet']], stops: [], start: 'meet',
+  },
+  tooEarly: {
+    name: 'started 31 min early: no event',
+    ev: [['a', 'Alpha weekly', 31.5, 91]], steps: [[0.2, A, 'meet']], stops: [], start: 'meet',
+  },
 };
 
 if (process.argv[2]) await child(process.argv[2]);
@@ -202,9 +222,9 @@ async function parent() {
     for (let sc = todo.shift(); sc; sc = todo.shift()) results[sc] = await run(sc);
   }));
   for (const [sc, res, err] of Object.keys(SCENARIOS).map((k) => results[k])) {
-    const { name, steps, stops, logs = [] } = SCENARIOS[sc];
-    const want = { running: ['a', ...steps.map((s) => s[2])], stops, starts: stops.includes(MOVED) ? ['a', 'b'] : ['a'] };
-    const ok = !err && res && same({ running: res.running, stops: res.stops, starts: res.starts }, want)
+    const { name, steps, stops, logs = [], start = 'a', prompts = 0 } = SCENARIOS[sc];
+    const want = { running: [start, ...steps.map((s) => s[2])], stops, starts: stops.includes(MOVED) ? ['a', 'b'] : [start], prompts };
+    const ok = !err && res && same({ running: res.running, stops: res.stops, starts: res.starts, prompts: res.prompts }, want)
       && same(res.log.filter((l) => l.includes('not splitting')).map((l) => l.split('not splitting: ')[1]), logs);
     if (ok) { pass++; console.log(`ok       ${name}`); }
     else { fail++; console.error(`FAIL     ${name}\n  want ${JSON.stringify(want)}\n  got  ${err || JSON.stringify(res)}`); }
@@ -255,7 +275,7 @@ exit 0
   const event = (id, title, from, to, room) => ({
     id, calendarId: 'cal-1', accountId: 'acc-1', start: new Date(now + from * MIN).toISOString(), end: new Date(now + to * MIN).toISOString(),
     allDay: false, title, location: null, description: null, color: '#000', colorId: null, htmlLink: null,
-    status: 'confirmed', eventType: 'default', rsvp: 'accepted', meetUrl: `https://meet.google.com/${room}`, attendees: [],
+    status: 'confirmed', eventType: 'default', rsvp: 'accepted', meetUrl: `https://meet.google.com/${room}`, attendees: [{ email: 'other@example.test', rsvp: 'accepted' }],
   });
   const events = (ev ?? [['a', 'Alpha weekly', 1.4, 26.4], ['b', 'Beta weekly', 31.4, 91.4]]).map(([id, ...e]) => event(id, ...e, ROOM[id]));
   if (twins) events.push(event('b2', 'Beta weekly', 30, 60, ROOM.c));
@@ -327,7 +347,8 @@ export function findEventAccount() { return 'acc-1'; }
   const LOG = path.join(HOME, 'Library', 'Logs', 'yCal', 'recorder.log');
   const log = () => { try { return fs.readFileSync(LOG, 'utf8').split('\n'); } catch { return []; } };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const live = () => MR.listRecordings().filter((x) => x.state === 'recording' && x.audioFile).map((x) => x.eventId).join('+') || null;
+  const noEvent = (id) => id.replace(/^meet-.*/, 'meet');   // recorded without an event
+  const live = () => MR.listRecordings().filter((x) => x.state === 'recording' && x.audioFile).map((x) => noEvent(x.eventId)).join('+') || null;
   // Bounded waits: a broken build must turn into a FAIL, never a hang.
   const until = async (cond, tries = 100) => { for (let i = 0; i < tries && !cond(); i++) await sleep(30); };
 
@@ -362,7 +383,8 @@ export function findEventAccount() { return 'acc-1'; }
   }
   const lines = log().filter((l) => /grace\(|stopRecording\(|startRecording\(|overrun\(|Meet room|not recording/.test(l));
   const stops = lines.map((l) => /stopRecording\((\w+), reason=([\w-]+)\)/.exec(l)).filter(Boolean).map((m) => `${m[1]}:${m[2]}`);
-  const starts = fs.readFileSync(CALLS, 'utf8').trim().split('\n');
-  fs.writeFileSync(path.join(HOME, 'result.json'), JSON.stringify({ running, stops, starts, log: lines.map((l) => l.slice(25, 260)) }));
+  const starts = fs.readFileSync(CALLS, 'utf8').trim().split('\n').map(noEvent);
+  const prompts = log().filter((l) => l.includes('room prompt(')).length;
+  fs.writeFileSync(path.join(HOME, 'result.json'), JSON.stringify({ prompts, running, stops, starts, log: lines.map((l) => l.slice(25, 260)) }));
   process.exit(0);
 }
