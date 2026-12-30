@@ -131,6 +131,44 @@ remote speaker's own line says, usually less well; you said almost nothing
 strictest lag is assumed, which usually means not applied.
 `ycal config set recorderRoomSpeakers.enabled false` switches it off.
 
+**You, through the room's own device.** In a meeting room whose device (a
+Chromebox, say) is in the same call, that device sends the whole room back:
+you come out of the system channel as one of the `SPKn`, and your mic hears
+everybody. With voiceprints on, `diarize.py --owner-online`
+(`YCAL_OWNER_ONLINE`, `voiceprint.py#find_owner_online`) looks for that `SPKn`
+and labels it `Me`. Your print does not fit the copy that went through the
+other microphone, so what is compared is **your own mic while each remote
+speaker talks**. All of this has to hold, or not one line changes:
+
+- the lag between the channels was measured;
+- the voice on the mic most like yours is yours (≥ 0.65), and ≥ 70 % of it lies
+  under speech online (0.80–0.95 in six such meetings, at most 0.55 in ten
+  others);
+- your print stands on at least 3 samples;
+- at least two remote speakers talked long enough to compare, and during one's
+  turns the mic sounds like you (≥ 0.65), by at least 0.20 more than during
+  anybody else's, and more like you than like anybody else you have named;
+- your voice is on the mic for ≥ 70 % of that speaker's time (0.79–0.96 in the
+  five meetings), and ≥ 80 % of that time, in pieces of 1.5 s, sounds like your
+  print (≥ 0.45; 87–94 %, anybody else at most 11 %). Not so when you talk over
+  somebody, or when the far end echoes you and the model takes echo and speaker
+  for one.
+
+Then a line is `Me` only when the turns name you and nobody else, and the mic
+sounds like your print there (≥ 0.50). A mic line somebody else said goes to
+them. Everything else is `Me?`: a voice nearer to somebody else's, two people
+in one line, nobody to name. No line is taken out, so the same words can appear
+twice. `<audio>.speakers.log` always has an `owner online:` line with
+the reason and the scores. Known gaps: diarization split you into two `SPKn` →
+nothing changes; a line under 0.8 s goes by the turns alone, online and on the mic; you and one
+colleague alone on the line with nobody else speaking for 8 s → nothing changes;
+talking over one person for more than 70 % of all they say looks the same as
+the room's device. On loudspeakers, when the model also takes them and you for
+one voice on the mic, less is enough if you do it in short bursts (synthetic
+speech: about half of it in bursts of 1 s, 60 % in bursts of 2 s).
+`ycal config set recorderOwnerOnline.enabled false` switches it off, and
+nothing else.
+
 **Loudspeaker lines.** Off by default:
 `ycal config set recorderRelabelPlayback.enabled true`
 (`YCAL_RELABEL_PLAYBACK`, `diarize.py --relabel-playback`). What the
@@ -285,6 +323,7 @@ before every meeting.
 | `YCAL_SPEAKER_AUDIO` | `1`                                      | `0` = text-only merge, identical to the older script |
 | `YCAL_SPEAKER_MODE`  | `auto`                                   | `room` / `remote`: override who is assumed to be on the mic |
 | `YCAL_ROOM_SPEAKERS` | unset (yCal sets `1`)                    | Tell other people in your room apart from you (needs the voiceprint variables) |
+| `YCAL_OWNER_ONLINE`  | unset (yCal sets `1`)                    | Find you among the remote speakers when the room's device is in the call (needs the voiceprint variables) |
 | `YCAL_RELABEL_PLAYBACK` | unset                                 | Alone at the mic: loudspeaker lines go to the remote speaker (needs the voiceprint variables) |
 | `YCAL_PLAYBACK_REPORT` | unset                                  | List those lines at this path as JSON (`ycal recordings check-playback`) |
 | `YCAL_TRANSCRIPT_ONLY` | unset                                  | `1` = stop after the transcript, no summary |

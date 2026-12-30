@@ -42,6 +42,8 @@ const VOICEPRINT_PY = path.join(REC, 'voiceprint.py');
 const PRE_FEATURE = '63486572d9d712ac1f2374ff83a25d58b52154c8';
 // main before the mic of an online meeting was told apart (T-764).
 const PRE_ROOM = '6ba3bad';
+/** The last commit before the user was looked for among the remote speakers. */
+const PRE_OWNER_ONLINE = '8ab3d85';
 
 for (const bin of ['ffmpeg', 'python3']) {
   if (spawnSync('/bin/sh', ['-c', `command -v ${bin}`]).status !== 0) {
@@ -662,7 +664,7 @@ echo "stub note"
 `;
 const DIARIZE_STUB = `#!/bin/bash
 mic=()
-case " $* " in *" --room-speakers "*|*" --relabel-playback "*|*" --playback-report "*) mic=(--mic-turns "$STUB_DIR/mic-turns.json");; esac
+case " $* " in *" --room-speakers "*|*" --relabel-playback "*|*" --playback-report "*|*" --owner-online "*) mic=(--mic-turns "$STUB_DIR/mic-turns.json");; esac
 exec python3 "$@" --turns "$STUB_DIR/turns.json" \${mic[@]+"\${mic[@]}"}
 `;
 
@@ -1166,6 +1168,183 @@ kill -9 $pid; wait $pid
   const CR = await bundle('src/shared/continuousRecording.ts');
   check('room: merged recordings keep each one\'s Room·1 apart', CR.namespaceSpeaker('Room·1: hi', 2) === 'S2·Room·1: hi' && CR.namespaceSpeaker('Me: hi', 2) === 'Me: hi' && CR.namespaceSpeaker('Unsure: hi', 2) === 'Unsure: hi');
   check('room: placeholder names are never learned as people', ['Room 1', 'Room·2', 'Unsure'].every(VP.isDefaultSpeakerName) && !VP.isDefaultSpeakerName('Roomy'));
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+{
+  // The meeting room's own device is in the call too, so the user comes back on
+  // the system channel and is one of the [SPKn] there. The way of being wrong
+  // that matters is somebody else's words credited to the user; then the whole
+  // meeting must stay as it is.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-vp-owner-'));
+  const libFile = path.join(dir, 'library.json');
+  const setLib = (library) => fs.writeFileSync(libFile, JSON.stringify(librarySnapshot(library)));
+  setLib(emptyKeyed());
+  const teach = runPost({ ...remoteMeeting(), env: { YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: libFile, YCAL_VOICEPRINT_FAKE_EMBED: '1' } });
+  const taught = (ids) => ids.reduce((l, id) => applyKeyedOps(l, learnOwnerOps(l, `meet-${id}`, teach.voices.speakers.Me, T0), T0), emptyKeyed());
+  const lib = taught(['a', 'b', 'c']);
+  // Voices by carrier: the user 140, a colleague beside them 260, somebody far away 220.
+  // The room's device passes the user on sounding different (180): not their print.
+  const USER = 140, COLLEAGUE = 260, FAR = 220;
+  const viaRoom = { [USER]: 180, [COLLEAGUE]: 300, [FAR]: FAR };
+  // who: [from, to, carrier, SPK channel online]; the mic hears all of it, the far one faintly.
+  const scene = [[5, 25, FAR, 0], [30, 50, USER, 1], [55, 75, COLLEAGUE, 2], [80, 95, USER, 1]];
+  const LEN = 110;
+  const meeting = ({ who = scene, online = who, micTurns, turns } = {}) => {
+    const mic = track(LEN); const sys = track(LEN);
+    who.forEach(([a, b, f0], i) => voice(mic, a, b, { f0, seed: 40 + i, amp: f0 === FAR ? 0.02 : 0.1 }));
+    online.forEach(([a, b, f0], i) => voice(sys, a, b, { f0: viaRoom[f0], seed: 40 + i }));
+    noise(mic, 0.0005, 24); noise(sys, 0.0005, 25);
+    const chan = [...new Set(who.map((w) => w[2]))];
+    return {
+      channels: [mic, sys],
+      turns: turns ?? online.map(([Start, End, , Speaker]) => ({ Start, End, Speaker })),
+      micTurns: micTurns ?? who.map(([Start, End, f0]) => ({ Start, End, Speaker: chan.indexOf(f0) })),
+    };
+  };
+  const wav = (name, pcm) => {
+    writeRecording(path.join(dir, `${name}.m4a`), [pcm, track(LEN)]);
+    spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(dir, `${name}.m4a`), '-af', 'pan=mono|c0=c0', '-ar', '16000', path.join(dir, `${name}.wav`)]);
+    return path.join(dir, `${name}.wav`);
+  };
+  const L = (from, to, label, text) => ({ off: from * 1000, dur: (to - from) * 1000, label, text });
+  const said = [
+    L(6, 12, 'Other', 'far one'), L(7, 12, 'Me', 'mic-far one'),
+    L(31, 40, 'Other', 'user one'), L(31.2, 40, 'Me', 'mic-user one'),
+    L(56, 65, 'Other', 'colleague one'), L(56.2, 65, 'Me', 'mic-colleague one'), L(66, 74, 'Me?', 'mic-colleague two'),
+    L(82, 90, 'Other', 'user two'), L(100, 101, 'Me', 'mic-nobody'),
+  ];
+  let n = 0;
+  const label = (m, { segs = said, args = ['--owner-online'], lag = 0, offset = 0, library = libFile } = {}) => {
+    const f = (name, v) => { const p = path.join(dir, `${n}-${name}`); fs.writeFileSync(p, v); return p; };
+    n += 1;
+    const [micWav, sysWav] = [wav(`${n}-mic`, m.channels[0]), wav(`${n}-sys`, m.channels[1])];
+    const log = path.join(dir, `${n}-log`), out = path.join(dir, `${n}-out`), voices = path.join(dir, `${n}-voices`);
+    const r = spawnSync('python3', [DIARIZE_PY, '--audio', sysWav, '--mic-audio', micWav, '--transcript', f('t', ''), '--out', out, '--segments', f('s', segs.map((x) => JSON.stringify(x)).join('\n')),
+      '--turns', f('sys', JSON.stringify(m.turns)), '--mic-turns', f('mic', typeof m.micTurns === 'string' ? m.micTurns : JSON.stringify(m.micTurns)), '--voices-out', voices, '--voice-library', library,
+      '--voice-mode', 'remote', '--sys-offset-ms', String(offset), ...(lag === null ? [] : ['--bleed-lag-ms', String(lag)]), '--speakers-log', log, ...args],
+    { encoding: 'utf-8', env: { ...process.env, YCAL_VOICEPRINT_FAKE_EMBED: '1' } });
+    const text = fs.existsSync(out) ? read(out) : '';
+    // Same-label neighbours are joined, so the label of a phrase is that of its line.
+    const of = (words) => text.split('\n').find((l) => new RegExp(`(: | )${words}( |$)`).test(l))?.match(/\] ([^:]+):/)?.[1];
+    return { code: r.status, text, of, log: fs.existsSync(log) ? read(log) : '', stderr: r.stderr, voices: fs.existsSync(voices) ? JSON.parse(read(voices)) : null };
+  };
+  setLib(lib);
+  const same = (name, m, why, opts = {}) => {
+    const off = label(m, { ...opts, args: [] });
+    const got = label(m, opts);
+    check(`owner online: ${name} — nothing changes, and the log says why`, off.code === 0 && got.code === 0 && got.text === off.text && off.text.includes('far one')
+      && why.test(got.log) && got.log.trim().split('\n').length === 1 && eq(got.voices, off.voices), got.text + got.log + got.stderr.slice(-300));
+  };
+  const words = (t) => t.split('\n').flatMap((l) => l.replace(/^\[[^\]]*\] [^:]+: /, '').split(' ')).filter(Boolean).sort().join(' ');
+
+  const on = label(meeting());
+  const off = label(meeting(), { args: [] });
+  check('owner online: the remote speaker who is the user becomes Me', off.of('user one') === 'SPK2' && on.of('user one') === 'Me' && on.of('user two') === 'Me' && on.of('mic-user one') === 'Me', on.text + on.log);
+  check('owner online: two people in the same room — the colleague is never Me, not on the mic either',
+    off.of('mic-colleague one') === 'Me' && ['colleague one', 'mic-colleague one', 'mic-colleague two'].every((w) => on.of(w) === 'SPK3'), on.text + on.log);
+  check('owner online: what the far side said near the mic goes to them', off.of('mic-far one') === 'Me' && on.of('mic-far one') === 'SPK1' && on.of('far one') === 'SPK1', on.text);
+  check('owner online: a mic line nobody can be named for is Me?, not Me', on.of('mic-nobody') === 'Me?', on.text);
+  check('owner online: no word is lost or added', words(on.text) === words(off.text), on.text);
+  check('owner online: the log has who, the scores and the counts', /owner online: SPK2 is you \(the mic while each talks, likeness to you: SPK2 0\.\d+, /.test(on.log) && /\d Me → SPK3/.test(on.log), on.log);
+  check('owner online: the copy through the room is no sample of anybody, the others\' stay', !on.voices.speakers.SPK2 && !!off.voices.speakers.SPK2 && !!on.voices.speakers.SPK3 && eq(on.voices.speakers.SPK3, off.voices.speakers.SPK3), JSON.stringify(Object.keys(on.voices.speakers)));
+
+  {
+    // The model gives a stretch of the colleague's to the user's channel online:
+    // 5 s beside the user's 35, well over four in five the user's (at a fifth
+    // the whole meeting stays as it is, below).
+    const turns = [{ Start: 5, End: 25, Speaker: 0 }, { Start: 30, End: 50, Speaker: 1 }, { Start: 55, End: 70, Speaker: 2 }, { Start: 70, End: 75, Speaker: 1 }, { Start: 80, End: 95, Speaker: 1 }];
+    const m = label(meeting({ turns }), { segs: [...said.filter((x) => x.text !== 'mic-colleague two'), L(70.5, 74.5, 'Other', 'colleague late'), L(70.5, 74.5, 'Me?', 'mic-colleague two')].sort((a, b) => a.off - b.off) });
+    check('owner online: a line on the user\'s turn in somebody else\'s voice is Me?, never Me', m.of('user one') === 'Me' && m.of('user two') === 'Me' && m.of('far one') === 'SPK1' && m.of('colleague one') === 'SPK3' && m.of('colleague late') === 'Me?' && m.of('mic-colleague two') === 'Me?', m.text + m.log);
+    // The colleague has no turns of their own online at all: there is nobody
+    // else's voice in this recording to be nearer to, only the user's print.
+    const swallowed = (to) => {
+      const turns = [{ Start: 5, End: 25, Speaker: 0 }, { Start: 30, End: 50, Speaker: 1 }, { Start: 55, End: to, Speaker: 1 }, { Start: 80, End: 95, Speaker: 1 }];
+      return { turns, who: [scene[0], scene[1], [55, to, COLLEAGUE, 1], scene[3]] };
+    };
+    const segs = said.filter((x) => x.text !== 'mic-colleague two').map((x) => (/colleague/.test(x.text) ? { ...x, dur: 3500 } : x));
+    for (const [name, onOne] of [['their own voice on the mic', false], ['one voice with the user on the mic too', true]]) {
+      const m = (to) => meeting({ ...swallowed(to), micTurns: onOne ? swallowed(to).turns : undefined });
+      const got = label(m(60), { segs });
+      check(`owner online: a colleague taken for the user online, ${name} — their words are Me?`, got.of('user one') === 'Me' && got.of('user two') === 'Me' && got.of('far one') === 'SPK1' && got.of('colleague one') === 'Me?' && got.of('mic-colleague one') === 'Me?', got.text + got.log);
+      // 23 of 29 pieces are the user's: under four in five.
+      same(`a colleague taken for the user online for a fifth of the time, ${name}`, m(65), /nothing changed: SPK2 also talks when you do not: .* 23 of 29 pieces/, { segs });
+    }
+    // A short word in the user's turn online while the mic hears no user.
+    const word = label(meeting({ micTurns: meeting().micTurns.map((t) => (t.Start === 80 ? { ...t, Start: 84 } : t)) }), { segs: [...said.filter((x) => x.text !== 'user two'), L(81, 81.7, 'Other', 'short word'), L(85, 90, 'Other', 'user two')].sort((a, b) => a.off - b.off) });
+    check('owner online: a word too short for the voice needs the mic\'s turns too', word.of('user two') === 'Me' && word.of('short word') === 'Me?', word.text + word.log);
+    // Both at once: neither the user's nor the colleague's.
+    const both = label(meeting({ turns: [...meeting().turns, { Start: 31, End: 41, Speaker: 2 }] }));
+    check('owner online: two people talking at once is nobody\'s line', both.of('user two') === 'Me' && both.of('mic-user one') === 'Me?' && both.of('user one') !== 'SPK3', both.text + both.log);
+    const plain = label(meeting({ turns: [...meeting().turns, { Start: 31, End: 41, Speaker: 2 }] }), { args: [] });
+    check('owner online: the others\' samples stay clear of the user\'s speech', both.voices.speakers.SPK3 && eq(both.voices.speakers.SPK3, plain.voices.speakers.SPK3), JSON.stringify(both.voices.speakers.SPK3?.secs));
+    // …and on the mic both of them on one channel.
+    const one = meeting().micTurns.map((t) => (t.Speaker === 0 ? t : { ...t, Speaker: 1 }));
+    const mixed = label(meeting({ micTurns: one }));
+    check('owner online: the mic\'s model takes both for one voice — the colleague is still never Me', !['colleague one', 'mic-colleague one', 'mic-colleague two'].some((w) => mixed.of(w) === 'Me' && off.of(w) !== 'Me'), mixed.text + mixed.log);
+  }
+  {
+    // The channels some seconds apart, and the transcript aligned by a little less than the mic hears it.
+    const shift = (m, s) => { const sys = track(LEN); sys.set(m.channels[1].subarray(0, (LEN - s) * SR), s * SR); return { ...m, channels: [m.channels[0], sys], turns: m.turns.map((t) => ({ ...t, Start: t.Start + s, End: t.End + s })) }; };
+    const m = label(shift(meeting(), 4), { lag: 4000, offset: 3800 });
+    const early = label(shift(meeting(), 4), { lag: 4000, offset: 0, segs: [L(0.5, 2, 'Other', 'far early'), L(0.2, 3.5, 'Other', 'far early two'), ...said.map((x) => (x.label === 'Other' ? { ...x, off: x.off + 4000 } : x))].sort((a, b) => a.off - b.off) });
+    check('owner online: a line from before the mic began stops nothing', early.of('user one') === 'Me' && !['far early', 'far early two'].some((w) => early.of(w) === 'Me'), early.text + early.log);
+    check('owner online: lines and voices are looked up at the lag between the channels', m.of('user one') === 'Me' && m.of('mic-colleague one') === 'SPK3' && m.of('colleague one') === 'SPK3', m.text + m.log);
+  }
+
+  same('the user never spoke', meeting({ who: [[5, 25, FAR, 0], [30, 50, COLLEAGUE, 1], [55, 75, FAR, 0]] }), /nothing changed: .*(not recognised|could be compared).*/);
+  same('the user at a desk of their own', meeting({ online: [scene[0]], turns: [{ Start: 5, End: 25, Speaker: 0 }] }), /nothing changed: you are heard on the mic with nobody online speaking \(best 0\.\d+\)/);
+  same('no print of the user yet', (setLib(emptyKeyed()), meeting()), /nothing changed: no print of your voice yet/);
+  setLib(lib);
+  same('two remote speakers both sound like the user on the mic', meeting({ turns: [{ Start: 5, End: 25, Speaker: 0 }, { Start: 30, End: 50, Speaker: 1 }, { Start: 55, End: 75, Speaker: 2 }, { Start: 80, End: 95, Speaker: 3 }] }),
+    /nothing changed: no remote speaker is clearly you \(.*(SPK2 [01]\.\d+, SPK4|SPK4 [01]\.\d+, SPK2) [01]\.\d+/);
+  same('a print that stands on one sample', (setLib(taught(['a'])), meeting()), /nothing changed: your print stands on 1 samples, fewer than 3/);
+  setLib(lib);
+  // At a desk of their own, the far end on loudspeakers sends the user back and
+  // the model takes that echo and the far speaker for one.
+  const echo = [[5, 25, USER, 0], [30, 60, FAR, 0], [65, 80, USER, 0]];
+  const quiet = (m) => { for (let i = 30 * SR; i < 60 * SR; i++) m.channels[0][i] *= 0.01; return m; };
+  same('one far speaker who echoes the user', quiet(meeting({ who: echo })), /nothing changed: 1 remote speakers talked long enough to compare, it takes two/);
+  same('… and with a second one on the line', quiet(meeting({ who: [...echo, [85, 100, COLLEAGUE, 1]] })), /nothing changed: SPK1 also talks when you do not: your voice is on the mic for 5\d% of their time/);
+  // The user talks over one of them for part of the time, wearing headphones.
+  same('the user talking over a remote speaker', (() => {
+    const m = meeting({ who: [[5, 35, FAR, 0], [60, 80, COLLEAGUE, 1]], turns: [{ Start: 5, End: 35, Speaker: 0 }, { Start: 60, End: 80, Speaker: 1 }], micTurns: [{ Start: 10, End: 25, Speaker: 0 }] });
+    const mic = track(LEN); voice(mic, 10, 25, { f0: USER, seed: 50 }); noise(mic, 0.0005, 24);
+    return { ...m, channels: [mic, m.channels[1]] };
+  })(), /nothing changed: SPK1 also talks when you do not: your voice is on the mic for 50% of their time/);
+  // …and the mic's model takes the loudspeakers and the user for one voice, so
+  // that voice is there all the time the far one talks.
+  same('the user talking over a remote speaker, one voice on the mic', (() => {
+    const m = meeting({ who: [[5, 35, FAR, 0], [60, 80, COLLEAGUE, 1]], turns: [{ Start: 5, End: 35, Speaker: 0 }, { Start: 60, End: 80, Speaker: 1 }], micTurns: [{ Start: 5, End: 35, Speaker: 0 }] });
+    const mic = track(LEN); voice(mic, 10, 25, { f0: USER, seed: 50 }); voice(mic, 5, 35, { f0: FAR, seed: 40, amp: 0.01 }); noise(mic, 0.0005, 24);
+    return { ...m, channels: [mic, m.channels[1]] };
+  })(), /nothing changed: SPK1 also talks when you do not: your voice is on the mic for 100% of their time, 1\d of 20 pieces/);
+  same('the lag was not measured', meeting(), /nothing changed: the lag between the channels was not measured/, { lag: null });
+  same('the mic cannot be read', { ...meeting(), micTurns: 'not json' }, /nothing changed: failed/);
+  {
+    const gone = label(meeting(), { library: path.join(dir, 'no-such-file.json') });
+    check('owner online: the voiceprint file is missing — nothing changes', gone.code === 0 && gone.text === off.text && /nothing changed: failed/.test(gone.log), gone.text + gone.log);
+  }
+
+  // The whole script: the switch, what the summary is told, and off = as before.
+  const post = { ...meeting(), mic: said.filter((l) => l.label !== 'Other').map((l) => seg(l.off / 1000, (l.off + l.dur) / 1000, l.text)), sys: said.filter((l) => l.label === 'Other').map((l) => seg(l.off / 1000, (l.off + l.dur) / 1000, l.text)) };
+  const env = (extra) => ({ YCAL_VOICEPRINT: '1', YCAL_VOICE_LIBRARY: libFile, YCAL_VOICEPRINT_FAKE_EMBED: '1', YCAL_ROOM_SPEAKERS: '1', YCAL_RELABEL_PLAYBACK: '1', ...extra });
+  const full = runPost({ ...post, env: env({ YCAL_OWNER_ONLINE: '1' }) });
+  const without = runPost({ ...post, env: env() });
+  check('owner online (pipeline): the step runs only when asked, and always leaves a line in the log', /owner online: /.test(full.log) && !/owner online/.test(without.log + without.prompt), full.log);
+  const only = runPost({ ...post, env: { ...env({ YCAL_OWNER_ONLINE: '1' }), YCAL_ROOM_SPEAKERS: '', YCAL_RELABEL_PLAYBACK: '' } });
+  check('owner online (pipeline): works with the other two switches off', /owner online: /.test(only.log) && !/room speakers: /.test(only.log) && !/failed/.test(only.log), only.log);
+  const old = path.join(dir, 'old');
+  fs.mkdirSync(old);
+  const have = ['post-meet.sh', 'diarize.py', 'voiceprint.py'].every((f) => {
+    const r = spawnSync('git', ['-C', ROOT, 'show', `${PRE_OWNER_ONLINE}:tools/recording/${f}`], { encoding: 'utf-8', maxBuffer: 1 << 26 });
+    fs.writeFileSync(path.join(old, f), r.stdout, { mode: 0o755 });
+    return r.status === 0;
+  });
+  const was = have && runPost({ ...post, env: env(), post: path.join(old, 'post-meet.sh'), diarize: path.join(old, 'diarize.py') });
+  const diff = was ? ['code', 'transcript', 'speakers', 'log', 'summary', 'prompt', 'removed'].filter((k) => was[k] !== without[k]) : ['git show failed'];
+  check('owner online: switched off, every output is byte-identical to the scripts before it, loudspeaker lines included', !diff.length && eq(was.voices, without.voices), `differs: ${diff}`);
+  check('owner online: what is taken out as loudspeakers is the same with it on', full.removed === without.removed, full.removed);
   fs.rmSync(dir, { recursive: true, force: true });
 }
 

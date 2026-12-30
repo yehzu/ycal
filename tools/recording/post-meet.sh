@@ -80,6 +80,12 @@
 #                          doubt are left out of the transcript and kept in
 #                          <audio>.removed.txt; with the user alone at the
 #                          mic, [Me] lines that only probably are become [Me?].
+#   YCAL_OWNER_ONLINE      set to "1" by yCal with YCAL_VOICEPRINT unless
+#                          recorderOwnerOnline.enabled is off. In an online
+#                          meeting where the room's own device is in the call,
+#                          the user is heard online too: that [SPKn] becomes
+#                          [Me], and mic lines somebody else said go to them.
+#                          No line is taken out.
 #   YCAL_PLAYBACK_REPORT   path: list those lines there as JSON, whether they
 #                          are relabelled or not (`ycal recordings
 #                          check-playback`).
@@ -1183,6 +1189,12 @@ SPEAKERS_PY
             voice_args+=(--relabel-playback --removed-out "$removed_txt")
             [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" ]] || voice_args+=(--speakers-log "$speakers_log")
           fi
+          # The room's device is in the call too: the user is one of the
+          # remote speakers.
+          if [[ "${YCAL_OWNER_ONLINE:-}" == "1" && "$skip_mic" != "1" ]]; then
+            voice_args+=(--owner-online)
+            [[ "${YCAL_ROOM_SPEAKERS:-}" == "1" || "${YCAL_RELABEL_PLAYBACK:-}" == "1" ]] || voice_args+=(--speakers-log "$speakers_log")
+          fi
           if [[ -n "${YCAL_PLAYBACK_REPORT:-}" && "$skip_mic" != "1" ]]; then
             voice_args+=(--playback-report "$YCAL_PLAYBACK_REPORT")
           fi
@@ -1637,6 +1649,16 @@ if grep -q '^\[[0-9:]*\] Me?:' "$transcript" 2>/dev/null; then
   {
     echo ""
     echo "Note on [Me?] lines: these were picked up by the user's microphone but are PROBABLY the loudspeakers playing remote participants — usually a second, rougher copy of an adjacent [Other]/[SPKn] line. Do not attribute [Me?] lines to the user (\"You\" above): no decisions, action items or opinions from them. Use one only if it clearly adds something its neighbouring lines lack, and then treat the speaker as unknown."
+    echo ""
+  } >> "$context_block_file"
+fi
+
+# The user found among the remote speakers (diarize.py --owner-online): there a
+# [Me?] line can be the only copy, and people are written down twice.
+if grep -Eq '^owner online: SPK[0-9]+ is you ' "$speakers_log" 2>/dev/null; then
+  {
+    echo ""
+    echo "Note on this recording: the meeting room's own device was in the call as well, so the same words can appear twice in a row, from two microphones; count them once. Here a [Me?] line can be the only copy of what was said: use its content, but the speaker is unknown — do not attribute it to the user or to anyone by name."
     echo ""
   } >> "$context_block_file"
 fi
