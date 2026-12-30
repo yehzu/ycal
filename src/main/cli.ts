@@ -73,7 +73,7 @@ import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
 import {
   backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
   type BackfillReport,
-  addToMergedNote, mergedOnAnotherMac, mergeRecordingsCli, unmergeRecordingCli,
+  addToMergedNote, mergedOnAnotherMac, mergeRecordingsCli, splitRecordingCli, unmergeRecordingCli, unsplitRecordingCli,
   checkPlayback, checkRecorderFfmpeg,
 } from './meetRecorder';
 import { renderFixReport } from './fixTimes';
@@ -1262,6 +1262,28 @@ async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
       + (r.frozen.length ? `note: ${r.frozen.join(', ')} edited by hand on the merged note stay as they are\n` : ''));
     return 0;
   }
+  if (args.positional[0] === 'split') {
+    const usage = 'usage: ycal recordings split <event-id | recording-file-stem> --at <h:mm:ss | mm:ss> --into <calendar-event-id> [--until <time>] [--dry-run]';
+    const time = (v: unknown): number | undefined => {
+      if (v === undefined) return undefined;
+      if (typeof v !== 'string' || !/^\d+(:[0-5]?\d){1,2}$/.test(v)) throw new CliError(usage);
+      return v.split(':').reduce((a, x) => a * 60 + Number(x), 0);
+    };
+    const id = args.positional[1], cutSec = time(args.flags.at), into = args.flags.into;
+    if (!id || args.positional.length > 2 || cutSec === undefined || typeof into !== 'string') throw new CliError(usage);
+    const dryRun = args.flags['dry-run'] === true;
+    const r = await splitRecordingCli(id, { cutSec, untilSec: time(args.flags.until), into, dryRun });
+    (r.ok ? io.out : io.err).write(r.text);
+    if (r.ok && !dryRun) io.out.write(`\nSplit. Both notes are being written now (some minutes; a summary that fails is tried again, a transcription that fails needs a Reprocess in Notes). Undo it with: ycal recordings unsplit ${id}\n`);
+    return r.ok ? 0 : 1;
+  }
+  if (args.positional[0] === 'unsplit') {
+    const id = args.positional[1];
+    if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unsplit <event-id | recording-file-stem> [--dry-run] [--force]');
+    const r = await unsplitRecordingCli(id, { dryRun: args.flags['dry-run'] === true, force: args.flags.force === true });
+    (r.ok ? io.out : io.err).write(r.text);
+    return r.ok ? 0 : 1;
+  }
   if (args.positional[0] === 'unmerge') {
     const id = args.positional[1];
     if (!id || args.positional.length > 2) throw new CliError('usage: ycal recordings unmerge <primary-event-id> [--dry-run] [--force]');
@@ -2277,6 +2299,21 @@ COMMANDS
                             asked. Flags: --dry-run, --force (unmerge an
                             edited one; its edits are kept in a file).
                             Merged on another Mac: refused, and it says which
+  recordings split <event-id | file-stem> --at <time> --into <event-id>
+                            Cut a recording that holds two meetings in two:
+                            up to --at (mm:ss or h:mm:ss into it) it stays
+                            this meeting's, from there on it is the --into
+                            event's. The original is kept. Each part gets
+                            its own note; corrections after the cut are looked
+                            for in the new transcript, and it says if some are
+                            not found.
+                            Flags: --until <time> (where the second ends),
+                            --dry-run
+  recordings unsplit <event-id | file-stem>
+                            Undo a split: the one recording again, with its
+                            own note and edits. Flags: --dry-run, --force
+                            (also when the two notes were edited since; a
+                            copy of those edits is kept)
   recordings from-meet <event-id>
                             Make the note from the Google Meet recording
                             attached to that event (nobody recorded it with

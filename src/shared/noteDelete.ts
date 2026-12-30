@@ -2,15 +2,19 @@
 // one note per event for all the user's Macs, so both must say what becomes of
 // it (which one goes is decided in notesStore.deleteNote).
 
-/** `driveOnly` = the row's: no recording of it on this Mac. */
-export function deleteQuestion(title: string, driveOnly: { from?: string } | undefined): string {
+/** `driveOnly` = the row's: no recording of it on this Mac. `split` = it is a part of a recording that was split in two; `last` = the other one is deleted already. */
+export function deleteQuestion(title: string, driveOnly: { from?: string } | undefined, split?: 'part' | 'last'): string {
   const head = `Delete “${title || 'this recording'}”?\n\n`;
   if (driveOnly) {
     return head + (driveOnly.from ? `This note was recorded on ${driveOnly.from}; this Mac has no recording of it. ` : 'This Mac has no recording of this note. ')
       + "Deleting permanently removes the note on Google Drive, with your edits, for all your Macs. A recording kept on another Mac stays there. It can't be undone.";
   }
   return head + 'This permanently removes the recording, transcript, summary and your '
-    + "edits — on this Mac and from Google Drive. If the note on Google Drive is another Mac's, only this Mac's recording is removed. A recording kept on another Mac stays there. It can't be undone.";
+    + "edits — on this Mac and from Google Drive. If the note on Google Drive is another Mac's, only this Mac's recording is removed. A recording kept on another Mac stays there. It can't be undone."
+    + (split === 'last'
+      ? '\n\nThis note is the last part of a recording that was split in two; the other part is deleted already. The whole recording, with its old transcript and summary, is permanently deleted from this Mac too.'
+      : split === 'part'
+        ? '\n\nThis note is one part of a recording that was split in two. The whole recording, with its old transcript and summary, stays on this Mac in Recordings/yCal/split-originals. It is deleted when you delete the other part, too.' : '');
 }
 
 /** What deleteNote is told they were looking at: the time of the note on Drive, null for a row with a recording here. */

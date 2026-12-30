@@ -400,15 +400,17 @@ export function NotesView({
   // confirm. Selection self-heals via the "keep selection valid" effect once
   // the deleted row leaves store.summaries.
   const deleteStore = store.deleteNote;
+  const summaries = store.summaries;
   const handleDelete = useCallback(async (
     id: string, accountId: string | null | undefined, title: string, driveOnly?: MeetingNoteSummary['driveOnly'],
   ): Promise<void> => {
-    if (!window.confirm(deleteQuestion(title, driveOnly))) return;
-    const res = await deleteStore(id, accountId ?? null, driveOnly);
+    const row = summaries.find((n) => n.id === id), last = !!row?.splitLast;
+    if (!window.confirm(deleteQuestion(title, driveOnly, last ? 'last' : row?.split ? 'part' : undefined))) return;
+    const res = await deleteStore(id, accountId ?? null, driveOnly, last);
     if (!res.ok) { window.alert('Could not delete: ' + (res.error ?? 'unknown error')); return; }
     const said = deleteOutcome(res);
     if (said) window.alert(said);
-  }, [deleteStore]);
+  }, [deleteStore, summaries]);
 
   return (
     <div className={'notes-view' + (hideList ? ' notes-view--doc-only' : '')} data-screen-label="Meeting Notes">

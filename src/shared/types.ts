@@ -1372,6 +1372,11 @@ export interface MeetingNoteSummary {
   // event (nobody recorded it with yCal) — @shared/meetImport. Absent for
   // every note yCal recorded itself.
   origin?: 'meet-recording';
+  // One part of a recording that was cut in two (recordingSplit.ts), on this
+  // Mac: the whole recording is kept while either part is there.
+  split?: 'first' | 'second';
+  // …and the other part was deleted: with this one the whole recording goes.
+  splitLast?: true;
   // A merged note: how many recordings of its event are not in it (recorded
   // after the merge, or left out). They are on this Mac only. Absent = none.
   outsideCount?: number;

@@ -51,7 +51,7 @@ import type {
   NoteStatus,
   NoteTerm,
 } from '@shared/types';
-import { voicesForMeeting } from './voiceprintStore';
+import { dropMeetingVoices, voicesForMeeting } from './voiceprintStore';
 import { resolveSpeakerName, speakerIdOf, type MeetingVoices } from '@shared/voiceprint';
 import { deleteNoteOverlay } from './notesOverlayStore';
 import { getEffectiveEntries, getGlossary } from './glossary';
@@ -77,9 +77,10 @@ import {
 import { mergedNoteOfAnother } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
 import { textHash } from './textHash';
-import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir, uploadRunning } from './meetRecorder';
+import { deleteLocalRecording, listRecentRecordings, mergedNoteThere, recordingsDir, stillGoing, uploadRunning } from './meetRecorder';
 import { awaitsOwnSummary } from './summaryRetrySweep';
 import { betterNoteTake, hasMergeRecords, hiddenEventIds, isMergedRecord, mergeAwareDuration, mergedSummaryMissing, ownTranscripts, supersededTakes, takesOutside } from './recordingMerge';
+import { lastParts, splitEvents } from './recordingSplit';
 import { mergedParts } from './mergeEditsStore';
 import { type MergeMark, mergesSeen } from '@shared/noteMerge';
 import { peekDeviceId } from './device';
@@ -543,6 +544,9 @@ function ownTakes(eventId: string): OwnTakes & { count: number } {
   };
 }
 
+/** The event's sound files on this Mac, by name, size and part in a merge: another answer later = split, undone, merged or recorded since. */
+const soundsHere = (eventId: string): string => listRecentRecordings(Infinity).filter((r) => r.eventId === eventId).map((r) => `${r.baseName} ${r.sizeBytes} ${['merge', 'merged-into'].filter((x) => fs.existsSync(r.audioFile.replace(/\.m4a$/, `.${x}.json`)))}`).sort().join('\n');
+
 // Permanently delete one meeting note across every layer that feeds the
 // Notes list, so a deleted (or garbage) recording actually disappears and
 // stays gone:
@@ -561,8 +565,9 @@ function ownTakes(eventId: string): OwnTakes & { count: number } {
 // `seen` = what the user was looking at: the time of the note on Drive for a row
 // that is only there (driveOnly.at), null for one with a recording here. The
 // list can be minutes old: a note that came since is not the one they meant.
+// `saidLast` = the window said that it is the last part of a split recording.
 export async function deleteNote(
-  eventId: string, accountId?: string | null, seen?: string | null,
+  eventId: string, accountId?: string | null, seen?: string | null, saidLast?: boolean,
 ): Promise<{ ok: boolean; removed: number; driveDeleted: number; keptOn?: string; kept?: string; editsKept?: string; error?: string }> {
   // Deleting a merged note would leave the recordings behind it hidden with
   // nothing left to unmerge.
@@ -571,10 +576,15 @@ export async function deleteNote(
     return { ok: false, removed: 0, driveDeleted: 0, error: `This note joins several recordings, so it can’t be deleted. Unmerge it first, then delete the ones you don’t want.` };
   }
   const own = ownTakes(eventId);
+  const sounds = soundsHere(eventId);
   // They were asked about the note on Drive, not about a recording here.
   if (own.count && typeof seen === 'string') {
     return { ok: false, removed: 0, driveDeleted: 0, error: 'this Mac has a recording of it by now. Have another look, then delete it again' };
   }
+  // The recording it was split from goes with the last part, and only when the window said so.
+  const unsaid = (): boolean => own.count > 0 && saidLast === false && lastParts(recordingsDir()).has(eventId);
+  const last = { ok: false, removed: 0, driveDeleted: 0, error: 'the other part of the recording it was split from is deleted by now. Have another look, then delete it again' };
+  if (unsaid()) return last;
   // An upload of ours under way would put the note back.
   const uploading = { ok: false, removed: 0, driveDeleted: 0, error: 'it is being uploaded to Google Drive right now. Try again when that is done' };
   if (uploadRunning(eventId)) return uploading;
@@ -597,7 +607,12 @@ export async function deleteNote(
     else if (seen && there && recordedSince(there, seen)) kept = 'the note on Drive changed since this list was made. Have another look, then delete it again';
   }
   if (kept && !own.count) return { ok: false, removed: 0, driveDeleted: 0, error: kept };
-  if (uploadRunning(eventId)) return uploading;   // begun while Drive was asked
+  // All that can have changed while Drive was asked. Nothing is waited for from here to the delete.
+  if (uploadRunning(eventId)) return uploading;
+  if (unsaid()) return last;
+  const going = stillGoing(eventId);
+  if (going) return { ok: false, removed: 0, driveDeleted: 0, error: going };
+  if (soundsHere(eventId) !== sounds) return { ok: false, removed: 0, driveDeleted: 0, error: 'its recording on this Mac changed meanwhile. Have another look, then delete it again' };
   const local = deleteLocalRecording(eventId);
   if (!local.ok) {
     return { ok: false, removed: 0, driveDeleted: 0, error: local.error };
@@ -624,12 +639,17 @@ export async function deleteNote(
     return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, editsKept: `another of your Google accounts could not be checked (${e instanceof Error ? e.message : String(e)})` };
   }
 
+  // An undone split brought the whole recording back meanwhile, and its edits with it.
+  if (soundsHere(eventId)) return { ok: true, removed: local.removed, driveDeleted: res.driveDeleted, editsKept: 'there is a recording of it on this Mac again' };
+
   // Drop the correction overlay so a re-record of the same event id starts
   // clean (and the deleted note doesn't linger as a phantom overlay). The
   // tombstone keeps a peer's stale copy from bringing it back.
   let error: string | undefined;
   try {
     deleteNoteOverlay(eventId);
+    // Kept by event, too: left behind, they would keep that meeting from being split into.
+    dropMeetingVoices(eventId);
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
@@ -865,6 +885,8 @@ function buildLocalNotes(): Map<string, MeetingNoteSummary> {
     }
     byEvent.set(r.eventId, row);
   }
+  for (const [id, part] of splitEvents(recordingsDir())) { const row = byEvent.get(id); if (row?.hasAudio) row.split = part; }
+  for (const id of lastParts(recordingsDir())) { const row = byEvent.get(id); if (row?.split) row.splitLast = true; }
   return byEvent;
 }
 

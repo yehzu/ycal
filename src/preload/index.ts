@@ -414,7 +414,7 @@ const api = {
     ipcRenderer.invoke(IPC.NotesSetOverlay, payload),
   // Permanently delete a note (local files + Drive copy + overlay).
   notesDelete: (
-    payload: { eventId: string; accountId?: string | null; seen?: string | null },
+    payload: { eventId: string; accountId?: string | null; seen?: string | null; saidLast?: boolean },
   ): Promise<Result<{ removed: number; driveDeleted: number; keptOn?: string; kept?: string; editsKept?: string }>> =>
     ipcRenderer.invoke(IPC.NotesDelete, payload),
   // 記住講者的聲音 — library list / clear / forget one person / 不是他.

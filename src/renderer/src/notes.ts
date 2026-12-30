@@ -35,7 +35,7 @@ export interface NotesStore {
   ensureNote: (eventId: string, accountId?: string | null) => Promise<void>;
   reloadNote: (eventId: string, accountId?: string | null) => Promise<void>;
   patchOverlay: (eventId: string, fn: (cur: NoteOverlay) => NoteOverlay) => void;
-  deleteNote: (eventId: string, accountId?: string | null, driveOnly?: MeetingNoteSummary['driveOnly']) => Promise<{ ok: boolean; removed?: number; keptOn?: string; kept?: string; editsKept?: string; error?: string }>;
+  deleteNote: (eventId: string, accountId?: string | null, driveOnly?: MeetingNoteSummary['driveOnly'], saidLast?: boolean) => Promise<{ ok: boolean; removed?: number; keptOn?: string; kept?: string; editsKept?: string; error?: string }>;
   // After a merge / unmerge in main: `gone` rows leave at once (the full list
   // confirms later), the note at `eventId` is read again.
   recordingsChanged: (eventId: string, gone: string[]) => Promise<void>;
@@ -161,8 +161,8 @@ export function useMeetingNotes(): NotesStore {
     void window.ycal.notesSetOverlay({ eventId, ops });
   }, []);
 
-  const deleteNote = useCallback(async (eventId: string, accountId?: string | null, driveOnly?: MeetingNoteSummary['driveOnly']) => {
-    const res = await window.ycal.notesDelete({ eventId, accountId: accountId ?? null, seen: seenOf(driveOnly) });
+  const deleteNote = useCallback(async (eventId: string, accountId?: string | null, driveOnly?: MeetingNoteSummary['driveOnly'], saidLast?: boolean) => {
+    const res = await window.ycal.notesDelete({ eventId, accountId: accountId ?? null, seen: seenOf(driveOnly), saidLast: !!saidLast });
     // The list may be what was out of date: show what is there now.
     if (!res.ok) { void refreshList(); return { ok: false as const, error: res.error }; }
     // Drop it locally right away so the list/selection update without a

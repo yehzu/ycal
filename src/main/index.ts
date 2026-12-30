@@ -1130,10 +1130,10 @@ function registerIpc() {
     } catch (e) { return { ok: false as const, error: e instanceof Error ? e.message : String(e) }; }
   });
   ipcMain.handle(IPC.NotesDelete, async (
-    _e, payload: { eventId: string; accountId?: string | null; seen?: string | null },
+    _e, payload: { eventId: string; accountId?: string | null; seen?: string | null; saidLast?: boolean },
   ) => {
     try {
-      const res = await deleteNote(payload.eventId, payload.accountId ?? null, payload.seen);
+      const res = await deleteNote(payload.eventId, payload.accountId ?? null, payload.seen, payload.saidLast);
       return res.ok
         ? { ok: true as const, removed: res.removed, driveDeleted: res.driveDeleted, keptOn: res.keptOn, kept: res.kept, editsKept: res.editsKept }
         : { ok: false as const, error: res.error ?? 'delete failed' };
