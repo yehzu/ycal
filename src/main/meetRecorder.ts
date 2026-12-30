@@ -4771,9 +4771,12 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       markUploadPending(input, 'settings.json could not be read');
       return [];
     }
-    const wanted = settings?.ui.recordingDefaultAccount;
+    const known = adHoc ? lastArchivedIn(input.eventId) : null;
+    // None set (any more), but its note went to another account than the first: it
+    // stays there, or, gone from there too, goes to the first one like a new one.
+    const wanted = settings?.ui.recordingDefaultAccount ?? (known && known !== accounts[0].id ? accounts[0].email : undefined);
     if (adHoc && wanted) {
-      const to = await resolveAdHocAccount({ accounts, wanted, known: lastArchivedIn(input.eventId), has: async (id) => (await listMeetingArchive(input.eventId, id)) !== null });
+      const to = await resolveAdHocAccount({ accounts, wanted, known, has: async (id) => (await listMeetingArchive(input.eventId, id)) !== null });
       if (to.problem) rlog(`upload(${input.eventId}) ${to.problem}`);
       if (!to.accountId) {
         rlog(`upload(${input.eventId}) ad-hoc Meet, ${to.why} — kept pending`);
