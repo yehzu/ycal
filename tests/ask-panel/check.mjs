@@ -60,7 +60,7 @@ const SCENARIOS = {
   },
   thenNextAfter: {
     name: '…and when the next is joined just after that end',
-    next: true, steps: [JOINED, [1, {}, true, 0], [6, { mic: false }, false, 1], [7, { click: 'start' }, true, 0], [60.7, {}, false, 0], [62, { on: 'next', mic: true }, true, 0]],
+    next: true, steps: [JOINED, [1, {}, true, 0], [6, { mic: false }, false, 1], [7, { click: 'start' }, true, 0], [58, {}, true, 0], [60.7, {}, false, 0], [62, { on: 'next', mic: true }, true, 0]],
     starts: ['ev', 'ev', 'nx'], stops: [LEFT, END],
   },
   micUnknownThen: {
@@ -332,7 +332,8 @@ export class Notification {
   constructor(o) { this.asks = o.actions?.[0]?.text === 'Start'; }
   show() { if (this.asks) shown.add(this); }
   on(n, f) { (this.handlers ??= {})[n] = f; }
-  click(what) { this.handlers.action({}, what === 'start' ? 0 : 1); }
+  // macOS takes a notification away once one of its buttons is pressed.
+  click(what) { shown.delete(this); this.handlers.action({}, what === 'start' ? 0 : 1); }
   close() { shown.delete(this); }
 }
 export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false };
