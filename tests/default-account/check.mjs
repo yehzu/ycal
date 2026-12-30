@@ -57,7 +57,7 @@ const stubs = {
     async modifiedTime(id) { return this.d.get(id)?.at; }
     async read(id) { return this.d.get(id).body; }
     async upsert(name, body) { return (await this.write(name, body)).id; }
-    async write(name, body) { const at = new Date(Date.now() + ++n).toISOString(); this.d.set(name, { body: Buffer.from(body), at }); return { id: name, modifiedTime: at }; }
+    async write(name, body) { if (w.full === this.id) throw new Error('storage full'); const at = new Date(Date.now() + ++n).toISOString(); this.d.set(name, { body: Buffer.from(body), at }); return { id: name, modifiedTime: at }; }
     async delete(id) { this.d.delete(id); }
   }`,
 };
@@ -94,7 +94,7 @@ const set = (value) => { const def = K.lookupKey('recordingDefaultAccount'), sna
 
 let count = 0;
 const world = ({ setting = WORK.email, accounts = [HOME_ACC, WORK], fails = {}, owner = null } = {}) => {
-  Object.assign(w, { accounts, drives: {}, fails, owner, asked: 0 });
+  Object.assign(w, { accounts, drives: {}, fails, owner, asked: 0, full: null });
   for (const f of fs.readdirSync(REC)) fs.unlinkSync(path.join(REC, f));
   set(setting);
 };
@@ -181,6 +181,34 @@ for (const [name, error] of [['offline', OFFLINE], ['Google answers 503', http(5
   w.fails = {};
   await MR.resummarizeRecording(t.eventId, `${t.b}.m4a`, 'Talk');
   check('a note that went to the first account meanwhile stays there', where(t) === 'home', where(t));
+}
+for (const [name, away] of [['its sign-in expired', () => { w.fails = { work: EXPIRED }; }], ['it was signed out', () => { w.accounts = [HOME_ACC]; }]]) {
+  world();
+  const t = take();
+  await send(t);
+  away();
+  await MR.resummarizeRecording(t.eventId, `${t.b}.m4a`, 'Talk');
+  await MR.retryPendingUploads();
+  const none = !w.drives.home?.size && waits(t);
+  Object.assign(w, { fails: {}, accounts: [HOME_ACC, WORK] });
+  await send(t);
+  check(`a note in the default account, summarized again after ${name}: no copy in the personal one, updated once it is back`, none && where(t) === 'work' && !waits(t) && String(w.drives.work.get(`meet__${t.eventId}.summary.md`).body) === 'a new summary\n', { none, at: where(t) });
+}
+{
+  world();
+  const t = take();
+  w.full = 'work';
+  const none = await send(t);
+  Object.assign(w, { full: null, fails: { work: EXPIRED } });
+  check('an upload of which nothing arrived is no note: it still goes to the first account when the default expires', none === '' && await send(t) === 'home' && !waits(t), { none, at: where(t) });
+}
+{
+  world();
+  const t = take(), file = path.join(USERDATA, 'settings.json'), body = fs.readFileSync(file);
+  fs.writeFileSync(file, '');
+  const none = await send(t), kept = waits(t);
+  fs.writeFileSync(file, body);
+  check('settings.json unreadable for a moment: kept, then sent to the default', none === '' && kept && await send(t) === 'work', { none, kept, at: where(t) });
 }
 {
   const kept = set(WORK.email);

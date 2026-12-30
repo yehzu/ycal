@@ -10,6 +10,8 @@ export interface AdHocAccountDeps {
   accounts: ReadonlyArray<{ id: string; email: string }>;
   /** The email in the setting. */
   wanted: string;
+  /** The account this Mac last saw its note in, if any. */
+  known: string | null;
   /** Has that account's archive anything of this recording? Throws when it can't be asked. */
   has(accountId: string): Promise<boolean>;
 }
@@ -37,7 +39,7 @@ export function accountRefused(e: unknown): string | null {
 export const findByEmail = <A extends { email: string }>(accounts: readonly A[], email: string): A | undefined =>
   accounts.find((a) => a.email.toLowerCase() === email.trim().toLowerCase());
 
-export async function resolveAdHocAccount({ accounts, wanted, has }: AdHocAccountDeps): Promise<AdHocAccount> {
+export async function resolveAdHocAccount({ accounts, wanted, known, has }: AdHocAccountDeps): Promise<AdHocAccount> {
   const target = findByEmail(accounts, wanted);
   const asked = await Promise.all(accounts.map(async (a) => {
     try { return { a, there: await has(a.id), refused: null, failed: null }; }
@@ -49,6 +51,11 @@ export async function resolveAdHocAccount({ accounts, wanted, has }: AdHocAccoun
   // One that did not answer may hold the note, or be the wanted one: later.
   const silent = asked.find((x) => x.failed !== null);
   if (silent) return { accountId: null, why: `could not ask ${silent.a.email}: ${silent.failed}` };
+  // It is safe there; a copy elsewhere would be one too many.
+  const last = known === null ? undefined : asked.find((x) => x.a.id === known);
+  if (known !== null && (!last || last.refused)) {
+    return { accountId: null, why: `its note is in ${last ? `${last.a.email}, and ${last.refused}` : 'an account that is not signed in on this Mac'}` };
+  }
   const mine = asked.find((x) => x.a === target);
   if (mine && !mine.refused) return { accountId: mine.a.id, why: 'the default account' };
   const problem = `the default account ${wanted} can't be used: ${mine ? mine.refused : 'not signed in on this Mac'}`;

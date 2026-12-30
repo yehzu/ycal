@@ -35,7 +35,7 @@ import { app, BrowserWindow, Notification, powerMonitor, powerSaveBlocker, shell
 import { IPC, DEFAULT_MERGE_CRITERIA } from '@shared/types';
 import type { CalendarEvent, RecentRecording, RecorderRoomTab, RecordingStatus, UiSettings } from '@shared/types';
 import { dedupEvents } from '@shared/dedup';
-import { getUiSettings } from './settings';
+import { getSettingsStrict, getUiSettings } from './settings';
 import { getCaptureMic, getCaptureVoiceProcessing, getDeviceId, getMicSwitch, peekDeviceId } from './device';
 import { claimMerge, markGoingUp, mergedNoteOfAnother, otherMacsMerge, syncMerges } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
@@ -1035,20 +1035,18 @@ export function safeRecordingPath(input: string): string | null {
 // meeting timestamp for any list/sort/UI that reads it later). Fallback
 // chain: in-memory status → cache meta.json (most reliable post-upload)
 // → audio filename prefix `2026-05-26_1705_…` → audio mtime → now.
+function cachedArchiveMeta(eventId: string): { startedAt?: number; accountId?: string; sizes?: Record<string, number> } | null {
+  try {
+    const safe = eventId.replace(/[^A-Za-z0-9._@-]+/g, '-').slice(0, 200) || 'unknown';
+    return JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'meeting-cache', safe, 'meta.json'), 'utf8'));
+  } catch { return null; }
+}
+
 function resolveOriginalStartedAt(eventId: string, audioFile: string): number {
   const existing = recordings.get(eventId);
   if (existing?.startedAt && Number.isFinite(existing.startedAt)) return existing.startedAt;
-  try {
-    const cacheRoot = path.join(app.getPath('userData'), 'meeting-cache');
-    const safe = eventId.replace(/[^A-Za-z0-9._@-]+/g, '-').slice(0, 200) || 'unknown';
-    const metaPath = path.join(cacheRoot, safe, 'meta.json');
-    if (fs.existsSync(metaPath)) {
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { startedAt?: number };
-      if (typeof meta.startedAt === 'number' && Number.isFinite(meta.startedAt)) {
-        return meta.startedAt;
-      }
-    }
-  } catch { /* fall through */ }
+  const at = cachedArchiveMeta(eventId)?.startedAt;
+  if (typeof at === 'number' && Number.isFinite(at)) return at;
   // Filename shape from record-meet.sh: `<YYYY-MM-DD>_<HHMM>__<title>__<eventId>.m4a`.
   // Local time (whatever zone the user was in when the recording was made).
   const base = path.basename(audioFile);
@@ -4729,6 +4727,13 @@ function notifyKeptHere(title: string, hostname: string | null): void {
     `${title || 'Meeting'} — Drive already has a note for this event ${hostname ? `from another Mac (${hostname})` : 'that does not say which Mac it is from'}, so the merged one was not uploaded. To replace it, open the merged note and choose Re-summarize.`);
 }
 
+/// The account this Mac last saw a note of the event in (meeting-cache). An
+/// upload of which nothing arrived leaves metadata there too, without sizes.
+function lastArchivedIn(eventId: string): string | null {
+  const meta = cachedArchiveMeta(eventId);
+  return meta?.accountId && (!meta.sizes || Object.keys(meta.sizes).length > 0) ? meta.accountId : null;
+}
+
 async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio' | 'transcript' | 'summary'>> {
   // Drive keeps one note per event, and this event's is the merged one.
   if (heldByMerge(input.audioFile)) {
@@ -4758,9 +4763,17 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       markUploadPending(input, 'no Google account signed in');
       return [];
     }
-    const wanted = getUiSettings().recordingDefaultAccount;
-    if (input.eventId.startsWith('meet-') && wanted) {
-      const to = await resolveAdHocAccount({ accounts, wanted, has: async (id) => (await listMeetingArchive(input.eventId, id)) !== null });
+    const adHoc = input.eventId.startsWith('meet-');
+    // Unreadable (iCloud mid-sync) is not "none set": the note would stay in the wrong account.
+    const settings = adHoc ? getSettingsStrict() : null;
+    if (adHoc && !settings) {
+      rlog(`upload(${input.eventId}) ad-hoc Meet, settings.json can't be read right now — kept pending`);
+      markUploadPending(input, 'settings.json could not be read');
+      return [];
+    }
+    const wanted = settings?.ui.recordingDefaultAccount;
+    if (adHoc && wanted) {
+      const to = await resolveAdHocAccount({ accounts, wanted, known: lastArchivedIn(input.eventId), has: async (id) => (await listMeetingArchive(input.eventId, id)) !== null });
       if (to.problem) rlog(`upload(${input.eventId}) ${to.problem}`);
       if (!to.accountId) {
         rlog(`upload(${input.eventId}) ad-hoc Meet, ${to.why} — kept pending`);
@@ -4769,7 +4782,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       }
       accountId = to.accountId;
       rlog(`upload(${input.eventId}) ad-hoc Meet, no owning event — uploading to ${accounts.find((a) => a.id === to.accountId)?.email} (${to.why})`);
-    } else if (input.eventId.startsWith('meet-')) {
+    } else if (adHoc) {
       accountId = accounts[0].id;
       rlog(`upload(${input.eventId}) ad-hoc Meet, no owning event — uploading to first account ${accounts[0].email}`);
     } else {
