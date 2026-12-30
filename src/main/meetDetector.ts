@@ -44,7 +44,7 @@ import { probeBrowserMic } from './micUsage';
 
 const POLL_MS_IDLE = 20_000;
 const POLL_MS_ACTIVE = 10_000;
-const OFF_DEBOUNCE_MS = 90_000;
+export const OFF_DEBOUNCE_MS = 90_000;
 
 // Detection runs as THREE separate osascript invocations rather than
 // one stitched-together script. Each per-browser block references

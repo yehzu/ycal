@@ -130,6 +130,36 @@ export const ROOM_INCIDENTAL_STOP_REASONS: ReadonlySet<string> = new Set([
   'mic-released-early',
 ]);
 
+/** The stops that say "the mic was let go and no tab vouches for the call". */
+const CALL_LEFT_REASONS: ReadonlySet<string> = new Set([
+  'inMeet-false-mic-released',
+  'inMeet-false-targetedProbe-confirmed-gone',
+  'inMeet-false-no-calendar-window',
+]);
+
+/**
+ * A call in a browser that names no room (Zen, Firefox) whose mic was let go
+ * in its first minutes, its event still on. In Chrome or Arc the tab would say
+ * whether that was Companion mode or leaving; here nothing can, so the
+ * recording stops and the event may be asked about — once more, if it already
+ * was. Somebody who did leave early is asked once for nothing.
+ */
+export function asksAfterEarlyRelease(input: {
+  reason: string;
+  /** Started from a window title no browser had an address for, and none turned up since. */
+  nameless: boolean;
+  startedAt: number;
+  /** When the call was last there. */
+  lostAt: number;
+  /** The calendar event's real end; undefined for an ad-hoc Meet. */
+  eventEndsAt: number | undefined;
+  now: number;
+}): boolean {
+  if (!input.nameless || !CALL_LEFT_REASONS.has(input.reason)) return false;
+  if (input.eventEndsAt === undefined || !(input.now < input.eventEndsAt)) return false;
+  return input.lostAt - input.startedAt < ROOM_HANDOVER_MAX_MS;
+}
+
 export function roomStopIsDeliberate(reason: string): boolean {
   return !ROOM_INCIDENTAL_STOP_REASONS.has(reason);
 }
@@ -808,7 +838,7 @@ export function promptOpenFor(input: {
 export interface RecorderMemory {
   /** room code → how its last recording here ended. */
   endedRooms: Record<string, RoomEnded>;
-  /** event id → that event's end (ms): the "record?" prompt was shown. */
+  /** event id → that event's end (ms): the "record?" prompt was answered, or withdrawn by a recording. */
   prompted: Record<string, number>;
   /** event id → when the owner stopped its recording by hand. */
   manuallyStopped: Record<string, number>;

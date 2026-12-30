@@ -41,7 +41,7 @@ const {
   judgeRoomTabGone, judgeRoomOverrun, judgeRoomPrompt, roomPromptBlockedNow,
   roomStopIsDeliberate, recoveredOriginalEndsAt, targetedProbeVerdict, createSingleFlight,
   judgeRoomHandOver, findRoomHandOverEvent, promptOpenFor, mayStartFromPrompt,
-  unknownProbeLeftToTick, roomAutoStartAllowed, settleWithin, ROOM_AUTO_START_MAX,
+  unknownProbeLeftToTick, asksAfterEarlyRelease, roomAutoStartAllowed, settleWithin, ROOM_AUTO_START_MAX,
   ROOM_HANDOVER_DEBOUNCE_MS, ROOM_NEXT_EVENT_LEAD_MS, ROOM_FRONT_EARLY_MS, ROOM_END_PROBE_RETRY_MS,
   emptyRecorderMemory, pruneRecorderMemory, parseRecorderMemory,
   ROOM_OVERRUN_MAX_MS, ROOM_TAB_GONE_DEBOUNCE_MS, ROOM_HANDOVER_MAX_MS,
@@ -168,7 +168,6 @@ const PROMPT = bodyOf(REC, 'async function promptForRoomMeetings(');
 const TICK = bodyOf(REC, 'async function tick(');
 const STOP = bodyOf(REC, 'async function stopRecording(');
 const START = bodyOf(REC, 'async function startRecording(');
-const ASK = bodyOf(REC, 'function askToStart(');
 const before = (body, first, second) => {
   const a = body.indexOf(first);
   const b = body.indexOf(second);
@@ -899,13 +898,18 @@ const CASES = [
       && PROMPT.split('startRecording(').length - 1 === 1
       && before(PROMPT, 'onStart: () => {', 'startRecording('),
     true],
-  ['one prompt per event: it is remembered (on disk too) before it is shown',
+  ['one prompt per event: it is remembered before it is shown (on disk once answered: test:ask-panel)',
     () => before(PROMPT, 'prompted: roomPrompted.has(ev.id)', 'roomPrompted.set(ev.id')
       && before(PROMPT, 'roomPrompted.set(ev.id', 'askToStart(ev')
-      && /roomPrompted\.set\(ev\.id, end\);\s*rememberOnDisk\(\);/.test(PROMPT),
+      && /roomPrompted\.set\(ev\.id, end\);\s*roomUnanswered\.add\(ev\.id\);\s*rememberOnDisk\(\);/.test(PROMPT),
     true],
   ['askToStart cannot fall back to recording for a caller that forbids it',
-    () => ASK.split('if (opts.neverAutoStart) {').length - 1, 2],
+    () => bodyOf(REC, 'function askByNotification(').split('if (neverAutoStart) {').length - 1, 2],
+  ['the mic let go within minutes in a browser that names no room: may be asked about; a named room, an ad-hoc Meet, a later release, another reason or an event that is over may not',
+    () => {
+      const ask = (over) => asksAfterEarlyRelease({ reason: 'inMeet-false-mic-released', nameless: true, startedAt: NOW - 4.5 * MIN, lostAt: NOW - 1.5 * MIN, eventEndsAt: NOW + 30 * MIN, now: NOW, ...over });
+      return [ask({}), ask({ startedAt: NOW - 8.4 * MIN }), ask({ startedAt: NOW - 8.5 * MIN }), ask({ nameless: false }), ask({ eventEndsAt: undefined }), ask({ eventEndsAt: NOW }), ask({ reason: 'manual-ipc' }), ask({ reason: 'meet-room-changed' })];
+    }, [true, true, false, false, false, false, false, false]],
   ['a room session at its event end extends through judgeRoomOverrun only, re-checking what it is after the probe',
     () => before(TICK, "s.room === 'tab'", "if (s.state !== 'recording' || s.room !== 'tab') continue;")
       && before(TICK, "if (s.state !== 'recording' || s.room !== 'tab') continue;", 'judgeRoomOverrun('),
