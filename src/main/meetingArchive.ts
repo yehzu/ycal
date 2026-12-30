@@ -1151,9 +1151,9 @@ export async function fetchEventGlossarySidecar(
 }
 
 // ── Structured-note sidecar (the Notes view's source of truth) ───────────
-// Same best-effort posture as the glossary sidecar: push/pull the
-// `note.json` next to the recording so the editorial note survives across
-// Macs. Reads are cached locally so the Notes view works offline.
+// Push/pull the `note.json` next to the recording so the editorial note
+// survives across Macs. Unlike the glossary's, a failed push counts: the upload
+// is tried again. Reads are cached locally so the Notes view works offline.
 
 function cacheNotePath(eventId: string): string {
   return path.join(cacheDir(eventId), 'note.json');
@@ -1165,21 +1165,17 @@ export function cachedArchivePath(eventId: string, file: 'transcript.txt' | 'not
   return path.join(cacheDir(eventId), file);
 }
 
+/** Throws when it didn't get through: the one there may be another Mac's, shown beside this one's transcript. */
 export async function uploadMeetingNoteSidecar(
   eventId: string, accountId: string, body: string,
 ): Promise<void> {
+  const api = await apiFor(accountId);
+  const { id, modifiedTime } = await api.write(noteNameFor(eventId), body);
+  if (modifiedTime) OneWriter.ours(id, modifiedTime);
   try {
-    const api = await apiFor(accountId);
-    const { id, modifiedTime } = await api.write(noteNameFor(eventId), body);
-    if (modifiedTime) OneWriter.ours(id, modifiedTime);
-    try {
-      fs.mkdirSync(cacheDir(eventId), { recursive: true });
-      fs.writeFileSync(cacheNotePath(eventId), body);
-    } catch { /* cache seed is best-effort */ }
-  } catch (e) {
-    console.error('[yCal meetingArchive] note sidecar upload failed', e);
-    rlog(`[yCal meetingArchive] note sidecar upload failed for ${eventId}:`, e);
-  }
+    fs.mkdirSync(cacheDir(eventId), { recursive: true });
+    fs.writeFileSync(cacheNotePath(eventId), body);
+  } catch { /* cache seed is best-effort */ }
 }
 
 /** The archived summary was replaced by one with no structured note: the old note.json would be shown over it. Throws when Drive can't be asked. */
