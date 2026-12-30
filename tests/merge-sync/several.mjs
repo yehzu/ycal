@@ -8,7 +8,7 @@
 // only looks. Files on Drive say which Mac wrote them (`mac-A`).
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { AR, M, MR, N, OV, REC, USERDATA, at, body, cleanup, drive, mergeInto, mergePlain, names, on, own, pendings, reset, retry, rowIds, rows, signed, sync, take, time } from './macs.mjs';
+import { AR, CLI, M, MR, N, OV, REC, USERDATA, at, body, cleanup, drive, mergeInto, mergePlain, names, on, own, pendings, reset, retry, rowIds, rows, signed, sync, take, time } from './macs.mjs';
 
 let pass = 0, fail = 0;
 const check = (name, ok, got) => { if (ok) { pass++; console.log(`ok       ${name}`); } else { fail++; console.error(`FAIL     ${name}\n  got ${JSON.stringify(got)}`); } };
@@ -22,6 +22,26 @@ const seenByC = async () => { on('C'); return rowIds(); };
 // Everything on Drive under its own id is listed on C, or in the note that is there for the event.
 const missing = async () => { const ids = await seenByC(), t = body('meet__cal.transcript.txt'); return [...drive.keys()].map((n) => /^meet__(meet-\w+)\.meta/.exec(n)?.[1]).filter((x) => x && !ids.includes(x) && !(t.startsWith('[merged') && t.includes(`__${x}`))); };
 const MIN = 60_000;
+
+// ── the text of an upload did not get through ────────────────────────────
+{
+  // note.json, which Notes shows first, goes up after the other files: without this Mac's text there it must not go either.
+  const all = () => ['transcript.txt', 'summary.md', 'note.json'].map(from).join();
+  const recorded = (m, audio) => { on(m); fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: audio } })); return take('1001', 'cal', { size: 1000, note: true }); };
+  const failing = (kinds, then) => { let n = 0; drive.hook = (op, name) => { if (op !== 'upsert' || !kinds.test(name)) return; if (++n === 1) then?.(); throw new Error('timeout'); }; };
+  for (const audio of [false, true]) for (const when of ['while this one is offline', 'before']) for (const [what, kinds, there] of [
+    ['none of this one\'s files got through', /transcript|summary|audio/, 'mac-A,mac-A,mac-A'], ['this one\'s transcript and summary did not get through', /transcript|summary/, 'mac-A,mac-A,mac-A'], ['this one\'s transcript did not get through', /transcript/, 'mac-A,mac-B,mac-A'], ['this one\'s summary did not get through', /summary/, 'mac-B,mac-A,mac-B'], ['only this one\'s note.json did not get through', /note\.json/, 'mac-B,mac-B,mac-A']]) {
+    if (when !== 'before' && what !== 'none of this one\'s files got through') continue;   // seen by the check before each file
+    reset(); recorded('A', audio); await retry(); const theirs = [...drive]; if (when !== 'before') drive.clear();
+    recorded('B', audio); failing(kinds, when === 'before' ? null : () => { for (const [k, v] of theirs) drive.set(k, v); }); await retry(); drive.hook = null; const was = all(), pending = pendings().length;
+    await retry();
+    check(`another Mac's whole note got there ${when}${audio ? ', audio goes to Drive too' : ''}; ${what}: upload stays pending, and the retry sends all of this one's`, was === there && pending === 1 && all() === 'mac-B,mac-B,mac-B' && pendings().length === 0, { was, pending, then: all() });
+  }
+  reset(); recorded('B', false); failing(/transcript|summary/); await retry(); const nothing = drive.size === 0 && pendings().length === 1; drive.hook = null; await retry();
+  check('none of them got through and nobody else was there: nothing is on Drive; the retry sends all of it', nothing && all() === 'mac-B,mac-B,mac-B' && whole() === 'mac-B' && pendings().length === 0, { nothing, there: [...drive.keys()] });
+  reset(); recorded('B', true); failing(/audio/); await retry(); drive.hook = null;
+  check('only the audio did not: note.json goes with the text, as before, and the upload stays pending', all() === 'mac-B,mac-B,mac-B' && pendings().length === 1, { there: [...drive.keys()], pending: pendings() });
+}
 
 // ── both merged the same event ───────────────────────────────────────────
 {
@@ -290,7 +310,7 @@ for (const [size, how] of [[9000, 'here'], [900, 'here'], [9000, 'offline'], [0,
   drive.down = how === 'offline'; const d = await N.deleteNote('cal', 'acct'); drive.down = false;
   const gone = !fs.readdirSync(REC).some((n) => n.includes('__cal.')), there = joined() === 'meet-a,meet-b';
   check(size ? `a Mac deletes its own ${size > 1000 ? 'bigger' : 'smaller'} recording of an event another Mac merged${how === 'offline' ? ', offline' : ''}: the merged note and its edits stay` : '…with no recording of its own, it is the merged note that is deleted, as asked',
-    had && d.ok && gone && (size ? there && edits() && d.driveDeleted === 0 && (how === 'offline' ? !!d.error : d.keptOn === 'mac-A') : !there && !edits() && d.driveDeleted > 0), { had, d, gone, there, edits: edits() });
+    had && d.ok && gone && (size ? there && edits() && d.driveDeleted === 0 && (how === 'offline' ? !!d.kept : d.keptOn === 'mac-A') : !there && !edits() && d.driveDeleted > 0), { had, d, gone, there, edits: edits() });
 }
 
 // ── merged with the CLI ──────────────────────────────────────────────────
@@ -455,21 +475,10 @@ for (const same of [true, false]) {
   on('A'); await sync(); await retry(); const u = await undo('cal'); await sync(); on('B'); await sync(); await retry();
   check(`${same ? 'two Macs with one name' : 'two Macs'}: unmerging on one leaves the other's merged note on Drive`, r.ok && q.ok && was === 'meet-c,meet-d' && u.ok && joined() === was && (await seenByC()) === 'cal,meet-a,meet-b', { r: r.text, q: q.text, u, was, there: joined() });
 }
-for (const how of ['merged on A', 'A uploads it meanwhile', 'offline', 'its own', 'nobody merged']) {
-  // `ycal recorder rehome` on B: the event is acct2's, a copy is in acct
-  reset(); signed.A = signed.B = signed.C = ['acct', 'acct2']; const there = (a) => body(a === 'acct' ? 'meet__cal.transcript.txt' : `${a}|meet__cal.transcript.txt`), late = how === 'A uploads it meanwhile';
-  const mergeOn = async (m) => { on(m); const s = [take('1000', 'meet-a'), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal', 'acct'); await settle(); await sync(); };
-  if (how === 'its own') await mergeOn('B'); else if (how !== 'nobody merged') await mergeOn('A');
-  const files = [...drive].filter(([n]) => n.startsWith('meet__cal.') || n.startsWith('note-merge.cal.'));
-  on('B'); if (how !== 'its own') take('1001', 'cal', { size: 9000, pending: false });
-  if (late || how === 'nobody merged') { for (const [n] of files) drive.delete(n); await AR.uploadMeetingArtifacts({ eventId: 'cal', title: 'Club', accountId: 'acct', startedAt: at('10:01'), audioFile: audioOf('cal'), transcriptFile: audioOf('cal').replace('.m4a', '.transcript.txt'), summaryFile: audioOf('cal').replace('.m4a', '.summary.md'), uploadAudio: false }); }
-  drive.owner = () => 'acct2'; let swapped = false;
-  drive.after = (n) => { if (late && !swapped && n === 'meet__cal.meta.json' && drive.has('acct2|meet__cal.meta.json')) { swapped = true; for (const [k, v] of files) drive.set(k, v); } };
-  if (how === 'offline') drive.hook = (op, n) => { if (op === 'read' && n === 'meet__cal.transcript.txt') throw new Error('timeout'); };
-  const [plan] = await MR.rehomeArchives(['cal']); await settle(); await settle(); drive.hook = drive.after = null; delete drive.owner;
-  const kept = there('acct').startsWith('[merged'), moved = there('acct2') !== '(none)';
-  check(`rehome, ${how}: ${how === 'its own' || how === 'nobody merged' ? 'moved as before' : 'the other Mac\'s merged note is not deleted'}`, how === 'its own' || how === 'nobody merged' ? plan.action === 'move' && moved && there('acct') === '(none)'
-    : late ? swapped && plan.action === 'move' && moved && kept : kept && !moved && plan.action === (how === 'offline' ? 'could-not-check' : 'merged-elsewhere') && (how === 'offline' || plan.mergedOn === 'mac-A'), { plan, acct: there('acct').slice(0, 60), acct2: there('acct2').slice(0, 60), swapped });
+for (const cmd of ['backfill', 'backfill --reprocess', 'rehome cal']) {
+  reset(); on('B'); take('1001', 'cal', { size: 2_000_000, pending: false }); let err = '';
+  const code = await CLI.runCli(['recorder', ...cmd.split(' ')], { write() {} }, { write: (x) => { err += x; } }); await settle();
+  check(`ycal recorder ${cmd}: taken out, says so, sends nothing`, code !== 0 && /taken out/.test(err) && (cmd.startsWith('rehome') ? /only copy/ : /Reprocess everything/).test(err) && drive.calls.length === 0, { code, err });
 }
 
 cleanup();

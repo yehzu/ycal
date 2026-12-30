@@ -162,7 +162,7 @@ const filed = { ...st, assign: M.applyLwwOps(M.emptyLww(), [{ key: 's|series_R20
 function rig(o = {}) {
   const r = { on: true, asked: 0, writable: true, state: filed, file: M.emptyLww(), log: [], now: 10_000, saves: true, note: NOTE, answer: () => ({ ok: true, text: good, usage: { inputTokens: 10, outputTokens: 2, costUsd: null } }), ...o };
   r.s = new M.IntentSplitter({
-    enabled: () => r.on, state: () => r.state, series: (id) => (id.startsWith('series_') ? 'series_R20261112T023000' : null), loadNote: async () => (r.note ? { title: 'Daily', lists: r.note } : null),
+    enabled: () => r.on, state: () => r.state, series: (id) => (id.startsWith('series_') ? 'series_R20261112T023000' : null), loadNote: async () => (r.note ? { title: 'Daily', lines: M.noteLines(r.note) } : null),
     ask: async (p) => { r.asked++; r.prompt = p; return r.answer(p); }, file: () => r.file, canSave: () => r.writable,
     commit: (ops) => { if (!r.saves) return false; r.file = M.applySplitOps(r.file, ops, r.now); return true; },
     now: () => ++r.now, changed: () => {}, log: (l) => r.log.push(l),

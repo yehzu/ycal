@@ -57,7 +57,7 @@ import {
   checkForUpdatesNow, getLastUpdateStatus, onUpdateStatus, requestInstall,
 } from './updater';
 import {
-  fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
+  type ArchivedRecording, fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
 } from './meetingArchive';
 import { getNote, listNotes } from './notesStore';
 import { getNotesOverlayFile } from './notesOverlayStore';
@@ -71,8 +71,7 @@ import { splitter } from './intentSplitRunner';
 import { noteOnlyEvents } from '@shared/noteEvent';
 import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
 import {
-  backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
-  type BackfillReport,
+  planVoiceBackfill, startVoiceBackfill, voiceBackfillStatus,
   addToMergedNote, mergedOnAnotherMac, mergeRecordingsCli, unmergeRecordingCli,
   checkPlayback, checkRecorderFfmpeg,
 } from './meetRecorder';
@@ -1221,10 +1220,10 @@ async function cmdCheckPlayback(args: ParsedArgs, io: CliIo): Promise<number> {
 // put on the recording's own time (fixTimes.ts). Runs in the app; --status reads it.
 async function cmdFixTimes(args: ParsedArgs, io: CliIo): Promise<number> {
   const ids = args.positional.slice(1), format = getFormat(args), f = args.flags;
-  const usage = 'usage: ycal recordings fix-times [<event-id | file-stem> …] [--apply] [--from-drive] | --status | --restore <event-id>  (ids go before the flags)';
+  const usage = 'usage: ycal recordings fix-times [<event-id | file-stem> …] [--apply [--all]] [--from-drive] | --status | --restore <event-id> [--only <file-stem | drive | drive:<account>>]  (ids go before the flags)';
   // A flag takes the word after it: `--apply <id>` would drop the id and fix everything.
-  if (Object.keys(f).some((k) => !['apply', 'from-drive', 'status', 'restore', 'format'].includes(k))
-    || [f.apply, f['from-drive'], f.status].some((x) => x !== undefined && x !== true)) throw new CliError(usage);
+  if (Object.keys(f).some((k) => !['apply', 'all', 'from-drive', 'status', 'restore', 'only', 'format'].includes(k))
+    || [f.apply, f.all, f['from-drive'], f.status].some((x) => x !== undefined && x !== true)) throw new CliError(usage);
   if (f.status) {
     const { report, file } = fixTimesStatus();
     if (!report) throw new CliError('fix-times has not run on this Mac');
@@ -1233,14 +1232,15 @@ async function cmdFixTimes(args: ParsedArgs, io: CliIo): Promise<number> {
   }
   ensureConfigured();
   ensureAccounts();
+  if (f.only !== undefined && (typeof f.only !== 'string' || f.restore === undefined)) throw new CliError(usage);
   if (f.restore !== undefined) {
-    if (typeof f.restore !== 'string' || ids.length > 0 || f.apply) throw new CliError(usage);
-    const rows = await undoFixTimes(f.restore).catch((e: unknown) => { throw new CliError(e instanceof Error ? e.message : String(e)); });
+    if (typeof f.restore !== 'string' || ids.length > 0 || f.apply || f.all) throw new CliError(usage);
+    const rows = await undoFixTimes(f.restore, f.only as string | undefined).catch((e: unknown) => { throw new CliError(e instanceof Error ? e.message : String(e)); });
     emit({ command: 'recordings fix-times', restored: f.restore, rows }, format,
-      () => rows.map((r) => `${r.where}: ${r.outcome === 'fixed' ? 'put back' : r.why}`).join('\n') + '\n', io);
+      () => rows.map((r) => `${r.where}${r.part ? ' (lines left out)' : ''}: ${r.outcome === 'fixed' ? 'put back' : r.why}`).join('\n') + '\n', io);
     return rows.some((r) => r.outcome === 'failed') ? 1 : 0;
   }
-  const res = startFixTimes({ ids, apply: f.apply === true, fromDrive: f['from-drive'] === true });
+  const res = startFixTimes({ ids, all: f.all === true, apply: f.apply === true, fromDrive: f['from-drive'] === true });
   if (!res.ok) throw new CliError(res.error ?? 'not started');
   io.out.write(`${f.apply ? 'started' : 'started a dry run (nothing is written)'} — ycal recordings fix-times --status\n`);
   return 0;
@@ -1276,7 +1276,9 @@ async function cmdRecordings(args: ParsedArgs, io: CliIo): Promise<number> {
   if (Number.isNaN(limit) || limit < 1) {
     throw new CliError(`--limit must be a positive integer, got ${args.flags.limit}`);
   }
-  const archives = (await listAllMeetingArchives()).slice(0, limit);
+  // By the meeting's time, not Drive's: correcting an old transcript would make it one of the newest.
+  const when = (a: ArchivedRecording): number => a.meta?.startedAt || (a.modifiedAt ? Date.parse(a.modifiedAt) : 0);
+  const archives = (await listAllMeetingArchives()).sort((a, b) => when(b) - when(a)).slice(0, limit);
   const format = getFormat(args);
   const accounts = new Map(listAccountSummaries().map((a) => [a.id, a]));
   const shaped = archives.map((a) => ({
@@ -1944,20 +1946,13 @@ async function cmdRecorderSetup(args: ParsedArgs, io: CliIo): Promise<number> {
 
 async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
   const [action = 'status', ...rest] = args.positional;
-  if (action === 'rehome') {
-    if (rest.length === 0) throw new CliError('usage: ycal recorder rehome <eventId>... [--dry-run]');
-    const dryRun = !!args.flags['dry-run'];
-    const plans = await rehomeArchives(rest, { dryRun });
-    emit(
-      { command: 'recorder', action: 'rehome', dryRun, plans },
-      getFormat(args),
-      () => plans.map((p) => `${p.eventId}: ${p.action}${p.owner ? ` → ${p.owner}` : ''}${p.mergedOn ? ` (the note in ${p.misplacedIn.join(', ')} is a merged one from ${p.mergedOn} — run this there)` : p.action === 'could-not-check' ? ' (Drive did not answer — try again)' : p.misplacedIn.length ? ` (remove from ${p.misplacedIn.join(', ')})` : ''}`).join('\n')
-        + (dryRun ? '' : '\nQueued in the app; see recorder.log (rehome / upload lines).'),
-      io,
-    );
-    return 0;
+  if (action === 'backfill') {
+    throw new CliError('"recorder backfill" was taken out: it could write over another Mac\'s note. To send one recording\'s note to Drive, open it in Notes and choose Reprocess → Reprocess everything. That replaces the note Drive has for the meeting, another Mac\'s too');
   }
-  if (rest.length > 0) throw new CliError('usage: ycal recorder status | ycal recorder setup [--all] | ycal recorder backfill [--dry-run] [--reprocess] | ycal recorder rehome <eventId>... [--dry-run]');
+  if (action === 'rehome') {
+    throw new CliError('"recorder rehome" was taken out: it could delete the only copy of a note. Nothing else moves a note to another account');
+  }
+  if (rest.length > 0) throw new CliError('usage: ycal recorder status | ycal recorder setup [--all]');
   if (action === 'status') {
     const format = getFormat(args);
     await checkRecorderFfmpeg();
@@ -1973,18 +1968,7 @@ async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
     return 0;
   }
   if (action === 'setup') return await cmdRecorderSetup(args, io);
-  if (action === 'backfill') {
-    const format = getFormat(args);
-    const report = await backfillArchive({ dryRun: !!args.flags['dry-run'], reprocess: !!args.flags.reprocess });
-    emit(
-      { command: 'recorder', action: 'backfill', dryRun: !!args.flags['dry-run'], ...report },
-      format,
-      () => renderBackfill(report, !!args.flags['dry-run']),
-      io,
-    );
-    return 0;
-  }
-  throw new CliError(`unknown recorder action "${action}" (expected status | setup | backfill)`);
+  throw new CliError(`unknown recorder action "${action}" (expected status | setup)`);
 }
 
 // ---------- 記住講者的聲音: `ycal voiceprint` ----------
@@ -2184,21 +2168,6 @@ async function cmdIntentsSplit(args: ParsedArgs, io: CliIo): Promise<number> {
   return meetings.some((m) => m.result === 'failed') ? 1 : 0;
 }
 
-function renderBackfill(r: BackfillReport, dryRun: boolean): string {
-  const verb = dryRun ? 'would upload' : 'queued for upload (see recorder.log)';
-  const lines = [
-    `${r.missing} local recording(s) have no Drive archive in any account.`,
-    `  ${verb}: ${r.uploaded.length} (had a transcript)`,
-    `  need reprocessing: ${r.needsReprocess.length} (no transcript)${r.reprocessQueued ? ` — ${r.reprocessQueued} queued in the app, one at a time` : ''}`,
-    `  ignored (< 1 MB, fragments): ${r.ignoredTiny}`,
-  ];
-  if (r.needsReprocess.length > 0 && !r.reprocessQueued) {
-    lines.push('', 'Run with --reprocess to transcribe + summarize those (whisper; can take hours):');
-    for (const n of r.needsReprocess) lines.push(`  ${n}`);
-  }
-  return lines.join('\n');
-}
-
 function helpText(version: string): string {
   return `yCal CLI ${version} — read your Google Calendar from the terminal.
 
@@ -2238,8 +2207,8 @@ COMMANDS
   update                    Install the latest yCal release and restart.
   upgrade                   Alias for update.
   recordings                List meeting recordings archived on Google Drive
-                            (per-event-account appdata folder).
-                            Flags: --limit <n>
+                            (per-event-account appdata folder), the latest
+                            meeting first. Flags: --limit <n> (default 50)
   recordings merge <id> <id> [...]
                             Join segments of one Meet recorded separately
                             (local files under the recordings dir; ids =
@@ -2299,10 +2268,12 @@ COMMANDS
                             Lists what would change, here and on Drive; runs
                             in the background. Only the times change, never a
                             line or a word. Merged notes are left alone.
-                            Flags: --apply (write; every file is kept first),
+                            Flags: --apply (write; every file is kept first;
+                            name the recordings, or say --all),
                             --from-drive (also those recorded on another Mac,
                             with the audio on Drive), --status (the report),
-                            --restore <event-id> (one meeting as it was)
+                            --restore <event-id> (one meeting as it was: every
+                            copy or none; --only <file-stem | drive> for one)
   transcript <event-id>     Print the transcript for one recording.
                             Or: --query "<title-substring>"  (must be unique)
   summary    <event-id>     Print the raw summary artifact (Markdown note).
@@ -2363,19 +2334,6 @@ COMMANDS
                             Flag: --all  (first brew-install ffmpeg /
                             whisper-cpp and download the model, like the
                             Settings "Install" button)
-  recorder backfill         Upload local recordings that never reached Drive
-                            (a failed summary or upload used to strand them),
-                            after retrying failed uploads. Flags: --dry-run
-                            (report only), --reprocess (also queue recordings
-                            with no transcript through the full pipeline,
-                            serially, inside the app).
-  recorder rehome <eventId>...
-                            Move an event's Drive archive to the account that
-                            owns the event (re-upload the local recording
-                            there, then delete other accounts' copies).
-                            A copy that is another Mac's merged note is never
-                            deleted: run this on the Mac that merged.
-                            Flag: --dry-run.
 
 CALENDAR FILTERING
   By default, events commands mirror the GUI agenda:

@@ -33,7 +33,11 @@ const deps = (): FixTimesDeps => ({
   log: rlog,
 });
 
-export function startFixTimes(opts: { ids?: string[]; apply?: boolean; fromDrive?: boolean }): { ok: boolean; error?: string } {
+export function startFixTimes(opts: { ids?: string[]; all?: boolean; apply?: boolean; fromDrive?: boolean }): { ok: boolean; error?: string } {
+  // An empty shell variable must not turn "this one" into every meeting there is.
+  if (opts.ids?.some((x) => !x.trim())) return { ok: false, error: 'an empty id — name the recordings, or say --all' };
+  if (opts.all && opts.ids?.length) return { ok: false, error: 'either ids or --all' };
+  if (opts.apply && !opts.all && !opts.ids?.length) return { ok: false, error: '--apply needs to know which: name the recordings, or say --all' };
   if (running()) return { ok: false, error: 'already running — see --status' };
   const report: FixReport = { apply: opts.apply === true, at: new Date().toISOString(), finished: false, rows: [] };
   current = report;
@@ -51,7 +55,9 @@ export function fixTimesStatus(): { report: FixReport | null; file: string } {
   try { return { report: JSON.parse(fs.readFileSync(file, 'utf8')) as FixReport, file }; } catch { return { report: null, file }; }
 }
 
-export async function undoFixTimes(eventId: string): Promise<FixRow[]> {
+export async function undoFixTimes(eventId: string, only?: string): Promise<FixRow[]> {
+  if (!eventId.trim()) throw new Error('--restore needs an event id');
+  if (only !== undefined && !only.trim()) throw new Error('--only needs a recording\'s file stem, or drive');
   if (running()) throw new Error('a fix-times run is under way — see --status');
-  return restoreTimes(deps(), eventId);
+  return restoreTimes(deps(), eventId, only);
 }

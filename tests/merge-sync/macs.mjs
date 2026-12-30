@@ -39,7 +39,7 @@ let clk = 0;
 drive.put = (n, b) => { const old = drive.get(n); clk = Math.max(clk + 1, Date.now()); drive.set(n, { body: Buffer.from(b), at: new Date(clk).toISOString(), born: old?.born ?? new Date(clk).toISOString() }); };
 const stubs = {
   electron: `const noop = () => {};
-    export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
+    export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getAppPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
     export class Notification { constructor(o) { (globalThis.__ycalMacs.told ??= []).push(o.title); } show() {} on() {} close() {} static isSupported() { return true; } }
     export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false };
     export const powerMonitor = { on: noop, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
@@ -51,6 +51,7 @@ const stubs = {
     export default { app, Notification, powerSaveBlocker, powerMonitor, shell, BrowserWindow, safeStorage, ipcMain };`,
   './auth': 'export const authClientForAccount = (a) => a;',
   './tokenStore': `const d = globalThis.__ycalMacs; const mk = (id) => ({ id, email: id + '@example.com' }); export const listAccounts = () => d.signedIn().map(mk); export const getAccount = (id) => (d.signedIn().includes(id) ? mk(id) : null); export const accountsFileReadable = () => true;`,
+  './meetImportDrive': 'export const markMeetImportDeclined = async (id) => { (globalThis.__ycalMacs.declined ??= []).push(id); };',
   './driveAppData': `const d = globalThis.__ycalMacs; const f = (k) => ({ id: k, name: k.split('|').at(-1), size: String(d.get(k).body.length), modifiedTime: d.get(k).at, createdTime: d.get(k).born });
     const h = async (op, n) => { d.calls.push(op + ' ' + n); if (d.down) throw new Error('offline'); await d.hook?.(op, n); };
     export class DriveAppDataAPI {
@@ -67,20 +68,19 @@ const stubs = {
     }`,
 };
 const built = await esbuild.build({
-  stdin: { contents: `export * as MR from './src/main/meetRecorder.ts'; export * as M from './src/main/recordingMerge.ts'; export * as N from './src/main/notesStore.ts'; export * as AR from './src/main/meetingArchive.ts'; export * as OV from './src/main/notesOverlayStore.ts';`, resolveDir: ROOT, loader: 'ts' },
+  stdin: { contents: `export * as MR from './src/main/meetRecorder.ts'; export * as M from './src/main/recordingMerge.ts'; export * as N from './src/main/notesStore.ts'; export * as AR from './src/main/meetingArchive.ts'; export * as OV from './src/main/notesOverlayStore.ts'; export * as CLI from './src/main/cli.ts';`, resolveDir: ROOT, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent', alias: { '@shared': path.join(ROOT, 'src/shared') },
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   plugins: [{ name: 'stubs', setup(b) {
-    b.onResolve({ filter: /^(electron|\.\/(auth|tokenStore|driveAppData))$/ }, (x) => (x.path === 'electron' || /(meetingArchive|meetRecorder|mergeSyncDrive|notesStore)\.ts$/.test(x.importer) ? { path: x.path, namespace: 'stub' } : undefined));
+    b.onResolve({ filter: /^(electron|\.\/(auth|tokenStore|driveAppData))$/ }, (x) => (x.path === 'electron' || /(meetingArchive|meetRecorder|mergeSyncDrive|notesStore|cli)\.ts$/.test(x.importer) ? { path: x.path, namespace: 'stub' } : undefined));
+    // Its own Drive client; what matters here is that it was told (drive.declined).
+    b.onResolve({ filter: /^\.\/meetImportDrive$/ }, (x) => (/notesStore\.ts$/.test(x.importer) ? { path: x.path, namespace: 'stub' } : undefined));
     b.onLoad({ filter: /.*/, namespace: 'stub' }, (x) => ({ contents: stubs[x.path], loader: 'js' }));
   } }],
 });
 const bundle = path.join(HOME, 'bundle.mjs');
-// `drive.owner` = the account a calendar event belongs to, when a scenario says.
-const FIND = 'async function findEventAccount('; if (built.outputFiles[0].text.split(FIND).length !== 2) throw new Error('findEventAccount not found in the bundle');
-fs.writeFileSync(bundle, built.outputFiles[0].text.replace(FIND, `async function findEventAccount(id) { const o = globalThis.__ycalMacs.owner; return o ? o(id) : theRealFindEventAccount(id); }
-${FIND.replace('findEventAccount', 'theRealFindEventAccount')}`));
-export const { MR, M, N, AR, OV } = await import(bundle);
+fs.writeFileSync(bundle, built.outputFiles[0].text);
+export const { MR, M, N, AR, OV, CLI } = await import(bundle);
 if (os.homedir() !== HOME || MR.recordingsDir() !== REC) { console.error('STOP: HOME not switched'); process.exit(2); }
 export const at = (hm) => RD.parse(`2026-12-20T${hm}:00+08:00`);
 export const take = (hhmm, eventId, { size, summary = true, note, pending = true, acct = 'acct' } = {}) => {
@@ -102,5 +102,5 @@ export const rows = async () => (await N.listNotesWithRemote()).notes;
 export const rowIds = async () => (await rows()).map((n) => n.eventId).sort().join();
 export const body = (n) => String(drive.get(n)?.body ?? '(none)');
 export const pendings = () => fs.readdirSync(REC).filter((n) => n.endsWith('.upload-pending.json')).map((n) => n.slice(16, -20));
-export const reset = () => { drive.clear(); clk = 0; drive.owner = null; drive.hook = drive.listing = drive.after = null; drive.untimed = false; drive.told = []; drive.away.clear(); for (const m of Object.keys(signed)) delete signed[m]; for (const m of Object.keys(names)) delete names[m]; drive.down = false; drive.calls.length = 0; time.off = 0; for (const m of ['A', 'B', 'C', 'D']) { on(m); for (const n of fs.readdirSync(REC)) fs.rmSync(path.join(REC, n), { force: true, recursive: true }); fs.rmSync(path.join(USERDATA, 'meeting-cache'), { recursive: true, force: true }); } on('A'); };
+export const reset = () => { drive.clear(); clk = 0; drive.hook = drive.listing = drive.after = null; drive.untimed = false; drive.told = []; drive.declined = []; drive.away.clear(); for (const m of Object.keys(signed)) delete signed[m]; for (const m of Object.keys(names)) delete names[m]; drive.down = false; drive.calls.length = 0; time.off = 0; for (const m of ['A', 'B', 'C', 'D']) { on(m); for (const n of fs.readdirSync(REC)) fs.rmSync(path.join(REC, n), { force: true, recursive: true }); fs.rmSync(path.join(USERDATA, 'meeting-cache'), { recursive: true, force: true }); } on('A'); };
 export const cleanup = () => fs.rmSync(HOME, { recursive: true, force: true });

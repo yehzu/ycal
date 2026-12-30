@@ -513,7 +513,7 @@ export interface OtherMacsNote {
   // 2026-12-04) is as clear as it gets: true.
   known: boolean;
 }
-const fromThisMac = (meta: Partial<ArchiveMeta>): boolean => (meta.deviceId ? meta.deviceId === peekDeviceId() : meta.hostname === os.hostname());
+export const fromThisMac = (meta: Partial<ArchiveMeta>): boolean => (meta.deviceId ? meta.deviceId === peekDeviceId() : meta.hostname === os.hostname());
 export class NobodysNote extends Error { constructor() { super('Drive holds files for this event that do not say which Mac they are from'); } }
 
 /**
@@ -1151,9 +1151,9 @@ export async function fetchEventGlossarySidecar(
 }
 
 // ── Structured-note sidecar (the Notes view's source of truth) ───────────
-// Same best-effort posture as the glossary sidecar: push/pull the
-// `note.json` next to the recording so the editorial note survives across
-// Macs. Reads are cached locally so the Notes view works offline.
+// Push/pull the `note.json` next to the recording so the editorial note
+// survives across Macs. Unlike the glossary's, a failed push counts: the upload
+// is tried again. Reads are cached locally so the Notes view works offline.
 
 function cacheNotePath(eventId: string): string {
   return path.join(cacheDir(eventId), 'note.json');
@@ -1165,21 +1165,17 @@ export function cachedArchivePath(eventId: string, file: 'transcript.txt' | 'not
   return path.join(cacheDir(eventId), file);
 }
 
+/** Throws when it didn't get through: the one there may be another Mac's, shown beside this one's transcript. */
 export async function uploadMeetingNoteSidecar(
   eventId: string, accountId: string, body: string,
 ): Promise<void> {
+  const api = await apiFor(accountId);
+  const { id, modifiedTime } = await api.write(noteNameFor(eventId), body);
+  if (modifiedTime) OneWriter.ours(id, modifiedTime);
   try {
-    const api = await apiFor(accountId);
-    const { id, modifiedTime } = await api.write(noteNameFor(eventId), body);
-    if (modifiedTime) OneWriter.ours(id, modifiedTime);
-    try {
-      fs.mkdirSync(cacheDir(eventId), { recursive: true });
-      fs.writeFileSync(cacheNotePath(eventId), body);
-    } catch { /* cache seed is best-effort */ }
-  } catch (e) {
-    console.error('[yCal meetingArchive] note sidecar upload failed', e);
-    rlog(`[yCal meetingArchive] note sidecar upload failed for ${eventId}:`, e);
-  }
+    fs.mkdirSync(cacheDir(eventId), { recursive: true });
+    fs.writeFileSync(cacheNotePath(eventId), body);
+  } catch { /* cache seed is best-effort */ }
 }
 
 /** The archived summary was replaced by one with no structured note: the old note.json would be shown over it. Throws when Drive can't be asked. */
@@ -1269,6 +1265,8 @@ export interface ArchivedText {
   marked: boolean;
   /** Metadata there, and not older than the transcript: no upload is under way, or was cut short. */
   settled: boolean;
+  /** There is metadata at all. */
+  described: boolean;
   /** Size of the recording the transcript was made from (metadata), and of the audio there: they can be two takes. */
   takeBytes: number | null; audioBytes: number | null;
   imported: boolean;
@@ -1314,6 +1312,7 @@ export async function readArchivedTranscripts(only?: ReadonlySet<string>): Promi
         const meta = m ? JSON.parse((await api.read(m.id)).toString('utf-8')) as ArchiveMeta : null;
         return {
           eventId: meta?.eventId ?? safe, accountId, text, exact: Buffer.from(text).equals(body), marked: timesMarked(meta, text),
+          described: meta !== null,
           settled: !!(m?.modifiedTime && t.modifiedTime && m.modifiedTime >= t.modifiedTime),
           takeBytes: meta?.audioBytes ?? meta?.sizes?.audio ?? null, audioBytes: g.audio?.[0].size ? Number(g.audio[0].size) : null,
           imported: meta?.origin === MEET_IMPORT_ORIGIN, hidden: hidden.has(safe) || (allMerges ? false : null),
@@ -1330,7 +1329,9 @@ export async function readArchivedTranscripts(only?: ReadonlySet<string>): Promi
  * recording's. The metadata says so before the text is there (it names the
  * text, so a run cut short between the two is not taken for a finished one)
  * and is written again after it: metadata older than the transcript reads as
- * another Mac half-way through an upload (otherMacsNote). `own`: this Mac has
+ * another Mac half-way through an upload (otherMacsNote). Put back (not `real`),
+ * the word is only taken away once the old text is there: moved times nobody
+ * says were moved would be moved again. `own`: this Mac has
  * the transcript itself and knows its times are whisper's. Without that, only
  * the metadata there can say so, and it must be there, whole and settled.
  */
@@ -1345,8 +1346,8 @@ export async function replaceArchivedTranscript(eventId: string, accountId: stri
   if (opts.real && !opts.own && !(metaFile?.modifiedTime && file.modifiedTime && metaFile.modifiedTime >= file.modifiedTime)) throw new Error('an upload of this note is under way, or was cut short');
   if (meta) {
     if (opts.real) meta.transcriptTimes = { sha: textHash(text) }; else delete meta.transcriptTimes;
-    if (meta.sizes) meta.sizes.transcript = Buffer.byteLength(text);
-    await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
+    if (meta.sizes?.transcript !== undefined) meta.sizes.transcript = Buffer.byteLength(text);   // else it is not that upload's (archiveOwner)
+    if (opts.real) await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
   }
   await drive.put(nameFor(eventId, 'transcript'), text);
   // This Mac's copy, when it is of that same text. The others fetch it: Drive's is newer.
@@ -1355,15 +1356,21 @@ export async function replaceArchivedTranscript(eventId: string, accountId: stri
   if (meta) await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
 }
 
-/** The last write of `replaceArchivedTranscript`, when that is what it was cut short before: the metadata as it is, newer than its transcript. */
-export async function settleArchivedTranscript(eventId: string, accountId: string): Promise<void> {
+/**
+ * The metadata alone, for the transcript that is there (`was`, textHash): whose
+ * times it has, and newer than it. What `replaceArchivedTranscript` was cut
+ * short before, or what an older version's upload dropped.
+ */
+export async function settleArchivedTranscript(eventId: string, accountId: string, was: string, real: boolean): Promise<void> {
   const api = await apiFor(accountId);
   const drive = await OneWriter.begin(api, eventId);
   const file = await api.file(nameFor(eventId, 'transcript')), metaFile = await api.file(metaNameFor(eventId));
-  if (!file || !metaFile) throw new Error('the note on Drive changed meanwhile');
-  const body = (await api.read(metaFile.id)).toString('utf-8');
-  if (!timesMarked(JSON.parse(body) as ArchiveMeta, (await api.read(file.id)).toString('utf-8'))) throw new Error('the note on Drive changed meanwhile');
-  await drive.put(metaNameFor(eventId), body);
+  const text = file && (await api.read(file.id)).toString('utf-8');
+  if (!text || !metaFile || textHash(text) !== was) throw new Error('the note on Drive changed meanwhile');
+  const meta = JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as ArchiveMeta;
+  if (real) meta.transcriptTimes = { sha: was }; else delete meta.transcriptTimes;
+  if (meta.sizes?.transcript !== undefined) meta.sizes.transcript = Buffer.byteLength(text);
+  await drive.put(metaNameFor(eventId), JSON.stringify(meta, null, 2));
 }
 
 /** The archived audio in a file of its own; `done` removes it. The cache is left alone: this is for reading once. */
@@ -1413,6 +1420,134 @@ export async function deleteMeetingArchive(
   } catch (e) {
     return { driveDeleted: 0, error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/** What this Mac has of an event, to know its own files on Drive by. */
+export interface OwnTakes { audioBytes: number[]; transcripts: string[]; summaries: string[] }
+
+/** The files Drive holds of an event at one moment, for removeArchived. */
+export interface ArchivedNow { accountId: string; files: AppDataFile[] }
+
+const filesOf = async (api: DriveAppDataAPI, eventId: string): Promise<AppDataFile[]> => {
+  const prefix = `${PREFIX}${safeEventId(eventId)}.`;
+  return (await api.list()).filter((f) => f.id && f.name.startsWith(prefix));
+};
+
+/**
+ * What Drive holds of the event, in that account or, without one, in the first
+ * that has any of it. null = nothing. Throws when that can't be told: an
+ * account that did not answer is not one that has nothing.
+ */
+export async function archivedNow(eventId: string, accountId: string | null): Promise<ArchivedNow | null> {
+  let failed: unknown = null;
+  for (const id of accountId ? [accountId] : listAccounts().map((a) => a.id)) {
+    try {
+      const files = await filesOf(await apiFor(id), eventId);
+      if (files.length) return { accountId: id, files };
+    } catch (e) { failed ??= e; }
+  }
+  if (failed) throw failed;
+  return null;
+}
+
+/** Has another of the user's accounts a note of the event too? Throws when one can't be asked. */
+export async function archivedElsewhere(eventId: string, accountId: string | null): Promise<boolean> {
+  let failed: unknown = null;
+  for (const { id } of listAccounts()) {
+    if (id === accountId) continue;
+    try {
+      if ((await filesOf(await apiFor(id), eventId)).some((f) => parseName(f.name) !== null)) return true;
+    } catch (e) { failed ??= e; }
+  }
+  if (failed) throw failed;
+  return false;
+}
+
+/** This Mac's copy of what Drive held: after a delete it must not be what a new note shows. */
+export function forgetCached(eventId: string): void {
+  try { fs.rmSync(cacheDir(eventId), { recursive: true, force: true }); } catch { /* best-effort */ }
+}
+
+/** Was any of the note (not its sidecars, as in a list row's time) written after `at`? */
+export const recordedSince = (now: ArchivedNow, at: string): boolean => now.files.some((f) => parseName(f.name) !== null && !!f.modifiedTime && f.modifiedTime > at);
+
+/**
+ * Whose are they? null = this Mac's, so it may delete them. A Meet import is
+ * the Mac's that made it: often the only note, beside a silent recording here. Stricter than otherMacsNote, which only decides
+ * about writing over a note: the metadata's Mac counts, and without an install
+ * id in it (archives before 2026-12-22) its name, or something in the note
+ * that is this Mac's. It speaks only for the files its own upload wrote
+ * (`sizes`): an upload with no transcript, or one that did not get through,
+ * leaves another Mac's beside it. Any other recorded file, or one that came
+ * after it (another Mac may be half-way up), must be this Mac's by its content.
+ * What can't be placed is not ours. Throws when Drive can't be asked.
+ */
+export async function archiveOwner(eventId: string, now: ArchivedNow, own: OwnTakes): Promise<OtherMacsNote | null> {
+  const api = await apiFor(now.accountId);
+  const unclear: OtherMacsNote = { hostname: null, uploadedAt: null, known: false };
+  // Two of one name: another Mac made its own at the same moment.
+  if (new Set(now.files.map((f) => f.name)).size !== now.files.length) return unclear;
+  const at = (name: string): AppDataFile | undefined => now.files.find((f) => f.name === name);
+  const hash = async (f: AppDataFile): Promise<string> => textHash((await api.read(f.id)).toString('utf-8'));
+  const isOwn: Record<ArtifactKind, (f: AppDataFile) => boolean | Promise<boolean>> = {
+    audio: (f) => own.audioBytes.includes(Number(f.size)),
+    transcript: async (f) => own.transcripts.includes(await hash(f)),
+    summary: async (f) => own.summaries.includes(await hash(f)),
+  };
+  const kinds = Object.keys(isOwn) as ArtifactKind[];
+  const metaFile = at(metaNameFor(eventId));
+  const meta = metaFile ? JSON.parse((await api.read(metaFile.id)).toString('utf-8')) as Partial<ArchiveMeta> : null;
+  if (meta) {
+    const transcript = at(nameFor(eventId, 'transcript'));
+    const mine = meta.deviceId ? meta.deviceId === peekDeviceId()
+      // Two Macs can share a name: not when it speaks of a recording this one doesn't have.
+      : (meta.audioBytes === undefined ? meta.hostname === os.hostname() : own.audioBytes.includes(meta.audioBytes)) || (!!transcript && await isOwn.transcript(transcript));
+    if (!mine) return { hostname: meta.hostname ?? null, uploadedAt: meta.uploadedAt ?? null, known: !!(meta.deviceId || meta.hostname) };
+  }
+  for (const kind of kinds) {
+    const f = at(nameFor(eventId, kind));
+    if (!f) continue;
+    const vouched = meta?.sizes?.[kind] === Number(f.size) && !!metaFile?.modifiedTime && !!f.modifiedTime && f.modifiedTime <= metaFile.modifiedTime;
+    if (!vouched && !(await isOwn[kind](f))) return unclear;
+  }
+  // Another Mac's import has only just begun.
+  if (!meta && at(originNameFor(eventId))) return unclear;
+  return null;
+}
+
+const isGone = (e: unknown): boolean => { const x = e as { code?: unknown; response?: { status?: unknown } } | null; return Number(x?.response?.status ?? x?.code) === 404; };
+
+/**
+ * Permanently deletes exactly these files (what archivedNow gave, judged by
+ * archiveOwner), as long as nobody writes to the note meanwhile: before each
+ * one the note is listed again, and the file itself asked, for a listing can
+ * lag. At the first difference it stops and leaves the rest (`changed`). One
+ * request is left between the last look and the delete: Drive has no
+ * "delete if unchanged". The metadata goes last, so that what a cut-short
+ * delete leaves still says whose it is.
+ */
+export async function removeArchived(eventId: string, now: ArchivedNow): Promise<{ driveDeleted: number; changed: boolean; error?: string }> {
+  const seen = new Map(now.files.map((f) => [f.id, f.modifiedTime ?? null]));
+  const last = metaNameFor(eventId);
+  let driveDeleted = 0, changed = false, error: string | undefined;
+  try {
+    const api = await apiFor(now.accountId);
+    const written = (there: AppDataFile[]): boolean => there.some((x) => (x.modifiedTime ?? null) !== seen.get(x.id));   // a new id has none
+    for (const f of [...now.files].sort((a, b) => Number(a.name === last) - Number(b.name === last))) {
+      const there = await filesOf(api, eventId);
+      if (written(there)) { changed = true; break; }
+      if (!there.some((x) => x.id === f.id)) continue;   // another Mac deleted it
+      try {
+        if (await api.modifiedTime(f.id) !== seen.get(f.id)) { changed = true; break; }
+        await api.delete(f.id);
+        driveDeleted += 1;
+      } catch (e) { if (!isGone(e)) throw e; }
+    }
+    // All gone; or another Mac's came just now, and the edits are that one's.
+    if (!changed) changed = await filesOf(api, eventId).then(written, () => false);
+  } catch (e) { error = e instanceof Error ? e.message : String(e); }
+  forgetCached(eventId);
+  return { driveDeleted, changed, ...(error ? { error } : {}) };
 }
 
 // Resolve which account holds the archive for a given event id. Walks

@@ -44,7 +44,7 @@ import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady, noteRecorderFfmpeg } from './recorderSetup';
 import { readRecorderFfmpegLine, recorderFfmpegNotice } from '@shared/recorderFfmpeg';
-import { archivedTranscriptName, archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listAllMeetingArchives, listMeetingArchive, NobodysNote, otherMacsMergedNote, otherMacsNote, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
+import { archivedTranscriptName, archiveStateAnywhere, archiveWrittenSince, deleteMeetingArchive, fetchMeetingArtifact, listMeetingArchive, NobodysNote, otherMacsMergedNote, otherMacsNote, removeMeetingNoteSidecar, removeMeetingSummary, uploadMeetingArtifacts, uploadMeetingNoteSidecar } from './meetingArchive';
 import { isMeetImportTake } from './meetImport';
 import { MEET_IMPORT_ORIGIN } from '@shared/meetImport';
 import { eventIdInName, eventIdSeparator } from '@shared/recordingName';
@@ -3323,7 +3323,7 @@ function postProcessTimeoutMs(audioFile: string): number {
 
 // post-process = the script (whisper twice, diarization, the summary) and
 // then the Drive upload. Only the SCRIPT is serialised: every caller — a
-// recording that just stopped, Reprocess, Re-summarize, the backfill —
+// recording that just stopped, Reprocess, Re-summarize, the voiceprint backfill —
 // queues that part on postProcessQueue, so two whispers never run side by
 // side however the recordings overlap. The upload happens outside the
 // queue: a hung upload must not hold up every later recording's
@@ -3894,10 +3894,16 @@ async function postProcess(
         // Forced, not guessed: the guess would land on room anyway, but a
         // forced mode is never "corrected" back to remote.
         if (isMeetImportTake(audioFile)) envExtras.YCAL_SPEAKER_MODE = 'room';
+        // When its packets were really recorded. A time that can't be right
+        // moves nothing, not one line: the transcript keeps whisper's own, and
+        // no silence is looked for by the file's times either.
+        packets = summaryOnly ? null : await probePacketTimes(audioFile, buildScriptEnv());
+        const times = packets && timeMap(packets);
+        if (times?.implausible) rlog(`postProcess(${eventId}) some of its packet times can't be right — the transcript's times stay as whisper gave them, no line is moved, no silence cut`);
         // Long silent stretches are cut from what whisper hears (B').
         // Opt-in (recorderContinuous.gapCut, default off): off, nothing below
         // runs and post-meet.sh decodes the recording as in 0.8.62.
-        transcribeCopy = (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
+        if (!times?.implausible) transcribeCopy = (await gateGapCut(getUiSettings().recorderContinuous, summaryOnly,
           () => prepareTranscribeCopy(eventId, audioFile))) ?? null;
         if (transcribeCopy) envExtras.YCAL_TRANSCRIBE_AUDIO = transcribeCopy.file;
         // A recording with holes in it (up to 0.8.80): whisper's times are of
@@ -3905,8 +3911,7 @@ async function postProcess(
         // recording's times before anything reads it. No holes → no file,
         // nothing changes. A gap-cut copy has a clock of its own: gapCutFiles.ts.
         if (!summaryOnly) {
-          packets = await probePacketTimes(audioFile, buildScriptEnv());
-          const table = packets && !transcribeCopy ? secondsTable(timeMap(packets)) : null;
+          const table = times && !transcribeCopy ? secondsTable(times) : null;
           if (table) {
             realTimesFile = `${audioFile.replace(/\.m4a$/, '')}.real-times.txt`;
             fs.writeFileSync(realTimesFile, table);
@@ -4643,6 +4648,7 @@ function readUploadPending(audioFile: string): UploadPendingMarker | null {
 /// unmerge and an upload of the same note never cross.
 const unmerging = new Set<string>();
 const uploadsRunning = new Map<string, number>();
+export const uploadRunning = (eventId: string): boolean => uploadsRunning.has(eventId);
 
 function markUploadPending(input: UploadArtifactsInput, error: string, unclearSince?: number): void {
   const left = readUploadPending(input.audioFile);
@@ -4738,7 +4744,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
   }
   const merged = isMergedRecord(input.audioFile);
   // Resolve which account's appdata to push to: the event's own account.
-  // When the caller lost it (retry, backfill), look the event up — never
+  // When the caller lost it (a retry), look the event up — never
   // guess: "first signed-in account" put work meetings into a personal
   // Drive. Only an ad-hoc Meet (synthetic `meet-…` id, no calendar event
   // to own it) still goes to the first account, as it always has.
@@ -4863,16 +4869,21 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     }
     if (res.otherWriter) throw new Error(OTHER_WRITER);   // what is there now is not ours to complete
     // Push the structured note.json sidecar (the Notes view's source of
-    // truth) alongside the trio when post-meet.sh emitted one. Best-effort
-    // — a missing or unreadable note.json just means the Notes view falls
-    // back to parsing summary.md on this + other Macs.
+    // truth) alongside the trio when post-meet.sh emitted one (none, or
+    // an unreadable one, just means the Notes view falls
+    // back to parsing summary.md on this + other Macs). It goes with
+    // the transcript: when ours didn't get through, the one there may be another
+    // Mac's, and note.json would sit beside it. The retry sends all of it.
     const noteFile = input.audioFile.replace(/\.m4a$/, '.note.json');
-    const sidecar = fs.existsSync(noteFile) || !!res.uploaded.summary || (!input.summaryFile && awaitsOwnSummary(input.audioFile));
+    const transcriptIsUp = !res.errors.transcript && (Object.keys(res.uploaded).length > 0 || Object.keys(res.errors).length === 0);
+    const sidecar = transcriptIsUp && (fs.existsSync(noteFile) || !!res.uploaded.summary || (!input.summaryFile && awaitsOwnSummary(input.audioFile)));
     if (sidecar && res.unchanged && !(await res.unchanged())) throw new Error(OTHER_WRITER);
-    if (fs.existsSync(noteFile)) {
-      await uploadMeetingNoteSidecar(input.eventId, accountId, fs.readFileSync(noteFile, 'utf-8'));
+    if (!transcriptIsUp) {
+      // Left to the retry.
+    } else if (fs.existsSync(noteFile)) {
+      await uploadMeetingNoteSidecar(input.eventId, accountId, fs.readFileSync(noteFile, 'utf-8'));   // throws → pending, tried again
     } else if (res.uploaded.summary) {
-      await removeMeetingNoteSidecar(input.eventId, accountId);   // throws → pending, tried again
+      await removeMeetingNoteSidecar(input.eventId, accountId);   // likewise
     } else if (!input.summaryFile && awaitsOwnSummary(input.audioFile)) {
       // Unmerged, no summary of its own yet: the one there is the whole meeting's.
       await removeMeetingSummary(input.eventId, accountId);       // likewise
@@ -5126,139 +5137,6 @@ function artifactsInputFor(
   };
 }
 
-// Recordings below this are restart fragments and empty takes, not meetings.
-const BACKFILL_MIN_AUDIO_BYTES = 1024 * 1024;
-
-export interface BackfillReport {
-  // Local recordings whose event has no Drive archive in any account.
-  missing: number;
-  // …of which had a transcript and were queued (or, dry run, would be).
-  uploaded: string[];
-  // …of which have no transcript or summary yet (pipeline failed or the silence gate
-  // refused them); `--reprocess` queues these through the full pipeline.
-  needsReprocess: string[];
-  // …under BACKFILL_MIN_AUDIO_BYTES, left alone.
-  ignoredTiny: number;
-  reprocessQueued: number;
-}
-
-let backfillQueue: Promise<void> = Promise.resolve();
-
-export interface RehomePlan {
-  eventId: string;
-  owner: string | null;        // owning account email, null if unresolved
-  misplacedIn: string[];       // account emails holding a copy that shouldn't
-  // 'merged-elsewhere': a copy that would go is another Mac's merged note (`mergedOn`), so only that Mac can move it.
-  action: 'move' | 'already-home' | 'owner-unknown' | 'no-local-copy' | 'merged-elsewhere' | 'could-not-check';
-  mergedOn?: string;
-}
-
-// Move an event's archive to the account that owns the event: upload the
-// local recording there (force: it's the same take), and only once that
-// succeeded with no errors, delete the copies other accounts hold. Exists
-// to undo 0.8.47's backfill, which archived work meetings in the first
-// (personal) account. Queued like backfill; recorder.log has the outcome.
-export async function rehomeArchives(eventIds: string[], opts: { dryRun?: boolean } = {}): Promise<RehomePlan[]> {
-  const accounts = listAccounts();
-  const emailOf = (id: string) => accounts.find((a) => a.id === id)?.email ?? id;
-  const archives = await listAllMeetingArchives();
-  const local = listRecentRecordings(Number.MAX_SAFE_INTEGER);
-  const plans: RehomePlan[] = [];
-  for (const eventId of eventIds) {
-    const owner = await findEventAccount(eventId);
-    const holders = archives.filter((a) => a.eventId === eventId).map((a) => a.accountId);
-    const misplaced = holders.filter((h) => h !== owner);
-    const take = local.filter((r) => r.eventId === eventId).sort((a, b) => b.sizeBytes - a.sizeBytes)[0];
-    const plan: RehomePlan = {
-      eventId,
-      owner: owner ? emailOf(owner) : null,
-      misplacedIn: misplaced.map(emailOf),
-      action: !owner ? 'owner-unknown' : misplaced.length === 0 ? 'already-home' : !take ? 'no-local-copy' : 'move',
-    };
-    if (plan.action === 'move' && take) {
-      try {
-        for (const acct of misplaced) plan.mergedOn ??= await mergedNoteThere(eventId, acct, take.audioFile) ?? undefined;
-        if (plan.mergedOn) plan.action = 'merged-elsewhere';
-      } catch (e) {
-        rlog(`rehome(${eventId}) could not check the copies to remove: ${e instanceof Error ? e.message : String(e)}`);
-        plan.action = 'could-not-check';
-      }
-    }
-    plans.push(plan);
-    if (opts.dryRun || plan.action !== 'move' || !owner || !take) continue;
-    const input = { ...artifactsInputFor(take.audioFile, { eventId, title: titleFromAudioFile(take.audioFile), accountId: owner }), force: true };
-    // `force` counts as the user's own request on a retry too (`asked`): they named this event.
-    backfillQueue = backfillQueue.then(async () => {
-      const uploaded = await uploadArtifacts(input);
-      if (fs.existsSync(pendingMarkerPath(take.audioFile)) || uploaded.length === 0) {
-        rlog(`rehome(${eventId}) upload to ${emailOf(owner)} incomplete — misplaced copies kept`);
-        return;
-      }
-      for (const acct of misplaced) {
-        // Asked again: the upload may have taken minutes, or waited its turn for hours.
-        const why = await mergedNoteThere(eventId, acct, take.audioFile).then((m) => m && `it is a merged note from ${m}`, () => 'Drive did not answer');
-        if (why) { rlog(`rehome(${eventId}) kept the copy in ${emailOf(acct)} — ${why}`); continue; }
-        const res = await deleteMeetingArchive(eventId, acct);
-        rlog(`rehome(${eventId}) removed ${res.driveDeleted} file(s) from ${emailOf(acct)}${res.error ? ` (error: ${res.error})` : ''}`);
-      }
-    });
-  }
-  return plans;
-}
-
-// One-shot repair for recordings that never reached Drive: diff the local
-// recordings dir against every account's archive, upload what has a
-// transcript, and (opt-in) re-run the pipeline on the rest. All of it is
-// queued serially in the background — multi-hundred-MB uploads, hours of
-// whisper — so the CLI (30 s read budget) returns with the plan at once and
-// recorder.log records each outcome.
-export async function backfillArchive(opts: { dryRun?: boolean; reprocess?: boolean } = {}): Promise<BackfillReport> {
-  if (!opts.dryRun) backfillQueue = backfillQueue.then(() => retryPendingUploads()).then(() => undefined);
-  // An archive without a transcript or summary is incomplete — what a failed
-  // post-process leaves behind now that it uploads the audio anyway — so
-  // it counts as missing and its recording is retried like one never sent.
-  const archived = new Set((await listAllMeetingArchives())
-    .filter((a) => a.has.transcript && a.has.summary).map((a) => a.eventId));
-  const local = listRecentRecordings(Number.MAX_SAFE_INTEGER);
-  // Several takes of one event: only the biggest is a backfill candidate,
-  // the same take the Notes view and the overwrite guard prefer.
-  const biggest = new Map<string, typeof local[number]>();
-  for (const r of local) {
-    if (!r.eventId) continue;
-    const cur = biggest.get(r.eventId);
-    if (!cur || r.sizeBytes > cur.sizeBytes) biggest.set(r.eventId, r);
-  }
-  const report: BackfillReport = {
-    missing: 0, uploaded: [], needsReprocess: [], ignoredTiny: 0, reprocessQueued: 0,
-  };
-  for (const [eventId, r] of biggest) {
-    if (archived.has(eventId)) continue;
-    report.missing++;
-    if (r.sizeBytes < BACKFILL_MIN_AUDIO_BYTES) { report.ignoredTiny++; continue; }
-    // Upload only a finished note; a transcript without a summary means
-    // the pipeline died part-way, so it goes back through it whole.
-    if (!r.hasTranscript || !r.hasSummary) { report.needsReprocess.push(r.baseName); continue; }
-    report.uploaded.push(r.baseName);
-    if (!opts.dryRun) {
-      const input = artifactsInputFor(r.audioFile, { eventId, title: titleFromAudioFile(r.audioFile) });
-      backfillQueue = backfillQueue.then(() => uploadArtifacts(input)).then(() => undefined);
-    }
-  }
-  if (opts.reprocess && !opts.dryRun) {
-    for (const baseName of report.needsReprocess) {
-      const r = local.find((x) => x.baseName === baseName);
-      if (!r?.eventId) continue;
-      const eventId = r.eventId;
-      report.reprocessQueued++;
-      backfillQueue = backfillQueue.then(() =>
-        reprocessRecording(eventId, r.audioFile, titleFromAudioFile(r.audioFile))
-          .catch((e) => { rlog(`backfill reprocess(${eventId}) failed:`, e); }));
-    }
-  }
-  rlog(`backfillArchive dryRun=${!!opts.dryRun} missing=${report.missing} uploaded=${report.uploaded.length} needsReprocess=${report.needsReprocess.length} queued=${report.reprocessQueued}`);
-  return report;
-}
-
 // ── 記住講者的聲音: manual backfill (`ycal voiceprint backfill`) ─────────
 // Existing meetings are never re-summarised. This only computes speaker
 // vectors (and library matches) for local recordings of the last
@@ -5349,7 +5227,7 @@ export async function checkPlayback(target: string): Promise<{ eventId: string |
       if (!fs.existsSync(out)) throw new Error('the voices on the mic could not be told apart — an in-room or one-channel recording, or speaker separation failed');
       const report = JSON.parse(fs.readFileSync(out, 'utf8')) as PlaybackReport;
       const packets = await probePacketTimes(audioFile, buildScriptEnv()), map = packets && timeMap(packets);
-      if (map) for (const l of report.lines) l.off = Math.round(map.real(l.off / 1000) * 1000);   // as the note has it
+      if (map && !map.implausible) for (const l of report.lines) l.off = Math.round(map.real(l.off / 1000) * 1000);   // as the note has it
       return { eventId, title: titleFromAudioFile(audioFile), report };
     } finally {
       glossary.cleanup();
