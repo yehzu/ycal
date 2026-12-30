@@ -67,7 +67,7 @@ import { intentPromptBlockForEvent, seriesIdFromEventId, seriesRule } from '@sha
 import { createResummarizeBatch, type ResummarizeItem } from '@shared/resummarizeBatch';
 import {
   type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
-  onMeetChange, probeMeetCodeOpen, probeMeetWindowTitles, probeRoomTabs, startMeetDetector, stopMeetDetector,
+  firefoxSaysClosed, onMeetChange, probeMeetCodeOpen, probeMeetWindowTitles, probeRoomTabs, startMeetDetector, stopMeetDetector,
 } from './meetDetector';
 import { showAskPanel } from './askPanel';
 import { rlog, rtrace } from './recorderLog';
@@ -82,7 +82,7 @@ import {
   sweepPendingSummaries,
 } from './summaryRetrySweep';
 import {
-  ROOM_DECLINED_STOP, ROOM_HANDOVER_CHECK_MS, ROOM_HANDOVER_MAX_MS, ROOM_OVERRUN_MAX_MS, ROOM_STILL_THERE_MS, ROOM_UNANSWERED_STOP, type RoomEnded,
+  ROOM_DECLINED_STOP, ROOM_END_PROBE_RETRY_MS, ROOM_HANDOVER_CHECK_MS, ROOM_HANDOVER_MAX_MS, ROOM_OVERRUN_MAX_MS, ROOM_STILL_THERE_MS, ROOM_UNANSWERED_STOP, type RoomEnded,
   OFF_DEBOUNCE_MS, asksAfterEarlyRelease, promptGoesOnAsCall, findRoomModeEvent, initialEnds, judgeHandoverCheckpoint, judgeMicReleased,
   findRoomHandOverEvent, judgeRoomHandOver, judgeRoomModeStart, judgeRoomOverrun,
   judgeRoomPrompt, judgeRoomPromotion, judgeRoomTabGone, mayStartFromPrompt, observeTabs, promptOpenFor,
@@ -146,6 +146,8 @@ const ACTIVE_MEET_COOLDOWN_MS = 3 * 60_000;
 // silence on both channels (silence-timeout), and by the total cap.
 const OVERRUN_EXTEND_MS = 15 * 60_000;
 const ACTIVE_MEET_MAX_SECS = 4 * 60 * 60;
+// A room session without a calendar event is looked at again this often.
+const ADHOC_LOOK_MS = 60 * 60_000;
 // Stop reasons that END the current Meet stretch: once one of these stops
 // an activeMeet recording, the detector does not start another until the
 // signal drops (leave + rejoin). A stop for any other reason (suspend,
@@ -501,6 +503,13 @@ interface RoomSessionInfo {
   callSince?: number;
   // Begun off a window title no Chrome or Arc tab goes with: Zen, Firefox.
   nameless?: boolean;
+  // …and the room its browser's session file gives for it.
+  seenRoom?: string;
+  // …which that file said was closed when the call was lost: left, not
+  // Companion mode, so nothing is asked.
+  tabClosed?: boolean;
+  // "Still in the meeting?" was put at the mic's release and not answered yet.
+  asking?: boolean;
 }
 const roomSessions = new Map<string, RoomSessionInfo>();
 function roomInfoFor(eventId: string): RoomSessionInfo {
@@ -537,7 +546,7 @@ const openQuestions = new Map<string, { close(): void }>();
 // "Still in the meeting?", put about a recording that is going on. In memory
 // only: adopted after a relaunch, the recording comes to its second look again
 // and the question is put again, with its full time to answer.
-const stillThere = new Map<string, { askedAt: number; close(): void }>();
+const stillThere = new Map<string, { askedAt: number; tabAnswers: boolean; close(): void }>();
 function closeStillThere(eventId: string): void {
   const q = stillThere.get(eventId);
   stillThere.delete(eventId);
@@ -1392,6 +1401,8 @@ function recoverInFlightRecordings(): void {
       if (typeof meta.callSince === 'number') info.callSince = meta.callSince;
       if (meta.checkpointDone === true) info.checkpointDone = true;
       if (meta.nameless === true) info.nameless = true;
+      if (typeof meta.seenRoom === 'string') info.seenRoom = meta.seenRoom;
+      if (meta.asking === true) info.asking = true;
       roomSessions.set(eventId, info);
     } catch { /* meta missing on pre-recovery builds — keep defaults */ }
     if (!endsAt && audioFile) {
@@ -1506,14 +1517,31 @@ async function tick(): Promise<void> {
     // The Meet signal is lost under a detector-followed recording: the
     // signal handler owns that stop (after the grace), not the schedule.
     if (decision === 'defer') continue;
-    if (decision === 'room' && s.room === 'tab' && s.meetCode) {
+    // No calendar event, so no end to run over: while its tab is open it goes
+    // on, up to the total cap, with another look at whether that tab is on
+    // screen (or a question) every hour.
+    if (decision === 'room' && s.room === 'tab' && s.meetCode && !s.accountId && s.endsAt + ADHOC_LOOK_MS <= s.startedAt + ACTIVE_MEET_MAX_SECS * 1000) {
+      const info = roomInfoFor(id);
+      const open = await probeMeetCodeOpen(s.meetCode, { firefox: true, wasThere: info.nameless });
+      if (s.state !== 'recording' || s.room !== 'tab') continue;
+      if (open === null && now - s.endsAt < ROOM_END_PROBE_RETRY_MS) continue;   // couldn't say: asked again
+      if (open === true) {
+        s.endsAt += ADHOC_LOOK_MS;
+        if (!stillThere.has(id)) { info.handoverAt = now - ROOM_HANDOVER_CHECK_MS; info.checkpointDone = false; }
+        persistRecordingMeta(s);
+        rlog(`overrun(${id}) no calendar event, tab still open — looking again, on until ${new Date(s.endsAt).toISOString()}`);
+        pushStatus();
+        continue;
+      }
+      rlog(`overrun(${id}) no calendar event, tab ${open === null ? 'unknown for too long' : 'closed'} — stopping`);
+    } else if (decision === 'room' && s.room === 'tab' && s.meetCode) {
       // Room session: no mic to follow, so the tab is the only sign the
       // meeting is running over — and a forgotten tab looks the same. Extend
       // while it is confirmed open, up to ROOM_OVERRUN_MAX_MS and no further.
       const original = s.originalEndsAt ?? s.endsAt;
       const extendedMs = s.endsAt - original;
       const tabOpen = extendedMs + OVERRUN_EXTEND_MS <= ROOM_OVERRUN_MAX_MS
-        ? await probeMeetCodeOpen(s.meetCode, { firefox: true })
+        ? await probeMeetCodeOpen(s.meetCode, { firefox: true, wasThere: roomInfoFor(id).nameless })
         : null;
       // Stopped, or no longer a room session (the browser took the mic),
       // while the probe ran: the next tick judges it as what it is now.
@@ -1779,6 +1807,7 @@ async function handleMeetSignal(
       info.origin = s.room;
       info.micSince = null;
       info.handoverAt = undefined;
+      info.asking = undefined;
       closeStillThere(s.eventId);
       s.room = undefined;
       // Zen / Firefox: from here on only a title can say the call moved on.
@@ -1792,6 +1821,17 @@ async function handleMeetSignal(
       persistRecordingMeta(s);
       rlog(`${info.origin} session ${s.eventId} — browser has held the mic in room ${s.meetCode} for the debounce, now following the mic`);
       pushStatus();
+    }
+    // Zen / Firefox name the room only in their file: kept while the call is on,
+    // for when the mic is let go.
+    if (signal.fileRoom && signal.micInCall === true) {
+      for (const s of recordings.values()) {
+        const info = roomSessions.get(s.eventId);
+        if (s.state !== 'recording' || !info?.nameless || info.seenRoom === signal.fileRoom) continue;
+        if (!startKeys.some((k) => activeMeetKeysByEventId.get(s.eventId)?.includes(k))) continue;
+        info.seenRoom = signal.fileRoom;
+        persistRecordingMeta(s);
+      }
     }
     // An earlier signal is already picking its event or handing over.
     if (recordingStartInFlight) return;
@@ -1974,13 +2014,16 @@ async function handleMeetSignal(
       // it carries on as a room session (judgeMicReleased has the rule).
       if ((signal.micInCall === false || roomTab?.hidden) && s.room !== 'tab') {
         const presence = sampleUserPresence();
+        // The room it was really in, where only the file knows it: the event's
+        // is a guess, and an ad-hoc Meet has none.
+        const room = (info.nameless && info.seenRoom) || s.meetCode;
         const verdict = judgeMicReleased({
           // A page left waiting before the call looks like Companion mode at
           // first; after minutes on the mic its release is the call's end.
           // So is a release past the event's end: the question's Start was
           // for the event.
           origin: info.callSince !== undefined && (info.origin === 'tab' ? now - info.callSince > ROOM_HANDOVER_MAX_MS : now >= (info.eventEndsAt ?? Infinity)) ? undefined : info.origin,
-          meetCode: s.meetCode,
+          meetCode: room ?? (info.nameless ? 'unknown' : undefined),
           // An unreadable Zen says nothing about a call in another browser.
           tab: roomTab && { ...roomTab, unanswered: roomTab.unanswered === true && info.nameless === true },
           presence,
@@ -1989,11 +2032,17 @@ async function handleMeetSignal(
           eventEndsAt: info.eventEndsAt,
           now,
         });
+        if (verdict === 'ask') {
+          rlog(`mic released ${Math.round((now - s.startedAt) / 1000)}s into ${id} (room=${room ?? 'n/a'} selected=${roomTab?.activeCodes.join(',') || 'none'} idleState=${presence.idleState} event=${s.accountId ? 'yes' : 'none'}) — Companion mode or left, nothing here can tell`);
+          carryOnAsking(s, room, !(room && roomTab?.activeCodes.includes(room)), now);
+          continue;
+        }
         if (verdict === 'revert' || verdict === 'handover') {
           const back = verdict === 'revert' ? info.origin! : 'tab';
           info.origin = undefined;
           info.callSince = undefined;
           s.room = back;
+          if (verdict === 'handover' && room && info.seenRoom === room) { s.meetCode = room; s.meetCodeFromTitle = undefined; }
           if (back === 'tab') {
             // Either way the mic's release is ambiguous; look again later.
             info.handoverAt = now;
@@ -2009,15 +2058,6 @@ async function handleMeetSignal(
           if (back === 'tab') notifyRoomMode(s);
           continue;
         }
-        if (verdict === 'stop-early') {
-          // Minutes in, tab still open, event running — only "selected" or
-          // "in use" was missing. Stop, but as a recording that fell over:
-          // the room and the prompt stay open.
-          rlog(`mic released ${Math.round((now - s.startedAt) / 1000)}s into ${id} with its tab open but not confirmed in use (selected=${roomTab?.activeCodes.join(',') || 'none'} idleState=${presence.idleState}); stopping without closing the room`);
-          void stopRecording(id, 'mic-released-early');
-          stoppedAny = true;
-          continue;
-        }
         // Out of sight, the mic closed: no proof the call was left. That is for
         // the mic, the calendar and the grace below, as for any lost signal.
         if (!roomTab?.hidden) {
@@ -2025,6 +2065,7 @@ async function handleMeetSignal(
           // Every room this recording stood for — its event's, and those seen
           // or adopted for it — and nothing the detector merely found.
           endedCallCodes.push(...sessionRoomCodes(s.meetCode, activeMeetKeysByEventId.get(id)));
+          if (info.nameless && info.seenRoom && roomTab) info.tabClosed = !roomTab.unanswered && !roomTab.codes.includes(info.seenRoom);
           void stopRecording(id, 'inMeet-false-mic-released');
           stoppedAny = true;
           continue;
@@ -2032,22 +2073,25 @@ async function handleMeetSignal(
       }
       // The second look at a session a mic release moved into room mode.
       if (s.room === 'tab' && info.handoverAt !== undefined && !info.checkpointDone) {
-        const due = now - info.handoverAt >= ROOM_HANDOVER_CHECK_MS;
-        const selected = due && s.meetCode ? await roomTabSelected(s.meetCode, signal) : null;
+        // Gone with a relaunch, unanswered.
+        if (info.asking && !stillThere.has(id)) askStillThere(s, !(s.meetCode && roomTab?.activeCodes.includes(s.meetCode)));
+        const due = stillThere.has(id) || now - info.handoverAt >= ROOM_HANDOVER_CHECK_MS;
+        const selected = due && s.meetCode ? await roomTabSelected(s.meetCode, signal, info.nameless === true) : null;
         // Stopped, answered, or back on the mic while the tabs were looked at.
         if (s.state !== 'recording' || s.room !== 'tab') continue;
-        const askedAt = stillThere.get(id)?.askedAt;
+        const { askedAt, tabAnswers } = stillThere.get(id) ?? {};
         const checkpoint = info.handoverAt === undefined || info.checkpointDone ? 'pending'
-          : judgeHandoverCheckpoint({ since: info.handoverAt, now, selected, presence: sampleUserPresence(), askedAt });
+          : judgeHandoverCheckpoint({ since: info.handoverAt, now, selected, presence: sampleUserPresence(), askedAt, tabAnswers });
         if (checkpoint === 'stop') {
-          rlog(`room session ${id} — ${askedAt === undefined ? 'this Mac is locked at the second look' : `"still in the meeting?" unanswered for ${Math.round((now - askedAt) / 60_000)}min, its tab on no screen`}; stopping`);
+          rlog(`room session ${id} — ${askedAt === undefined ? 'this Mac is locked at the second look' : `"still in the meeting?" unanswered for ${Math.round((now - askedAt) / 60_000)}min`}; stopping`);
           void stopRecording(id, askedAt === undefined ? 'room-handover-unconfirmed' : ROOM_UNANSWERED_STOP);
           stoppedAny = true;
           continue;
         }
-        if (checkpoint === 'ask') askStillThere(s);
+        if (checkpoint === 'ask') askStillThere(s, true);
         if (checkpoint === 'confirmed') {
           info.checkpointDone = true;
+          info.asking = undefined;
           closeStillThere(id);
           persistRecordingMeta(s);
           rlog(`room session ${id} — confirmed: tab still selected, Mac not locked`);
@@ -2060,9 +2104,12 @@ async function handleMeetSignal(
         continue;
       }
 
+      // No room known to look for: the question decides, or the end.
+      if (s.room === 'tab' && !s.meetCode) continue;
+
       if (s.meetCode) {
         // A code from a tab title: "not found" is unknown (another browser).
-        const stillOpen = targetedProbeFor(await probeMeetCodeOpen(s.meetCode, { firefox: s.room === 'tab' }), s.meetCodeFromTitle === true);
+        const stillOpen = targetedProbeFor(await probeMeetCodeOpen(s.meetCode, { firefox: s.room === 'tab', wasThere: info.nameless }), s.meetCodeFromTitle === true);
         if (s.state !== 'recording') continue;   // stopped while the probe ran
         if (s.room === 'tab' && stillOpen !== null) {
           // No detector debounce covers a room session (the signal was
@@ -2114,6 +2161,8 @@ async function handleMeetSignal(
         if (stillOpen === false) {
           if (await callIsOn(s, now)) continue;
           if (holdForGrace(s, signal, 'inMeet-false-targetedProbe-confirmed-gone', now, 'gone')) continue;
+          if (await mayBeCompanion(s, now)) { carryOnAsking(s, info.seenRoom, true, now); continue; }
+          if (s.state !== 'recording') continue;
           console.log(`[yCal recorder] meet code ${s.meetCode} confirmed gone — stopping ${id}`);
           void stopRecording(id, 'inMeet-false-targetedProbe-confirmed-gone');
           stoppedAny = true;
@@ -2135,6 +2184,8 @@ async function handleMeetSignal(
       }
       if (await callIsOn(s, now)) continue;
       if (holdForGrace(s, signal, 'inMeet-false-no-calendar-window', now, s.meetCode ? 'inconclusive' : 'no-code')) continue;
+      if (await mayBeCompanion(s, now)) { carryOnAsking(s, info.seenRoom, true, now); continue; }
+      if (s.state !== 'recording') continue;
       void stopRecording(id, 'inMeet-false-no-calendar-window');
       stoppedAny = true;
     }
@@ -2544,23 +2595,56 @@ async function promptForRoomMeetings(ui: UiSettings): Promise<void> {
 // false = open, and behind another tab. null = nothing can say (a browser that
 // didn't answer, a session file that can't be read), or it is closed, which the
 // tab-gone rule settles.
-async function roomTabSelected(code: string, signal: MeetSignal): Promise<boolean | null> {
+async function roomTabSelected(code: string, signal: MeetSignal, wasThere: boolean): Promise<boolean | null> {
   const tab = signal.roomTab;
   if (tab?.activeCodes.includes(code)) return true;
   if (tab) return tab.behindCodes?.includes(code) ? false : null;
   if (signal.tabProbe !== 'ok') return null;
   // A Zen / Firefox tab behind another one shows up in no signal: ask by name.
-  return await probeMeetCodeOpen(code, { firefox: true }) === true ? false : null;
+  return await probeMeetCodeOpen(code, { firefox: true, wasThere }) === true ? false : null;
+}
+
+// A Zen / Firefox call lost for good behind another tab, minutes in: is that tab
+// still open? (Closed: it was left, and nothing is asked.)
+async function mayBeCompanion(s: RecordingStatus, now: number): Promise<boolean> {
+  const info = roomInfoFor(s.eventId);
+  if (s.room !== undefined || !info.nameless || !info.seenRoom) return false;
+  info.tabClosed = await firefoxSaysClosed(info.seenRoom);
+  if (s.state !== 'recording' || info.tabClosed) return false;
+  if (s.accountId && !(now < (info.eventEndsAt ?? 0))) return false;
+  return (callLastThere.get(s.eventId) ?? now - OFF_DEBOUNCE_MS) - s.startedAt < ROOM_HANDOVER_MAX_MS;
+}
+
+// Companion mode or left, and nothing here can tell: on as a room session, and
+// its owner is asked at once.
+function carryOnAsking(s: RecordingStatus, room: string | undefined, tabAnswers: boolean, now: number): void {
+  const info = roomInfoFor(s.eventId);
+  if (room && info.seenRoom === room) { s.meetCode = room; s.meetCodeFromTitle = undefined; }
+  info.origin = undefined;
+  info.callSince = undefined;
+  info.handoverAt = now;
+  info.checkpointDone = false;
+  info.asking = true;
+  if (info.eventEndsAt !== undefined && Number.isFinite(info.eventEndsAt)) s.originalEndsAt = info.eventEndsAt;
+  s.room = 'tab';
+  callLastThere.delete(s.eventId);
+  signalLostSince.delete(s.eventId);
+  persistRecordingMeta(s);
+  askStillThere(s, tabAnswers);
+  pushStatus();
 }
 
 // Companion mode with something else in front, or a call left with its tab
 // open: the recording goes on while its owner is asked (judgeHandoverCheckpoint).
-function askStillThere(s: RecordingStatus): void {
+// `tabAnswers`: whether the tab coming to the front is a yes.
+function askStillThere(s: RecordingStatus, tabAnswers: boolean): void {
   const id = s.eventId, title = s.title || 'Meeting';
   const minutes = ROOM_STILL_THERE_MS / 60_000;
   const keep = (): void => {
     if (!stillThere.delete(id) || s.state !== 'recording') return;
-    roomInfoFor(id).checkpointDone = true;
+    const info = roomInfoFor(id);
+    info.checkpointDone = true;
+    info.asking = undefined;
     persistRecordingMeta(s);
     rlog(`room session ${id} — "still in the meeting?" answered yes`);
   };
@@ -2581,7 +2665,7 @@ function askStillThere(s: RecordingStatus): void {
       note.show();
     } catch (e) { rlog(`room session ${id} — no way to ask here: ${e instanceof Error ? e.message : String(e)}`); }
   };
-  rlog(`room session ${id} — its tab is behind something else at the second look; asking, still recording`);
+  rlog(`room session ${id} — asking whether its owner is still there, still recording`);
   const panel = showAskPanel({
     title, detail: `Still recording · stops in ${minutes} min without an answer`,
     say: { question: `Still in “${title}”?`, no: 'Stop', yes: 'Keep recording' },
@@ -2593,7 +2677,7 @@ function askStillThere(s: RecordingStatus): void {
     onClosed: () => {},
     onFailed: (why) => { rlog(`room session ${id} — window failed (${why}), asking with a notification`); byNotification(); },
   });
-  stillThere.set(id, { askedAt: Date.now(), close: () => { panel?.close(); note?.close(); } });
+  stillThere.set(id, { askedAt: Date.now(), tabAnswers, close: () => { panel?.close(); note?.close(); } });
   if (!panel) byNotification();
 }
 
@@ -2605,7 +2689,9 @@ async function noteNameless(eventId: string): Promise<void> {
   const s = recordings.get(eventId);
   if (s?.state !== 'recording') return;
   if (found && (found.unanswered || found.activeCodes.length > 0 || (s.meetCode && found.codes.includes(s.meetCode)))) return;
-  roomInfoFor(eventId).nameless = true;
+  const info = roomInfoFor(eventId), sig = getMeetSignal();
+  info.nameless = true;
+  if (sig.fileRoom && sig.micInCall === true) info.seenRoom ??= sig.fileRoom;
   persistRecordingMeta(s);
 }
 
@@ -3399,6 +3485,7 @@ async function stopRecording(
   activeMeetKeysByEventId.delete(eventId);
   const lastThere = callLastThere.get(eventId) ?? Date.now() - OFF_DEBOUNCE_MS;
   callLastThere.delete(eventId);
+  const wasAsked = stillThere.has(eventId);
   closeStillThere(eventId);
   signalLostSince.delete(eventId);
   roomTabGoneSince.delete(eventId);
@@ -3422,12 +3509,13 @@ async function stopRecording(
     // Zen / Firefox, minutes in: Companion mode or left, nothing can say. The
     // recording ends as ever, but the question is open (again).
     const ask = asksAfterEarlyRelease({
-      reason, nameless: roomGuessed && roomSessions.get(eventId)?.nameless === true,
+      reason, nameless: roomGuessed && roomSessions.get(eventId)?.nameless === true && roomSessions.get(eventId)?.tabClosed !== true,
       startedAt: status.startedAt ?? Date.now(), lostAt: lastThere,
       eventStartsAt: roomSessions.get(eventId)?.eventStartsAt,
       eventEndsAt: status.accountId ? roomSessions.get(eventId)?.eventEndsAt : undefined, now: Date.now(),
     });
-    eventLastStop.set(eventId, ask ? 'mic-released-early' : reason);
+    // The tab closed while "still in the meeting?" was up: that was the answer.
+    eventLastStop.set(eventId, ask ? 'mic-released-early' : wasAsked && reason === 'room-tab-gone' ? 'call-left' : reason);
     if (reason === ROOM_UNANSWERED_STOP) roomPrompted.delete(eventId);   // "record again?", also if it was asked about before
     if (ask) {
       roomPrompted.delete(eventId);

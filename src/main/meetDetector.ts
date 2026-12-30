@@ -393,6 +393,12 @@ async function probe(): Promise<MeetSignal> {
   return { ...tab, micInCall, roomCode, fileRoom, micHeldSince };
 }
 
+/** Do Zen and Firefox say for certain that this room is open in no tab? */
+export async function firefoxSaysClosed(code: string): Promise<boolean> {
+  const { byApp, unanswered } = await probeFirefoxRoomTabs();
+  return !unanswered && byApp.size > 0 && ![...byApp.values()].some((r) => r.codes.includes(code));
+}
+
 async function firefoxRoomOnScreen(): Promise<string | null> {
   const { byApp, unanswered } = await probeFirefoxRoomTabs();
   const latest = [...byApp.values()].map((r) => r.latest).filter((c) => c !== null);
@@ -705,7 +711,9 @@ export function onMeetChange(fn: (s: MeetSignal) => void): () => void {
 // not keep that one going.
 // Rooms seen in Zen / Firefox since yCal started.
 const firefoxRooms = new Set<string>();
-export async function probeMeetCodeOpen(code: string, opts: { firefox?: boolean } = {}): Promise<boolean | null> {
+// `wasThere`: the room is known to be one of theirs, so an unreadable file is
+// unknown even if none was ever read.
+export async function probeMeetCodeOpen(code: string, opts: { firefox?: boolean; wasThere?: boolean } = {}): Promise<boolean | null> {
   if (!/^[a-z]{3,4}-[a-z]{3,4}-[a-z]{3,4}$/i.test(code)) return null;
   const needle = code.toLowerCase();
   const checkBrowser = (app: 'Google Chrome' | 'Arc') => {
@@ -743,7 +751,7 @@ export async function probeMeetCodeOpen(code: string, opts: { firefox?: boolean 
     const { byApp, unanswered } = await probeFirefoxRoomTabs();
     for (const t of byApp.values()) answers.push(t.codes.includes(needle) ? 'yes' : 'no');
     // Only for a room that was there: a Chrome tab's closing stays certain.
-    if (unanswered && firefoxRooms.has(needle)) answers.push('failed');
+    if (unanswered && (opts.wasThere || firefoxRooms.has(needle))) answers.push('failed');
   }
   return targetedProbeVerdict(answers);
 }

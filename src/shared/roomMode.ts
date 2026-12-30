@@ -475,27 +475,27 @@ export interface MicReleasedInput {
  *                use, its event in progress — and to be early in the
  *                recording. A "You left the meeting" tab that someone has
  *                clicked away from, or walked away from, fails here.
- *   'stop-early' — it would have been a handover but for the tab not being
- *                selected or presence not confirmed at that moment: stop,
- *                as an incidental stop.
+ *   'ask'      — it would have been a handover but for the tab not being
+ *                selected, the Mac not being in use, or there being no
+ *                calendar event: carry on as a room session, and ask at once.
+ *                It stops if nobody answers (judgeHandoverCheckpoint).
  *   'stop'     — the call was left, as before.
  */
-export function judgeMicReleased(input: MicReleasedInput): 'revert' | 'handover' | 'stop-early' | 'stop' {
+export function judgeMicReleased(input: MicReleasedInput): 'revert' | 'handover' | 'ask' | 'stop' {
   const { origin, meetCode, tab, presence, hasCalendarEvent, startedAt, eventEndsAt, now } = input;
   if (origin) return 'revert';
   // Everything but "selected" and "in use": the room's tab is still open,
   // its event still running, and the recording is only minutes old.
   // (Or a browser would not say: unknown, not closed.)
   if (!meetCode || !tab || !(tab.codes.includes(meetCode) || tab.unanswered)) return 'stop';
-  if (!hasCalendarEvent || eventEndsAt == null || !(now < eventEndsAt)) return 'stop';
   if (now - startedAt > ROOM_HANDOVER_MAX_MS) return 'stop';
+  // No calendar to say that a meeting is on: only its owner can.
+  if (!hasCalendarEvent) return 'ask';
+  if (eventEndsAt == null || !(now < eventEndsAt)) return 'stop';
   if (tab.activeCodes.includes(meetCode) && inUse(presence)) return 'handover';
-  // Green room → Companion mode while looking at something else. Not
-  // enough to keep recording on (it is also what leaving early looks like),
-  // but not a decision to stop either: the recording ends without closing
-  // the room or the prompt ('mic-released-early'), and room mode may pick
-  // the meeting up again through the checks of a fresh start.
-  return 'stop-early';
+  // Green room → Companion mode while looking at something else, or leaving
+  // early with the tab open: they look the same.
+  return 'ask';
 }
 
 /**
@@ -521,15 +521,18 @@ export function judgeHandoverCheckpoint(input: {
   since: number; now: number; selected: boolean | null; presence: PresenceSample;
   /** When the question was put, if it is up. */
   askedAt?: number;
+  /** Does the tab coming to the front answer it? Not if it was there when it was put. */
+  tabAnswers?: boolean;
 }): 'pending' | 'confirmed' | 'ask' | 'stop' {
-  const { since, now, selected, presence, askedAt } = input;
-  if (now - since < ROOM_HANDOVER_CHECK_MS) return 'pending';
+  const { since, now, selected, presence, askedAt, tabAnswers = true } = input;
   const locked = presence.idleState === 'locked';
   // The window says when it stops, so it does, whatever the tabs say by then.
-  if (askedAt !== undefined && !(selected && !locked)) return now - askedAt >= ROOM_STILL_THERE_MS ? 'stop' : 'pending';
-  if (selected === null) return 'pending';
-  if (askedAt === undefined) return locked ? 'stop' : selected ? 'confirmed' : 'ask';
-  return 'confirmed';
+  if (askedAt !== undefined) {
+    if (selected && !locked && tabAnswers) return 'confirmed';
+    return now - askedAt >= ROOM_STILL_THERE_MS ? 'stop' : 'pending';
+  }
+  if (now - since < ROOM_HANDOVER_CHECK_MS || selected === null) return 'pending';
+  return locked ? 'stop' : selected ? 'confirmed' : 'ask';
 }
 
 /**

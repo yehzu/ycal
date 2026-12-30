@@ -24,13 +24,13 @@ import { fileURLToPath } from 'node:url';
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SELF), '../..');
 const SEC = 1000, MIN = 60 * SEC;
-const ROOM = 'abc-defg-hij', NEXT = 'xyz-abcd-efg';
+const ROOM = 'abc-defg-hij', NEXT = 'xyz-abcd-efg', OTHER = 'uvw-abcd-efg';
 const PRIVATE = 'https://private.example/secret-page';
-const LEFT = 'inMeet-false-mic-released', EARLY = 'mic-released-early', GONE = 'room-tab-gone', UNANSWERED = 'room-handover-unanswered', DECLINED = 'room-handover-declined';
+const LEFT = 'inMeet-false-mic-released', GONE = 'room-tab-gone', UNANSWERED = 'room-handover-unanswered', DECLINED = 'room-handover-declined';
 
 // step: [until minute, what changes at its beginning, recording at its end?, { asks }]
 // What changes carries over to the next step:
-//   tabs — Zen's tabs ('meet', 'next', 'docs'); on — the one in front; app — the frontmost app
+//   tabs — Zen's tabs ('meet', 'next', 'other' — another room under the meeting's title —, 'docs'); on — the one in front; app — the frontmost app
 //   called — the Meet window's title; beside — it has a window of its own, behind
 //   mic — a browser holds it; file — the session file: 'ok', 'broken', 'renamed', 'empty', 'huge', 'locked', 'gone'
 //   chrome — the room of a Chrome tab in front ('' = none, 'behind' = the meeting's, behind another tab; not running unless given)
@@ -87,7 +87,7 @@ const SCENARIOS = {
   },
   closesIt: {
     name: '…the tab closed instead: stops, the question gone',
-    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [13, {}, true, { asks: 1 }], [16, { tabs: ['docs'] }, false]], starts: ['ev'], stops: [GONE],
+    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [13, {}, true, { asks: 1 }], [16, { tabs: ['docs'] }, false, { asks: 0 }]], starts: ['ev'], stops: [GONE],
   },
   askedAlready: {
     name: '…in an event asked about before it was joined: "still there?" all the same; unanswered, "record?" once more, and Start records',
@@ -120,16 +120,70 @@ const SCENARIOS = {
     starts: ['ev'], stops: [GONE],
   },
   left: {
-    name: 'the call left by closing its tab in the first minutes: stops, asks once',
-    steps: [JOINED, [6, { mic: false, tabs: ['docs'], on: 'docs' }, false, { asks: 1 }]], starts: ['ev'], stops: ['inMeet-false-targetedProbe-confirmed-gone'],
+    name: 'the call left by closing its tab in the first minutes: stops, and nothing asks',
+    steps: [JOINED, [6, { mic: false, tabs: ['docs'], on: 'docs' }, false, { asks: 0 }]], starts: ['ev'], stops: ['inMeet-false-targetedProbe-confirmed-gone'],
   },
   leftLate: {
     name: 'the call left after twenty minutes, its tab still up: stops, and does not start again',
     steps: [JOINED, [20, {}, true], [24, { mic: false }, false], [30, {}, false, { asks: 0 }]], starts: ['ev'], stops: [LEFT],
   },
+  // ── Let go within minutes, and nothing can tell: on, and asked at once ──
   notes: {
-    name: 'into Companion mode with another tab in front: stops for now, and records again once the tab is back in front',
-    steps: [JOINED, [2, { mic: false, on: 'docs' }, false], [6, { on: 'meet' }, true]], starts: ['ev', 'ev'], stops: [EARLY],
+    name: 'into Companion mode with another tab in front: goes on and asks at once; answered yes, not asked again at the second look',
+    steps: [JOINED, [2, { mic: false, on: 'docs' }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [20, {}, true, { asks: 0 }], [23, { tabs: ['docs'] }, false]], starts: ['ev'], stops: [GONE],
+  },
+  notesBack: {
+    name: '…the tab back in front: an answer too',
+    steps: [JOINED, [2, { mic: false, on: 'docs' }, true, { asks: 1 }], [4, { on: 'meet' }, true, { asks: 0 }], [20, { on: 'docs' }, true, { asks: 0 }]], starts: ['ev'], stops: [],
+  },
+  notesUnanswered: {
+    name: '…unanswered: stops after five minutes, then "record?"',
+    steps: [JOINED, [2, { mic: false, on: 'docs' }, true, { asks: 1 }], [6, {}, true, { asks: 1 }], [9, {}, false, { asks: 1 }]], starts: ['ev'], stops: [UNANSWERED],
+  },
+  notesNoThenNext: {
+    name: '…answered no: stops, nothing asks, and the next call is recorded at once',
+    twin: true, steps: [JOINED, [2, { mic: false, on: 'docs' }, true, { asks: 1 }], [3, { click: 'skip' }, false, { asks: 0 }], [5, {}, false, { asks: 0 }], [5.9, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 0 }]], starts: ['ev', 'nx'], stops: [DECLINED],
+  },
+  notesClosed: {
+    name: '…the tab closed: stops, and nothing asks',
+    steps: [JOINED, [2, { mic: false, on: 'docs' }, true, { asks: 1 }], [5, { tabs: ['docs'] }, false, { asks: 0 }], [12, {}, false, { asks: 0 }]], starts: ['ev'], stops: [GONE],
+  },
+  notesRelaunch: {
+    name: '…yCal gone and back: asked again',
+    steps: [JOINED, [2, { mic: false, on: 'docs' }, true, { asks: 1 }], [3, { relaunch: true }, true, { asks: 1 }], [4, { click: 'start' }, true, { asks: 0 }]], starts: ['ev'], stops: [],
+  },
+  notesFirst: {
+    name: '…the other tab in front before the mic is let go: goes on, and asks after the grace',
+    steps: [JOINED, [1, {}, true], [2, { on: 'docs' }, true, { asks: 0 }], [8, { mic: false }, true, { asks: 1 }], [9, { click: 'start' }, true, { asks: 0 }], [25, {}, true, { asks: 0 }]], starts: ['ev'], stops: [],
+  },
+  idleThen: {
+    name: 'the Mac not in use as the mic is let go: the same question, only an answer counts',
+    steps: [JOINED, [2, { mic: false, idle: 'idle' }, true, { asks: 1 }], [4, { idle: 'active' }, true, { asks: 1 }], [5, { click: 'start' }, true, { asks: 0 }]], starts: ['ev'], stops: [],
+  },
+  chromeEarly: {
+    name: 'Chrome, notes in front as the mic is let go: the same',
+    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true }, true], [2, { mic: false, chrome: 'behind' }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [20, {}, true, { asks: 0 }]], starts: ['ev'], stops: [],
+  },
+  otherRoom: {
+    name: 'in another room than the calendar\'s: followed by the room it is in',
+    steps: [[0, { tabs: ['docs', 'other'], on: 'other', mic: true }, true], [2, { mic: false }, true, { asks: 0 }], [6, {}, true, { asks: 0 }], [9, { tabs: ['docs'], on: 'docs' }, false]], starts: ['ev'], stops: [GONE],
+  },
+  // ── No calendar event ─────────────────────────────────────────────────
+  adHoc: {
+    name: 'no calendar event: goes on and asks at once, its tab in front or not; answered yes, on until the tab is closed',
+    noEvent: true, steps: [JOINED, [2, { mic: false }, true, { asks: 1 }], [4, {}, true, { asks: 1 }], [5, { click: 'start' }, true, { asks: 0 }], [30, { on: 'docs' }, true, { asks: 0 }], [33, { tabs: ['docs'] }, false, { asks: 0 }]], starts: ['meet'], stops: [GONE],
+  },
+  adHocUnanswered: {
+    name: '…unanswered: stops after five minutes',
+    noEvent: true, steps: [JOINED, [2, { mic: false }, true, { asks: 1 }], [6, {}, true, { asks: 1 }], [9, {}, false, { asks: 0 }]], starts: ['meet'], stops: [UNANSWERED],
+  },
+  adHocLeft: {
+    name: '…left by closing the tab: stops, and nothing asks',
+    noEvent: true, steps: [JOINED, [6, { mic: false, tabs: ['docs'], on: 'docs' }, false, { asks: 0 }]], starts: ['meet'], stops: ['inMeet-false-no-calendar-window'],
+  },
+  adHocLong: {
+    name: '…an hour in with notes in front: asked again, still recording',
+    noEvent: true, steps: [JOINED, [2, { mic: false }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [58, { on: 'docs' }, true, { asks: 0 }], [62, {}, true, { asks: 1 }], [63, { click: 'start' }, true, { asks: 0 }], [90, {}, true, { asks: 0 }]], starts: ['meet'], stops: [],
   },
   leftSoon: {
     name: 'the call left within minutes, taken for Companion mode, its tab then out of sight: asked while it goes on, stops unanswered, asks whether to record again, and coming back does not record',
@@ -148,8 +202,8 @@ const SCENARIOS = {
     steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [8, { on: 'docs', file: 'renamed' }, true], [9, { file: 'empty' }, true], [30, {}, true, { asks: 0 }]], starts: ['ev'], stops: [], said: 1,
   },
   huge: {
-    name: 'Zen\'s file absurdly large: never opened, unknown',
-    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'huge' }, true], [2, { mic: false }, false], [5, {}, false, { asks: 1 }]], starts: ['ev'], stops: [EARLY], said: 1, reads: 0,
+    name: 'Zen\'s file absurdly large: never opened, unknown: goes on and asks',
+    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'huge' }, true], [2, { mic: false }, true, { asks: 1 }], [5, {}, true, { asks: 1 }], [9, {}, false]], starts: ['ev'], stops: [UNANSWERED], said: 1, reads: 0,
   },
   handStop: {
     name: 'stopped by hand, another tab in front for a while, then back: not recorded again',
@@ -181,8 +235,8 @@ const SCENARIOS = {
     steps: [[1, { tabs: ['meet', 'next'], on: 'meet', app: 'Slack' }, false], [2, { app: 'zen' }, true], [20, {}, true]], starts: ['ev'], stops: [],
   },
   thenNotes: {
-    name: 'Companion mode on screen for half a minute, then another tab in front: asks, and records again once the tab is back',
-    steps: [JOINED, [1, {}, true], [1.5, { mic: false }, true], [6, { on: 'docs' }, false, { asks: 1 }], [9, { on: 'meet' }, true, { asks: 0 }]], starts: ['ev', 'ev'], stops: [EARLY],
+    name: 'Companion mode on screen for half a minute, then another tab in front: goes on, asks, and the tab back is an answer',
+    steps: [JOINED, [1, {}, true], [1.5, { mic: false }, true], [5, { on: 'docs' }, true, { asks: 1 }], [7, { on: 'meet' }, true, { asks: 0 }]], starts: ['ev'], stops: [],
   },
   thenMic: {
     name: 'Companion mode, then a call with the mic, still on past the event\'s end and its half hour: goes on',
@@ -204,18 +258,18 @@ const SCENARIOS = {
     steps: [[1, { tabs: ['meet'], on: 'meet' }, false], [1.5, {}, true], [30, {}, true]], starts: ['ev'], stops: [],
   },
   broken: {
-    name: 'the session file unreadable: unknown, not left — stops, but the question is asked, and Start records',
-    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'broken' }, true], [2, { mic: false }, false], [5, {}, false, { asks: 1 }], [6, { click: 'start' }, true], [30, {}, true]],
+    name: 'the session file unreadable: unknown, not left — goes on and asks; unanswered, stops, and Start on "record?" records',
+    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'broken' }, true], [2, { mic: false }, true, { asks: 1 }], [9, {}, false, { asks: 1 }], [10, { click: 'start' }, true], [30, {}, true]],
     // Once per version of the file, not on every look.
-    starts: ['ev', 'ev'], stops: [EARLY], said: 1, reads: 5,
+    starts: ['ev', 'ev'], stops: [UNANSWERED], said: 1, reads: 5,
   },
   missing: {
     name: 'no session file at all: the same',
-    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'gone' }, true], [2, { mic: false }, false], [5, {}, false, { asks: 1 }]], starts: ['ev'], stops: [EARLY],
+    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'gone' }, true], [2, { mic: false }, true, { asks: 1 }], [5, {}, true, { asks: 1 }], [9, {}, false]], starts: ['ev'], stops: [UNANSWERED],
   },
   locked: {
     name: 'a session file yCal may not open: the same',
-    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'locked' }, true], [2, { mic: false }, false], [5, {}, false, { asks: 1 }]], starts: ['ev'], stops: [EARLY], said: 1,
+    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'locked' }, true], [2, { mic: false }, true, { asks: 1 }], [5, {}, true, { asks: 1 }], [9, {}, false]], starts: ['ev'], stops: [UNANSWERED], said: 1,
   },
 };
 
@@ -235,7 +289,7 @@ function mozLz4(text) {
   head.writeUInt32LE(src.length, 8);
   return Buffer.concat([head, sequence(src.subarray(0, at + 1), PAD.length - 1, 1), sequence(src.subarray(at + PAD.length), 0, 0)]);
 }
-const URLS = { meet: `https://meet.google.com/${ROOM}?authuser=0`, next: `https://meet.google.com/${NEXT}`, docs: PRIVATE };
+const URLS = { meet: `https://meet.google.com/${ROOM}?authuser=0`, next: `https://meet.google.com/${NEXT}`, other: `https://meet.google.com/${OTHER}`, docs: PRIVATE };
 const other = { url: URLS.next };   // where it must never count
 const session = ({ tabs, on }) => `{${PAD}` + JSON.stringify({
   windows: [
@@ -384,6 +438,7 @@ esac`);
     status: 'confirmed', eventType: 'default', rsvp: 'accepted', meetUrl: `https://meet.google.com/${ROOM}`,
     attendees: [{ email: 'other@example.test', rsvp: 'accepted' }],
   }];
+  if (SCENARIOS[sc].noEvent) events.length = 0;
   if (SCENARIOS[sc].twin) events.push({ ...events[0], id: 'nx', title: 'Beta weekly', start: new Date(now + 14 * MIN).toISOString(), meetUrl: URLS.next });
   if (SCENARIOS[sc].next) {
     events.push({ ...events[0], id: 'nx', title: 'Beta weekly', start: events[0].end, end: new Date(now + 120 * MIN).toISOString(), meetUrl: URLS.next });
@@ -483,7 +538,7 @@ export function findEventAccount() { return 'acc-1'; }
   let writes = 0;
   const apply = () => {
     globalThis.__mic = zen.mic;
-    fs.writeFileSync(TITLE, ({ meet: zen.called, next: 'Meet - Beta weekly' }[zen.on] ?? 'Secret page') + (zen.beside ? `\n${zen.called}` : ''));
+    fs.writeFileSync(TITLE, ({ meet: zen.called, other: zen.called, next: 'Meet - Beta weekly' }[zen.on] ?? 'Secret page') + (zen.beside ? `\n${zen.called}` : ''));
     fs.writeFileSync(FRONT, zen.app);
     if (zen.chrome !== undefined) fs.writeFileSync(CHROME, zen.chrome && (URLS[zen.chrome] ?? zen.chrome));
     const f = path.join(BACKUPS, 'recovery.jsonlz4');

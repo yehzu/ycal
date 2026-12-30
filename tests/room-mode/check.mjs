@@ -460,19 +460,16 @@ const CASES = [
     () => [released({ startedAt: NOW - ROOM_HANDOVER_MAX_MS }), released({ startedAt: NOW - ROOM_HANDOVER_MAX_MS - 1000 })],
     ['handover', 'stop']],
   // Leaving a home call early with the "You left" tab still up.
-  // Handover is still refused in all of these — the recording stops. F9:
-  // within the window, tab open and event running, the stop is recorded
-  // as 'mic-released-early' so it closes neither the room nor the prompt.
-  ['mic released early, tab open but NOT the selected tab → no handover: stops, as an early release',
-    () => released({ tab: { codes: [ROOM], activeCodes: [] } }), 'stop-early'],
-  ['mic released early, tab selected, Mac idle → no handover: stops, as an early release',
-    () => released({ presence: IDLE }), 'stop-early'],
-  ['mic released early, tab selected, Mac locked or presence unknown → no handover: stops, as an early release',
-    () => [released({ presence: LOCKED }), released({ presence: UNKNOWN })], ['stop-early', 'stop-early']],
-  ['the F9 dead end is open again: green room → Companion while on the slides, then back to the tab → room mode starts',
+  // It looks like Companion mode with something else in front: on, and asked.
+  ['mic released early, tab open but NOT the selected tab → on, and asked at once',
+    () => released({ tab: { codes: [ROOM], activeCodes: [] } }), 'ask'],
+  ['mic released early, tab selected, Mac idle → on, and asked at once',
+    () => released({ presence: IDLE }), 'ask'],
+  ['mic released early, tab selected, Mac locked or presence unknown → on, and asked at once',
+    () => [released({ presence: LOCKED }), released({ presence: UNKNOWN })], ['ask', 'ask']],
+  ['a stop as mic-released-early (what earlier versions wrote) leaves room and prompt open',
     () => {
-      const verdict = released({ tab: { codes: [ROOM], activeCodes: [] } });
-      const reason = verdict === 'stop-early' ? 'mic-released-early' : 'inMeet-false-mic-released';
+      const reason = 'mic-released-early';
       return [reason, wouldStart({ ended: [[ROOM, 3 * MIN, reason, true]] }),
         promptOpenFor({ prompted: false, capturing: false, lastStopReason: reason })];
     }, ['mic-released-early', true, true]],
@@ -485,10 +482,11 @@ const CASES = [
     () => released({ startedAt: NOW - 30 * MIN }), 'stop'],
   ['mic released and the tab is gone too → stop',
     () => [released({ tab: null }), released({ tab: { codes: [], activeCodes: [] } })], ['stop', 'stop']],
-  ['mic released early, a different room is the selected one (own tab still open) → no handover, early release',
-    () => released({ tab: { codes: [ROOM, OTHER], activeCodes: [OTHER] } }), 'stop-early'],
-  ['mic released on an ad-hoc Meet with no calendar event → stop (nothing bounds it)',
-    () => released({ hasCalendarEvent: false }), 'stop'],
+  ['mic released early, a different room is the selected one (own tab still open) → on, and asked at once',
+    () => released({ tab: { codes: [ROOM, OTHER], activeCodes: [OTHER] } }), 'ask'],
+  ['mic released on an ad-hoc Meet with no calendar event → asked at once, its tab in front or not; later, or its tab gone → stop',
+    () => [released({ hasCalendarEvent: false }), released({ hasCalendarEvent: false, tab: { codes: [ROOM], activeCodes: [] } }),
+      released({ hasCalendarEvent: false, startedAt: NOW - ROOM_HANDOVER_MAX_MS - 1000 }), released({ hasCalendarEvent: false, tab: { codes: [OTHER], activeCodes: [OTHER] } })], ['ask', 'ask', 'stop', 'stop']],
   ['mic released after the event ended → stop',
     () => [released({ eventEndsAt: NOW - 1 }), released({ eventEndsAt: undefined })], ['stop', 'stop']],
   ['mic released on a recording with no room code → stop',
@@ -517,6 +515,8 @@ const CASES = [
     () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: true, presence: UNKNOWN }), 'confirmed'],
   ['at the checkpoint: idle and the tab no longer selected → ask (the tab decides, not the idleness)',
     () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: false, presence: IDLE }), 'ask'],
+  ['a question put with the tab already in front: only an answer counts, and it is not held up by the ten minutes',
+    () => [1, 5].map((ago) => judgeHandoverCheckpoint({ since: NOW - 5 * MIN, now: NOW, selected: true, presence: ACTIVE, askedAt: NOW - ago * MIN, tabAnswers: false })), ['pending', 'stop']],
   ['at the checkpoint with no tab reading on this signal → wait for one',
     () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: null, presence: ACTIVE }), 'pending'],
 
@@ -860,9 +860,9 @@ const CASES = [
   ['a call ending with its tab open closes that call\'s room before room mode is considered',
     () => before(LEFT_MEET, 'callCodes: endedCallCodes', 'if (roomTab) await considerRoomModeStart(')
       && !/\bleftCode\b/.test(DET + REC), true],
-  ['an early mic release stops under its own reason, and does not name its room as a left call',
-    () => before(LEFT_MEET, "if (verdict === 'stop-early') {", "void stopRecording(id, 'mic-released-early');")
-      && before(LEFT_MEET, "void stopRecording(id, 'mic-released-early');", 'endedCallCodes.push('), true],
+  ['an early mic release that nothing can judge goes on and asks, before anything names its room as a left call',
+    () => before(LEFT_MEET, "if (verdict === 'ask') {", 'carryOnAsking(')
+      && before(LEFT_MEET, 'carryOnAsking(', 'endedCallCodes.push('), true],
   ['the signal path leaves a retrying end-probe to tick()',
     () => before(LEFT_MEET, 'if (unknownProbeLeftToTick({ room: s.room, endsAt: s.endsAt, now })) continue;', 'const calendarStillInWindow'), true],
   ['every automatic room start takes one of the event\'s three, and the prompt\'s Start asks mayStartFromPrompt',
@@ -910,7 +910,7 @@ const CASES = [
     true],
   ['a browser that would not say which rooms are open: unknown, so not a call left',
     () => [released({ tab: { codes: [], activeCodes: [], unanswered: true } }), released({ tab: { codes: [], activeCodes: [] } }),
-      released({ tab: { codes: [], activeCodes: [], unanswered: true }, startedAt: NOW - 20 * MIN })].join(), 'stop-early,stop,stop'],
+      released({ tab: { codes: [], activeCodes: [], unanswered: true }, startedAt: NOW - 20 * MIN })].join(), 'ask,stop,stop'],
   ['askToStart cannot fall back to recording for a caller that forbids it',
     () => bodyOf(REC, 'function askByNotification(').split('if (neverAutoStart) {').length - 1, 2],
   ['the mic let go within minutes in a browser that names no room: may be asked about; a named room, an ad-hoc Meet, a later release, another reason or an event that is over may not',
