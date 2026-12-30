@@ -904,8 +904,13 @@ const CASES = [
       && before(PROMPT, 'roomPrompted.set(ev.id', 'askToStart(ev')
       && /roomPrompted\.set\(ev\.id, end\);\s*rememberOnDisk\(\);/.test(PROMPT),
     true],
+  ['a browser that would not say which rooms are open: unknown, so not a call left',
+    () => [released({ tab: { codes: [], activeCodes: [], unanswered: true } }), released({ tab: { codes: [], activeCodes: [] } }),
+      released({ tab: { codes: [], activeCodes: [], unanswered: true }, startedAt: NOW - 20 * MIN })].join(), 'stop-early,stop,stop'],
   ['askToStart cannot fall back to recording for a caller that forbids it',
-    () => ASK.split('if (opts.neverAutoStart) {').length - 1, 2],
+    () => bodyOf(REC, 'function askByNotification(').split('if (neverAutoStart) {').length - 1, 2],
+  ['…and hands that on whenever a notification has to ask instead of the window',
+    () => ASK.split('askByNotification(event, start, opts.neverAutoStart === true)').length - 1, 2],
   ['a room session at its event end extends through judgeRoomOverrun only, re-checking what it is after the probe',
     () => before(TICK, "s.room === 'tab'", "if (s.state !== 'recording' || s.room !== 'tab') continue;")
       && before(TICK, "if (s.state !== 'recording' || s.room !== 'tab') continue;", 'judgeRoomOverrun('),

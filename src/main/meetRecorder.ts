@@ -69,6 +69,7 @@ import {
   type MeetSignal, diagnoseDetection, extractMeetCode, getMeetSignal,
   onMeetChange, probeMeetCodeOpen, probeMeetWindowTitles, probeRoomTabs, startMeetDetector, stopMeetDetector,
 } from './meetDetector';
+import { showAskPanel } from './askPanel';
 import { rlog, rtrace } from './recorderLog';
 import { MIC_USAGE_BIN, probeBrowserMic } from './micUsage';
 import {
@@ -518,7 +519,9 @@ const roomTabGoneSince = new Map<string, number>();
 // so each event asks once and the map can be pruned. The notification is
 // kept so a recording that starts anyway can take the question back.
 const roomPrompted = new Map<string, number>();
-const roomPromptNotifications = new Map<string, Notification>();
+const roomPromptNotifications = new Map<string, { close(): void }>();
+// Every question on screen, by event: a recording of that event answers it.
+const openQuestions = new Map<string, { close(): void }>();
 function rememberOnDisk(): void {
   saveRecorderMemory({
     endedRooms: Object.fromEntries(roomModeEndedCodes),
@@ -1458,7 +1461,7 @@ async function tick(): Promise<void> {
       const original = s.originalEndsAt ?? s.endsAt;
       const extendedMs = s.endsAt - original;
       const tabOpen = extendedMs + OVERRUN_EXTEND_MS <= ROOM_OVERRUN_MAX_MS
-        ? await probeMeetCodeOpen(s.meetCode)
+        ? await probeMeetCodeOpen(s.meetCode, { firefox: true })
         : null;
       // Stopped, or no longer a room session (the browser took the mic),
       // while the probe ran: the next tick judges it as what it is now.
@@ -1972,7 +1975,7 @@ async function handleMeetSignal(
 
       if (s.meetCode) {
         // A code from a tab title: "not found" is unknown (another browser).
-        const stillOpen = targetedProbeFor(await probeMeetCodeOpen(s.meetCode), s.meetCodeFromTitle === true);
+        const stillOpen = targetedProbeFor(await probeMeetCodeOpen(s.meetCode, { firefox: s.room === 'tab' }), s.meetCodeFromTitle === true);
         if (s.state !== 'recording') continue;   // stopped while the probe ran
         if (s.room === 'tab' && stillOpen !== null) {
           // No detector debounce covers a room session (the signal was
@@ -2385,6 +2388,7 @@ async function promptForRoomMeetings(ui: UiSettings): Promise<void> {
     if (now < end) continue;
     roomPrompted.delete(id);
     rememberOnDisk();
+    roomPromptNotifications.get(id)?.close();
     // Unanswered and over: same as the calendar trigger's "ignored = skip".
     if (pendingConfirm.delete(id)) skipped.add(id);
     roomPromptNotifications.delete(id);
@@ -2587,26 +2591,48 @@ function synthesizeMeetEvent(signal: MeetSignal): CalendarEvent {
   };
 }
 
-// "Ask before starting" path: fire an actionable notification at
-// event.start. The user clicks Start (or Skip) to decide. Body click
-// brings yCal forward so the user can use the popover instead. We
-// register the event in pendingConfirm so subsequent polls don't
-// re-fire the notification — one shot per event.
+// "Ask before starting" path: a small window at event.start (askPanel.ts).
+// The user clicks Start (or Skip) to decide. We register the event in
+// pendingConfirm so subsequent polls don't ask again — one shot per event.
+//
+// Not a notification: a Focus sends those straight to Notification Center,
+// and without one the silent banner is gone in seconds. 32 questions in a
+// row went unanswered that way. It is the fallback if no window opens.
 //
 // `onStart` replaces what the Start button does (default: record the
 // event). `neverAutoStart` is for a caller that must not record without an
 // answer: where the calendar trigger falls back to recording when it cannot
-// ask, such a caller gets nothing. Returns the notification when one was
-// shown.
+// ask, such a caller gets nothing. Returns the question when one was shown.
 function askToStart(
   event: CalendarEvent,
   opts: { onStart?: () => void; neverAutoStart?: boolean } = {},
-): Notification | null {
+): { close(): void } | null {
   const start = opts.onStart ?? ((): void => { void startRecording(event); });
   pendingConfirm.set(event.id, { event, notifiedAt: Date.now() });
+  const time = new Date(event.start).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  openQuestions.get(event.id)?.close();
+  const panel = showAskPanel({
+    title: event.title || 'Meeting',
+    detail: `Started ${time} · not being recorded`,
+    until: Date.parse(event.end),
+    onAnswer: (answer) => {
+      pendingConfirm.delete(event.id);
+      rlog(`askToStart(${event.id}) answered ${answer}`);
+      if (answer === 'start') start();
+      else skipped.add(event.id);
+    },
+    onClosed: () => { if (openQuestions.get(event.id) === panel) openQuestions.delete(event.id); },
+    onFailed: (why) => { rlog(`askToStart(${event.id}) window failed (${why}) — asking with a notification`); askByNotification(event, start, opts.neverAutoStart === true); },
+  });
+  if (!panel) return askByNotification(event, start, opts.neverAutoStart === true);
+  openQuestions.set(event.id, panel);
+  return panel;
+}
+
+function askByNotification(event: CalendarEvent, start: () => void, neverAutoStart: boolean): Notification | null {
   if (!Notification.isSupported()) {
     pendingConfirm.delete(event.id);
-    if (opts.neverAutoStart) {
+    if (neverAutoStart) {
       rlog(`askToStart(${event.id}) notifications unsupported — not recording without an answer`);
       return null;
     }
@@ -2654,7 +2680,7 @@ function askToStart(
   } catch (e) {
     console.error('[yCal recorder] notification failed', e);
     pendingConfirm.delete(event.id);
-    if (opts.neverAutoStart) {
+    if (neverAutoStart) {
       rlog(`askToStart(${event.id}) notification failed — not recording without an answer`);
       return null;
     }
@@ -2773,6 +2799,7 @@ async function startRecording(
     pendingConfirm.delete(id);
   }
   roomPromptNotifications.clear();
+  openQuestions.get(ev.id)?.close();
   // An activeMeet start is ended by the detector, so a calendar event whose
   // scheduled end has already passed (a meeting running late) gets a first
   // window from now instead — otherwise tick() stops it on the next pass

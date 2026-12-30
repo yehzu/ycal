@@ -25,9 +25,13 @@
 //
 // A tab whose browser has the mic closed still reports not-in-Meet, but the
 // signal now says so: it carries `roomTab` (the room codes open in Chrome /
-// Arc, and which of them is a window's selected tab). The recorder's room
-// mode decides what that means — Companion mode in a meeting room looks
-// exactly like this. See @shared/roomMode.
+// Arc / Zen / Firefox, and which of them is a window's selected tab). The
+// recorder's room mode decides what that means — Companion mode in a meeting
+// room looks exactly like this. See @shared/roomMode.
+//
+// Zen and Firefox can't be scripted; their rooms come from their session file
+// (firefoxTabs.ts), and only once the mic is closed. While a call holds the
+// mic they are still followed by window title (@shared/backToBack).
 //
 // Debounce: a single negative probe doesn't stop the recording. Users
 // briefly tab to another app during meetings (Slack, Notion, browser
@@ -40,6 +44,7 @@ import {
   createSingleFlight, meetCodeOf, parseRoomTabs, probeErrorMeansNoBrowser, targetedProbeVerdict,
 } from '@shared/roomMode';
 import { pickSelectedRoomCode } from '@shared/backToBack';
+import { probeFirefoxRoomTabs } from './firefoxTabs';
 import { probeBrowserMic } from './micUsage';
 
 const POLL_MS_IDLE = 20_000;
@@ -168,6 +173,18 @@ end tell`;
 // person at this Mac is looking at; a selected tab in a window on another
 // Space, or behind everything, is not that.
 const FRONTMOST_APP_PROBE = 'tell application "System Events" to get name of first application process whose frontmost is true';
+
+// Is this app frontmost, then its windows' titles, front one first.
+const windowsOfProbe = (app: string): string => `tell application "System Events"
+  set proc to first application process whose name is "${app}"
+  set output to ((frontmost of proc) as text)
+  repeat with nameRef in (get name of every window of proc)
+    set wname to contents of nameRef
+    if class of wname is not text then set wname to ""
+    set output to output & linefeed & wname
+  end repeat
+  return output
+end tell`;
 
 // Diagnostic dumps. Three independent osascript invocations — each
 // section is reported separately so a compile failure in one (browser
@@ -343,7 +360,13 @@ function parseYes(raw: string, lastProbedAt: number): MeetSignal | null {
 // recorder can tell "no Meet" from "a Meet tab without the mic".
 async function probe(): Promise<MeetSignal> {
   const tab = await probeTabs();
-  if (!tab.inMeet) { micHeldSince = null; return tab; }
+  if (!tab.inMeet) {
+    micHeldSince = null;
+    // A Zen / Firefox tab behind another one has no window title. Under a
+    // call that was on until now, look for it: the green room may have gone
+    // into Companion mode with the notes in front.
+    return state.inMeet ? await hiddenRoomTab(tab) ?? tab : tab;
+  }
   const micInCall = await probeBrowserMic();
   if (micInCall !== true) micHeldSince = null;
   else if (micHeldSince === null) micHeldSince = tab.lastProbedAt;
@@ -357,6 +380,15 @@ async function probe(): Promise<MeetSignal> {
   // meeting is on screen. So ask the browsers which room is selected.
   const roomCode = tab.source === 'title' ? await selectedRoomCode(tab.title) : null;
   return { ...tab, micInCall, roomCode, micHeldSince };
+}
+
+// The room tabs of a Meet no window shows, if the browser let go of the mic;
+// null leaves the negative as it was.
+async function hiddenRoomTab(tab: MeetSignal): Promise<MeetSignal | null> {
+  const { byApp } = await probeFirefoxRoomTabs();
+  if (![...byApp.values()].some((t) => t.codes.length > 0)) return null;
+  if (await probeBrowserMic() !== false) return null;
+  return { ...tab, micInCall: false, roomTab: await probeRoomTab(tab) };
 }
 
 // Since when every probe has found the browser holding the mic.
@@ -384,14 +416,26 @@ async function selectedRoomCode(title: string | null): Promise<string | null> {
 // is folded in when it carried a URL, so a room found there is never lost
 // to a failed script here.
 async function probeRoomTab(tab: MeetSignal): Promise<RecorderRoomTab> {
-  const found = await probeRoomTabs();
+  const [found, firefox] = await Promise.all([probeRoomTabs(), probeFirefoxRoomTabs()]);
   const codes = new Set<string>(found?.codes ?? []);
+  const activeCodes = new Set<string>(found?.activeCodes ?? []);
   const own = tab.source === 'title' ? null : meetCodeOf(tab.title);
   if (own) codes.add(own);
-  return {
-    title: tab.title, source: tab.source, codes: [...codes],
-    activeCodes: found?.activeCodes ?? [], frontCodes: found?.frontCodes ?? null,
-  };
+  let frontCodes = found?.frontCodes ?? null;
+  if (firefox.byApp.size > 0) {
+    frontCodes ??= [];
+    for (const [app, rooms] of firefox.byApp) {
+      for (const c of rooms.codes) codes.add(c);
+      if (!rooms.latest) continue;
+      try {
+        const [frontmost, ...titles] = (await runScript(windowsOfProbe(app))).split(/[\r\n]+/);
+        if (titles.some(isMeetingTitle)) activeCodes.add(rooms.latest);
+        // Its first window is the front one.
+        if (frontmost === 'true') frontCodes = isMeetingTitle(titles[0] ?? '') ? [rooms.latest] : [];
+      } catch { firefox.unanswered = true; }
+    }
+  }
+  return { title: tab.title, source: tab.source, codes: [...codes], activeCodes: [...activeCodes], frontCodes, unanswered: firefox.unanswered };
 }
 
 // Every meeting room open in a Chrome or Arc tab, which of them is the
@@ -621,7 +665,11 @@ export function onMeetChange(fn: (s: MeetSignal) => void): () => void {
 //
 // The room code is matched against the URL only; titles aren't reliable
 // (background tabs often have stale titles).
-export async function probeMeetCodeOpen(code: string): Promise<boolean | null> {
+//
+// `firefox`: look in Zen / Firefox too. For room sessions only: a mic-held
+// call there is followed by its title and the mic, and a tab left open must
+// not keep that one going.
+export async function probeMeetCodeOpen(code: string, opts: { firefox?: boolean } = {}): Promise<boolean | null> {
   if (!/^[a-z]{3,4}-[a-z]{3,4}-[a-z]{3,4}$/i.test(code)) return null;
   const needle = code.toLowerCase();
   const checkBrowser = (app: 'Google Chrome' | 'Arc') => {
@@ -654,6 +702,11 @@ export async function probeMeetCodeOpen(code: string): Promise<boolean | null> {
       // confirm a tab closed.
       answers.push(probeErrorMeansNoBrowser((e as Error).message) ? 'no-browser' : 'failed');
     }
+  }
+  if (opts.firefox && !answers.includes('yes')) {
+    const { byApp, unanswered } = await probeFirefoxRoomTabs();
+    for (const t of byApp.values()) answers.push(t.codes.includes(needle) ? 'yes' : 'no');
+    if (unanswered) answers.push('failed');
   }
   return targetedProbeVerdict(answers);
 }

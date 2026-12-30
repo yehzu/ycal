@@ -387,7 +387,7 @@ export interface MicReleasedInput {
   /** Room code of the recording (from its calendar event). */
   meetCode?: string | null;
   /** The room tabs seen by the probe that reported the release; null = none seen. */
-  tab: Pick<RecorderRoomTab, 'codes' | 'activeCodes'> | null;
+  tab: Pick<RecorderRoomTab, 'codes' | 'activeCodes' | 'unanswered'> | null;
   presence: PresenceSample;
   /** The recording belongs to a real calendar event (not an ad-hoc Meet). */
   hasCalendarEvent: boolean;
@@ -416,7 +416,8 @@ export function judgeMicReleased(input: MicReleasedInput): 'revert' | 'handover'
   if (origin) return 'revert';
   // Everything but "selected" and "in use": the room's tab is still open,
   // its event still running, and the recording is only minutes old.
-  if (!meetCode || !tab || !tab.codes.includes(meetCode)) return 'stop';
+  // (Or a browser would not say: unknown, not closed.)
+  if (!meetCode || !tab || !(tab.codes.includes(meetCode) || tab.unanswered)) return 'stop';
   if (!hasCalendarEvent || eventEndsAt == null || !(now < eventEndsAt)) return 'stop';
   if (now - startedAt > ROOM_HANDOVER_MAX_MS) return 'stop';
   if (tab.activeCodes.includes(meetCode) && inUse(presence)) return 'handover';

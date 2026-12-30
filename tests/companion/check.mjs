@@ -1,0 +1,361 @@
+// Companion mode in Zen, and the "record?" question — framework-free.
+//
+//   npm run test:companion
+//
+// 2026-12-29/30, three meetings in a meeting room joined from Zen: the mic let
+// go two minutes in, no room code could be read, and each recording stopped as
+// if the call had been left. The question that followed was a notification, and
+// a Focus kept it off the screen. The other ways to be wrong: a recording that
+// goes on after the tab is closed, and anything but a room code leaving the
+// browser's session file.
+//
+// The REAL detector and the REAL recorder, one child process and throwaway HOME
+// per scenario. Stubs: `electron` (its windows can be clicked), osascript and
+// pgrep (one Zen window, described by the scenario), ./micUsage, ./calendar, a
+// fake record-meet.sh. The session file is a real .jsonlz4. The clock is moved
+// by hand. Nothing here touches the real userData, ~/.ycal or a browser.
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const SELF = fileURLToPath(import.meta.url);
+const ROOT = path.resolve(path.dirname(SELF), '../..');
+const SEC = 1000, MIN = 60 * SEC;
+const ROOM = 'abc-defg-hij', NEXT = 'xyz-abcd-efg';
+const PRIVATE = 'https://private.example/secret-page';
+const LEFT = 'inMeet-false-mic-released', EARLY = 'mic-released-early', GONE = 'room-tab-gone';
+
+// step: [until minute, what changes at its beginning, recording at its end?, { asks }]
+// What changes carries over to the next step:
+//   tabs — Zen's tabs ('meet', 'next', 'docs'); on — the one in front; app — the frontmost app
+//   mic — a browser holds it; file — the session file: 'ok', 'broken', 'gone'
+//   click — answer the question. asks — how many are on screen at the step's end.
+const JOINED = [0, { tabs: ['docs', 'meet'], on: 'meet', mic: true }, true];
+const SCENARIOS = {
+  companion: {
+    name: 'green room, then Companion mode: recorded past the mic\'s release, behind other tabs and apps, until the tab is closed',
+    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [20, { app: 'Slack' }, true], [30, { on: 'meet', app: 'zen' }, true],
+      [40, {}, true], [43, { tabs: ['docs'], on: 'docs' }, false]],
+    starts: ['ev'], stops: [GONE],
+  },
+  toTheEnd: {
+    name: '…and past the event\'s end while the tab is open',
+    steps: [JOINED, [1, { mic: false }, true], [58, {}, true], [62, {}, true], [66, { tabs: ['docs'], on: 'docs' }, false]],
+    starts: ['ev'], stops: [GONE],
+  },
+  left: {
+    name: 'the call left by closing its tab in the first minutes: stops, and nothing asks',
+    steps: [JOINED, [6, { mic: false, tabs: ['docs'], on: 'docs' }, false, { asks: 0 }]], starts: ['ev'], stops: ['inMeet-false-targetedProbe-confirmed-gone'],
+  },
+  leftLate: {
+    name: 'the call left after twenty minutes, its tab still up: stops, and does not start again',
+    steps: [JOINED, [20, {}, true], [24, { mic: false }, false], [30, {}, false, { asks: 0 }]], starts: ['ev'], stops: [LEFT],
+  },
+  notes: {
+    name: 'into Companion mode with another tab in front: stops for now, and records again once the tab is back in front',
+    steps: [JOINED, [2, { mic: false, on: 'docs' }, false], [6, { on: 'meet' }, true]], starts: ['ev', 'ev'], stops: [EARLY],
+  },
+  nextOpen: {
+    name: 'the next meeting\'s tab open behind: this one is recorded; a tab left behind another app since before does not start one',
+    steps: [[1, { tabs: ['meet', 'next'], on: 'meet', app: 'Slack' }, false], [2, { app: 'zen' }, true], [20, {}, true]], starts: ['ev'], stops: [],
+  },
+  direct: {
+    name: 'Companion mode without the mic ever held: recorded from the start',
+    steps: [[1, { tabs: ['meet'], on: 'meet' }, true], [30, {}, true]], starts: ['ev'], stops: [],
+  },
+  broken: {
+    name: 'the session file unreadable: unknown, not left — stops, but the question is asked, and Start records',
+    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'broken' }, true], [2, { mic: false }, false], [5, {}, false, { asks: 1 }], [6, { click: 'start' }, true], [30, {}, true]],
+    starts: ['ev', 'ev'], stops: [EARLY], said: 1,
+  },
+  missing: {
+    name: 'no session file at all: the same',
+    steps: [[0, { tabs: ['meet'], on: 'meet', mic: true, file: 'gone' }, true], [2, { mic: false }, false], [5, {}, false, { asks: 1 }]], starts: ['ev'], stops: [EARLY],
+  },
+  askSkip: {
+    name: 'a meeting with no tab: asked in a window that stays; Skip closes it for good',
+    steps: [[2, {}, false, { asks: 0 }], [5, {}, false, { asks: 1 }], [20, {}, false, { asks: 1 }], [30, { click: 'skip' }, false, { asks: 0 }]], starts: [], stops: [],
+  },
+  askIgnored: {
+    name: 'never answered: gone when the meeting is over',
+    steps: [[5, {}, false, { asks: 1 }], [63, {}, false, { asks: 0 }]], starts: [], stops: [],
+  },
+  askJoined: {
+    name: 'the meeting joined while the question is up: recorded, the question gone',
+    steps: [[5, {}, false, { asks: 1 }], [6, { tabs: ['meet'], on: 'meet', mic: true }, true, { asks: 0 }]], starts: ['ev'], stops: [],
+  },
+};
+
+/** One literal run, a match overlapping itself (the padding), the last literals. */
+const PAD = ' '.repeat(300);
+function mozLz4(text) {
+  const src = Buffer.from(text);
+  const long = (n) => { const out = []; for (n -= 15; n >= 255; n -= 255) out.push(255); return Buffer.from([...out, n]); };
+  const sequence = (literals, match, back) => Buffer.concat([
+    Buffer.from([(Math.min(literals.length, 15) << 4) | (match ? Math.min(match - 4, 15) : 0)]),
+    literals.length >= 15 ? long(literals.length) : Buffer.alloc(0), literals,
+    ...(match ? [Buffer.from([back & 255, back >> 8]), match - 4 >= 15 ? long(match - 4) : Buffer.alloc(0)] : []),
+  ]);
+  const at = src.indexOf(PAD);
+  const head = Buffer.alloc(12);
+  head.write('mozLz40\0', 'latin1');
+  head.writeUInt32LE(src.length, 8);
+  return Buffer.concat([head, sequence(src.subarray(0, at + 1), PAD.length - 1, 1), sequence(src.subarray(at + PAD.length), 0, 0)]);
+}
+const URLS = { meet: `https://meet.google.com/${ROOM}?authuser=0`, next: `https://meet.google.com/${NEXT}`, docs: PRIVATE };
+const other = { url: URLS.next };   // where it must never count
+const session = ({ tabs, on }) => `{${PAD}` + JSON.stringify({
+  windows: [
+    { tabs: [{ entries: [{ url: 'about:blank' }], index: 1 }], selected: 1 },
+    { tabs: tabs.map((t) => ({ entries: [other, { url: URLS[t] }], index: 2, lastAccessed: t === on ? 2_000 : 1_000 })), selected: 0, _closedTabs: [{ state: { entries: [other], index: 1 } }] },
+  ],
+  selectedWindow: 1,
+}).slice(1);
+
+if (process.argv[2]) await child(process.argv[2]);
+else await parent();
+
+async function bundle(entry, { alias = {}, plugins = [] } = {}) {
+  const esbuild = await import('esbuild');
+  const built = await esbuild.build({
+    ...entry, bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent',
+    alias: { '@shared': path.join(ROOT, 'src/shared'), ...alias }, plugins,
+    banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(process.argv[1]);" },
+  });
+  return built.outputFiles[0].text;
+}
+
+async function parent() {
+  let pass = 0, fail = 0;
+  const check = (name, ok, detail = '') => {
+    if (ok) { pass++; console.log(`ok       ${name}`); } else { fail++; console.error(`FAIL     ${name}\n  ${detail}`); }
+  };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const throws = (f) => { try { f(); return false; } catch { return true; } };
+
+  const { decodeMozLz4, roomsOfSession } = await import('data:text/javascript;base64,' + Buffer.from(
+    await bundle({ stdin: { contents: "export * from '@shared/firefoxSession'", resolveDir: ROOT, loader: 'ts' } })).toString('base64'));
+  const text = session({ tabs: ['docs', 'meet'], on: 'meet' });
+  const good = mozLz4(text);
+  check('a session file decodes to what went in', decodeMozLz4(good) === text);
+  check('rooms: a tab\'s current page only — not its history, closed tabs or other sites',
+    same(roomsOfSession(text), { codes: [ROOM], latest: ROOM }), JSON.stringify(roomsOfSession(text)));
+  check('two rooms open: the one looked at last',
+    same([['meet', 'next'], ['next', 'meet']].map(([on, behind]) => roomsOfSession(session({ tabs: ['docs', behind, on], on })).latest), [ROOM, NEXT]));
+  let accepted = 0;
+  for (let n = 0; n < good.length; n++) if (!throws(() => decodeMozLz4(good.subarray(0, n)))) accepted++;
+  check('cut short anywhere: refused', accepted === 0, `${accepted} lengths accepted`);
+  check('another format: refused', throws(() => decodeMozLz4(Buffer.from('{"windows":[]}  '))) && throws(() => roomsOfSession('{"tabs":[]}')));
+
+  const run = (sc) => new Promise((resolve) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), `ycal-cm-${sc}-`));
+    const p = spawn(process.execPath, [SELF, sc], {
+      cwd: home, stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env, HOME: home, CFFIXED_USER_HOME: home, YCAL_RECORDING_DIR: path.join(home, 'Recordings') },
+    });
+    let err = '';
+    p.stderr.on('data', (d) => { err += d; });
+    const t = setTimeout(() => p.kill(), 100_000);
+    p.on('exit', (code) => {
+      clearTimeout(t);
+      let res = null;
+      try { res = JSON.parse(fs.readFileSync(path.join(home, 'result.json'), 'utf8')); } catch { /* reported below */ }
+      for (const f of fs.readdirSync(home).filter((n) => n.endsWith('.capture'))) {
+        try { process.kill(parseInt(fs.readFileSync(path.join(home, f), 'utf8'), 10)); } catch { /* ended */ }
+      }
+      fs.rmSync(home, { recursive: true, force: true });
+      resolve([res, code === 0 ? '' : `exit ${code}: ${err.slice(-1500)}`]);
+    });
+  });
+  const todo = Object.keys(SCENARIOS), results = {};
+  await Promise.all(Array.from({ length: 11 }, async () => {
+    for (let sc = todo.shift(); sc; sc = todo.shift()) results[sc] = await run(sc);
+  }));
+  for (const [sc, { name, steps, starts, stops, said = 0 }] of Object.entries(SCENARIOS)) {
+    const [res, err] = results[sc];
+    const want = { seen: steps.map(([, , rec, o]) => [rec, ...(o ? [o.asks] : [])]), starts, stops, leaked: false, ...(said ? { said } : {}) };
+    const got = res && {
+      seen: res.seen.map(([rec, asks], i) => [rec, ...(steps[i][3] ? [asks] : [])]),
+      starts: res.starts, stops: res.stops, leaked: res.leaked, ...(said ? { said: res.said } : {}),
+    };
+    check(name, !err && same(got, want), `want ${JSON.stringify(want)}\n  got  ${err || JSON.stringify(got)}\n  ${res?.log.join('\n  ')}`);
+  }
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+}
+
+async function child(sc) {
+  const HOME = process.env.HOME, REC = process.env.YCAL_RECORDING_DIR;
+  // Never run against the real folders.
+  if (!path.basename(HOME).startsWith(`ycal-cm-${sc}-`) || os.homedir() !== HOME) {
+    console.error(`STOP: HOME not switched (${HOME})`);
+    process.exit(2);
+  }
+  const USERDATA = path.join(HOME, 'userData'), STATE = path.join(HOME, '.ycal', 'recordings');
+  const BIN = path.join(HOME, 'bin'), STUB = path.join(HOME, 'stub'), CALLS = path.join(HOME, 'starts');
+  const BACKUPS = path.join(HOME, 'Library/Application Support/zen/Profiles/a.Default/sessionstore-backups');
+  for (const d of [USERDATA, REC, STATE, path.join(HOME, '.ycal', 'bin'), BIN, STUB, BACKUPS]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
+  fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: {
+    autoRecordMeetings: true, recordingTrigger: 'activeMeet', recordingUploadAudio: false, calVisible: { 'acc-1|cal-1': true },
+    recorderContinuous: { graceSplit: true },
+  } }));
+  const script = (file, body) => fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  // The fake capture: a live pid and an audio file, as record-meet.sh leaves.
+  script(path.join(HOME, '.ycal', 'record-meet.sh'), `case "$1" in
+  start)
+    f='${REC}'/"$(date +%Y-%m-%d_%H%M%S)__Meeting__$2.m4a"
+    printf 'audio' > "$f"
+    echo "$2" >> '${CALLS}'
+    nohup sleep 100 >/dev/null 2>&1 &
+    echo $! > '${HOME}'/"$2.capture"
+    cp '${HOME}'/"$2.capture" '${STATE}'/"$2.pid"
+    echo "$f" > '${STATE}'/"$2.file"
+    echo "$f" ;;
+  stop)
+    kill "$(cat '${HOME}'/"$2.capture")" 2>/dev/null
+    rm -f '${STATE}'/"$2.pid" ;;
+esac
+exit 0`);
+  script(path.join(HOME, '.ycal', 'post-meet.sh'), 'exit 1');
+  script(path.join(BIN, 'ffmpeg'), 'exit 1');
+  script(path.join(BIN, 'pgrep'), '[ "$2" = zen ]');
+  // Zen as macOS shows it: one window title, and which app is in front.
+  const TITLE = path.join(HOME, 'title'), FRONT = path.join(HOME, 'front');
+  script(path.join(BIN, 'osascript'), `case "$2" in
+  *'application "Google Chrome"'*|*'application "Arc"'*) echo "Application isn't running. (-600)" >&2; exit 1 ;;
+  *'frontmost is true'*) cat '${FRONT}' ;;
+  *'whose name is "zen"'*) [ "$(cat '${FRONT}')" = zen ] && echo true || echo false; cat '${TITLE}' ;;
+  *'yes:title:'*) t=$(cat '${TITLE}'); case "$t" in 'Meet - '*) echo "yes:title:$t" ;; *) echo no ;; esac ;;
+  *) cat '${TITLE}' ;;
+esac`);
+
+  const now = Date.now();
+  const events = [{
+    id: 'ev', calendarId: 'cal-1', accountId: 'acc-1', start: new Date(now).toISOString(), end: new Date(now + 60 * MIN).toISOString(),
+    allDay: false, title: 'Alpha weekly', location: null, description: null, color: '#000', colorId: null, htmlLink: null,
+    status: 'confirmed', eventType: 'default', rsvp: 'accepted', meetUrl: `https://meet.google.com/${ROOM}`,
+    attendees: [{ email: 'other@example.test', rsvp: 'accepted' }],
+  }];
+  const stub = (name, text) => { const f = path.join(STUB, name); fs.writeFileSync(f, text); return f; };
+  const electron = stub('electron.mjs', `
+const noop = () => {};
+export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
+export class Notification { show() {} on() {} close() {} static isSupported() { return true; } }
+export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false };
+export const powerMonitor = { on: noop, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
+export const shell = { openPath: async () => '', openExternal: async () => {} };
+export const screen = { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1000, height: 800 } }) };
+const shown = globalThis.__asks = new Set();
+export class BrowserWindow {
+  static getAllWindows() { return []; }
+  constructor() { const on = this.handlers = {}; this.webContents = { on: (n, f) => { on[n] = f; }, setWindowOpenHandler: noop }; }
+  setAlwaysOnTop() {} setVisibleOnAllWorkspaces() {} setContentProtection() {} on() {}
+  async loadURL(u) { this.page = decodeURIComponent(u); }
+  showInactive() { shown.add(this); }
+  isDestroyed() { return !!this.gone; }
+  destroy() { this.gone = true; shown.delete(this); }
+  click(what) {
+    const href = [...this.page.matchAll(/href="([^"]+)"/g)].map((m) => m[1]).find((h) => h.endsWith(what));
+    this.handlers['will-navigate']({ preventDefault: noop }, href);
+  }
+}
+export const safeStorage = { isEncryptionAvailable: () => false, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() };
+export const ipcMain = { handle: noop, on: noop };
+export const dialog = {}; export const globalShortcut = { register: noop }; export const protocol = {};
+export default { app, Notification, powerSaveBlocker, powerMonitor, shell, BrowserWindow, safeStorage, ipcMain };
+`);
+  const stubs = {
+    './micUsage': stub('micUsage.mjs', `
+export const MIC_USAGE_BIN = '/nonexistent';
+export async function listAudioProcesses() { return null; }
+export async function probeBrowserMic() { return globalThis.__mic; }
+`),
+    './calendar': stub('calendar.mjs', `
+export function listAccountSummaries() { return [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }]; }
+export async function listAllCalendars() { return [{ id: 'cal-1', accountId: 'acc-1', summary: 'Me', selected: true, primary: true, color: '#000', accessRole: 'owner' }]; }
+export async function listEvents() { return { events: ${JSON.stringify(events)}, errors: [] }; }
+export function cachedEventSeries() { return null; }
+export function findEventAccount() { return 'acc-1'; }
+`),
+  };
+  const code = await bundle({ entryPoints: [path.join(ROOT, 'src/main/meetRecorder.ts')] }, {
+    alias: { electron },
+    plugins: [{ name: 'stubs', setup(b) { b.onResolve({ filter: /^\.\/(micUsage|calendar)$/ }, (a) => ({ path: stubs[a.path] })); } }],
+  });
+  const file = path.join(STUB, 'meetRecorder.bundle.mjs');
+  fs.writeFileSync(file, code.replaceAll('/opt/homebrew/bin', BIN).replaceAll('/usr/local/bin', BIN)
+    .replaceAll('/usr/bin/osascript', path.join(BIN, 'osascript')).replaceAll('/usr/bin/pgrep', path.join(BIN, 'pgrep')));
+
+  // macOS checks a new script for seconds the first time it runs.
+  for (const f of ['osascript', 'pgrep', 'ffmpeg']) spawnSync(path.join(BIN, f), ['-e', '']);
+  spawnSync(path.join(HOME, '.ycal', 'record-meet.sh'), ['warm-up']);
+  const clock = Date.now;
+  let ahead = 0;
+  Date.now = () => clock() + ahead;
+  // Every repeating look is run by hand, on each step of the clock.
+  let timers = [];
+  globalThis.setInterval = (fn, ms) => { const t = { fn, ms, unref() {}, ref() {} }; timers.push(t); return t; };
+  globalThis.clearInterval = (t) => { timers = timers.filter((x) => x !== t); };
+  const MR = await import(file);
+  if (MR.recordingsDir() !== REC) { console.error('STOP: recordings folder not switched'); process.exit(2); }
+  // Their first looks, seconds after the start, are left out.
+  const later = globalThis.setTimeout;
+  globalThis.setTimeout = () => ({ unref() {}, ref() {} });
+  MR.startMeetRecorder({ isDestroyed: () => true, webContents: { send() {} } });
+  globalThis.setTimeout = later;
+
+  const LOG = path.join(HOME, 'Library', 'Logs', 'yCal', 'recorder.log');
+  const log = () => { try { return fs.readFileSync(LOG, 'utf8').split('\n'); } catch { return []; } };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const zen = { tabs: ['docs'], on: 'docs', mic: false, app: 'zen', file: 'ok' };
+  let writes = 0;
+  const apply = () => {
+    globalThis.__mic = zen.mic;
+    fs.writeFileSync(TITLE, zen.on === 'meet' ? 'Meet - Alpha weekly' : 'Secret page');
+    fs.writeFileSync(FRONT, zen.app);
+    const f = path.join(BACKUPS, 'recovery.jsonlz4');
+    if (zen.file === 'gone') { fs.rmSync(f, { force: true }); return; }
+    fs.writeFileSync(f, mozLz4(zen.file === 'broken' ? `{${PAD}"${PRIVATE}` : session(zen)));
+    const at = new Date(now + ++writes * SEC);
+    fs.utimesSync(f, at, at);
+  };
+  const live = () => MR.listRecordings().some((x) => x.state === 'recording' && x.audioFile);
+  const seen = [];
+  let at = null;
+  for (const [min, { click, ...change }, want] of SCENARIOS[sc].steps) {
+    Object.assign(zen, change);
+    apply();
+    if (click) [...globalThis.__asks][0]?.click(click);
+    // Every 10 s for the first four minutes, as in a call; then by the minute.
+    const to = min * MIN;
+    for (let t = at ?? to, n = 0; ; n++) {
+      ahead = t;
+      const asked = Date.now();
+      for (const { fn, ms } of [...timers]) if (ms <= 20_000 || n % 3 === 0) fn();
+      // A look skipped because the last one is still going would be a lost one.
+      for (let i = 0; i < 1500 && MR.getMeetSignal().lastProbedAt < asked; i++) await sleep(15);
+      await sleep(120);   // the recorder's own questions about it
+      if (t >= to) break;
+      t = Math.min(to, t + (n < 24 ? 10 * SEC : MIN));
+    }
+    for (let n = 0; n < 60 && live() !== want; n++) await sleep(30);
+    await sleep(150);   // …and it stays so
+    seen.push([live(), globalThis.__asks.size]);
+    at = to;
+  }
+  const lines = log();
+  const files = (dir) => fs.readdirSync(dir).map((f) => path.join(dir, f)).filter((f) => fs.statSync(f).isFile());
+  let starts = [];
+  try { starts = fs.readFileSync(CALLS, 'utf8').trim().split('\n'); } catch { /* none */ }
+  fs.writeFileSync(path.join(HOME, 'result.json'), JSON.stringify({
+    seen, starts,
+    stops: lines.map((l) => /stopRecording\(\w+, reason=([\w-]+)\)/.exec(l)?.[1]).filter(Boolean),
+    said: lines.filter((l) => l.includes('open tabs of zen could not be read')).length,
+    leaked: [LOG, ...files(USERDATA), ...files(STATE)].filter((f) => fs.existsSync(f)).some((f) => fs.readFileSync(f, 'utf8').includes('private.example')),
+    log: lines.filter((l) => !/health|levels|freeze/.test(l)).map((l) => l.slice(11, 260)).slice(-40),
+  }));
+  process.exit(0);
+}

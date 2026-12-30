@@ -505,6 +505,8 @@ export interface RecorderRoomTab {
   // app — what the person at this Mac is looking at. null when that could
   // not be determined (which is not the same as "nothing in front").
   frontCodes: string[] | null;
+  /** Zen or Firefox is running and its tabs could not be read: a room missing from `codes` may be open there. */
+  unanswered?: boolean;
 }
 
 // A finished recording sitting on disk under ~/Recordings/yCal/. The

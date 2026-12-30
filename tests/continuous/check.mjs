@@ -1029,7 +1029,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3b: other browser, detector sees it, probe misses the title code → still extends at 1 h',
     J({}) === 'probe' && C.judgePresenceOverrun({ present: C.targetedProbeFor(false, true), detectorInMeet: true, startedAt: end - H, endsAt: end, extendMs: 15 * MIN, maxMs: 4 * H }) === 'extend');
   check('L3 tripwire: probes go through targetedProbeFor with the title flag (handler and tick)',
-    (SRC.match(/targetedProbeFor\(await probeMeetCodeOpen\(s\.meetCode\), s\.meetCodeFromTitle === true\)/g) || []).length === 2);
+    (SRC.match(/targetedProbeFor\(await probeMeetCodeOpen\(s\.meetCode(, \{ firefox: s\.room === 'tab' \})?\), s\.meetCodeFromTitle === true\)/g) || []).length === 2);
   check('L3 tripwire: the failed-room block asks blocksFailedRoom', /if \(meetCode && blocksFailedRoom\(status\.meetCodeFromTitle === true, adHocEvent\)\) failedMeetCodes\.add\(meetCode\);/.test(SRC)
     && (SRC.match(/failedMeetCodes\.add\(/g) || []).length === 1);
   check('L3d tripwire: a synthetic event (meet-… id, no account) is ad hoc, and both failure readers are told so',
