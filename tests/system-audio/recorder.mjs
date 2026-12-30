@@ -130,6 +130,7 @@ export async function uploadMeetingNoteSidecar() { return null; } export async f
 export async function listMeetingArchive() { return null; } export async function fetchMeetingArtifact() { throw new Error('none'); }
 export async function listAllMeetingArchives() { return []; } export async function deleteMeetingArchive() { return { driveDeleted: 0 }; }
 export async function archiveWrittenSince() { return false; } export async function otherMacsNote() { return null; } export async function otherMacsMergedNote() { return null; }
+export async function archivedNow() { return null; } export async function archiveOwner() { return null; } export async function archivedWhole() { return false; } export async function removeArchived() { return { driveDeleted: 0, changed: false }; }
 export class NobodysNote extends Error {} export const archivedTranscriptName = (id) => id;
 export async function archiveStateAnywhere() { return { exists: false, origin: null, accountId: null }; }
 `),
