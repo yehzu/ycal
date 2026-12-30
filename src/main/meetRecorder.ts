@@ -3320,9 +3320,12 @@ async function stopRecording(
   // Every stop starts the activeMeet cooldown — not just the inMeet=false
   // path, or a cap stop is followed by a restart seconds later.
   lastActiveMeetStopAt = Date.now();
-  // One started from the question never followed the Meet that is on now: that
-  // is another meeting, and must be recorded.
+  // Not the scheduled end of one started from the question: it never followed the Meet
+  // that is on now, or is joined next — that is another meeting, to be recorded
+  // from its beginning. (With no word on the mic, it may be this one's own tab.)
   const notItsMeet = status.room === 'prompt' && reason === 'tick-endsAt-reached';
+  const sigNow = getMeetSignal();
+  if (notItsMeet && !(sigNow.inMeet && sigNow.micInCall !== true)) lastActiveMeetStopAt = 0;
   if (LATCHING_STOP_REASONS.has(reason) && getMeetSignal().inMeet && !notItsMeet) {
     activeMeetLatched = true;
     rlog(`activeMeet latched after ${reason} — no auto-start until the Meet signal drops`);
