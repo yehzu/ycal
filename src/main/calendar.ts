@@ -198,8 +198,8 @@ function cal(accountId: string): calendar_v3.Calendar {
 }
 
 // Which signed-in account owns this calendar event? Used when a recording
-// has to be archived but its in-memory accountId is gone (a retried or
-// backfilled upload) or was never known (`recordings merge --into`) — falling
+// has to be archived but its in-memory accountId is gone (a retried
+// upload) or was never known (`recordings merge --into`) — falling
 // back to "the first account" put work meetings into a personal Drive
 // (2026-10-22). The rules, and why an account that can't be asked makes the
 // answer null, are in @shared/eventAccount.
