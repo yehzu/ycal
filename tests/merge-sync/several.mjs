@@ -458,7 +458,7 @@ for (const same of [true, false]) {
 for (const cmd of ['backfill', 'backfill --reprocess', 'rehome cal']) {
   reset(); on('B'); take('1001', 'cal', { size: 2_000_000, pending: false }); let err = '';
   const code = await CLI.runCli(['recorder', ...cmd.split(' ')], { write() {} }, { write: (x) => { err += x; } }); await settle();
-  check(`ycal recorder ${cmd}: taken out, says what to do instead, sends nothing`, code !== 0 && /taken out/.test(err) && /Reprocess/.test(err) && drive.calls.length === 0, { code, err });
+  check(`ycal recorder ${cmd}: taken out, says so, sends nothing`, code !== 0 && /taken out/.test(err) && (cmd.startsWith('rehome') ? /only copy/ : /Reprocess everything/).test(err) && drive.calls.length === 0, { code, err });
 }
 
 cleanup();

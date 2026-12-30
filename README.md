@@ -497,7 +497,7 @@ the setup inside yCal.
 A recording reaches your other Macs through the Google Drive archive. Uploads
 that fail are retried every 30 minutes, and every outcome is logged in
 `~/Library/Logs/yCal/recorder.log` (`upload(…)` lines). One that has no
-transcript or summary is made and sent by *Reprocess* in Notes.
+transcript is made and sent by *Reprocess → Reprocess everything* in Notes.
 
 Each recording goes to the Google account that owns its calendar
 event; one no signed-in account can see stays pending instead of being

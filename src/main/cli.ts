@@ -1946,8 +1946,11 @@ async function cmdRecorderSetup(args: ParsedArgs, io: CliIo): Promise<number> {
 
 async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
   const [action = 'status', ...rest] = args.positional;
-  if (action === 'backfill' || action === 'rehome') {
-    throw new CliError(`"recorder ${action}" was taken out: it could write over or delete another Mac's note. To send a recording's note to Drive, open it in Notes and choose Reprocess`);
+  if (action === 'backfill') {
+    throw new CliError('"recorder backfill" was taken out: it could write over another Mac\'s note. To send one recording\'s note to Drive, open it in Notes and choose Reprocess → Reprocess everything. That replaces the note Drive has for the meeting, another Mac\'s too');
+  }
+  if (action === 'rehome') {
+    throw new CliError('"recorder rehome" was taken out: it could delete the only copy of a note. Nothing else moves a note to another account');
   }
   if (rest.length > 0) throw new CliError('usage: ycal recorder status | ycal recorder setup [--all]');
   if (action === 'status') {
