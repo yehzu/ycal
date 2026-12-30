@@ -57,13 +57,21 @@ const SCENARIOS = {
     name: '…answered no from inside the next call: that one is recorded',
     twin: true, steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [14.3, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 1 }], [17, { click: 'skip' }, true, { asks: 0 }]], starts: ['ev', 'nx'], stops: [DECLINED],
   },
+  saysNoThenNext: {
+    name: '…answered no, and the next call joined a minute later: recorded at once, without the usual pause',
+    twin: true, steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'skip' }, false], [16, {}, false], [17, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 0 }]], starts: ['ev', 'nx'], stops: [DECLINED],
+  },
+  muteWhileAsked: {
+    name: '…Zen\'s file unreadable while the question is up: it still runs out',
+    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [16, { file: 'gone' }, true, { asks: 1 }], [20, {}, false]], starts: ['ev'], stops: [UNANSWERED],
+  },
   saysNoEarly: {
     name: '…answered no before the meeting begins, joined twenty minutes early: not asked once it runs, nor recorded',
     startsIn: 20, steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'skip' }, false, { asks: 0 }], [27, {}, false, { asks: 0 }], [30, { on: 'meet' }, false, { asks: 0 }]], starts: ['ev'], stops: [DECLINED],
   },
   unansweredInNext: {
     name: '…unanswered, in another call by then that no event names: its time runs out all the same, and that call is recorded',
-    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 1 }], [21, {}, true, { asks: 0 }]], starts: ['ev', 'meet'], stops: [UNANSWERED],
+    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 1 }], [19, {}, true, { asks: 0 }]], starts: ['ev', 'meet'], stops: [UNANSWERED],
   },
   byNote: {
     name: '…no window opens: a notification asks, and its yes keeps recording',

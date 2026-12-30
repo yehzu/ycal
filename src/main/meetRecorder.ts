@@ -345,6 +345,9 @@ let detectorUnsub: (() => void) | null = null;
 // When the activeMeet detector last stopped a recording. Used to skip
 // auto-restart inside ACTIVE_MEET_COOLDOWN_MS. Cleared on manual start.
 let lastActiveMeetStopAt = 0;
+// Set when that stop came from "Still in the meeting?": the pause holds back
+// this room only. Another one, with the mic held, is the next meeting.
+let pauseOnlyFor: string | null = null;
 // Set when a LATCHING_STOP_REASONS stop ends a recording while the detector
 // still reports a Meet; blocks activeMeet auto-start until inMeet=false.
 let activeMeetLatched = false;
@@ -1849,7 +1852,9 @@ async function handleMeetSignal(
     // loop. The user can still kick off a recording manually from the
     // popover during the cooldown.
     const sinceStop = Date.now() - lastActiveMeetStopAt;
-    if (lastActiveMeetStopAt > 0 && sinceStop < ACTIVE_MEET_COOLDOWN_MS) {
+    const roomNow = signalCode ?? signal.fileRoom;
+    const nextMeeting = pauseOnlyFor !== null && signal.micInCall === true && !!roomNow && roomNow !== pauseOnlyFor;
+    if (lastActiveMeetStopAt > 0 && sinceStop < ACTIVE_MEET_COOLDOWN_MS && !nextMeeting) {
       logMeetSkip(meetKey, 'cooldown', `${Math.round(sinceStop / 1000)}s of ${ACTIVE_MEET_COOLDOWN_MS / 1000}s since the last stop. room=${signalCode ?? 'n/a'}`);
       return;
     }
@@ -3435,6 +3440,7 @@ async function stopRecording(
   // Every stop starts the activeMeet cooldown — not just the inMeet=false
   // path, or a cap stop is followed by a restart seconds later.
   lastActiveMeetStopAt = Date.now();
+  pauseOnlyFor = reason === ROOM_UNANSWERED_STOP || reason === ROOM_DECLINED_STOP ? status.meetCode ?? null : null;
   // Not the scheduled end of one started from the question: it never followed the Meet
   // that is on now, or is joined next — that is another meeting, to be recorded
   // from its beginning. (With no word on the mic, it may be this one's own tab.)

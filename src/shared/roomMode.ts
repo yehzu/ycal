@@ -514,7 +514,8 @@ export function judgeMicReleased(input: MicReleasedInput): 'revert' | 'handover'
  * suspends the Mac, which stops every recording anyway; a display merely
  * asleep is not distinguishable unless it also locks.) 'unknown' keeps
  * recording too. `selected` is null when nothing could say, or the tab is
- * gone (judgeRoomTabGone decides that): the check then waits.
+ * gone (judgeRoomTabGone decides that): the check then waits, but a question
+ * already up still runs out.
  */
 export function judgeHandoverCheckpoint(input: {
   since: number; now: number; selected: boolean | null; presence: PresenceSample;
@@ -522,11 +523,13 @@ export function judgeHandoverCheckpoint(input: {
   askedAt?: number;
 }): 'pending' | 'confirmed' | 'ask' | 'stop' {
   const { since, now, selected, presence, askedAt } = input;
-  if (now - since < ROOM_HANDOVER_CHECK_MS || selected === null) return 'pending';
+  if (now - since < ROOM_HANDOVER_CHECK_MS) return 'pending';
   const locked = presence.idleState === 'locked';
+  // The window says when it stops, so it does, whatever the tabs say by then.
+  if (askedAt !== undefined && !(selected && !locked)) return now - askedAt >= ROOM_STILL_THERE_MS ? 'stop' : 'pending';
+  if (selected === null) return 'pending';
   if (askedAt === undefined) return locked ? 'stop' : selected ? 'confirmed' : 'ask';
-  if (selected && !locked) return 'confirmed';
-  return now - askedAt >= ROOM_STILL_THERE_MS ? 'stop' : 'pending';
+  return 'confirmed';
 }
 
 /**

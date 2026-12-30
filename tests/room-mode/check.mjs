@@ -501,11 +501,11 @@ const CASES = [
     () => judgeHandoverCheckpoint({ since: NOW - ROOM_HANDOVER_CHECK_MS, now: NOW, selected: true, presence: ACTIVE }), 'confirmed'],
   ['at the checkpoint: tab no longer selected → ask, still recording',
     () => judgeHandoverCheckpoint({ since: NOW - ROOM_HANDOVER_CHECK_MS, now: NOW, selected: false, presence: ACTIVE }), 'ask'],
-  ['the question up: wait five minutes for an answer, then stop; the tab back in front confirms; nothing to go by waits on; a lock only means no answer',
+  ['the question up: wait five minutes for an answer, then stop; the tab back in front confirms; nothing to go by does not hold it up; a lock only means no answer',
     () => {
       const up = (ago, selected, presence = ACTIVE) => judgeHandoverCheckpoint({ since: NOW - 16 * MIN, now: NOW, selected, presence, askedAt: NOW - ago });
-      return [up(0, false), up(5 * MIN - 1, false), up(5 * MIN, false), up(4 * MIN, true), up(9 * MIN, null), up(1 * MIN, true, LOCKED), up(5 * MIN, true, LOCKED)];
-    }, ['pending', 'pending', 'stop', 'confirmed', 'pending', 'pending', 'stop']],
+      return [up(0, false), up(5 * MIN - 1, false), up(5 * MIN, false), up(4 * MIN, true), up(4 * MIN, null), up(5 * MIN, null), up(1 * MIN, true, LOCKED), up(5 * MIN, true, LOCKED)];
+    }, ['pending', 'pending', 'stop', 'confirmed', 'pending', 'stop', 'pending', 'stop']],
   // In a meeting room the owner listens without touching the laptop: idle
   // is the normal state, and must not end the recording.
   ['at the checkpoint: idle but unlocked, tab selected ⇒ keep recording',
