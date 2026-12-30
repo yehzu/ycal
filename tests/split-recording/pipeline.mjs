@@ -89,6 +89,20 @@ const dry = await go({ dryRun: true });
 check('dry run: nothing changed', dry.ok && /DRY RUN/.test(dry.text) && fs.readdirSync(REC).length === 5 && !fs.existsSync(path.join(HOME, 'runs')), dry);
 
 globalThis.__voices = 'ev2'; check('voices are stored for that meeting: refused, the part\'s would replace them', /voices stored/.test((await go()).text)); globalThis.__voices = null;
+// The proposal on the note (tests/split-hint says when it is made).
+const hint = (o) => fs.writeFileSync(`${b}.split-hint.json`, JSON.stringify({ version: 1, eventId: 'ev2', title: 'Ada / Bo', quietSec: 170, ...o })), shown = () => MR.splitHintOf(`${b}.m4a`);
+hint({}); check('proposed: to the minute until the recording was read, then exactly', shown()?.cutSec === 170 && (hint({ cutSec: 180.4, untilSec: 290 }), JSON.stringify(shown()) === '{"eventId":"ev2","title":"Ada / Bo","cutSec":180.4,"untilSec":290}'), shown());
+fs.writeFileSync(path.join(REC, '2026-01-05_1100__x__ev2.m4a'), 'x'); check('not while it could not be done: the next meeting has a recording', shown() === null); fs.rmSync(path.join(REC, '2026-01-05_1100__x__ev2.m4a'));
+// A quit cut the recording off before its sound was read: its work goes on at the next launch, and so does this.
+hint({}); fs.writeFileSync(`${b}.post-pending.json`, JSON.stringify({ eventId: 'ev1', title: 'Harbor Weekly', accountId: 'acct', summaryOnly: false, explicit: false, mergeRun: false }));
+const saved = Object.fromEntries(['transcript.txt', 'summary.md', 'note.json'].map((e) => [e, fs.readFileSync(`${b}.${e}`)]));
+MR.resumePendingPostProcess(); check('gone on with after a quit: where to cut is read then', await until(() => shown()?.cutSec !== undefined && JSON.parse(fs.readFileSync(`${b}.split-hint.json`, 'utf8')).cutSec !== undefined), shown());
+await until(() => !fs.readdirSync(REC).some((f) => /-pending\.json$/.test(f))); await new Promise((r) => setTimeout(r, 300));
+for (const [e, body] of Object.entries(saved)) fs.writeFileSync(`${b}.${e}`, body);
+for (const f of fs.readdirSync(REC)) if (/\.(segment|note|summary|transcript|m4a|split-hint)/.test(f) === false) fs.rmSync(path.join(REC, f));
+fs.rmSync(path.join(HOME, 'runs'), { force: true }); D.ups.length = 0; D.notes = { ev1: { transcript: OLD, summary: '## TL;DR\nboth meetings\n' } }; hint({});
+MR.dismissSplitHint('ev1'); check('turned down: not proposed again', shown() === null); hint({});
+
 const [r, two] = await Promise.all([go(), go({ cutSec: 100 })]); check('split', r.ok, r);
 check('two at once: the second is refused', !two.ok && /being split/.test(two.text), two);
 check('both notes go up', await until(() => /next|plan/.test(D.notes.ev1.summary) && D.notes.ev2?.summary && !fs.readdirSync(REC).some((f) => /-pending\.json$/.test(f))), [D, fs.readdirSync(REC)]);
@@ -99,6 +113,7 @@ check('the first is only summarized, the second transcribed; once each', runs.le
 check('corrections: each on its own meeting\'s line', JSON.stringify(over('ev1').segHtml) === '{"g2":"the Falcon plan"}' && JSON.stringify(over('ev2').segHtml) === '{"g2":"twelve crates by Friday"}' && over('ev1').resolvedTermIds?.join() === 't-0', [over('ev1'), over('ev2')]);
 check('the second note goes to the account whose event it is, not to the first that sees it', D.ups.every((u) => u.account === 'acct'), D.ups);
 check('…and may not replace a longer one of another Mac', D.ups.filter((u) => u.id === 'ev2').every((u) => !u.force), D.ups);
+check('a part is not proposed to be cut', shown() === null);
 const again = await go({ cutSec: 70 }); check('not split again', !again.ok, again);
 
 D.offline = true; const off = await MR.unsplitRecordingCli('ev2', { dryRun: false }); D.offline = false;
@@ -117,6 +132,8 @@ const u = await MR.unsplitRecordingCli('ev2', { dryRun: false }); check('undo', 
 check('undo: the voices of the second part go', (globalThis.__dropped ?? []).includes('ev2'), globalThis.__dropped);
 check('undo: the whole recording\'s note is back on Drive, the second\'s is gone', await until(() => D.notes.ev1.transcript === OLD && /both meetings/.test(D.notes.ev1.summary) && !fs.readdirSync(REC).some((f) => /-pending\.json$/.test(f))) && !D.notes.ev2 && D.ups.every((x) => x.id === 'ev1'), D);
 check('undo: here too, with its edits', fs.readFileSync(`${b}.transcript.txt`, 'utf8') === OLD && Object.keys(over('ev1').segHtml).join() === 'g2,g4' && !over('ev2').segHtml && !fs.readdirSync(REC).some((f) => f.includes('__ev2')), fs.readdirSync(REC));
+
+check('undone: not proposed again', fs.existsSync(`${b}.split-hint.json`) && shown() === null);
 
 // ── an undo that can't go on, and the first event's account not known ──
 {

@@ -123,6 +123,7 @@ async function boot(): Promise<void> {
   }
   let rhythm: Json = data.rhythm;
   let overlay: Json = { version: 1, notes: {}, updatedAt: 0 };
+  let splitShown = false;
   const emptyIntents = new URLSearchParams(location.search).get('intents') === 'empty';
   // `intentsState`: files as they are, for a dataset that brings its own.
   let intents: IntentState = data.intentsState ?? seedIntents(data.intentsDemo, emptyIntents);
@@ -221,7 +222,33 @@ async function boot(): Promise<void> {
       if (new URLSearchParams(location.search).get('mergedOn') && n && !n.mergedOn) n.mergedOn = { hostname: 'MacBook-M5' };
       return ok({ notes: [...data.notes] });
     },
-    notesListLocal: () => ok({ notes: data.notes }),
+    notesListLocal: () => {
+      const n = data.notes[0], body = n && data.noteBodies[n.id];
+      if (new URLSearchParams(location.search).get('split') && body && !splitShown) { splitShown = true; body.durationSec = n.durationSec = 5815; body.splitHint = { eventId: 'demo-ada-bo', title: 'Ada / Bo 1:1', cutSec: 2311.1, untilSec: 4766 }; }
+      return ok({ notes: data.notes });
+    },
+    // ?split=1: the first note may hold two meetings (=refused: the split is turned down).
+    recordingsSplit: (eventId: string, req: Json) => new Promise((r) => setTimeout(() => {
+      if (new URLSearchParams(location.search).get('split') === 'refused') { r({ ok: false, error: 'Drive can\'t be asked whether that meeting has a note already — try again when online' }); return; }
+      const { splitHint, ...n } = data.noteBodies[eventId], row = data.notes.find((x: Json) => x.id === eventId);
+      const at = n.startedAt + req.cutSec * 1000, name = { eventId: req.into, title: splitHint.title };
+      const two = { id: req.into, eventId: req.into, title: splitHint.title, startedAt: at, durationSec: (req.untilSec ?? n.durationSec) - req.cutSec, split: 'second' };
+      data.noteBodies[eventId] = { ...n, durationSec: req.cutSec, splitOther: { ...name, part: 'first' } };
+      data.noteBodies[req.into] = { ...n, ...two, summary: ['How the first month went, and what to take over next.'], decisions: ['Weekly check-in stays on Tuesdays'], actions: [], splitOther: { eventId, title: n.title, part: 'second' } };
+      Object.assign(row, { split: 'first', durationSec: req.cutSec });
+      data.notes.unshift({ ...row, ...two, summaryHead: 'How the first month went, and what to take over next.' });
+      // =later: not finished yet, and a newer note is on top of the list by then.
+      if (new URLSearchParams(location.search).get('split') === 'later') { data.noteBodies.newer = { ...n, id: 'newer', eventId: 'newer', title: 'Newer one' }; data.notes.unshift({ ...row, id: 'newer', eventId: 'newer', title: 'Newer one', split: undefined }); }
+      r({ ok: true, notes: new URLSearchParams(location.search).get('split') === 'later' ? ['not finished yet (disk full); yCal goes on with it by itself'] : [] });
+    }, 300)),
+    recordingsUnsplit: (eventId: string, force?: boolean) => {
+      const other = data.noteBodies[eventId].splitOther.eventId, [first, second] = data.notes.find((x: Json) => x.id === eventId).split === 'first' ? [eventId, other] : [other, eventId];
+      if (!force && Object.keys(overlay.notes[second] ?? {}).length) return Promise.resolve({ ok: false, error: 'edited since', edited: ['title'] });
+      const { splitOther: _o, ...n } = data.noteBodies[first]; data.noteBodies[first] = n; delete data.noteBodies[second];
+      delete data.notes.find((x: Json) => x.id === first).split; data.notes.splice(data.notes.findIndex((x: Json) => x.id === second), 1);
+      return ok({});
+    },
+    recordingsSplitDismiss: (eventId: string) => { if (new URLSearchParams(location.search).get('split') === 'refused') return Promise.resolve({ ok: false, error: 'ENOSPC' }); delete data.noteBodies[eventId].splitHint; return ok({}); },
     noteGet: ({ eventId }: Json) => (data.noteBodies[eventId]
       ? ok({ note: data.noteBodies[eventId] })
       : Promise.resolve({ ok: false, error: 'no note' })),

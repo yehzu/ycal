@@ -222,7 +222,7 @@ const ev = {
 };
 export function listAccountSummaries() { return [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }]; }
 export async function listAllCalendars() { return [{ id: 'cal-1', accountId: 'acc-1', summary: 'Me', selected: true, primary: true, color: '#000', accessRole: 'owner' }]; }
-export async function listEvents() { return { events: [ev], errors: [] }; }
+export async function listEvents() { return { events: [ev], failures: [] }; }
 export function cachedEventSeries() { return null; }
 export function findEventAccount() { return 'acc-1'; }
 `);

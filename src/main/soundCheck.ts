@@ -9,14 +9,20 @@ import { mostRepeated, type HeardOn, type Read } from '@shared/inventedText';
 const RATE = 8000;
 const SILENCE_DB = -120;
 
-/** Reads the whole file once (seconds for an hour of it), in a process of its
- *  own. Null when ffmpeg is missing, fails or finds no audio. */
-export function measureSound(file: string, env: NodeJS.ProcessEnv, timeoutMs = 180_000): Promise<HeardSound | null> {
+export async function measureSound(file: string, env: NodeJS.ProcessEnv, timeoutMs = 180_000): Promise<HeardSound | null> {
+  const channels = await readLevels(file, env, timeoutMs);
+  return channels ? heardIn(channels) : null;
+}
+
+/** Each channel's level, one reading per LEVEL_WINDOW_MS. Reads the whole file
+ *  once (seconds for an hour of it), in a process of its own. Null when ffmpeg
+ *  is missing, fails or finds no audio. */
+export function readLevels(file: string, env: NodeJS.ProcessEnv, timeoutMs = 180_000): Promise<number[][] | null> {
   return new Promise((resolve) => {
     const channels: number[][] = [[], []];
     let rest = '';
     let done = false;
-    const end = (r: HeardSound | null): void => { if (!done) { done = true; resolve(r); } };
+    const end = (r: number[][] | null): void => { if (!done) { done = true; resolve(r); } };
     try {
       const proc = spawn('ffmpeg', ['-hide_banner', '-nostats', '-loglevel', 'error', '-i', file, '-map', '0:a:0', '-af',
         `aresample=${RATE},asetnsamples=n=${(RATE * LEVEL_WINDOW_MS) / 1000}:p=0,`
@@ -34,7 +40,7 @@ export function measureSound(file: string, env: NodeJS.ProcessEnv, timeoutMs = 1
         }
       });
       proc.on('error', () => { clearTimeout(timer); end(null); });
-      proc.on('close', (code) => { clearTimeout(timer); end(code === 0 && channels[0].length > 0 ? heardIn(channels) : null); });
+      proc.on('close', (code) => { clearTimeout(timer); end(code === 0 && channels[0].length > 0 ? channels : null); });
     } catch {
       end(null);
     }

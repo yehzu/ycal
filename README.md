@@ -113,6 +113,11 @@ Add more accounts via the **+** in the account stack. Each account's calendars a
 - Click event → detail popover with metadata + "Open in Google" link
 - Keyboard navigation: ←/→ to step, T jumps to today, Esc closes
 - Refresh tokens encrypted at rest via Electron `safeStorage`
+- **A recording that ran into the next meeting.** When a call is over but its tab
+  still holds the microphone, and the next meeting on your calendar goes on in
+  the room, the note says that it may hold two meetings and where to cut. 切開
+  shows the times first; 不用 turns it down for good. Nothing is cut by itself,
+  the original is kept, and 還原成一份 joins the two again.
 - **Merging recordings of one meeting.** A note's *Merge with…* joins recordings
   of the same day into one note, optionally filed under a calendar event. Your
   edits come along — speaker names, corrected lines, confirmed terms — and a new
