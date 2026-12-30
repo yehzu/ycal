@@ -4772,7 +4772,8 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       return [];
     }
     const known = adHoc ? lastArchivedIn(input.eventId) : null;
-    // None set (any more), but its note went to another account than the first: it stays there.
+    // None set (any more), but its note went to another account than the first: it
+    // stays there, or, gone from there too, goes to the first one like a new one.
     const wanted = settings?.ui.recordingDefaultAccount ?? (known && known !== accounts[0].id ? accounts[0].email : undefined);
     if (adHoc && wanted) {
       const to = await resolveAdHocAccount({ accounts, wanted, known, has: async (id) => (await listMeetingArchive(input.eventId, id)) !== null });
