@@ -1,4 +1,5 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, dialog, shell, Notification, protocol } from 'electron';
+import { isAskPanel } from './askPanel';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createReadStream, statSync } from 'node:fs';
@@ -1323,7 +1324,7 @@ if (isCliInvocation(process.argv)) {
     });
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      if (BrowserWindow.getAllWindows().every(isAskPanel)) createWindow();
     });
   });
 

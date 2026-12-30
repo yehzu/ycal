@@ -130,6 +130,60 @@ export const ROOM_INCIDENTAL_STOP_REASONS: ReadonlySet<string> = new Set([
   'mic-released-early',
 ]);
 
+/** No Meet for this long, look after look, and the detector says the call is gone. */
+export const OFF_DEBOUNCE_MS = 90_000;
+
+/**
+ * A recording started from the "record?" question ends with its event. At that
+ * moment, is its own call on here, running over? Then it goes on as any call
+ * does. Another room is another meeting. In Zen and Firefox only a title says
+ * which; a wrong guess there is put right like any call's, once the calendar
+ * names the title as the next meeting's (judgeTitleSwitch).
+ */
+export function promptGoesOnAsCall(input: {
+  inMeet: boolean;
+  micInCall: boolean | null | undefined;
+  source: string | null | undefined;
+  signalCode: string | null | undefined;
+  sessionCode: string | null | undefined;
+}): boolean {
+  if (!input.inMeet || input.micInCall !== true || !input.sessionCode) return false;
+  return input.signalCode ? input.signalCode === input.sessionCode : input.source === 'title';
+}
+
+/** The stops that say "the mic was let go and no tab vouches for the call". */
+const CALL_LEFT_REASONS: ReadonlySet<string> = new Set([
+  'inMeet-false-mic-released',
+  'inMeet-false-targetedProbe-confirmed-gone',
+  'inMeet-false-no-calendar-window',
+]);
+
+/**
+ * A call in a browser that names no room (Zen, Firefox) whose mic was let go
+ * in its first minutes, its event still on. In Chrome or Arc the tab would say
+ * whether that was Companion mode or leaving; here nothing can, so the
+ * recording stops and the event may be asked about — once more, if it already
+ * was. Somebody who did leave early is asked once for nothing.
+ */
+export function asksAfterEarlyRelease(input: {
+  reason: string;
+  /** Started from a window title no browser had an address for, and none turned up since. */
+  nameless: boolean;
+  startedAt: number;
+  /** When the call was last there. */
+  lostAt: number;
+  eventStartsAt: number | undefined;
+  /** The calendar event's real end; undefined for an ad-hoc Meet. */
+  eventEndsAt: number | undefined;
+  now: number;
+}): boolean {
+  if (!input.nameless || !CALL_LEFT_REASONS.has(input.reason)) return false;
+  if (input.eventEndsAt === undefined || !(input.now < input.eventEndsAt)) return false;
+  // Joined and left well before it: nothing says it is being attended.
+  if (input.eventStartsAt === undefined || input.now < input.eventStartsAt - ROOM_NEXT_EVENT_LEAD_MS) return false;
+  return input.lostAt - input.startedAt < ROOM_HANDOVER_MAX_MS;
+}
+
 export function roomStopIsDeliberate(reason: string): boolean {
   return !ROOM_INCIDENTAL_STOP_REASONS.has(reason);
 }
@@ -808,7 +862,7 @@ export function promptOpenFor(input: {
 export interface RecorderMemory {
   /** room code → how its last recording here ended. */
   endedRooms: Record<string, RoomEnded>;
-  /** event id → that event's end (ms): the "record?" prompt was shown. */
+  /** event id → that event's end (ms): the "record?" prompt was answered, or withdrawn by a recording. */
   prompted: Record<string, number>;
   /** event id → when the owner stopped its recording by hand. */
   manuallyStopped: Record<string, number>;

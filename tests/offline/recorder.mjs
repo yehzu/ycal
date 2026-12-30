@@ -127,6 +127,7 @@ exit 0
   main.invalidateCalendarCache(); main.invalidateEventsCache();
   const before = G.requests.length;
   main.recorder.startMeetRecorder({ isDestroyed: () => true, webContents: { send() {} } });   // looks at the calendar 2 s after launch
+  main.recorder.resumePendingPostProcess();   // its look a minute in; no question is put before it
   const rows = () => main.recorder.listRecordings().filter((r) => r.state === 'recording');
   const t = performance.now();
   if (meet) {

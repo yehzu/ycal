@@ -37,14 +37,13 @@
 import { execFile } from 'node:child_process';
 import type { RecorderMeetSignal, RecorderRoomTab } from '@shared/types';
 import {
-  createSingleFlight, meetCodeOf, parseRoomTabs, probeErrorMeansNoBrowser, targetedProbeVerdict,
+  OFF_DEBOUNCE_MS, createSingleFlight, meetCodeOf, parseRoomTabs, probeErrorMeansNoBrowser, targetedProbeVerdict,
 } from '@shared/roomMode';
 import { pickSelectedRoomCode } from '@shared/backToBack';
 import { probeBrowserMic } from './micUsage';
 
 const POLL_MS_IDLE = 20_000;
 const POLL_MS_ACTIVE = 10_000;
-const OFF_DEBOUNCE_MS = 90_000;
 
 // Detection runs as THREE separate osascript invocations rather than
 // one stitched-together script. Each per-browser block references
