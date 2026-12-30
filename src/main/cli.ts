@@ -1791,8 +1791,10 @@ function shortCommit(c: string | null): string {
 
 // Can the account in `recordingDefaultAccount` be used on this Mac now? Its
 // Drive is asked, for while it can't, notes go to another account.
-async function defaultAccountStatus(): Promise<{ email: string; usable: boolean | null; problem: string | null } | null> {
-  const email = getUiSettings().recordingDefaultAccount;
+async function defaultAccountStatus(): Promise<{ email: string | null; usable: boolean | null; problem: string | null } | null> {
+  const settings = getSettingsStrict();
+  if (!settings) return { email: null, usable: null, problem: "settings.json can't be read" };
+  const email = settings.ui.recordingDefaultAccount;
   if (!email) return null;
   const account = findByEmail(listAccounts(), email);
   if (!account) return { email, usable: false, problem: 'not signed in on this Mac' };
@@ -1847,8 +1849,8 @@ function renderRecorderStatus(doc: Awaited<ReturnType<typeof recorderStatusDoc>>
   ];
   const a = doc.defaultAccount;
   if (a) {
-    lines.push(`Default account     ${a.email}  ${a.usable ? '✓' : `✗ ${a.problem}`}`);
-    if (!a.usable) lines.push(`  notes of meetings with no calendar event ${a.usable === null ? 'wait until it answers' : 'go to the first account that works'}`);
+    lines.push(`Default account     ${a.email ?? '(unknown)'}  ${a.usable ? '✓' : `✗ ${a.problem}`}`);
+    if (!a.usable) lines.push(`  notes of meetings with no calendar event ${a.usable === null ? a.email ? 'wait until it answers' : 'wait until it can be read' : 'go to the first account that works'}`);
   }
   if (doc.setupInFlight) lines.push(`Setup running       ${doc.setupInFlight}`);
   const next: string[] = [];
