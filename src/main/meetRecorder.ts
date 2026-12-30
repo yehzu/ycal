@@ -4867,6 +4867,9 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       return [];
     }
     if (res.otherWriter) throw new Error(OTHER_WRITER);   // what is there now is not ours to complete
+    // Nor is it when none of our files got through: the note there is whosever it
+    // was, and note.json below would sit beside another Mac's transcript.
+    if (Object.keys(res.uploaded).length === 0 && Object.keys(res.errors).length > 0) throw new Error(`nothing got through: ${JSON.stringify(res.errors).slice(0, 400)}`);
     // Push the structured note.json sidecar (the Notes view's source of
     // truth) alongside the trio when post-meet.sh emitted one. Best-effort
     // — a missing or unreadable note.json just means the Notes view falls
