@@ -11,8 +11,10 @@ import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-macs-home-'));
+// Given one, it is kept: a scenario that ends the process and goes on in the next (cut.mjs).
+const HOME = process.env.YCAL_MACS_HOME ?? fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-macs-home-'));
 export const USERDATA = path.join(HOME, 'userData'), REC = path.join(HOME, 'Recordings'), YCAL = path.join(HOME, '.ycal');
+globalThis.__ycalUserData = USERDATA;   // not baked into the bundle: another home may use it
 fs.mkdirSync(path.join(YCAL, 'recordings'), { recursive: true }); fs.mkdirSync(path.join(YCAL, 'bin'), { recursive: true });
 Object.assign(process.env, { HOME, CFFIXED_USER_HOME: HOME, YCAL_RECORDING_DIR: REC });
 fs.writeFileSync(path.join(YCAL, 'post-meet.sh'), `#!/bin/sh
@@ -30,7 +32,7 @@ export const names = {}; os.hostname = () => names[cur] ?? `mac-${cur}`; syncBui
 const uuid = (c) => `${c.repeat(8)}-${c.repeat(4)}-4${c.repeat(3)}-8${c.repeat(3)}-${c.repeat(12)}`;
 const put1 = (m) => { for (const [d, n] of [[REC, 'rec'], [USERDATA, 'ud']]) { const p = path.join(HOME, `${m}-${n}`); if (!fs.existsSync(p)) fs.mkdirSync(p); fs.renameSync(p, d); } if (!fs.existsSync(path.join(USERDATA, 'device.json'))) { fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local', deviceId: uuid(ids[m]) })); fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: false } })); } cur = m; };
 export const on = (m) => { if (cur === m) return; if (cur) { fs.renameSync(REC, path.join(HOME, `${cur}-rec`)); fs.renameSync(USERDATA, path.join(HOME, `${cur}-ud`)); } put1(m); };
-on('A');
+if (process.env.YCAL_MACS_CUR) cur = process.env.YCAL_MACS_CUR; else on('A');   // the next process of the same Mac
 // Which accounts a Mac is signed in to (all: just `acct`). Another account's files are kept as `<account>|<name>`.
 export const signed = {};
 export const drive = globalThis.__ycalMacs = new Map();
@@ -39,7 +41,7 @@ let clk = 0;
 drive.put = (n, b) => { const old = drive.get(n); clk = Math.max(clk + 1, Date.now()); drive.set(n, { body: Buffer.from(b), at: new Date(clk).toISOString(), born: old?.born ?? new Date(clk).toISOString() }); };
 const stubs = {
   electron: `const noop = () => {};
-    export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getAppPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
+    export const app = { getPath: () => globalThis.__ycalUserData, getAppPath: () => globalThis.__ycalUserData, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
     export class Notification { constructor(o) { (globalThis.__ycalMacs.told ??= []).push(o.title); } show() {} on() {} close() {} static isSupported() { return true; } }
     export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false };
     export const powerMonitor = { on: noop, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
@@ -67,7 +69,8 @@ const stubs = {
       async delete(k) { await this.h('delete', k); d.delete(k); }
     }`,
 };
-const built = await esbuild.build({
+const ready = process.env.YCAL_MACS_BUNDLE;
+const built = ready ? null : await esbuild.build({
   stdin: { contents: `export * as MR from './src/main/meetRecorder.ts'; export * as M from './src/main/recordingMerge.ts'; export * as N from './src/main/notesStore.ts'; export * as AR from './src/main/meetingArchive.ts'; export * as OV from './src/main/notesOverlayStore.ts'; export * as CLI from './src/main/cli.ts';`, resolveDir: ROOT, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent', alias: { '@shared': path.join(ROOT, 'src/shared') },
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
@@ -78,8 +81,8 @@ const built = await esbuild.build({
     b.onLoad({ filter: /.*/, namespace: 'stub' }, (x) => ({ contents: stubs[x.path], loader: 'js' }));
   } }],
 });
-const bundle = path.join(HOME, 'bundle.mjs');
-fs.writeFileSync(bundle, built.outputFiles[0].text);
+export const bundle = ready ?? path.join(HOME, 'bundle.mjs');
+if (built) fs.writeFileSync(bundle, built.outputFiles[0].text);
 export const { MR, M, N, AR, OV, CLI } = await import(bundle);
 if (os.homedir() !== HOME || MR.recordingsDir() !== REC) { console.error('STOP: HOME not switched'); process.exit(2); }
 export const at = (hm) => RD.parse(`2026-12-20T${hm}:00+08:00`);

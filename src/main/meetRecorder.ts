@@ -4753,9 +4753,9 @@ type UploadArtifactsInput = {
 };
 
 // `<base>.upload-pending.json` beside the audio marks a recording whose
-// Drive upload hasn't succeeded yet. It carries what a retry needs (the
-// in-memory status is gone by then). Written on any failure, removed on
-// success or on a deliberate guard skip; retryPendingUploads() sweeps them.
+// Drive upload hasn't succeeded yet, or is under way. It carries what a retry needs (the
+// in-memory status is gone by then). Written before the first request, removed
+// on success or on a deliberate guard skip; retryPendingUploads() sweeps them.
 // An unmerge writes one too (recordingMerge.ts#settleUnmerge): `force` = it
 // replaces the merged note whatever its size (unless the event was recorded
 // again since, longer: carriesEventNote), `after` = not before that
@@ -4838,7 +4838,11 @@ async function uploadArtifacts(input: UploadArtifactsInput): Promise<Array<'audi
   const left = readUploadPending(input.audioFile);
   const owed = input.owed || (left?.force === true && (!input.force || input.mergeRun === true));
   const asked = input.force ? { asked: new Date().toISOString() } : input.asked || !left?.asked ? {} : { asked: left.asked, mergeRun: left.mergeRun === true };
-  try { return await sendArtifacts({ ...input, owed, ...asked }); }
+  // From before the first request until all of it is up: yCal may be quit in
+  // between (every update does), and half a note on Drive says nothing here.
+  const waited = fs.existsSync(pendingMarkerPath(input.audioFile));
+  if (!left || input.force) markUploadPending({ ...input, accountId: input.accountId ?? left?.accountId ?? undefined, owed, ...asked }, 'upload in progress');
+  try { return await sendArtifacts({ ...input, owed, ...asked }, waited); }
   finally {
     const others = (uploadsRunning.get(input.eventId) ?? 1) - 1;
     if (others > 0) uploadsRunning.set(input.eventId, others); else uploadsRunning.delete(input.eventId);
@@ -4861,7 +4865,8 @@ function lastArchivedIn(eventId: string): string | null {
   return meta?.accountId && (!meta.sizes || Object.keys(meta.sizes).length > 0) ? meta.accountId : null;
 }
 
-async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio' | 'transcript' | 'summary'>> {
+/** `waited`: it was pending before this try, so what holds it has been said. */
+async function sendArtifacts(input: UploadArtifactsInput, waited: boolean): Promise<Array<'audio' | 'transcript' | 'summary'>> {
   // Drive keeps one note per event, and this event's is the merged one.
   if (heldByMerge(input.audioFile)) {
     rlog(`upload(${input.eventId}) skipped — part of this event's merged note, which stays on Drive`);
@@ -4871,7 +4876,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
   // Recorded beside that merged note: it would replace it. Kept pending, so
   // it goes up by itself once the note is unmerged or gone.
   if (waitsBesideMerge(input.audioFile)) {
-    if (!fs.existsSync(pendingMarkerPath(input.audioFile))) rlog(`upload(${input.eventId}) held — this event has a merged note on Drive that this recording is not part of`);
+    if (!waited) rlog(`upload(${input.eventId}) held — this event has a merged note on Drive that this recording is not part of`);
     markUploadPending(input, 'held: not part of this event\'s merged note');
     return [];
   }
@@ -4943,10 +4948,9 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       return [];
     }
     if (theirs) {
-      const first = !fs.existsSync(pendingMarkerPath(input.audioFile));
       rlog(`upload(${input.eventId}) held — ${theirs.hostname || theirs.deviceId} merged its recordings into this event`);
       markUploadPending({ ...input, accountId }, `held: merged on ${theirs.hostname || 'another Mac'}`);
-      if (first || input.force) {
+      if (!waited || input.force) {
         notify('yCal · recording kept on this Mac', `${input.title || 'Meeting'}: ${theirs.hostname || 'another Mac'} has a merged note for this event on Drive. This one goes to Drive once that note is unmerged.`);
       }
       return [];
@@ -4969,11 +4973,8 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     return [];
   }
   if (imported) {
-    // Marked BEFORE the first request: the importer deletes a finished take
-    // once nothing is pending, and a quit during the check or the upload
-    // would otherwise leave no marker — the only copy gone, never uploaded.
-    // Success and a deliberate skip clear it; a failure keeps it for the retry.
-    markUploadPending(input, 'upload in progress');
+    // Pending already (uploadArtifacts): the importer deletes a finished take
+    // once nothing is.
     const archive = await archiveStateAnywhere(input.eventId);
     if (archive.exists === null) {
       rlog(`upload(${input.eventId}) meet import — could not check the archive, kept pending`);
@@ -4987,9 +4988,8 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     }
   }
   const uploadAudio = imported ? false : (ui.recordingUploadAudio ?? true);
-  // Before the first file: a quit between two of them left the merged
-  // transcript there with one recording's summary, and nothing to finish it.
-  if (merged && !fs.existsSync(pendingMarkerPath(input.audioFile))) markUploadPending({ ...input, accountId }, 'upload in progress');
+  // The other Macs' marks are compared by account (localMerges).
+  if (merged && !waited) markUploadPending({ ...input, accountId }, 'upload in progress');
 
   const account = accountId;
   try {
@@ -5110,9 +5110,12 @@ export async function retryPendingUploads(): Promise<{ retried: number; stillPen
       && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading'));
     if (busy) continue;
     if (!fs.existsSync(marker)) continue;   // called off while another one was going up
+    // Still to be processed (a quit in the middle of it): that run uploads it.
+    if (fs.existsSync(postPendingPath(audioFile))) { stillPending++; continue; }
     const m = readUploadPending(audioFile);
     const eventId = m?.eventId ?? eventIdFromAudioFile(audioFile);
     if (!eventId) continue;
+    if (uploadRunning(eventId)) { stillPending++; continue; }   // going up right now
     if (unmerging.has(eventId) || waitsForUnmerge(recordingsDir(), m?.after)) { stillPending++; continue; }
     retried++;
     await uploadPending(audioFile);

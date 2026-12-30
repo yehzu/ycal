@@ -44,6 +44,7 @@
     "test:late-upload": "node tests/late-upload/check.mjs && node tests/late-upload/check.mjs audio",
     "test:merge-sync": "node tests/merge-sync/check.mjs && node tests/merge-sync/e2e.mjs && node tests/merge-sync/several.mjs",
     "test:note-delete": "node tests/merge-sync/delete.mjs",
+    "test:cut-upload": "node tests/merge-sync/cut.mjs",
     "test:recordings-order": "node tests/merge-sync/order.mjs",
     "test:merge-edits": "node tests/merge-edits/check.mjs",
     "test:grace-relaunch": "node tests/grace-relaunch/check.mjs",
