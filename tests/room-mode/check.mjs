@@ -499,8 +499,13 @@ const CASES = [
     () => judgeHandoverCheckpoint({ since: NOW - ROOM_HANDOVER_CHECK_MS + 1, now: NOW, selected: false, presence: IDLE }), 'pending'],
   ['at the checkpoint: tab still selected, Mac in use → confirmed',
     () => judgeHandoverCheckpoint({ since: NOW - ROOM_HANDOVER_CHECK_MS, now: NOW, selected: true, presence: ACTIVE }), 'confirmed'],
-  ['at the checkpoint: tab no longer selected → stop',
-    () => judgeHandoverCheckpoint({ since: NOW - ROOM_HANDOVER_CHECK_MS, now: NOW, selected: false, presence: ACTIVE }), 'stop'],
+  ['at the checkpoint: tab no longer selected → ask, still recording',
+    () => judgeHandoverCheckpoint({ since: NOW - ROOM_HANDOVER_CHECK_MS, now: NOW, selected: false, presence: ACTIVE }), 'ask'],
+  ['the question up: wait five minutes for an answer, then stop; the tab back in front confirms; nothing to go by waits on; a lock only means no answer',
+    () => {
+      const up = (ago, selected, presence = ACTIVE) => judgeHandoverCheckpoint({ since: NOW - 16 * MIN, now: NOW, selected, presence, askedAt: NOW - ago });
+      return [up(0, false), up(5 * MIN - 1, false), up(5 * MIN, false), up(4 * MIN, true), up(9 * MIN, null), up(1 * MIN, true, LOCKED), up(5 * MIN, true, LOCKED)];
+    }, ['pending', 'pending', 'stop', 'confirmed', 'pending', 'pending', 'stop']],
   // In a meeting room the owner listens without touching the laptop: idle
   // is the normal state, and must not end the recording.
   ['at the checkpoint: idle but unlocked, tab selected ⇒ keep recording',
@@ -510,8 +515,8 @@ const CASES = [
     ['stop', 'stop']],
   ['at the checkpoint: presence unknown, tab selected ⇒ keep recording',
     () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: true, presence: UNKNOWN }), 'confirmed'],
-  ['at the checkpoint: idle and the tab no longer selected → stop (the tab decides, not the idleness)',
-    () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: false, presence: IDLE }), 'stop'],
+  ['at the checkpoint: idle and the tab no longer selected → ask (the tab decides, not the idleness)',
+    () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: false, presence: IDLE }), 'ask'],
   ['at the checkpoint with no tab reading on this signal → wait for one',
     () => judgeHandoverCheckpoint({ since: NOW - 11 * MIN, now: NOW, selected: null, presence: ACTIVE }), 'pending'],
 
@@ -802,16 +807,16 @@ const CASES = [
 
   // ── Wiring (source-level): the recorder still routes through the rules ─
   ['the detector reports a mic-closed Meet tab instead of dropping it',
-    () => /if \(micInCall === false\) \{\s*const roomTab = await probeRoomTab\(tab\);\s*return \{ inMeet: false,[^}]*micInCall, roomTab, tabProbe: 'ok' \};/.test(DET),
+    () => /if \(micInCall === false\) \{\s*[\s\S]*?const roomTab = await probeRoomTab\(tab, firstLook\);[\s\S]*?return \{ inMeet: false,[^}]*micInCall, roomTab, tabProbe: 'ok' \};/.test(DET),
     true],
   ['a probe that could not look says so, and only the off-transition is marked as a call ending',
     () => [DET.includes("tabProbe: looked ? 'ok' : 'unknown'"), DET.split('leftCall: true').length - 1],
     [true, 1]],
   ['the ended-rooms table is cleared in one place, behind the absence tracker',
     () => [
-      REC.split('roomModeEndedCodes.clear()').length - 1,
+      REC.split('roomModeEndedCodes.delete(').length - 1,
       before(HANDLE, 'trackTabAbsence(meetTabsAbsentSince, observeTabs(signal)', 'if (absence.gone'),
-      before(HANDLE, 'if (absence.gone', 'roomModeEndedCodes.clear()'),
+      before(HANDLE, 'if (absence.gone', 'roomModeEndedCodes.delete('),
     ], [1, true, true]],
   ['room mode is considered only on the mic-closed branch, after the stops',
     () => LEFT_MEET.includes('if (roomTab) await considerRoomModeStart(ui, roomTab);')
@@ -830,7 +835,7 @@ const CASES = [
     true],
   ['a mic release stops a recording only through judgeMicReleased, and never a room session',
     () => {
-      const guard = LEFT_MEET.indexOf("if (signal.micInCall === false && s.room !== 'tab') {");
+      const guard = LEFT_MEET.indexOf("if ((signal.micInCall === false || roomTab?.hidden) && s.room !== 'tab') {");
       const stop = LEFT_MEET.indexOf("stopRecording(id, 'inMeet-false-mic-released')");
       return guard >= 0 && stop > guard
         && before(LEFT_MEET.slice(guard, stop), 'judgeMicReleased(', "if (verdict === 'revert' || verdict === 'handover') {")
@@ -843,7 +848,7 @@ const CASES = [
       /function notifyRoomMode\([\s\S]*?text: 'Stop',\s*run: \(\) => \{ void stopRecordingManual\(s\.eventId\); \}/.test(REC),
     ], [true, true, true]],
   ['a handed-over session gets its second look, which can stop it',
-    () => before(LEFT_MEET, 'judgeHandoverCheckpoint(', "stopRecording(id, 'room-handover-unconfirmed')"), true],
+    () => before(LEFT_MEET, 'judgeHandoverCheckpoint(', "stopRecording(id, askedAt === undefined ? 'room-handover-unconfirmed' : ROOM_UNANSWERED_STOP)"), true],
   ['a room session follows the mic only through judgeRoomPromotion, and the change is persisted',
     () => {
       const inMeet = HANDLE.slice(0, HANDLE.indexOf('} else {'));
@@ -903,6 +908,9 @@ const CASES = [
       && before(PROMPT, 'roomPrompted.set(ev.id', 'askToStart(ev')
       && /roomPrompted\.set\(ev\.id, end\);\s*roomUnanswered\.add\(ev\.id\);\s*rememberOnDisk\(\);/.test(PROMPT),
     true],
+  ['a browser that would not say which rooms are open: unknown, so not a call left',
+    () => [released({ tab: { codes: [], activeCodes: [], unanswered: true } }), released({ tab: { codes: [], activeCodes: [] } }),
+      released({ tab: { codes: [], activeCodes: [], unanswered: true }, startedAt: NOW - 20 * MIN })].join(), 'stop-early,stop,stop'],
   ['askToStart cannot fall back to recording for a caller that forbids it',
     () => bodyOf(REC, 'function askByNotification(').split('if (neverAutoStart) {').length - 1, 2],
   ['the mic let go within minutes in a browser that names no room: may be asked about; a named room, an ad-hoc Meet, a later release, another reason or an event that is over may not',

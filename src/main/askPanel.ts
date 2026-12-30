@@ -22,7 +22,10 @@ const panels = new Map<BrowserWindow, number>();   // → its place, from the to
 /** Not a window of the app proper: with only this open, the calendar is closed. */
 export function isAskPanel(win: BrowserWindow): boolean { return panels.has(win); }
 
-export function askPanelHtml(title: string, detail: string): string {
+interface Wording { question: string; no: string; yes: string }
+const recordIt = (title: string): Wording => ({ question: `Record “${title}”?`, no: 'Skip', yes: 'Start recording' });
+
+export function askPanelHtml(title: string, detail: string, say: Wording = recordIt(title)): string {
   return `<!doctype html><meta charset="utf-8"><title>yCal</title><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <style>
 :root { color-scheme: light dark; --bg: #fbf9f4; --ink: #24211c; --soft: #6d675d; --line: #d9d3c6; --go: #b3402a; }
@@ -37,14 +40,16 @@ a { flex: 1; padding: 6px 0; text-align: center; text-decoration: none; color: i
 a.go { background: var(--go); border-color: var(--go); color: #fff; font-weight: 600; }
 a:active { opacity: .7; }
 </style>
-<b>Record “${esc(title)}”?</b><span>${esc(detail)}</span>
-<nav><a href="${LINK}skip">Skip</a><a class="go" href="${LINK}start">Start recording</a></nav>`;
+<b>${esc(say.question)}</b><span>${esc(detail)}</span>
+<nav><a href="${LINK}skip">${esc(say.no)}</a><a class="go" href="${LINK}start">${esc(say.yes)}</a></nav>`;
 }
 
 /** null when no window could be opened; `onFailed` when that only shows later. */
 export function showAskPanel(opts: {
   title: string;
   detail: string;
+  /** Another question than "Record it?"; 'start' is its yes. */
+  say?: Wording;
   /** The question goes away by itself then (epoch ms). */
   until: number;
   onAnswer: (answer: 'start' | 'skip') => void;
@@ -97,7 +102,7 @@ export function showAskPanel(opts: {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.on('closed', close);
-  win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(askPanelHtml(opts.title, opts.detail))}`)
+  win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(askPanelHtml(opts.title, opts.detail, opts.say))}`)
     .then(() => { if (!over) win.showInactive(); })
     .catch((e: Error) => { if (!over) { close(); opts.onFailed(e.message); } });
   return { close };
