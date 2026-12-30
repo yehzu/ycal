@@ -40,6 +40,7 @@ import { getCaptureMic, getCaptureVoiceProcessing, getDeviceId, getMicSwitch, pe
 import { claimMerge, markGoingUp, mergedNoteOfAnother, otherMacsMerge, syncMerges } from './mergeSync';
 import { syncDrive } from './mergeSyncDrive';
 import { cachedEventSeries, findEventAccount, listAccountSummaries, listAllCalendars, listEvents } from './calendar';
+import { resolveAdHocAccount } from '@shared/adHocAccount';
 import { setRecordings } from './recorderBus';
 import { getUserShellPath } from './userShellPath';
 import { getActiveModelPath, getDiarizeVenvPython, getRecorderSetupStatus, isDiarizeVenvReady, noteRecorderFfmpeg } from './recorderSetup';
@@ -4747,7 +4748,8 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
   // When the caller lost it (a retry), look the event up — never
   // guess: "first signed-in account" put work meetings into a personal
   // Drive. Only an ad-hoc Meet (synthetic `meet-…` id, no calendar event
-  // to own it) still goes to the first account, as it always has.
+  // to own it) goes to the account in `recordingDefaultAccount`, or, with
+  // none set, to the first one, as it always has.
   let accountId = input.accountId;
   if (!accountId) {
     const accounts = listAccounts();
@@ -4756,7 +4758,18 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       markUploadPending(input, 'no Google account signed in');
       return [];
     }
-    if (input.eventId.startsWith('meet-')) {
+    const wanted = getUiSettings().recordingDefaultAccount;
+    if (input.eventId.startsWith('meet-') && wanted) {
+      const to = await resolveAdHocAccount({ accounts, wanted, has: async (id) => (await listMeetingArchive(input.eventId, id)) !== null });
+      if (to.problem) rlog(`upload(${input.eventId}) ${to.problem}`);
+      if (!to.accountId) {
+        rlog(`upload(${input.eventId}) ad-hoc Meet, ${to.why} — kept pending`);
+        markUploadPending(input, to.why);
+        return [];
+      }
+      accountId = to.accountId;
+      rlog(`upload(${input.eventId}) ad-hoc Meet, no owning event — uploading to ${accounts.find((a) => a.id === to.accountId)?.email} (${to.why})`);
+    } else if (input.eventId.startsWith('meet-')) {
       accountId = accounts[0].id;
       rlog(`upload(${input.eventId}) ad-hoc Meet, no owning event — uploading to first account ${accounts[0].email}`);
     } else {

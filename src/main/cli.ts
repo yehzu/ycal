@@ -57,8 +57,9 @@ import {
   checkForUpdatesNow, getLastUpdateStatus, onUpdateStatus, requestInstall,
 } from './updater';
 import {
-  type ArchivedRecording, fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives,
+  type ArchivedRecording, fetchMeetingArtifact, findAccountForArchive, listAllMeetingArchives, listMeetingArchive,
 } from './meetingArchive';
+import { accountRefused, findByEmail } from '@shared/adHocAccount';
 import { getNote, listNotes } from './notesStore';
 import { getNotesOverlayFile } from './notesOverlayStore';
 import { meetImportRequest, meetImportScanStart, meetImportStatus } from './meetImportRunner';
@@ -1767,6 +1768,9 @@ function configSetHints(def: ConfigKeyDef, value: ConfigValue): string[] {
   if (def.key === 'recordingWhisperModel' && !getRecorderSetupStatus().whisperModel.installed) {
     return [`whisper model ${String(value)} is not downloaded yet — run \`ycal recorder setup --all\`.`];
   }
+  if (def.key === 'recordingDefaultAccount' && value && !findByEmail(listAccounts(), String(value))) {
+    return [`${String(value)} is not signed in on this Mac — until it is, these notes go to the first account that works.`];
+  }
   if (def.key === 'recorderDiarize.hfToken') {
     return ['nothing reads this token since the switch to Nemotron; it is kept for older yCal builds sharing settings.json.'];
   }
@@ -1785,9 +1789,25 @@ function shortCommit(c: string | null): string {
   return c ? c.slice(0, 12) : 'none';
 }
 
+// Can the account in `recordingDefaultAccount` be used on this Mac now? Its
+// Drive is asked, for while it can't, notes go to another account.
+async function defaultAccountStatus(): Promise<{ email: string; usable: boolean | null; problem: string | null } | null> {
+  const email = getUiSettings().recordingDefaultAccount;
+  if (!email) return null;
+  const account = findByEmail(listAccounts(), email);
+  if (!account) return { email, usable: false, problem: 'not signed in on this Mac' };
+  try {
+    await listMeetingArchive('meet-none', account.id);
+    return { email, usable: true, problem: null };
+  } catch (e) {
+    const refused = accountRefused(e);
+    return { email, usable: refused ? false : null, problem: refused ?? `could not be asked: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
 // The Settings → Recording probe, plus what the grid shows around it: the
 // selected model, the pinned transformers commit, and the two toggles.
-function recorderStatusDoc() {
+async function recorderStatusDoc() {
   const st = getRecorderSetupStatus();
   const ui = getUiSettings();
   const model = getModelById(ui.recordingWhisperModel);
@@ -1798,10 +1818,11 @@ function recorderStatusDoc() {
     diarizeEnabled: ui.recorderDiarize?.enabled ?? false,
     autoRecordMeetings: ui.autoRecordMeetings ?? false,
     setupInFlight: getRecorderSetupInFlight()?.kind ?? null,
+    defaultAccount: await defaultAccountStatus(),
   };
 }
 
-function renderRecorderStatus(doc: ReturnType<typeof recorderStatusDoc>): string {
+function renderRecorderStatus(doc: Awaited<ReturnType<typeof recorderStatusDoc>>): string {
   const mark = (ok: boolean): string => (ok ? '✓' : '✗');
   const gb = (n: number): string => `${(n / 1e9).toFixed(2)} GB`;
   const m = doc.whisperModel;
@@ -1824,6 +1845,11 @@ function renderRecorderStatus(doc: ReturnType<typeof recorderStatusDoc>): string
     `  python            ${tildify(d.pythonPath)}`,
     `  venv              ${tildify(d.venvPath)}`,
   ];
+  const a = doc.defaultAccount;
+  if (a) {
+    lines.push(`Default account     ${a.email}  ${a.usable ? '✓' : `✗ ${a.problem}`}`);
+    if (!a.usable) lines.push(`  notes of meetings with no calendar event ${a.usable === null ? 'wait until it answers' : 'go to the first account that works'}`);
+  }
   if (doc.setupInFlight) lines.push(`Setup running       ${doc.setupInFlight}`);
   const next: string[] = [];
   if (doc.setupInFlight) {
@@ -1956,7 +1982,7 @@ async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
   if (action === 'status') {
     const format = getFormat(args);
     await checkRecorderFfmpeg();
-    const doc = recorderStatusDoc();
+    const doc = await recorderStatusDoc();
     emit(
       { command: 'recorder', action: 'status', ...doc },
       format,
