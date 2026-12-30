@@ -1110,8 +1110,6 @@ export async function reprocessRecording(
   title: string,
   accountId?: string,
   extraContext?: string,
-  // backfill's: nobody asked to replace another Mac's note.
-  keepOthers = false,
 ): Promise<void> {
   if (!fs.existsSync(audioFile)) {
     throw new Error(`audio file missing: ${audioFile}`);
@@ -1131,7 +1129,6 @@ export async function reprocessRecording(
   // A merge that carried hand edits is not rebuilt around a new transcript.
   const blocked = reprocessBlocked(safe);
   if (blocked) throw new Error(blocked);
-  keepOffOtherMacs(safe, keepOthers);
   // Drop any stale status for this event so postProcess's final
   // status.set isn't fighting an older 'done'/'failed' entry. Also
   // clear `skipped` so a later auto-record on the same eventId can
@@ -1253,7 +1250,6 @@ export async function resummarizeRecording(
     && (r.state === 'processing' || r.state === 'uploading'))) {
     throw new Error('this recording is still being processed — wait for it to finish, then try again');
   }
-  if (!mergeRun) keepOffOtherMacs(safe, false);
   skipped.delete(eventId);
   const status: RecordingStatus = {
     eventId,
@@ -4628,6 +4624,9 @@ type UploadArtifactsInput = {
   asked?: string;
   /// ...or it was a merge or an unmerge that did: not over another Mac's.
   mergeRun?: boolean;
+  /// rehome or backfill sends it, not its user: never over a note there that is
+  /// not known to be this Mac's, and never tried again by itself.
+  keepOthers?: boolean;
 };
 
 // `<base>.upload-pending.json` beside the audio marks a recording whose
@@ -4675,17 +4674,6 @@ function markUploadPending(input: UploadArtifactsInput, error: string, unclearSi
   } catch (e) {
     rlog(`upload(${input.eventId}) could not write the pending marker:`, e);
   }
-}
-
-// `<base>.keep-others.json`: rehome or backfill sends this recording, not its
-// user, so its uploads keep off a note that is not known to be this Mac's. On
-// disk, for whichever upload it takes: a retry, one after a quit, the one after
-// a late summary. Gone once it is up, or when the user asks for this recording.
-const keepOthersPath = (audioFile: string): string => audioFile.replace(/\.m4a$/, '.keep-others.json');
-/// Throws when it can't be written: then nothing may be sent.
-function keepOffOtherMacs(audioFile: string, on: boolean): void {
-  if (on) fs.writeFileSync(keepOthersPath(audioFile), '{}');
-  else fs.rmSync(keepOthersPath(audioFile), { force: true });
 }
 
 /** What this Mac has of the event: all its takes, whichever of them the note shows. */
@@ -4756,17 +4744,24 @@ function notifyKeptHere(title: string, hostname: string | null): void {
 }
 
 async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio' | 'transcript' | 'summary'>> {
+  // What rehome and backfill send is tried once: a marker would have the next
+  // sweep, a quit or a late summary send it as if the user had asked for it.
+  const pend: typeof markUploadPending = (i, error, since) => {
+    if (input.keepOthers) rlog(`upload(${input.eventId}) not finished, and not tried again by itself (${error.slice(0, 200)}) — run the command again, or choose Reprocess meeting note on the note`);
+    else markUploadPending(i, error, since);
+  };
+  const unpend = (): void => { if (!input.keepOthers) clearUploadPending(input.audioFile); };
   // Drive keeps one note per event, and this event's is the merged one.
   if (heldByMerge(input.audioFile)) {
     rlog(`upload(${input.eventId}) skipped — part of this event's merged note, which stays on Drive`);
-    clearUploadPending(input.audioFile);
+    unpend();
     return [];
   }
   // Recorded beside that merged note: it would replace it. Kept pending, so
   // it goes up by itself once the note is unmerged or gone.
   if (waitsBesideMerge(input.audioFile)) {
     if (!fs.existsSync(pendingMarkerPath(input.audioFile))) rlog(`upload(${input.eventId}) held — this event has a merged note on Drive that this recording is not part of`);
-    markUploadPending(input, 'held: not part of this event\'s merged note');
+    pend(input, 'held: not part of this event\'s merged note');
     return [];
   }
   const merged = isMergedRecord(input.audioFile);
@@ -4780,7 +4775,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     const accounts = listAccounts();
     if (accounts.length === 0) {
       rlog(`upload(${input.eventId}) no accounts signed in — kept pending`);
-      markUploadPending(input, 'no Google account signed in');
+      pend(input, 'no Google account signed in');
       return [];
     }
     if (input.eventId.startsWith('meet-')) {
@@ -4790,7 +4785,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       const owner = await findEventAccount(input.eventId);
       if (!owner) {
         rlog(`upload(${input.eventId}) no signed-in account can see this event — kept pending`);
-        markUploadPending(input, 'owning account not found');
+        pend(input, 'owning account not found');
         return [];
       }
       accountId = owner;
@@ -4810,14 +4805,14 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     }
     catch (e) {
       rlog(`upload(${input.eventId}) could not check for a merge on another Mac — kept pending: ${e instanceof Error ? e.message : String(e)}`);
-      markUploadPending({ ...input, accountId }, 'could not check for a merge on another Mac');
+      pend({ ...input, accountId }, 'could not check for a merge on another Mac');
       return [];
     }
     if (theirs) {
       const first = !fs.existsSync(pendingMarkerPath(input.audioFile));
       rlog(`upload(${input.eventId}) held — ${theirs.hostname || theirs.deviceId} merged its recordings into this event`);
-      markUploadPending({ ...input, accountId }, `held: merged on ${theirs.hostname || 'another Mac'}`);
-      if (first || input.force) {
+      pend({ ...input, accountId }, `held: merged on ${theirs.hostname || 'another Mac'}`);
+      if (!input.keepOthers && (first || input.force)) {
         notify('yCal · recording kept on this Mac', `${input.title || 'Meeting'}: ${theirs.hostname || 'another Mac'} has a merged note for this event on Drive. This one goes to Drive once that note is unmerged.`);
       }
       return [];
@@ -4836,7 +4831,7 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     // would be an empty note — and its meta alone would read as "archived",
     // stopping every retry. The importer retries instead.
     rlog(`upload(${input.eventId}) meet import produced nothing — not uploaded`);
-    clearUploadPending(input.audioFile);
+    unpend();
     return [];
   }
   if (imported) {
@@ -4844,23 +4839,23 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     // once nothing is pending, and a quit during the check or the upload
     // would otherwise leave no marker — the only copy gone, never uploaded.
     // Success and a deliberate skip clear it; a failure keeps it for the retry.
-    markUploadPending(input, 'upload in progress');
+    pend(input, 'upload in progress');
     const archive = await archiveStateAnywhere(input.eventId);
     if (archive.exists === null) {
       rlog(`upload(${input.eventId}) meet import — could not check the archive, kept pending`);
-      markUploadPending(input, 'could not check the archive for an existing note');
+      pend(input, 'could not check the archive for an existing note');
       return [];
     }
     if (archive.exists && archive.origin !== MEET_IMPORT_ORIGIN) {
       rlog(`upload(${input.eventId}) meet import not uploaded — the archive already holds a recorded note`);
-      clearUploadPending(input.audioFile);
+      unpend();
       return [];
     }
   }
   const uploadAudio = imported ? false : (ui.recordingUploadAudio ?? true);
   // Before the first file: a quit between two of them left the merged
   // transcript there with one recording's summary, and nothing to finish it.
-  if (merged && !fs.existsSync(pendingMarkerPath(input.audioFile))) markUploadPending({ ...input, accountId }, 'upload in progress');
+  if (merged && !fs.existsSync(pendingMarkerPath(input.audioFile))) pend({ ...input, accountId }, 'upload in progress');
 
   const account = accountId;
   try {
@@ -4884,12 +4879,12 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       ownTranscripts: ownTranscripts(input.audioFile),
       realTimes: realTimesOf(input.audioFile),
       ...(merged ? { beforeFirst: () => sayGoingUp(input.eventId, input.audioFile, account) } : {}),
-      ...(fs.existsSync(keepOthersPath(input.audioFile)) ? { keepOthers: ownTakes(input.eventId) } : {}),
+      ...(input.keepOthers ? { keepOthers: ownTakes(input.eventId) } : {}),
       ...(imported ? { origin: MEET_IMPORT_ORIGIN } : {}),
     });
     if (res.skipped) {
       // A deliberate refusal, not a failure: don't retry it forever.
-      clearUploadPending(input.audioFile);
+      unpend();
       if (res.otherMac) {
         notifyKeptHere(input.title, res.otherMac.hostname);
       }
@@ -4915,11 +4910,11 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     if (Object.keys(res.errors).length > 0) {
       const detail = JSON.stringify(res.errors).slice(0, 400);
       rlog(`upload(${input.eventId}) partial failure → ${accountId}: ${detail}`);
-      markUploadPending(input, detail);
+      pend(input, detail);
+      if (input.keepOthers) return [];   // not all of it is there: the command counts it as not done
     } else {
       rlog(`upload(${input.eventId}) ok (${uploaded.join(', ') || 'nothing'}) → ${accountId}`);
-      clearUploadPending(input.audioFile);
-      keepOffOtherMacs(input.audioFile, false);
+      unpend();
       if (merged) { mergedNoteIsUp(input.audioFile.replace(/\.m4a$/, '')); }
     }
     return uploaded;
@@ -4931,14 +4926,14 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
       const since = readUploadPending(input.audioFile)?.unclearSince ?? Date.now();
       if (Date.now() - since > UNCLEAR_GIVE_UP_MS) {
         rlog(`upload(${input.eventId}) given up — for a day nothing on Drive said whose the note there is`);
-        clearUploadPending(input.audioFile);
+        unpend();
         notifyKeptHere(input.title, null);
         return [];
       }
-      markUploadPending(input, message, since);
+      pend(input, message, since);
       return [];
     }
-    markUploadPending(input, message);
+    pend(input, message);
     return [];
   }
 }
@@ -5167,17 +5162,51 @@ const BACKFILL_MIN_AUDIO_BYTES = 1024 * 1024;
 export interface BackfillReport {
   // Local recordings whose event has no Drive archive in any account.
   missing: number;
-  // …of which had a transcript and were queued (or, dry run, would be).
+  // …of which have a finished note and were queued (or, dry run, would be).
   uploaded: string[];
-  // …of which have no transcript or summary yet (pipeline failed or the silence gate
-  // refused them); `--reprocess` queues these through the full pipeline.
-  needsReprocess: string[];
+  // …which it leaves alone, and what the user can do about each.
+  left: Array<{ recording: string } & LeftAlone>;
   // …under BACKFILL_MIN_AUDIO_BYTES, left alone.
   ignoredTiny: number;
-  reprocessQueued: number;
 }
 
 let backfillQueue: Promise<void> = Promise.resolve();
+/** Everything rehome and backfill have queued so far is done (tests). */
+export const repairsDone = (): Promise<void> => backfillQueue;
+
+export interface LeftAlone {
+  reason: 'merged' | 'no-transcript' | 'no-summary' | 'being-processed' | 'waiting-for-upload' | 'meet-recording';
+  why: string;
+  todo: string;
+}
+
+// Which recordings rehome and backfill leave alone. They send only a finished
+// note nothing else is about to send: a merge, a summary still to come, a run or
+// an upload on its way each send the event's note themselves later, as their
+// own, and that one would go over another Mac's. Asked again when its turn comes.
+function leftAlone(eventId: string, audioFile: string, command: 'rehome' | 'backfill'): LeftAlone | null {
+  const base = audioFile.replace(/\.m4a$/, '');
+  const has = (ext: string): boolean => fs.existsSync(`${base}.${ext}`);
+  const then = command === 'rehome' ? ', then run this again' : ' (that also sends it to Drive)';
+  // Any take of the event; the file is enough, readable or not.
+  if (listRecentRecordings(Number.MAX_SAFE_INTEGER).some((r) => r.eventId === eventId
+    && ['merge.json', 'merged-into.json'].some((x) => fs.existsSync(r.audioFile.replace(/\.m4a$/, `.${x}`))))) {
+    return { reason: 'merged', why: 'it is part of a merged note', todo: command === 'rehome'
+      ? 'unmerge that note, run this again once it is back on Drive, then merge again'
+      : 'open the merged note and choose Reprocess → Reprocess meeting note (that also sends it to Drive)' };
+  }
+  if (isMeetImportTake(audioFile)) return { reason: 'meet-recording', why: 'it was made from the event\'s Meet recording', todo: 'nothing: yCal sends it by itself' };
+  if (fs.existsSync(postPendingPath(audioFile)) || uploadRunning(eventId) || [...recordings.values()].some((r) => (r.audioFile === audioFile || r.eventId === eventId)
+    && (r.state === 'recording' || r.state === 'processing' || r.state === 'uploading'))) {
+    return { reason: 'being-processed', why: 'yCal is still working on it', todo: 'run this again when it is done' };
+  }
+  if (!has('transcript.txt')) return { reason: 'no-transcript', why: 'it has no transcript', todo: `open it in Notes and choose Reprocess → Reprocess everything${then}` };
+  if (!has('summary.md') || fs.existsSync(summaryPendingPath(audioFile))) {
+    return { reason: 'no-summary', why: 'its summary is not made yet', todo: `open it in Notes and choose Reprocess → Reprocess meeting note${then}` };
+  }
+  if (fs.existsSync(pendingMarkerPath(audioFile))) return { reason: 'waiting-for-upload', why: 'it is waiting to be uploaded', todo: `nothing: yCal tries every 30 minutes${command === 'rehome' ? '. Run this again after that' : ''}` };
+  return null;
+}
 
 export interface RehomePlan {
   eventId: string;
@@ -5185,8 +5214,10 @@ export interface RehomePlan {
   misplacedIn: string[];       // account emails holding a copy that shouldn't
   // 'merged-elsewhere': a copy that would go is another Mac's merged note (`mergedOn`), so only that Mac can move it.
   // 'other-mac': one that would go, or be written over, is another Mac's, or can't be told (`notOurs`).
-  action: 'move' | 'already-home' | 'owner-unknown' | 'no-local-copy' | 'merged-elsewhere' | 'other-mac' | 'could-not-check';
+  // 'left-alone': the recording here is one this command doesn't touch (`left`).
+  action: 'move' | 'already-home' | 'owner-unknown' | 'no-local-copy' | 'merged-elsewhere' | 'other-mac' | 'left-alone' | 'could-not-check';
   mergedOn?: string;
+  left?: LeftAlone;
   notOurs?: { account: string; mac: string | null };
 }
 
@@ -5214,6 +5245,8 @@ export async function rehomeArchives(eventIds: string[], opts: { dryRun?: boolea
       misplacedIn: misplaced.map(emailOf),
       action: !owner ? 'owner-unknown' : misplaced.length === 0 ? 'already-home' : !take ? 'no-local-copy' : 'move',
     };
+    const left = plan.action === 'move' && take ? leftAlone(eventId, take.audioFile, 'rehome') : null;
+    if (left) { plan.action = 'left-alone'; plan.left = left; }
     if (plan.action === 'move' && take) {
       try {
         for (const acct of misplaced) plan.mergedOn ??= await mergedNoteThere(eventId, acct, take.audioFile) ?? undefined;
@@ -5236,13 +5269,13 @@ export async function rehomeArchives(eventIds: string[], opts: { dryRun?: boolea
     }
     plans.push(plan);
     if (opts.dryRun || plan.action !== 'move' || !owner || !take) continue;
-    const input = { ...artifactsInputFor(take.audioFile, { eventId, title: titleFromAudioFile(take.audioFile), accountId: owner }), force: true };
-    // `force` counts as the user's own request on a retry too (`asked`): they named this event.
+    const input = { ...artifactsInputFor(take.audioFile, { eventId, title: titleFromAudioFile(take.audioFile), accountId: owner }), force: true, keepOthers: true };
     backfillQueue = backfillQueue.then(async () => {
       if (!fs.existsSync(take.audioFile)) { rlog(`rehome(${eventId}) the recording is gone by now — nothing moved`); return; }
-      keepOffOtherMacs(take.audioFile, true);
+      const now = leftAlone(eventId, take.audioFile, 'rehome');
+      if (now) { rlog(`rehome(${eventId}) nothing moved — ${now.why}: ${now.todo}`); return; }
       const uploaded = await uploadArtifacts(input);
-      if (fs.existsSync(pendingMarkerPath(take.audioFile)) || uploaded.length === 0) {
+      if (uploaded.length === 0) {
         rlog(`rehome(${eventId}) upload to ${emailOf(owner)} incomplete — misplaced copies kept`);
         return;
       }
@@ -5263,13 +5296,11 @@ export async function rehomeArchives(eventIds: string[], opts: { dryRun?: boolea
 }
 
 // One-shot repair for recordings that never reached Drive: diff the local
-// recordings dir against every account's archive, upload what has a
-// transcript, and (opt-in) re-run the pipeline on the rest. All of it is
-// queued serially in the background — multi-hundred-MB uploads, hours of
-// whisper — so the CLI (30 s read budget) returns with the plan at once and
+// recordings dir against every account's archive, upload the finished notes and
+// list the rest (leftAlone). Queued serially in the background — multi-hundred-MB
+// uploads — so the CLI (30 s read budget) returns with the plan at once and
 // recorder.log records each outcome.
-export async function backfillArchive(opts: { dryRun?: boolean; reprocess?: boolean } = {}): Promise<BackfillReport> {
-  if (!opts.dryRun) backfillQueue = backfillQueue.then(() => retryPendingUploads()).then(() => undefined);
+export async function backfillArchive(opts: { dryRun?: boolean } = {}): Promise<BackfillReport> {
   // An archive without a transcript or summary is incomplete — what a failed
   // post-process leaves behind now that it uploads the audio anyway — so
   // it counts as missing and its recording is retried like one never sent.
@@ -5285,42 +5316,28 @@ export async function backfillArchive(opts: { dryRun?: boolean; reprocess?: bool
     if (!cur || r.sizeBytes > cur.sizeBytes) biggest.set(r.eventId, r);
   }
   const report: BackfillReport = {
-    missing: 0, uploaded: [], needsReprocess: [], ignoredTiny: 0, reprocessQueued: 0,
-  };
-  // Its turn can come hours after the list was made: is it still wanted?
-  const inTurn = (eventId: string, audioFile: string, run: () => Promise<unknown>): void => {
-    backfillQueue = backfillQueue.then(async () => {
-      // Drive can't say: the upload asks again, and waits for an answer.
-      if (await archivedWhole(eventId).catch(() => false)) { rlog(`backfill(${eventId}) skipped — there is a finished note on Drive by now`); return; }
-      if (!fs.existsSync(audioFile)) { rlog(`backfill(${eventId}) skipped — the recording is gone by now`); return; }   // last: deleting waits for an upload, not for this
-      await run();
-    }).catch((e) => rlog(`backfill(${eventId}) failed:`, e));
+    missing: 0, uploaded: [], left: [], ignoredTiny: 0,
   };
   for (const [eventId, r] of biggest) {
     if (archived.has(eventId)) continue;
     report.missing++;
     if (r.sizeBytes < BACKFILL_MIN_AUDIO_BYTES) { report.ignoredTiny++; continue; }
-    // Upload only a finished note; a transcript without a summary means
-    // the pipeline died part-way, so it goes back through it whole.
-    if (!r.hasTranscript || !r.hasSummary) { report.needsReprocess.push(r.baseName); continue; }
+    const left = leftAlone(eventId, r.audioFile, 'backfill');
+    if (left) { report.left.push({ recording: r.baseName, ...left }); continue; }
     report.uploaded.push(r.baseName);
-    if (!opts.dryRun) {
-      inTurn(eventId, r.audioFile, () => {
-        keepOffOtherMacs(r.audioFile, true);
-        return uploadArtifacts(artifactsInputFor(r.audioFile, { eventId, title: titleFromAudioFile(r.audioFile) }));
-      });
-    }
+    if (opts.dryRun) continue;
+    // Its turn can come hours after the list was made: is it still wanted?
+    backfillQueue = backfillQueue.then(async () => {
+      // Drive can't say: nothing is sent, and the command can be run again.
+      if (await archivedWhole(eventId)) { rlog(`backfill(${eventId}) skipped — there is a finished note on Drive by now`); return; }
+      // From here to the upload nothing waits.
+      if (!fs.existsSync(r.audioFile)) { rlog(`backfill(${eventId}) skipped — the recording is gone by now`); return; }
+      const now = leftAlone(eventId, r.audioFile, 'backfill');
+      if (now) { rlog(`backfill(${eventId}) skipped — ${now.why}: ${now.todo}`); return; }
+      await uploadArtifacts({ ...artifactsInputFor(r.audioFile, { eventId, title: titleFromAudioFile(r.audioFile) }), keepOthers: true });
+    }).catch((e) => rlog(`backfill(${eventId}) failed — run the command again:`, e));
   }
-  if (opts.reprocess && !opts.dryRun) {
-    for (const baseName of report.needsReprocess) {
-      const r = local.find((x) => x.baseName === baseName);
-      if (!r?.eventId) continue;
-      const eventId = r.eventId;
-      report.reprocessQueued++;
-      inTurn(eventId, r.audioFile, () => reprocessRecording(eventId, r.audioFile, titleFromAudioFile(r.audioFile), undefined, undefined, true));
-    }
-  }
-  rlog(`backfillArchive dryRun=${!!opts.dryRun} missing=${report.missing} uploaded=${report.uploaded.length} needsReprocess=${report.needsReprocess.length} queued=${report.reprocessQueued}`);
+  rlog(`backfillArchive dryRun=${!!opts.dryRun} missing=${report.missing} uploaded=${report.uploaded.length} left=${report.left.length}`);
   return report;
 }
 

@@ -236,7 +236,7 @@ For dev work, `npm run ycal -- <args>` runs the CLI from the freshly built sourc
 | `ycal watch` | **Stream calendar changes as they happen.** Never exits; one event per line. See "Watch". |
 | `ycal weather` | Forecast from the configured weather iCal feed. |
 | `ycal update` / `ycal upgrade` | Install the latest release and restart yCal. |
-| `ycal recordings` | List archived meeting recordings (Drive appdata). `--limit <n>`. |
+| `ycal recordings` | List archived meeting recordings (Drive appdata), the latest meeting first. `--limit <n>` (default 50). |
 | `ycal recordings add <merged-note-id> <file-stem>` | Add a later recording of a merged note's event at the end of the note and summarize again (the app's *Add to this note*). Lines, names and edits already in the note stay where they are. Refuses one that overlaps the note's recordings, was started by hand or has no transcript. `--dry-run`. |
 | `ycal recordings unmerge <primary-id>` | Undo a merge, as the app's Unmerge does (primary = the earliest segment, or the `--into` event): segments shown again with their own edits as they were, a `--into` record and the note it uploaded removed (a recording of that event made since stays, here and on Drive). Refuses, changing nothing, when the merged note was edited since the merge or Drive can't be asked; `--force` (in the app: Unmerge again when asked) unmerges an edited one and keeps those edits in `<first segment>.unmerged-edits-<time>.json`, in the recordings folder beside that segment's audio. No note shows them again: open the file in a text editor and copy what you need (`overlay.summary` is the edited summary, `overlay.speakerNames` the names, `overlay.segHtml` the edited lines). `--dry-run`. |
 | `ycal recordings merge <id> <id> [...]` | Experimental — run with `--dry-run` first. Join segments of one Meet recorded separately (local files; id = the event id after the last `__` in the `.m4a` name): one merged transcript with `[gap HH:MM–HH:MM]` markers and one new summary (one extra summary run). Audio stays separate. `--dry-run` prints the plan and a transcript preview without writing. Hand edits are kept: speaker names, transcript lines and confirmed terms move to the merged note, edited summaries are given to the new summary (`--dry-run` lists them). A merge that kept hand edits is made once: to add a recording or re-process one, unmerge it first. `--force` rebuilds a merge that has none. `--into <calendar-event-id> [--title "…"] [--account <email>]` gives the merged note to that calendar event and hides the segments from Notes (files kept); it refuses when Drive already holds a note for that event from another Mac (or can't be checked) unless `--force`, and `--dry-run` shows that check. Without `--into`, a merge is refused when Drive holds the event's note from another Mac; `--force` then merges on this Mac only and leaves that note on Drive. A segment without a transcript is skipped and shown as a gap. The note goes to the Drive of the account the event belongs to; when that can't be told the merge is refused, and `--account <email>` names it. The command answers once the recordings are merged; the summary follows in the background. |
@@ -250,13 +250,13 @@ For dev work, `npm run ycal -- <args>` runs the CLI from the freshly built sourc
 | `ycal config list [prefix]` / `get <key>` / `set <key> <value>` | Read and change Settings-window prefs without opening Settings. See "Settings and the recording setup". |
 | `ycal recorder status` | Recording-pipeline readiness (ffmpeg, whisper, model, tap, scripts, diarize venv + its transformers commit). |
 | `ycal recorder setup [--all]` | Build / upgrade the diarize venv — the Settings "Setup/Upgrade diarize venv" button. `--all` first installs ffmpeg / whisper-cpp and the model. |
-| `ycal recorder backfill [--dry-run] [--reprocess]` | Upload local recordings that never reached Drive (so your other Macs see them), after retrying failed uploads. `--reprocess` also re-runs the pipeline on ones with no transcript. |
+| `ycal recorder backfill [--dry-run]` | Upload local recordings whose finished note never reached Drive (so your other Macs see them). One without a transcript or summary, or part of a merged note, is only listed, with what to do about it. |
 | `ycal voiceprint list` / `status` | 記住講者的聲音: who the voiceprint library knows (and backfill progress). |
 | `ycal voiceprint clear --yes` / `forget <name>` | Delete every voiceprint, or one person's (`me` = your own), on all your Macs. |
 | `ycal voiceprint samples <name>` / `forget-sample <name> <id>` / `restore-sample <name> <id>` | One person's stored voice samples and how alike they are (for `me` also the last ones this Mac did not store because they did not sound like you); delete a single bad one, on all your Macs; put a deleted one back (only on the Mac it was deleted on: the copy is kept there). Reprocessing that meeting on any Mac stores its sample again, unless it is refused. |
 | `ycal voiceprint backfill [--dry-run]` | Compute voiceprints for recent diarized meetings that lack them. Never re-summarises. |
 | `ycal intents [--from --to] [--include-archived]` | Read-only: the intent tree, each intent with the events filed under it (id, title, start/end, hasNote). Default range -30d → +30d. |
-| `ycal recorder rehome <eventId>... [--dry-run]` | Move a meeting's Drive archive to the account that owns the calendar event, then remove the copies other accounts hold. If one of the notes is another Mac's, or it can't be told whose it is, nothing is moved: run it on that Mac. |
+| `ycal recorder rehome <eventId>... [--dry-run]` | Move a meeting's Drive archive to the account that owns the calendar event, then remove the copies other accounts hold. If one of the notes is another Mac's, or it can't be told whose it is, nothing is moved: run it on that Mac. A merged note, or one without a summary, is not moved either; the command says what to do. |
 | `ycal --help` | Full reference. |
 
 ### Flags
@@ -503,13 +503,17 @@ from before that, run:
 
 ```bash
 ycal recorder backfill --dry-run   # what is missing from Drive, and why
-ycal recorder backfill             # upload the ones that have a transcript
-ycal recorder backfill --reprocess # also transcribe + summarize the rest (slow)
+ycal recorder backfill             # upload the finished notes
 ```
+
+A recording without a transcript or summary, or part of a merged note, is left
+alone; the command lists each with what to do (usually *Reprocess* in Notes).
+What it sends is tried once and never goes over another Mac's note: if an upload
+fails, run it again.
 
 The work runs inside yCal, one recording at a time, so the command returns
 right away. Each recording goes to the Google account that owns its calendar
-event; one no signed-in account can see stays pending instead of being
+event; one no signed-in account can see is not sent, instead of being
 guessed (an ad-hoc Meet with no calendar event goes to the first account). An upload never replaces a clearly bigger recording of the same
 meeting already in Drive (a short retake or the other Mac's stray capture).
 When this Mac has a bigger recording of the event, the one Notes shows, even a
