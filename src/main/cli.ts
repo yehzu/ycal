@@ -71,8 +71,7 @@ import { splitter } from './intentSplitRunner';
 import { noteOnlyEvents } from '@shared/noteEvent';
 import { buildIntentsReport, reportIntents } from '@shared/intentsReport';
 import {
-  backfillArchive, planVoiceBackfill, rehomeArchives, startVoiceBackfill, voiceBackfillStatus,
-  type BackfillReport,
+  planVoiceBackfill, startVoiceBackfill, voiceBackfillStatus,
   addToMergedNote, mergedOnAnotherMac, mergeRecordingsCli, unmergeRecordingCli,
   checkPlayback, checkRecorderFfmpeg,
 } from './meetRecorder';
@@ -1947,20 +1946,13 @@ async function cmdRecorderSetup(args: ParsedArgs, io: CliIo): Promise<number> {
 
 async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
   const [action = 'status', ...rest] = args.positional;
-  if (action === 'rehome') {
-    if (rest.length === 0) throw new CliError('usage: ycal recorder rehome <eventId>... [--dry-run]');
-    const dryRun = !!args.flags['dry-run'];
-    const plans = await rehomeArchives(rest, { dryRun });
-    emit(
-      { command: 'recorder', action: 'rehome', dryRun, plans },
-      getFormat(args),
-      () => plans.map((p) => `${p.eventId}: ${p.action}${p.owner ? ` → ${p.owner}` : ''}${p.mergedOn ? ` (the note in ${p.misplacedIn.join(', ')} is a merged one from ${p.mergedOn} — run this there)` : p.action === 'could-not-check' ? ' (Drive did not answer — try again)' : p.misplacedIn.length ? ` (remove from ${p.misplacedIn.join(', ')})` : ''}`).join('\n')
-        + (dryRun ? '' : '\nQueued in the app; see recorder.log (rehome / upload lines).'),
-      io,
-    );
-    return 0;
+  if (action === 'backfill') {
+    throw new CliError('"recorder backfill" was taken out: it could write over another Mac\'s note. To send one recording\'s note to Drive, open it in Notes and choose Reprocess → Reprocess everything. That replaces the note Drive has for the meeting, another Mac\'s too');
   }
-  if (rest.length > 0) throw new CliError('usage: ycal recorder status | ycal recorder setup [--all] | ycal recorder backfill [--dry-run] [--reprocess] | ycal recorder rehome <eventId>... [--dry-run]');
+  if (action === 'rehome') {
+    throw new CliError('"recorder rehome" was taken out: it could delete the only copy of a note. Nothing else moves a note to another account');
+  }
+  if (rest.length > 0) throw new CliError('usage: ycal recorder status | ycal recorder setup [--all]');
   if (action === 'status') {
     const format = getFormat(args);
     await checkRecorderFfmpeg();
@@ -1976,18 +1968,7 @@ async function cmdRecorder(args: ParsedArgs, io: CliIo): Promise<number> {
     return 0;
   }
   if (action === 'setup') return await cmdRecorderSetup(args, io);
-  if (action === 'backfill') {
-    const format = getFormat(args);
-    const report = await backfillArchive({ dryRun: !!args.flags['dry-run'], reprocess: !!args.flags.reprocess });
-    emit(
-      { command: 'recorder', action: 'backfill', dryRun: !!args.flags['dry-run'], ...report },
-      format,
-      () => renderBackfill(report, !!args.flags['dry-run']),
-      io,
-    );
-    return 0;
-  }
-  throw new CliError(`unknown recorder action "${action}" (expected status | setup | backfill)`);
+  throw new CliError(`unknown recorder action "${action}" (expected status | setup)`);
 }
 
 // ---------- 記住講者的聲音: `ycal voiceprint` ----------
@@ -2187,21 +2168,6 @@ async function cmdIntentsSplit(args: ParsedArgs, io: CliIo): Promise<number> {
   return meetings.some((m) => m.result === 'failed') ? 1 : 0;
 }
 
-function renderBackfill(r: BackfillReport, dryRun: boolean): string {
-  const verb = dryRun ? 'would upload' : 'queued for upload (see recorder.log)';
-  const lines = [
-    `${r.missing} local recording(s) have no Drive archive in any account.`,
-    `  ${verb}: ${r.uploaded.length} (had a transcript)`,
-    `  need reprocessing: ${r.needsReprocess.length} (no transcript)${r.reprocessQueued ? ` — ${r.reprocessQueued} queued in the app, one at a time` : ''}`,
-    `  ignored (< 1 MB, fragments): ${r.ignoredTiny}`,
-  ];
-  if (r.needsReprocess.length > 0 && !r.reprocessQueued) {
-    lines.push('', 'Run with --reprocess to transcribe + summarize those (whisper; can take hours):');
-    for (const n of r.needsReprocess) lines.push(`  ${n}`);
-  }
-  return lines.join('\n');
-}
-
 function helpText(version: string): string {
   return `yCal CLI ${version} — read your Google Calendar from the terminal.
 
@@ -2368,19 +2334,6 @@ COMMANDS
                             Flag: --all  (first brew-install ffmpeg /
                             whisper-cpp and download the model, like the
                             Settings "Install" button)
-  recorder backfill         Upload local recordings that never reached Drive
-                            (a failed summary or upload used to strand them),
-                            after retrying failed uploads. Flags: --dry-run
-                            (report only), --reprocess (also queue recordings
-                            with no transcript through the full pipeline,
-                            serially, inside the app).
-  recorder rehome <eventId>...
-                            Move an event's Drive archive to the account that
-                            owns the event (re-upload the local recording
-                            there, then delete other accounts' copies).
-                            A copy that is another Mac's merged note is never
-                            deleted: run this on the Mac that merged.
-                            Flag: --dry-run.
 
 CALENDAR FILTERING
   By default, events commands mirror the GUI agenda:

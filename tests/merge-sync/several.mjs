@@ -8,7 +8,7 @@
 // only looks. Files on Drive say which Mac wrote them (`mac-A`).
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { AR, M, MR, N, OV, REC, USERDATA, at, body, cleanup, drive, mergeInto, mergePlain, names, on, own, pendings, reset, retry, rowIds, rows, signed, sync, take, time } from './macs.mjs';
+import { AR, CLI, M, MR, N, OV, REC, USERDATA, at, body, cleanup, drive, mergeInto, mergePlain, names, on, own, pendings, reset, retry, rowIds, rows, signed, sync, take, time } from './macs.mjs';
 
 let pass = 0, fail = 0;
 const check = (name, ok, got) => { if (ok) { pass++; console.log(`ok       ${name}`); } else { fail++; console.error(`FAIL     ${name}\n  got ${JSON.stringify(got)}`); } };
@@ -455,21 +455,10 @@ for (const same of [true, false]) {
   on('A'); await sync(); await retry(); const u = await undo('cal'); await sync(); on('B'); await sync(); await retry();
   check(`${same ? 'two Macs with one name' : 'two Macs'}: unmerging on one leaves the other's merged note on Drive`, r.ok && q.ok && was === 'meet-c,meet-d' && u.ok && joined() === was && (await seenByC()) === 'cal,meet-a,meet-b', { r: r.text, q: q.text, u, was, there: joined() });
 }
-for (const how of ['merged on A', 'A uploads it meanwhile', 'offline', 'its own', 'nobody merged']) {
-  // `ycal recorder rehome` on B: the event is acct2's, a copy is in acct
-  reset(); signed.A = signed.B = signed.C = ['acct', 'acct2']; const there = (a) => body(a === 'acct' ? 'meet__cal.transcript.txt' : `${a}|meet__cal.transcript.txt`), late = how === 'A uploads it meanwhile';
-  const mergeOn = async (m) => { on(m); const s = [take('1000', 'meet-a'), take('1100', 'meet-b')]; await retry(); await mergeInto(s, 'cal', 'acct'); await settle(); await sync(); };
-  if (how === 'its own') await mergeOn('B'); else if (how !== 'nobody merged') await mergeOn('A');
-  const files = [...drive].filter(([n]) => n.startsWith('meet__cal.') || n.startsWith('note-merge.cal.'));
-  on('B'); if (how !== 'its own') take('1001', 'cal', { size: 9000, pending: false });
-  if (late || how === 'nobody merged') { for (const [n] of files) drive.delete(n); await AR.uploadMeetingArtifacts({ eventId: 'cal', title: 'Club', accountId: 'acct', startedAt: at('10:01'), audioFile: audioOf('cal'), transcriptFile: audioOf('cal').replace('.m4a', '.transcript.txt'), summaryFile: audioOf('cal').replace('.m4a', '.summary.md'), uploadAudio: false }); }
-  drive.owner = () => 'acct2'; let swapped = false;
-  drive.after = (n) => { if (late && !swapped && n === 'meet__cal.meta.json' && drive.has('acct2|meet__cal.meta.json')) { swapped = true; for (const [k, v] of files) drive.set(k, v); } };
-  if (how === 'offline') drive.hook = (op, n) => { if (op === 'read' && n === 'meet__cal.transcript.txt') throw new Error('timeout'); };
-  const [plan] = await MR.rehomeArchives(['cal']); await settle(); await settle(); drive.hook = drive.after = null; delete drive.owner;
-  const kept = there('acct').startsWith('[merged'), moved = there('acct2') !== '(none)';
-  check(`rehome, ${how}: ${how === 'its own' || how === 'nobody merged' ? 'moved as before' : 'the other Mac\'s merged note is not deleted'}`, how === 'its own' || how === 'nobody merged' ? plan.action === 'move' && moved && there('acct') === '(none)'
-    : late ? swapped && plan.action === 'move' && moved && kept : kept && !moved && plan.action === (how === 'offline' ? 'could-not-check' : 'merged-elsewhere') && (how === 'offline' || plan.mergedOn === 'mac-A'), { plan, acct: there('acct').slice(0, 60), acct2: there('acct2').slice(0, 60), swapped });
+for (const cmd of ['backfill', 'backfill --reprocess', 'rehome cal']) {
+  reset(); on('B'); take('1001', 'cal', { size: 2_000_000, pending: false }); let err = '';
+  const code = await CLI.runCli(['recorder', ...cmd.split(' ')], { write() {} }, { write: (x) => { err += x; } }); await settle();
+  check(`ycal recorder ${cmd}: taken out, says so, sends nothing`, code !== 0 && /taken out/.test(err) && (cmd.startsWith('rehome') ? /only copy/ : /Reprocess everything/).test(err) && drive.calls.length === 0, { code, err });
 }
 
 cleanup();

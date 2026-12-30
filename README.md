@@ -250,13 +250,11 @@ For dev work, `npm run ycal -- <args>` runs the CLI from the freshly built sourc
 | `ycal config list [prefix]` / `get <key>` / `set <key> <value>` | Read and change Settings-window prefs without opening Settings. See "Settings and the recording setup". |
 | `ycal recorder status` | Recording-pipeline readiness (ffmpeg, whisper, model, tap, scripts, diarize venv + its transformers commit). |
 | `ycal recorder setup [--all]` | Build / upgrade the diarize venv — the Settings "Setup/Upgrade diarize venv" button. `--all` first installs ffmpeg / whisper-cpp and the model. |
-| `ycal recorder backfill [--dry-run] [--reprocess]` | Upload local recordings that never reached Drive (so your other Macs see them), after retrying failed uploads. `--reprocess` also re-runs the pipeline on ones with no transcript. |
 | `ycal voiceprint list` / `status` | 記住講者的聲音: who the voiceprint library knows (and backfill progress). |
 | `ycal voiceprint clear --yes` / `forget <name>` | Delete every voiceprint, or one person's (`me` = your own), on all your Macs. |
 | `ycal voiceprint samples <name>` / `forget-sample <name> <id>` / `restore-sample <name> <id>` | One person's stored voice samples and how alike they are (for `me` also the last ones this Mac did not store because they did not sound like you); delete a single bad one, on all your Macs; put a deleted one back (only on the Mac it was deleted on: the copy is kept there). Reprocessing that meeting on any Mac stores its sample again, unless it is refused. |
 | `ycal voiceprint backfill [--dry-run]` | Compute voiceprints for recent diarized meetings that lack them. Never re-summarises. |
 | `ycal intents [--from --to] [--include-archived]` | Read-only: the intent tree, each intent with the events filed under it (id, title, start/end, hasNote). Default range -30d → +30d. |
-| `ycal recorder rehome <eventId>... [--dry-run]` | Move a meeting's Drive archive to the account that owns the calendar event, then remove the copies other accounts hold. A copy that is a merged note from another Mac stays, and nothing is moved: run it on the Mac that merged. |
 | `ycal --help` | Full reference. |
 
 ### Flags
@@ -498,17 +496,10 @@ the setup inside yCal.
 
 A recording reaches your other Macs through the Google Drive archive. Uploads
 that fail are retried every 30 minutes, and every outcome is logged in
-`~/Library/Logs/yCal/recorder.log` (`upload(…)` lines). To repair recordings
-from before that, run:
+`~/Library/Logs/yCal/recorder.log` (`upload(…)` lines). One that has no
+transcript is made and sent by *Reprocess → Reprocess everything* in Notes.
 
-```bash
-ycal recorder backfill --dry-run   # what is missing from Drive, and why
-ycal recorder backfill             # upload the ones that have a transcript
-ycal recorder backfill --reprocess # also transcribe + summarize the rest (slow)
-```
-
-The work runs inside yCal, one recording at a time, so the command returns
-right away. Each recording goes to the Google account that owns its calendar
+Each recording goes to the Google account that owns its calendar
 event; one no signed-in account can see stays pending instead of being
 guessed (an ad-hoc Meet with no calendar event goes to the first account). An upload never replaces a clearly bigger recording of the same
 meeting already in Drive (a short retake or the other Mac's stray capture).
