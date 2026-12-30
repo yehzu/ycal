@@ -307,7 +307,7 @@ export async function diagnoseDetection() { return {}; }
 export function extractMeetCode(url) { return meetCodeOf(url); }
 export async function probeMeetCodeOpen() { return false; }
 export async function probeRoomTabs() { return globalThis.__tabs; }
-export async function probeMeetWindowTitles() { return globalThis.__windows ? { titles: globalThis.__windows } : { titles: null, failed: 'the windows of Some App could not be read (-1719)' }; }
+export async function firefoxSaysClosed() { return false; } export async function probeMeetWindowTitles() { return globalThis.__windows ? { titles: globalThis.__windows } : { titles: null, failed: 'the windows of Some App could not be read (-1719)' }; }
 globalThis.__set = (s) => { current = { lastProbedAt: Date.now(), roomCode: null, roomTab: null, ...s }; };
 globalThis.__fire = (s) => { globalThis.__set(s); for (const cb of subs) cb(current); };
 `),

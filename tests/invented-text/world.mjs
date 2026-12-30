@@ -77,7 +77,7 @@ import { meetCodeOf } from ${JSON.stringify(path.join(ROOT, 'src/shared/roomMode
 export const getMeetSignal = () => ({ inMeet: false, title: null, source: null, lastProbedAt: 0 });
 export const onMeetChange = () => () => {}; export const startMeetDetector = () => {}; export const stopMeetDetector = () => {};
 export const diagnoseDetection = async () => ({}); export const extractMeetCode = (u) => meetCodeOf(u);
-export const probeMeetCodeOpen = async () => false; export const probeRoomTabs = async () => null; export const probeMeetWindowTitles = async () => null;
+export const probeMeetCodeOpen = async () => false; export const probeRoomTabs = async () => null; export const firefoxSaysClosed = async () => false; export const probeMeetWindowTitles = async () => null;
 `);
   fs.writeFileSync(path.join(stub, 'calendar.mjs'), `
 export const listAccountSummaries = () => [{ id: 'acc-1', email: 'me@example.test', name: 'Me', picture: null }];

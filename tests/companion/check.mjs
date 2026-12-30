@@ -48,47 +48,47 @@ const SCENARIOS = {
   },
   comesBack: {
     name: '…the tab back in front instead: that is an answer, the question gone and not put again',
-    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { on: 'meet' }, true, { asks: 0 }], [40, { on: 'docs' }, true, { asks: 0 }]], starts: ['ev'], stops: [],
+    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { on: 'meet' }, true, { asks: 0 }], [40, { on: 'docs' }, true, { asks: 0 }]], starts: ['ev'], stops: [],
   },
   saysNo: {
     name: '…answered no: stops, and nothing asks again',
-    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'skip' }, false, { asks: 0 }], [25, { on: 'meet' }, false, { asks: 0 }]], starts: ['ev'], stops: [DECLINED],
+    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'skip' }, false, { asks: 0 }], [25, { on: 'meet' }, false, { asks: 0 }]], starts: ['ev'], stops: [DECLINED],
   },
   saysNoInNext: {
     name: '…answered no from inside the next call: that one is recorded',
-    twin: true, steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [14.3, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 1 }], [17, { click: 'skip' }, true, { asks: 0 }]], starts: ['ev', 'nx'], stops: [DECLINED],
+    twin: true, steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [14.3, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 1 }], [17, { click: 'skip' }, true, { asks: 0 }]], starts: ['ev', 'nx'], stops: [DECLINED],
   },
   saysNoThenNext: {
     name: '…answered no, and the next call joined a minute later: recorded at once, without the usual pause',
-    twin: true, steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'skip' }, false], [16, {}, false], [17, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 0 }]], starts: ['ev', 'nx'], stops: [DECLINED],
+    twin: true, steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'skip' }, false], [16, {}, false], [17, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 0 }]], starts: ['ev', 'nx'], stops: [DECLINED],
   },
   muteWhileAsked: {
     name: '…Zen\'s file unreadable while the question is up: it still runs out',
-    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [16, { file: 'gone' }, true, { asks: 1 }], [20, {}, false]], starts: ['ev'], stops: [UNANSWERED],
+    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [16, { file: 'gone' }, true, { asks: 1 }], [20, {}, false]], starts: ['ev'], stops: [UNANSWERED],
   },
   saysNoEarly: {
     name: '…answered no before the meeting begins, joined twenty minutes early: not asked once it runs, nor recorded',
-    startsIn: 20, steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'skip' }, false, { asks: 0 }], [27, {}, false, { asks: 0 }], [30, { on: 'meet' }, false, { asks: 0 }]], starts: ['ev'], stops: [DECLINED],
+    startsIn: 20, steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'skip' }, false, { asks: 0 }], [27, {}, false, { asks: 0 }], [30, { on: 'meet' }, false, { asks: 0 }]], starts: ['ev'], stops: [DECLINED],
   },
   unansweredInNext: {
     name: '…unanswered, in another call by then that no event names: its time runs out all the same, and that call is recorded',
-    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 1 }], [19, {}, true, { asks: 0 }]], starts: ['ev', 'meet'], stops: [UNANSWERED],
+    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { tabs: ['meet', 'next'], on: 'next', mic: true }, true, { asks: 1 }], [19, {}, true, { asks: 0 }]], starts: ['ev', 'meet'], stops: [UNANSWERED],
   },
   byNote: {
     name: '…no window opens: a notification asks, and its yes keeps recording',
-    window: 'none', steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'start' }, true, { asks: 0 }], [30, {}, true, { asks: 0 }]], starts: ['ev'], stops: [],
+    window: 'none', steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'start' }, true, { asks: 0 }], [30, {}, true, { asks: 0 }]], starts: ['ev'], stops: [],
   },
   byNoteBack: {
     name: '…withdrawn when the tab is back in front',
-    window: 'none', steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { on: 'meet' }, true, { asks: 0 }]], starts: ['ev'], stops: [],
+    window: 'none', steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [15, { on: 'meet' }, true, { asks: 0 }]], starts: ['ev'], stops: [],
   },
   lockedThen: {
     name: 'the Mac locked at the second look: stops, as before',
-    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [11, { idle: 'locked' }, true], [14, {}, false, { asks: 0 }]], starts: ['ev'], stops: ['room-handover-unconfirmed'],
+    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [11, { idle: 'locked' }, true], [14, {}, false, { asks: 0 }]], starts: ['ev'], stops: ['room-handover-unconfirmed'],
   },
   closesIt: {
     name: '…the tab closed instead: stops, the question gone',
-    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [13, {}, true, { asks: 1 }], [16, { tabs: ['docs'] }, false, { asks: 0 }]], starts: ['ev'], stops: [GONE],
+    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [13, {}, true, { asks: 1 }], [16, { tabs: ['docs'] }, false, { asks: 0 }]], starts: ['ev'], stops: [GONE],
   },
   askedAlready: {
     name: '…in an event asked about before it was joined: "still there?" all the same; unanswered, "record?" once more, and Start records',
@@ -97,23 +97,23 @@ const SCENARIOS = {
   },
   relaunched: {
     name: '…yCal gone and back with the question up: adopted, asked again, and kept on yes',
-    steps: [JOINED, [1, { mic: false }, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [16, { relaunch: true }, true, { asks: 1 }], [19, {}, true, { asks: 1 }], [19.5, { click: 'start' }, true, { asks: 0 }], [35, {}, true, { asks: 0 }]], starts: ['ev'], stops: [],
+    steps: [JOINED, [1, { mic: false }, true], [4, {}, true], [6, { on: 'docs' }, true], [14, {}, true, { asks: 1 }], [16, { relaunch: true }, true, { asks: 1 }], [18.7, {}, true, { asks: 1 }], [18.8, { click: 'start' }, true, { asks: 0 }], [35, {}, true, { asks: 0 }]], starts: ['ev'], stops: [],
   },
   chromeNotes: {
     name: 'Chrome, notes in front at the second look: the same question, still recording; unanswered, stops',
-    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true }, true], [1, { mic: false }, true], [6, { chrome: 'behind' }, true, { asks: 0 }], [14, {}, true, { asks: 1 }], [20, {}, false]], starts: ['ev'], stops: [UNANSWERED],
+    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true }, true], [1, { mic: false }, true], [4, {}, true], [6, { chrome: 'behind' }, true, { asks: 0 }], [14, {}, true, { asks: 1 }], [20, {}, false]], starts: ['ev'], stops: [UNANSWERED],
   },
   chromeZenMute: {
     name: '…also while Zen is running and can\'t be read',
-    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true, file: 'gone' }, true], [1, { mic: false }, true], [6, { chrome: 'behind' }, true], [14, {}, true, { asks: 1 }], [20, {}, false]], starts: ['ev'], stops: [UNANSWERED],
+    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true, file: 'gone' }, true], [1, { mic: false }, true], [4, {}, true], [6, { chrome: 'behind' }, true], [14, {}, true, { asks: 1 }], [20, {}, false]], starts: ['ev'], stops: [UNANSWERED],
   },
   chromeSlow: {
     name: '…but Chrome not saying which tab is in front is unknown: goes on, nothing asks',
-    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true }, true], [1, { mic: false }, true], [6, { slowTabs: true }, true], [30, {}, true, { asks: 0 }]], starts: ['ev'], stops: [],
+    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true }, true], [1, { mic: false }, true], [4, {}, true], [6, { slowTabs: true }, true], [30, {}, true, { asks: 0 }]], starts: ['ev'], stops: [],
   },
   chromeYes: {
     name: '…answered yes: goes on',
-    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true }, true], [1, { mic: false }, true], [6, { chrome: 'behind' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'start' }, true, { asks: 0 }], [35, {}, true, { asks: 0 }]], starts: ['ev'], stops: [],
+    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true }, true], [1, { mic: false }, true], [4, {}, true], [6, { chrome: 'behind' }, true], [14, {}, true, { asks: 1 }], [15, { click: 'start' }, true, { asks: 0 }], [35, {}, true, { asks: 0 }]], starts: ['ev'], stops: [],
   },
   toTheEnd: {
     name: '…and past the event\'s end while the tab is open',
@@ -197,8 +197,8 @@ const SCENARIOS = {
     noEvent: true, steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true }, true], [2, { mic: false, chrome: 'behind' }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [12, {}, true, { asks: 0 }], [16, { chrome: '' }, false, { asks: 0 }]], starts: ['meet'], stops: [GONE],
   },
   chromeAlone: {
-    name: 'Chrome with neither Zen nor Firefox running: not taken for closed; asks, and goes on until the tab is closed',
-    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true, quit: true }, true], [2, { mic: false, chrome: 'behind' }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [20, {}, true, { asks: 0 }], [24, { chrome: '' }, false, { asks: 0 }]], starts: ['ev'], stops: [GONE],
+    name: 'Chrome with neither Zen nor Firefox running: not taken for closed; asks, and goes on until the tab is closed; then "record?", as before',
+    steps: [[0, { chrome: 'meet', app: 'Google Chrome', mic: true, quit: true }, true], [2, { mic: false, chrome: 'behind' }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [20, {}, true, { asks: 0 }], [24, { chrome: '' }, false, { asks: 1 }]], starts: ['ev'], stops: [GONE],
   },
   adHocChromeAlone: {
     name: '…and without a calendar event',

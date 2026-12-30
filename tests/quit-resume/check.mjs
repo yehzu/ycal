@@ -184,7 +184,7 @@ export async function diagnoseDetection() { return {}; }
 export function extractMeetCode(url) { return meetCodeOf(url); }
 export async function probeMeetCodeOpen() { return false; }
 export async function probeRoomTabs() { return null; }
-export async function probeMeetWindowTitles() { return null; }
+export async function firefoxSaysClosed() { return false; } export async function probeMeetWindowTitles() { return null; }
 globalThis.__fireSignal = (s) => { current = { lastProbedAt: Date.now(), ...s }; for (const cb of subs) cb(current); };
 `);
   const now = Date.now();

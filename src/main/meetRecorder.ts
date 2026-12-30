@@ -1898,7 +1898,10 @@ async function handleMeetSignal(
     const sinceStop = Date.now() - lastActiveMeetStopAt;
     const roomNow = signalCode ?? signal.fileRoom;
     const nextMeeting = pauseOnlyFor !== null && signal.micInCall === true && !!roomNow && roomNow !== pauseOnlyFor;
-    if (lastActiveMeetStopAt > 0 && sinceStop < ACTIVE_MEET_COOLDOWN_MS && !nextMeeting) {
+    const inPause = lastActiveMeetStopAt > 0 && sinceStop < ACTIVE_MEET_COOLDOWN_MS;
+    // Known to be another room than the one just left: not that one's event again.
+    if (inPause && nextMeeting) handOffCode ??= roomNow;
+    if (inPause && !nextMeeting) {
       logMeetSkip(meetKey, 'cooldown', `${Math.round(sinceStop / 1000)}s of ${ACTIVE_MEET_COOLDOWN_MS / 1000}s since the last stop. room=${signalCode ?? 'n/a'}`);
       return;
     }
