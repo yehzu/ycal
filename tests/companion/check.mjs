@@ -30,11 +30,13 @@ const LEFT = 'inMeet-false-mic-released', EARLY = 'mic-released-early', GONE = '
 // step: [until minute, what changes at its beginning, recording at its end?, { asks }]
 // What changes carries over to the next step:
 //   tabs — Zen's tabs ('meet', 'next', 'docs'); on — the one in front; app — the frontmost app
+//   called — the Meet window's title; beside — it has a window of its own, behind
 //   mic — a browser holds it; file — the session file: 'ok', 'broken', 'locked', 'gone'
 //   chrome — the room of a Chrome tab in front ('' = none; not running unless given)
 //   stop — stopped by hand; off — auto-record switched off
 //   sleep — the Mac sleeps and wakes
-//   click — answer the question. asks — how many are on screen at the step's end.
+//   late — the clock already there, nothing looked at since
+//   click — answer the first question. asks — how many are on screen at the step's end.
 const JOINED = [0, { tabs: ['docs', 'meet'], on: 'meet', mic: true }, true];
 const SCENARIOS = {
   companion: {
@@ -89,6 +91,32 @@ const SCENARIOS = {
     name: 'auto-record switched off while the question is up: gone',
     steps: [[5, {}, false, { asks: 1 }], [8, { off: true }, false, { asks: 0 }]], starts: [], stops: [],
   },
+  // Calendar mode, "ask before starting": the same window, its own rules.
+  askTwo: {
+    name: 'calendar mode, two meetings at once: two questions, not on top of each other; Start on the second beside the first recording is refused, once',
+    calendar: true, twin: true, steps: [[1, {}, false, { asks: 2 }], [2, { click: 'start' }, true, { asks: 1 }], [3, { click: 'start' }, true, { asks: 0 }], [8, {}, true, { asks: 0 }]],
+    starts: ['ev'], stops: [],
+  },
+  askLate: {
+    name: 'calendar mode, Start pressed just after the meeting is over: nothing recorded',
+    calendar: true, steps: [[1, {}, false, { asks: 1 }], [59, {}, false, { asks: 1 }], [63, { late: 60.1, click: 'start' }, false, { asks: 0 }]], starts: [], stops: [],
+  },
+  noteJoined: {
+    name: 'no window opens, so a notification asks: withdrawn when the meeting is recorded',
+    window: 'none', steps: [[5, {}, false, { asks: 1 }], [6, { tabs: ['meet'], on: 'meet', mic: true }, true, { asks: 0 }]], starts: ['ev'], stops: [],
+  },
+  noteOver: {
+    name: '…and when the meeting is over, the window having failed only while loading',
+    window: 'fails', steps: [[5, {}, false, { asks: 1 }], [63, {}, false, { asks: 0 }]], starts: [], stops: [],
+  },
+  noteOverCalendar: {
+    name: '…in calendar mode too',
+    calendar: true, window: 'none', steps: [[1, {}, false, { asks: 1 }], [63, {}, false, { asks: 0 }]], starts: [], stops: [],
+  },
+  noteOff: {
+    name: '…and when auto-record is switched off',
+    window: 'fails', steps: [[5, {}, false, { asks: 1 }], [8, { off: true }, false, { asks: 0 }]], starts: [], stops: [],
+  },
   nextOpen: {
     name: 'the next meeting\'s tab open behind: this one is recorded; a tab left behind another app since before does not start one',
     steps: [[1, { tabs: ['meet', 'next'], on: 'meet', app: 'Slack' }, false], [2, { app: 'zen' }, true], [20, {}, true]], starts: ['ev'], stops: [],
@@ -105,6 +133,12 @@ const SCENARIOS = {
     name: 'the same, then straight into the next meeting with the mic held: a recording of its own',
     next: true, steps: [[1, { tabs: ['meet'], on: 'meet' }, false], [3, {}, true], [6, { mic: true }, true], [60, {}, true], [66, { tabs: ['next'], on: 'next' }, true]],
     starts: ['ev', 'nx'], stops: ['meet-room-changed'],
+  },
+  thenBeside: {
+    name: 'the same under another name than the calendar\'s, running over with its window still there beside the next meeting\'s: not cut',
+    next: true, steps: [[1, { tabs: ['meet'], on: 'meet', called: 'Meet - Old name' }, false], [3, {}, true], [6, { mic: true }, true], [60, {}, true],
+      [66, { tabs: ['meet', 'next'], on: 'next', beside: true }, true]],
+    starts: ['ev'], stops: [],
   },
   askSleep: {
     name: 'the Mac asleep and awake again with the question up: still there',
@@ -252,7 +286,7 @@ async function child(sc) {
   for (const d of [USERDATA, REC, STATE, path.join(HOME, '.ycal', 'bin'), BIN, STUB, BACKUPS]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
   fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: {
-    autoRecordMeetings: true, recordingTrigger: 'activeMeet', recordingUploadAudio: false, calVisible: { 'acc-1|cal-1': true },
+    autoRecordMeetings: true, recordingTrigger: SCENARIOS[sc].calendar ? 'calendar' : 'activeMeet', recordingConfirmBeforeStart: true, recordingUploadAudio: false, calVisible: { 'acc-1|cal-1': true },
     recorderContinuous: { graceSplit: true },
   } }));
   const script = (file, body) => fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -289,7 +323,7 @@ exit 0`);
   *'application "Arc"'*) echo "Application isn't running. (-600)" >&2; exit 1 ;;
   *'frontmost is true'*) cat '${FRONT}' ;;
   *'whose name is "zen"'*) [ "$(cat '${FRONT}')" = zen ] && echo true || echo false; cat '${TITLE}' ;;
-  *'yes:title:'*) t=$(cat '${TITLE}'); case "$t" in 'Meet - '*) echo "yes:title:$t" ;; *) echo no ;; esac ;;
+  *'yes:title:'*) t=$(head -1 '${TITLE}'); case "$t" in 'Meet - '*) echo "yes:title:$t" ;; *) echo no ;; esac ;;
   *) cat '${TITLE}' ;;
 esac`);
 
@@ -300,6 +334,7 @@ esac`);
     status: 'confirmed', eventType: 'default', rsvp: 'accepted', meetUrl: `https://meet.google.com/${ROOM}`,
     attendees: [{ email: 'other@example.test', rsvp: 'accepted' }],
   }];
+  if (SCENARIOS[sc].twin) events.push({ ...events[0], id: 'nx', title: 'Beta weekly', meetUrl: URLS.next });
   if (SCENARIOS[sc].next) {
     events.push({ ...events[0], id: 'nx', title: 'Beta weekly', start: events[0].end, end: new Date(now + 120 * MIN).toISOString(), meetUrl: URLS.next });
   }
@@ -307,17 +342,23 @@ esac`);
   const electron = stub('electron.mjs', `
 const noop = () => {};
 export const app = { getPath: () => ${JSON.stringify(USERDATA)}, getVersion: () => '0.0.0-test', isPackaged: false, on: noop, whenReady: () => Promise.resolve(), getName: () => 'yCal' };
-export class Notification { show() {} on() {} close() {} static isSupported() { return true; } }
+const shown = globalThis.__asks = new Set();
+export class Notification {
+  static isSupported() { return true; }
+  constructor(o) { this.asks = o.actions?.[0]?.text === 'Start'; }
+  show() { if (this.asks) shown.add(this); }
+  on() {}
+  close() { shown.delete(this); }
+}
 export const powerSaveBlocker = { start: () => 1, stop: noop, isStarted: () => false };
 export const powerMonitor = { on: (n, f) => { (globalThis.__power ??= {})[n] = f; }, getSystemIdleState: () => 'active', getSystemIdleTime: () => 0 };
 export const shell = { openPath: async () => '', openExternal: async () => {} };
 export const screen = { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1000, height: 800 } }) };
-const shown = globalThis.__asks = new Set();
 export class BrowserWindow {
   static getAllWindows() { return []; }
-  constructor() { const on = this.handlers = {}; this.webContents = { on: (n, f) => { on[n] = f; }, setWindowOpenHandler: noop }; }
+  constructor(o) { if (${JSON.stringify(SCENARIOS[sc].window ?? '')} === 'none') throw new Error('no window'); this.y = o.y; const on = this.handlers = {}; this.webContents = { on: (n, f) => { on[n] = f; }, setWindowOpenHandler: noop }; }
   setAlwaysOnTop() {} setVisibleOnAllWorkspaces() {} setContentProtection() {} on() {}
-  async loadURL(u) { this.page = decodeURIComponent(u); }
+  async loadURL(u) { if (${JSON.stringify(SCENARIOS[sc].window ?? '')} === 'fails') throw new Error('no page'); this.page = decodeURIComponent(u); }
   showInactive() { shown.add(this); }
   isDestroyed() { return !!this.gone; }
   destroy() { this.gone = true; shown.delete(this); }
@@ -374,11 +415,11 @@ export function findEventAccount() { return 'acc-1'; }
   const LOG = path.join(HOME, 'Library', 'Logs', 'yCal', 'recorder.log');
   const log = () => { try { return fs.readFileSync(LOG, 'utf8').split('\n'); } catch { return []; } };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const zen = { tabs: ['docs'], on: 'docs', mic: false, app: 'zen', file: 'ok' };
+  const zen = { tabs: ['docs'], on: 'docs', mic: false, app: 'zen', file: 'ok', called: 'Meet - Alpha weekly' };
   let writes = 0;
   const apply = () => {
     globalThis.__mic = zen.mic;
-    fs.writeFileSync(TITLE, { meet: 'Meet - Alpha weekly', next: 'Meet - Beta weekly' }[zen.on] ?? 'Secret page');
+    fs.writeFileSync(TITLE, ({ meet: zen.called, next: 'Meet - Beta weekly' }[zen.on] ?? 'Secret page') + (zen.beside ? `\n${zen.called}` : ''));
     fs.writeFileSync(FRONT, zen.app);
     if (zen.chrome !== undefined) fs.writeFileSync(CHROME, zen.chrome && URLS[zen.chrome]);
     const f = path.join(BACKUPS, 'recovery.jsonlz4');
@@ -392,12 +433,13 @@ export function findEventAccount() { return 'acc-1'; }
   const live = () => MR.listRecordings().some((x) => x.state === 'recording' && x.audioFile);
   const seen = [];
   let at = null;
-  for (const [min, { click, stop, off, sleep: nap, ...change }, want] of SCENARIOS[sc].steps) {
+  for (const [min, { click, late, stop, off, sleep: nap, ...change }, want] of SCENARIOS[sc].steps) {
     Object.assign(zen, change);
     apply();
     if (nap) { globalThis.__power.suspend(); globalThis.__power.resume(); }
     if (stop) await MR.stopRecordingManual('ev');
     if (off) MR.setUiSettings({ autoRecordMeetings: false });
+    if (late) { at = late * MIN; ahead = at; }
     if (click) [...globalThis.__asks][0]?.click(click);
     // Every 10 s for the first four minutes, as in a call; then by the minute.
     const to = min * MIN;
@@ -413,7 +455,9 @@ export function findEventAccount() { return 'acc-1'; }
     }
     for (let n = 0; n < 60 && live() !== want; n++) await sleep(30);
     await sleep(150);   // …and it stays so
-    seen.push([live(), globalThis.__asks.size]);
+    const places = [...globalThis.__asks].map((w) => w.y).filter((y) => y !== undefined);
+    // On top of each other counts as one: only that many can be answered.
+    seen.push([live(), globalThis.__asks.size - (places.length - new Set(places).size)]);
     at = to;
   }
   const lines = log();

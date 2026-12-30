@@ -1731,7 +1731,11 @@ async function handleMeetSignal(
       info.handoverAt = undefined;
       s.room = undefined;
       // Zen / Firefox: from here on only a title can say the call moved on.
-      if (!signalCode) roomUnconfirmed.add(s.eventId);
+      // The one it has now is this meeting's, whatever the calendar calls it.
+      if (!signalCode) {
+        roomUnconfirmed.add(s.eventId);
+        activeMeetKeysByEventId.set(s.eventId, [...new Set([...(activeMeetKeysByEventId.get(s.eventId) ?? []), ...startKeys])]);
+      }
       roomTabGoneSince.delete(s.eventId);
       persistRecordingMeta(s);
       rlog(`${info.origin} session ${s.eventId} — browser has held the mic in room ${s.meetCode} for the debounce, now following the mic`);
