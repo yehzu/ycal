@@ -197,6 +197,17 @@ for (const [name, away] of [['its sign-in expired', () => { w.fails = { work: EX
 {
   world();
   const t = take();
+  await send(t);
+  set('');
+  await MR.resummarizeRecording(t.eventId, `${t.b}.m4a`, 'Talk');
+  const text = String(w.drives.work.get(`meet__${t.eventId}.summary.md`)?.body);
+  check('the setting cleared, then a note in that account summarized again: updated there, no copy in the first', where(t) === 'work' && text === 'a new summary\n' && !w.drives.home?.size, { at: where(t), text });
+  const u = take();
+  check('…a new recording goes to the first account', await send(u) === 'home', where(u));
+}
+{
+  world();
+  const t = take();
   w.full = 'work';
   const none = await send(t);
   Object.assign(w, { full: null, fails: { work: EXPIRED } });
