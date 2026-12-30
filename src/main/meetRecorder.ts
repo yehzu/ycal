@@ -4868,9 +4868,9 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     }
     if (res.otherWriter) throw new Error(OTHER_WRITER);   // what is there now is not ours to complete
     // Push the structured note.json sidecar (the Notes view's source of
-    // truth) alongside the trio when post-meet.sh emitted one. Best-effort
-    // — a missing or unreadable note.json just means the Notes view falls
-    // back to parsing summary.md on this + other Macs. It goes with
+    // truth) alongside the trio when post-meet.sh emitted one (none, or
+    // an unreadable one, just means the Notes view falls
+    // back to parsing summary.md on this + other Macs). It goes with
     // the transcript: when ours didn't get through, the one there may be another
     // Mac's, and note.json would sit beside it. The retry sends all of it.
     const noteFile = input.audioFile.replace(/\.m4a$/, '.note.json');
@@ -4880,9 +4880,9 @@ async function sendArtifacts(input: UploadArtifactsInput): Promise<Array<'audio'
     if (!transcriptIsUp) {
       // Left to the retry.
     } else if (fs.existsSync(noteFile)) {
-      await uploadMeetingNoteSidecar(input.eventId, accountId, fs.readFileSync(noteFile, 'utf-8'));
+      await uploadMeetingNoteSidecar(input.eventId, accountId, fs.readFileSync(noteFile, 'utf-8'));   // throws → pending, tried again
     } else if (res.uploaded.summary) {
-      await removeMeetingNoteSidecar(input.eventId, accountId);   // throws → pending, tried again
+      await removeMeetingNoteSidecar(input.eventId, accountId);   // likewise
     } else if (!input.summaryFile && awaitsOwnSummary(input.audioFile)) {
       // Unmerged, no summary of its own yet: the one there is the whole meeting's.
       await removeMeetingSummary(input.eventId, accountId);       // likewise
