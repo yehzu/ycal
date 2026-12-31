@@ -51,7 +51,7 @@ const check = (name, got, want) => {
 
 const EVENT = 'ev_20261221T080000Z';
 const START = Date.UTC(2026, 11, 21, 8, 0, 0);
-const DRIVE_META = { eventId: EVENT, title: 'EPD Weekly Biz Review', startedAt: START, endsAt: START + 3600_000,
+const DRIVE_META = { eventId: EVENT, title: 'Garden Weekly Plan Review', startedAt: START, endsAt: START + 3600_000,
   accountId: 'acct', origin: 'meet-recording' };
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-note-meta-'));
 const localDate = (ms) => { const d = new Date(ms); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
@@ -79,7 +79,7 @@ function stub(o = {}) {
 {
   const calls = stub();
   const n = await N.getNote(EVENT, 'acct');
-  check('Drive-only, no cached meta → title from Drive meta', n.title, 'EPD Weekly Biz Review');
+  check('Drive-only, no cached meta → title from Drive meta', n.title, 'Garden Weekly Plan Review');
   check('…start time from Drive meta', n.startedAt, START);
   check('…dated the meeting day, not today', n.date, localDate(START));
   check('…marked as a Meet-recording note', n.origin, 'meet-recording');
@@ -102,8 +102,8 @@ function stub(o = {}) {
   await N.getNote(EVENT, 'acct');
   check('a local take keeps its filename fallback — no extra Drive read', calls.metaFetch, 0);
   check('…read from the filename', (await N.getNote(EVENT, 'acct')).title, 'Local Take');
-  fs.writeFileSync(audio.replace('.m4a', '.context.json'), JSON.stringify({ title: '金叔讀書會' }));
-  check('…unless its context.json has the real title (a filename keeps no Chinese)', [(await N.getNote(EVENT, 'acct')).title, N.listNotesLocal()[0].title], ['金叔讀書會', '金叔讀書會']);
+  fs.writeFileSync(audio.replace('.m4a', '.context.json'), JSON.stringify({ title: '山徑讀書會' }));
+  check('…unless its context.json has the real title (a filename keeps no Chinese)', [(await N.getNote(EVENT, 'acct')).title, N.listNotesLocal()[0].title], ['山徑讀書會', '山徑讀書會']);
   fs.rmSync(audio.replace('.m4a', '.context.json'));
 }
 

@@ -13,14 +13,14 @@ type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const NOTES: Record<string, Json> = {
   standup_18: { sum: ['The eval harness is stable again; the vendor contract needs a signature.'], dec: ['**Judge model**: keep it pinned until January'], act: [['Send the vendor contract to legal', 'Me'], ['Rerun the tool-call set', 'Person 1']], q: [] },
-  standup_17: { sum: ['Rollout to Payments starts Monday; GoNexus demo moved to Thursday.', '**Team lunch** is on Friday.'], dec: ['Start the rollout with the on-call team'], act: [['Move the GoNexus demo invite', 'Me'], ['Write the rollout checklist', 'Person 2'], ['Book a table for the team lunch', 'Person 3']], q: ['Who covers support during the rollout?'] },
+  standup_17: { sum: ['Rollout to Payments starts Monday; Compass demo moved to Thursday.', '**Team lunch** is on Friday.'], dec: ['Start the rollout with the on-call team'], act: [['Move the Compass demo invite', 'Me'], ['Write the rollout checklist', 'Person 2'], ['Book a table for the team lunch', 'Person 3']], q: ['Who covers support during the rollout?'] },
   standup_16: { sum: ['The agent pipeline is blocked on test data.'], dec: [], act: [['Export anonymized test data', 'Person 1'], ['Order new badges', 'Person 3']], q: [] },
   standup_15: { sum: ['Short one: everybody is on the eval harness.'], dec: [], act: [['Fix the flaky judge prompt', 'Person 1']], q: [] },
 };
 /** The fake model: topic words → intent. */
 const TOPICS: Array<[RegExp, string, string | null]> = [
-  [/eval|judge|tool-call|agent|test data/i, 'Eval harness', 'sdlc-agents'], [/rollout|on-call/i, 'Rollout to Payments', 'sdlc-adopt'],
-  [/gonexus/i, 'GoNexus demo', 'gonexus'], [/lunch/i, 'Team lunch', null], [/vendor/i, 'Vendor contract', null],
+  [/eval|judge|tool-call|agent|test data/i, 'Eval harness', 'studio-agents'], [/rollout|on-call/i, 'Rollout to Payments', 'studio-adopt'],
+  [/compass/i, 'Compass demo', 'compass'], [/lunch/i, 'Team lunch', null], [/vendor/i, 'Vendor contract', null],
 ];
 function answer(prompt: string): string {
   const parts = new Map<string, { heading: string; intent: string | null; lines: Json[] }>();
@@ -60,7 +60,7 @@ export async function harnessSplit(data: Json, get: () => IntentState, set: (s: 
     now: Date.now, changed, log: () => undefined,
   });
   if (!data.splitFile) {
-    const like = data.noteBodies.gx_sync;
+    const like = data.noteBodies.compass_sync;
     for (const [id, x] of Object.entries(NOTES)) {
       const e = data.events.find((ev: Json) => ev.id === id);
       if (!e) continue;

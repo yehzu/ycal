@@ -141,7 +141,7 @@ function parseBaseName(
   return { startedAt, title };
 }
 
-/** A take's title: the real one its context.json holds, else what the filename kept of it (letters and digits only: 金叔讀書會 is just "meeting" there). */
+/** A take's title: the real one its context.json holds, else what the filename kept of it (letters and digits only: 山徑讀書會 is just "meeting" there). */
 function takeTitle(audioFile: string, fromName: string | null): string | null {
   try {
     const ctx = JSON.parse(fs.readFileSync(audioFile.replace(/\.m4a$/, '.context.json'), 'utf8')) as { title?: unknown };
@@ -274,8 +274,8 @@ function splitBullets(body: string): string[] {
 // TL;DR is prose; split into sentence-ish bullets for the editorial list.
 // Sentence boundaries: a CJK terminator (。！？) always closes a sentence,
 // but an ASCII `.!?` only does when followed by whitespace or end-of-text.
-// Otherwise a period inside an email or domain — `jack.yeh`,
-// `GoFreight.cn/.co` — shatters one sentence across several bullets (the
+// Otherwise a period inside an email or domain — `robin.vale@example.com`,
+// `example.org/.net` — shatters one sentence across several bullets (the
 // "weird line breaks" bug). The old regex (`[^.!?。！？]+[.!?。！？]+`) split on
 // every dot indiscriminately.
 function splitProse(body: string): string[] {
@@ -492,7 +492,7 @@ function localSourcesFor(eventId: string): NoteSources | null {
   // modified one. When a meeting was recorded twice under the same event id
   // — e.g. a long capture whose post-process timed out, followed by a short
   // throwaway re-record — the short clip must NOT shadow the real one.
-  // Largest audio == the actual meeting (2026-06-05 "Troika cum Yeh": a
+  // Largest audio == the actual meeting (seen once: a
   // 4-min, 4 MB re-record was hiding a ~3h, 222 MB capture, so opening the
   // note showed an almost-empty document).
   // A merge's primary beats the event's other takes (betterNoteTake): a

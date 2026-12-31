@@ -1324,7 +1324,7 @@ fi
 # === Substitution pass ======================================================
 # When the dispatcher supplied a substitution file, run each rule against
 # the raw transcript in order. ASCII patterns get word-boundary matching
-# so "Sean → Shawn" doesn't catch "Seanette"; non-ASCII (Chinese, etc.)
+# so "Brian → Bryan" doesn't catch "Brianna"; non-ASCII (Chinese, etc.)
 # uses literal substring matching since \b is meaningless there. Uses
 # Python 3 (ships with macOS); failure here is non-fatal — we keep the
 # unfiltered transcript.

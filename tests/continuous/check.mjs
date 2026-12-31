@@ -60,7 +60,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('A: off-calendar Meet, no code, no mic probe → follows the signal', p({}) === 'signal');
   check('A: off-calendar Meet, no code, mic probe answering → follows the mic (was: stop)', p({ micInCall: true }) === 'mic');
   check('A: calendar Meet with code, no mic probe → tab probe', p({ meetCode: 'abc-defg-hij' }) === 'tab-probe');
-  check('A: a title that is a bare room code gives the synthetic event that code', C.bareMeetCode('tcb-hwaf-dzn') === 'tcb-hwaf-dzn' && C.bareMeetCode('Weekly sync') === null);
+  check('A: a title that is a bare room code gives the synthetic event that code', C.bareMeetCode('ggg-hhhh-iii') === 'ggg-hhhh-iii' && C.bareMeetCode('Weekly sync') === null);
 
   const start = Date.parse('2026-12-18T01:58:00Z');
   const J = (o) => C.judgeScheduledEnd({
@@ -291,7 +291,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
 {
   const TZ = 480;   // UTC+8, explicit so the test does not depend on the machine
   const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
-  const seg = (id, from, to, o = {}) => ({ eventId: id, title: 'tcb-hwaf-dzn', meetCode: null, startedAt: at(from), endedAt: at(to), ...o });
+  const seg = (id, from, to, o = {}) => ({ eventId: id, title: 'ggg-hhhh-iii', meetCode: null, startedAt: at(from), endedAt: at(to), ...o });
   const all = [
     seg('meet-a', '09:58', '10:47'),
     seg('meet-b', '10:50', '11:58'),
@@ -316,7 +316,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('D match: a calendar event and an ad-hoc take of its room do', S({ eventId: 'calA', meetCode: 'abc-defg-hij' }, { eventId: 'meet-1', title: 'abc defg hij' }));
   check('D match: generic title "Google Meet" never merges', !S({ eventId: 'meet-1', title: 'Google Meet' }, { eventId: 'meet-2', title: 'Google Meet' }));
   check('D match: non-code titles never merge on their own', !S({ eventId: 'meet-1', title: 'Weekly sync' }, { eventId: 'meet-2', title: 'Weekly sync' }));
-  check('D match: code-like titles (hyphen / space / case) do', S({ eventId: 'meet-1', title: 'tcb-hwaf-dzn' }, { eventId: 'meet-2', title: 'TCB hwaf dzn' }));
+  check('D match: code-like titles (hyphen / space / case) do', S({ eventId: 'meet-1', title: 'ggg-hhhh-iii' }, { eventId: 'meet-2', title: 'GGG hhhh iii' }));
 
   const merged = C.mergeTranscripts([
     { segment: all[1], text: '[00:05] Me: second part\n[01:02:03] Other: long in\n' },
@@ -345,7 +345,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-merge-'));
   const files = {};
   for (const [s, text] of [[all[0], '[00:00] Me: hello\n[48:10] Other: bye for now\n'], [all[1], '[00:05] Me: second part\n'], [all[2], '[00:10] SPK1: third\n']]) {
-    const base = path.join(dir, `2026-12-18_${new Date(s.startedAt + TZ * MIN).toISOString().slice(11, 16).replace(':', '')}__tcb-hwaf-dzn__${s.eventId}`);
+    const base = path.join(dir, `2026-12-18_${new Date(s.startedAt + TZ * MIN).toISOString().slice(11, 16).replace(':', '')}__ggg-hhhh-iii__${s.eventId}`);
     fs.writeFileSync(`${base}.m4a`, 'not really audio');
     fs.writeFileSync(`${base}.transcript.txt`, text);
     M.writeSegmentInfo(`${base}.m4a`, { ...s, reason: 'x' });
@@ -387,10 +387,10 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   // A segment with no transcript is skipped (inside a gap); the rest merge.
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-skip-'));
   for (const [id, from, to, has] of [['meet-p', '09:00', '09:30', true], ['meet-q', '09:32', '09:50', false], ['meet-r', '09:52', '10:10', true]]) {
-    const b = path.join(dir2, `2026-12-18_${from.replace(':', '')}__tcb-hwaf-dzn__${id}`);
+    const b = path.join(dir2, `2026-12-18_${from.replace(':', '')}__ggg-hhhh-iii__${id}`);
     fs.writeFileSync(`${b}.m4a`, 'x');
     if (has) fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: in ${id}\n`);
-    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'tcb-hwaf-dzn', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'ggg-hhhh-iii', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
   }
   const sk = M.mergeSegmentsFor({ dir: dir2, targetId: 'meet-r', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
   check('D skip: segment without a transcript skipped, the rest merged across one gap',
@@ -412,12 +412,12 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const TZ = 480;
   const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
   check('E: titles match across hyphen / space / case', C.sameMeet(
-    { eventId: 'meet-a', title: 'tcb-hwaf-dzn', meetCode: null, startedAt: 0, endedAt: 0 },
-    { eventId: 'meet-b', title: 'TCB hwaf  dzn', meetCode: null, startedAt: 0, endedAt: 0 }));
+    { eventId: 'meet-a', title: 'ggg-hhhh-iii', meetCode: null, startedAt: 0, endedAt: 0 },
+    { eventId: 'meet-b', title: 'GGG hhhh  iii', meetCode: null, startedAt: 0, endedAt: 0 }));
   check('E: different rooms still differ', !C.sameMeet(
-    { eventId: 'a', title: 'tcb-hwaf-dzn', meetCode: null, startedAt: 0, endedAt: 0 },
-    { eventId: 'b', title: 'tcb-hwaf-dzx', meetCode: null, startedAt: 0, endedAt: 0 }));
-  check('E root cause: a room-code filename title keeps its hyphens', C.titleFromSafeName('tcb-hwaf-dzn') === 'tcb-hwaf-dzn');
+    { eventId: 'a', title: 'ggg-hhhh-iii', meetCode: null, startedAt: 0, endedAt: 0 },
+    { eventId: 'b', title: 'ggg-hhhh-iix', meetCode: null, startedAt: 0, endedAt: 0 }));
+  check('E root cause: a room-code filename title keeps its hyphens', C.titleFromSafeName('ggg-hhhh-iii') === 'ggg-hhhh-iii');
   check('E: other filename titles still de-slug', C.titleFromSafeName('Weekly-sync') === 'Weekly sync');
   for (const f of ['src/main/meetRecorder.ts', 'src/main/summaryRetrySweep.ts']) {
     const body = fs.readFileSync(path.join(ROOT, f), 'utf8');
@@ -427,7 +427,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   }
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-into-'));
-  const segs = [['meet-1', '09:58', '10:47', 'tcb-hwaf-dzn'], ['meet-2', '10:50', '11:58', 'tcb-hwaf-dzn'], ['meet-3', '12:01', '12:20', 'tcb hwaf dzn']];
+  const segs = [['meet-1', '09:58', '10:47', 'ggg-hhhh-iii'], ['meet-2', '10:50', '11:58', 'ggg-hhhh-iii'], ['meet-3', '12:01', '12:20', 'ggg hhhh iii']];
   const base = {};
   for (const [id, from, to, title] of segs) {
     const b = path.join(dir, `2026-12-18_${from.replace(':', '')}__${title.replace(/ /g, '-')}__${id}`);
@@ -503,7 +503,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
 
   // 1. --into through the wiring layer (mergeForCli + checkIntoRemote), Drive faked.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-f1-'));
-  for (const [id, f, t] of [['meet-1', '09:58', '10:47'], ['meet-2', '10:50', '11:58'], ['meet-3', '12:01', '12:20']]) mk(dir, id, f, t, 'tcb-hwaf-dzn');
+  for (const [id, f, t] of [['meet-1', '09:58', '10:47'], ['meet-2', '10:50', '11:58'], ['meet-3', '12:01', '12:20']]) mk(dir, id, f, t, 'ggg-hhhh-iii');
   const snap = () => fs.readdirSync(dir).sort().map((n) => `${n}:${fs.statSync(path.join(dir, n)).size}`).join('|');
   const s0 = snap();
   const offline = { accountIds: () => ['acct-a'], archive: async () => { throw new Error('getaddrinfo ENOTFOUND www.googleapis.com'); } };
@@ -547,9 +547,9 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
 
   // 3. A re-merge replaces the earlier merge instead of adding a second note.
   const dir3 = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-f3-'));
-  const bA = mk(dir3, 'meet-a', '09:00', '09:30', 'tcb-hwaf-dzn', { transcript: false });
-  const bB = mk(dir3, 'meet-b', '09:32', '10:00', 'tcb-hwaf-dzn');
-  const bC = mk(dir3, 'meet-c', '10:02', '10:30', 'tcb-hwaf-dzn');
+  const bA = mk(dir3, 'meet-a', '09:00', '09:30', 'ggg-hhhh-iii', { transcript: false });
+  const bB = mk(dir3, 'meet-b', '09:32', '10:00', 'ggg-hhhh-iii');
+  const bC = mk(dir3, 'meet-c', '10:02', '10:30', 'ggg-hhhh-iii');
   const first = M.mergeSegmentsFor({ dir: dir3, targetId: 'meet-c', gapMinutes: 20, overlayNotes: {}, tzOffsetMin: TZ });
   check('F3: first merge (A has no transcript yet) → primary B', first.written && first.primary.eventId === 'meet-b' && fs.existsSync(`${bB}.merge.json`));
   fs.writeFileSync(`${bA}.transcript.txt`, '[00:01] Me: in meet-a\n');
@@ -587,9 +587,9 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const setup = () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-g-'));
     for (const [id, f, t] of [['meet-1', '09:58', '10:47'], ['meet-2', '10:50', '11:58'], ['meet-3', '12:01', '12:20']]) {
-      const b = path.join(dir, `2026-12-18_${f.replace(':', '')}__tcb-hwaf-dzn__${id}`);
+      const b = path.join(dir, `2026-12-18_${f.replace(':', '')}__ggg-hhhh-iii__${id}`);
       fs.writeFileSync(`${b}.m4a`, 'a'); fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: ${id}\n`);
-      M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'tcb-hwaf-dzn', meetCode: null, startedAt: at(f), endedAt: at(t), reason: 'x' });
+      M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'ggg-hhhh-iii', meetCode: null, startedAt: at(f), endedAt: at(t), reason: 'x' });
     }
     return dir;
   };
@@ -601,7 +601,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const dry = await run(dir, st, { dryRun: true });
   check('G dry-run: says exactly what would be carried, writes nothing', /intent   carry intent \[i-design\] from meet-1, meet-3 to cal-10am/.test(dry.text) && st.writes.length === 0 && st.entry('cal-10am') === null, dry.text);
   const res = await run(dir, st);
-  const rec = JSON.parse(fs.readFileSync(path.join(dir, '2026-12-18_0958__tcb-hwaf-dzn__cal-10am.merge.json'), 'utf8'));
+  const rec = JSON.parse(fs.readFileSync(path.join(dir, '2026-12-18_0958__ggg-hhhh-iii__cal-10am.merge.json'), 'utf8'));
   check('G carry: target without intent gets the segments\' one intent, through the store', res.ok && eq(st.entry('cal-10am'), { ids: ['i-design'] }) && eq(st.writes, [['assign', 'cal-10am', ['i-design']]]));
   check('G carry: segments\' own entries untouched', eq(st.entry('meet-1'), { ids: ['i-design'] }) && eq(st.entry('meet-3'), { ids: ['i-design'] }));
   check('G carry: recorded in the merge record for unmerge', eq(rec.intentCarry, { action: 'carry', ids: ['i-design'], from: ['meet-1', 'meet-3'], added: true }));
@@ -638,7 +638,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   st = store({ 'meet-1': { ids: ['i-design'] } }, { 'cal-10am': { known: true, seriesId: 'weekly123', ids: ['i-ops'] } });
   const sdry = await run(dir, st, { dryRun: true });
   const sr = await run(dir, st);
-  const srec = JSON.parse(fs.readFileSync(path.join(dir, '2026-12-18_0958__tcb-hwaf-dzn__cal-10am.merge.json'), 'utf8'));
+  const srec = JSON.parse(fs.readFileSync(path.join(dir, '2026-12-18_0958__ggg-hhhh-iii__cal-10am.merge.json'), 'utf8'));
   check('G series rule: target with only a series rule wins — nothing carried, output names the series rule',
     sr.ok && st.writes.length === 0 && st.entry('cal-10am') === null && eq(st.entry('meet-1'), { ids: ['i-design'] })
     && /cal-10am already has intent \[i-ops\] through its series rule \(series weekly123\) — it wins; segment intents left as they are: meet-1=\[i-design\]/.test(sr.text)
@@ -663,7 +663,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   dir = setup();
   st = store({ 'meet-1': { ids: ['i-design'] } }, { 'cal-10am': { known: false, why: 'event not in this Mac\'s calendar cache' } });
   const su = await run(dir, st);
-  const surec = JSON.parse(fs.readFileSync(path.join(dir, '2026-12-18_0958__tcb-hwaf-dzn__cal-10am.merge.json'), 'utf8'));
+  const surec = JSON.parse(fs.readFileSync(path.join(dir, '2026-12-18_0958__ggg-hhhh-iii__cal-10am.merge.json'), 'utf8'));
   check('G series unknown: refuses to carry and says why', su.ok && st.writes.length === 0 && st.entry('cal-10am') === null
     && /not carried: cal-10am's series can't be determined \(event not in this Mac's calendar cache\)/.test(su.text), su.text);
   const un3 = M.unmergeSegments(dir, 'cal-10am', { intents: st });
@@ -694,9 +694,9 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const segs = [['meet-1', '09:58', '10:47', '[00:00] Me: a\n[48:10] Other: end of one\n'], ['meet-2', '10:50', '11:58', '[00:05] Me: b\n[1:07:30] Other: end of two\n'], ['meet-3', '12:01', '12:20', '[18:40] SPK1: end of three\n']];
   const base = {};
   for (const [id, f, t, text] of segs) {
-    const b = path.join(dir, `2026-12-18_${f.replace(':', '')}__tcb-hwaf-dzn__${id}`);
+    const b = path.join(dir, `2026-12-18_${f.replace(':', '')}__ggg-hhhh-iii__${id}`);
     fs.writeFileSync(`${b}.m4a`, `audio ${id}`); fs.writeFileSync(`${b}.transcript.txt`, text);
-    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'tcb-hwaf-dzn', meetCode: null, startedAt: at(f), endedAt: at(t), reason: 'x' });
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'ggg-hhhh-iii', meetCode: null, startedAt: at(f), endedAt: at(t), reason: 'x' });
     base[id] = b;
   }
   const old = new Date('2026-12-18T04:20:00Z');
@@ -723,7 +723,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   M.unmergeSegments(dir, 'meet-1');
   check('H unmerge: no audio mtime touched; primary back to its own transcript', mtimes() === m0 && dur(base['meet-1'], at('09:58')) === 2890);
   await M.mergeForCli({ dir, eventIds: ['meet-1', 'meet-2', 'meet-3'], overlayNotes: {}, tzOffsetMin: TZ, into: { eventId: 'cal-10am' } }, { drive: { accountIds: () => ['a'], archive: async () => null }, localHostname: 'h' });
-  const rec = path.join(dir, '2026-12-18_0958__tcb-hwaf-dzn__cal-10am');
+  const rec = path.join(dir, '2026-12-18_0958__ggg-hhhh-iii__cal-10am');
   check('H --into: record duration = 49 + 68 + 19 min recorded (gaps excluded)', dur(rec, at('09:58')) === (49 + 68 + 19) * 60, String(dur(rec, at('09:58'))));
   check('H --into: the hard link shares the first segment\'s inode and mtime; nothing touched', fs.statSync(`${rec}.m4a`).ino === fs.statSync(`${base['meet-1']}.m4a`).ino && mtimes() === m0);
   M.unmergeSegments(dir, 'cal-10am');
@@ -838,11 +838,11 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     };
     const linkSession = { roomUnconfirmed: false, meetCodeFromTitle: false };   // its room came from a link
     const titleSession = { roomUnconfirmed: false, meetCodeFromTitle: true };   // its room came from its title
-    const urlBack = back({ session: linkSession, codes: ['tcb-hwaf-dzn'], sessionKeys: ['room:tcb-hwaf-dzn'], urlCode: 'xyz-abcd-efg', title: 'Meet - xyz-abcd-efg', source: 'chrome' });
+    const urlBack = back({ session: linkSession, codes: ['ggg-hhhh-iii'], sessionKeys: ['room:ggg-hhhh-iii'], urlCode: 'xyz-abcd-efg', title: 'Meet - xyz-abcd-efg', source: 'chrome' });
     // A spaced NAME that reads like a code proves no other room for a link-confirmed segment.
-    const nameBack = back({ session: linkSession, codes: ['tcb-hwaf-dzn'], sessionKeys: ['room:tcb-hwaf-dzn'], urlCode: undefined, title: 'Meet - xyz abcd efg' });
+    const nameBack = back({ session: linkSession, codes: ['ggg-hhhh-iii'], sessionKeys: ['room:ggg-hhhh-iii'], urlCode: undefined, title: 'Meet - xyz abcd efg' });
     // A title-started segment, and a real other code comes back.
-    const titleBack = back({ session: titleSession, codes: ['tcb-hwaf-dzn'], sessionKeys: ['title:Meet - tcb-hwaf-dzn'], urlCode: undefined, title: 'Meet - xyz-abcd-efg' });
+    const titleBack = back({ session: titleSession, codes: ['ggg-hhhh-iii'], sessionKeys: ['title:Meet - ggg-hhhh-iii'], urlCode: undefined, title: 'Meet - xyz-abcd-efg' });
     let asked = 0;
     const judge = (v) => () => { asked++; return v; };
     const offs = [undefined, {}, { autoMerge: true, gapCut: true }, { graceSplit: false }, { graceSplit: 'true' }];
@@ -873,7 +873,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const takes = [
     ['2026-12-18_1000__Weekly__cal-1', '[00:05] Me: a\n[40:10] SPK1: end\n', 'audio-small'],
     ['2026-12-18_1045__Weekly__cal-1', '[00:07] Me: b\n[1:02:03] SPK2: end\n', 'audio-much-larger-take'],
-    ['2026-12-18_1300__tcb-hwaf-dzn__meet-2026-12-18T05-00-00-000Z', '[00:01] Other: x\n[12:00] Me: y\n', 'audio'],
+    ['2026-12-18_1300__ggg-hhhh-iii__meet-2026-12-18T05-00-00-000Z', '[00:01] Other: x\n[12:00] Me: y\n', 'audio'],
     ['2026-12-18_1500__Retro__cal-9', null, 'audio'],
   ];
   const t0 = new Date('2026-12-18T09:00:00Z');
@@ -1024,7 +1024,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     /const failed = failureBook\.noteFailure\(\{ eventId: ev\.id, key: fKey, now: Date\.now\(\), manual: untracked \}\);/.test(SRC)
     && !/startFailureAction\(status\.meetCodeFromTitle === true\) === 'cooldown'\) \{\s*lastActiveMeetStopAt/.test(SRC));
   // other-browser meeting (no mic probe): detector present → extends past 1 h; probe for the title code says "not found"
-  const J = (o) => C.judgeScheduledEnd({ trigger: 'activeMeet', room: undefined, meetCode: 'tcb-hwaf-dzn', micInCall: null, detectorInMeet: true, graceActive: false,
+  const J = (o) => C.judgeScheduledEnd({ trigger: 'activeMeet', room: undefined, meetCode: 'ggg-hhhh-iii', micInCall: null, detectorInMeet: true, graceActive: false,
     startedAt: end - H, endsAt: end, extendMs: 15 * MIN, maxMs: 4 * H, ...o });
   check('L3b: other browser, detector sees it, probe misses the title code → still extends at 1 h',
     J({}) === 'probe' && C.judgePresenceOverrun({ present: C.targetedProbeFor(false, true), detectorInMeet: true, startedAt: end - H, endsAt: end, extendMs: 15 * MIN, maxMs: 4 * H }) === 'extend');
@@ -1050,12 +1050,12 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     /discarding empty recording[\s\S]{0,120}fs\.unlinkSync\(audioFile\);[\s\S]{0,200}fs\.unlinkSync\(audioFile\.replace\(\/\\\.m4a\$\/, '\.segment\.json'\)\)/.test(SRC));
   // 5. a different meeting coming back during the grace
   check('L5: signal code — URL room, else a code-like title (Meet - … stripped)', C.signalMeetCode('ABC-defg-hij', 'x') === 'abc-defg-hij'
-    && C.signalMeetCode(null, 'Meet - tcb-hwaf-dzn') === 'tcb-hwaf-dzn' && C.signalMeetCode(null, 'tcb hwaf dzn') === 'tcb-hwaf-dzn'
+    && C.signalMeetCode(null, 'Meet - ggg-hhhh-iii') === 'ggg-hhhh-iii' && C.signalMeetCode(null, 'ggg hhhh iii') === 'ggg-hhhh-iii'
     && C.signalMeetCode(null, 'Meet - Weekly sync') === null && C.signalMeetCode(null, 'Presenting: slides.pdf') === null);
-  check('L5: a real switch (both codes known, different) → split', C.judgeGraceReturn(['tcb-hwaf-dzn'], C.signalMeetCode(null, 'Meet - xyz-abcd-efg')) === 'split');
-  check('L5: same meeting, "Meet - code" vs bare code → resume', C.judgeGraceReturn(['tcb-hwaf-dzn'], C.signalMeetCode(null, 'tcb hwaf dzn')) === 'resume');
-  check('L5: same meeting, title changed to a subject / presenting tab → resume', C.judgeGraceReturn(['tcb-hwaf-dzn'], C.signalMeetCode(null, 'Meet - Design review')) === 'resume'
-    && C.judgeGraceReturn(['tcb-hwaf-dzn'], C.signalMeetCode(null, 'Presenting to everyone')) === 'resume');
+  check('L5: a real switch (both codes known, different) → split', C.judgeGraceReturn(['ggg-hhhh-iii'], C.signalMeetCode(null, 'Meet - xyz-abcd-efg')) === 'split');
+  check('L5: same meeting, "Meet - code" vs bare code → resume', C.judgeGraceReturn(['ggg-hhhh-iii'], C.signalMeetCode(null, 'ggg hhhh iii')) === 'resume');
+  check('L5: same meeting, title changed to a subject / presenting tab → resume', C.judgeGraceReturn(['ggg-hhhh-iii'], C.signalMeetCode(null, 'Meet - Design review')) === 'resume'
+    && C.judgeGraceReturn(['ggg-hhhh-iii'], C.signalMeetCode(null, 'Presenting to everyone')) === 'resume');
   check('L5: code-less session → never split on a title', C.judgeGraceReturn([], 'xyz-abcd-efg') === 'resume');
   check('L5 tripwire: the inMeet branch asks judgeGraceReturnKeys and ends the segment on split',
     /const backCode = signalMeetCode\(signalRoomCode\(signal\), signal\.title\);[\s\S]{0,2000}gateGraceSplit\(ui\.recorderContinuous, \(\) => judgeGraceReturnKeys\(codes, backCode, activeMeetKeysByEventId\.get\(id\) \?\? \[\], sameKeys, graceFacts\)\) === 'split'[\s\S]{0,600}await stopRecording\(id, 'grace-meet-changed', \{ handOver: true \}\);\s*lastActiveMeetStopAt = 0;/.test(SRC));
@@ -1078,11 +1078,11 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const R = (o) => C.resolveHandOffCode({ graceSplitCode: null, optsCode: undefined, signalCode: undefined, ...o });
   // URL code: the split's code is the URL room
   const urlBack = C.signalMeetCode('xyz-abcd-efg', 'Meet - Design');
-  check('M: grace split on a URL code → handoff = that code', C.judgeGraceReturn(['tcb-hwaf-dzn'], urlBack) === 'split' && R({ graceSplitCode: urlBack, signalCode: 'xyz-abcd-efg' }) === 'xyz-abcd-efg');
+  check('M: grace split on a URL code → handoff = that code', C.judgeGraceReturn(['ggg-hhhh-iii'], urlBack) === 'split' && R({ graceSplitCode: urlBack, signalCode: 'xyz-abcd-efg' }) === 'xyz-abcd-efg');
   // title-only: URL gave nothing (signalRoomCode undefined), title is a code
   const titleBack = C.signalMeetCode(undefined, 'Meet - xyz abcd efg');
   check('M: grace split on a title-only code → handoff = the split\'s code, not dropped for signalCode === undefined',
-    C.judgeGraceReturn(['tcb-hwaf-dzn'], titleBack) === 'split' && R({ graceSplitCode: titleBack, signalCode: undefined }) === 'xyz-abcd-efg');
+    C.judgeGraceReturn(['ggg-hhhh-iii'], titleBack) === 'split' && R({ graceSplitCode: titleBack, signalCode: undefined }) === 'xyz-abcd-efg');
   check('M: tick hand-over still needs the signal to be that room', R({ optsCode: 'abc-defg-hij', signalCode: 'abc-defg-hij' }) === 'abc-defg-hij' && R({ optsCode: 'abc-defg-hij', signalCode: 'zzz-zzzz-zzz' }) === undefined);
   check('M: no split, no hand-over → none (nearest-event lookup as before)', R({ signalCode: 'abc-defg-hij' }) === undefined);
   check('M tripwire: the split records its code and the start uses resolveHandOffCode',
@@ -1265,14 +1265,14 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const TZ = 480;
   const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
   const mk = (dir, id, from, to, opts = {}) => {
-    const b = path.join(dir, `2026-12-18_${from.replace(':', '')}__tcb-hwaf-dzn__${id}`);
+    const b = path.join(dir, `2026-12-18_${from.replace(':', '')}__ggg-hhhh-iii__${id}`);
     fs.writeFileSync(`${b}.m4a`, `audio ${id}`);
     if (opts.transcript !== false) fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: in ${id}\n`);
     if (opts.summary) {
       fs.writeFileSync(`${b}.summary.md`, `## TL;DR\nown summary of ${id}\n`);
       fs.writeFileSync(`${b}.note.json`, JSON.stringify({ summary: [`own note of ${id}`] }));
     }
-    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'tcb-hwaf-dzn', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'ggg-hhhh-iii', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
     return b;
   };
   const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
@@ -1321,7 +1321,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
     check('P5: rebuilding E itself is not a conflict', re.ok && re.written && marker(bB)?.primary === 'cal-e');
     // A state left by an earlier build: B's marker points at another merge
     // although E still lists B. Undoing E must leave that marker alone.
-    fs.writeFileSync(`${bB}.merged-into.json`, JSON.stringify({ version: 1, primary: 'cal-f', primaryKey: '2026-12-18_0932__tcb-hwaf-dzn__cal-f', hidden: true }));
+    fs.writeFileSync(`${bB}.merged-into.json`, JSON.stringify({ version: 1, primary: 'cal-f', primaryKey: '2026-12-18_0932__ggg-hhhh-iii__cal-f', hidden: true }));
     const dryUn = M.unmergeSegments(dir, 'cal-e', { dryRun: true });
     const un = M.unmergeSegments(dir, 'cal-e');
     check('P5 undo: only E\'s own markers removed (B\'s, owned by F, kept)', un.ok && marker(bA) === null && marker(bB)?.primary === 'cal-f'
@@ -1421,7 +1421,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       && read(`${bA}.segment-transcript.txt`) === before);
     // A member re-processed: its own transcript changed → the merge holding it is rebuilt.
     M.markMergeSummarized(bA);
-    const bB = path.join(dir, '2026-12-18_0932__tcb-hwaf-dzn__meet-b');
+    const bB = path.join(dir, '2026-12-18_0932__ggg-hhhh-iii__meet-b');
     check('P4 member: B\'s transcript not written by this run (older than its start) → nothing rebuilt',
       M.rebuildMergeAfterReprocess(`${bB}.m4a`, { since: Date.now() + 60_000, summaryOk: true, overlayNotes: {}, tzOffsetMin: TZ }) === null && info().summarized === true);
     fs.writeFileSync(`${bB}.transcript.txt`, '[00:04] Me: B transcribed again\n');
@@ -1628,7 +1628,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       && tab.keyFor({ urlCode: 'abc-defg-hij', title: 'x', source: 'chrome' }) === 'room:abc-defg-hij');
   }
   {
-    // Back-to-back in the Meet app (mira): the first meeting fails more than
+    // Back-to-back in the Meet app: the first meeting fails more than
     // three times; the second joins within 5 min — the same mic session.
     const b = newBook();
     const at = (ms, micHeldSince) => { b.observe({ source: 'bundle', micHeldSince }, ms); return b.keyFor(app); };
@@ -1730,7 +1730,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       && f(undefined, 'Meet - abc-defg-hij').signalCodeGuessed === false && f(undefined, 'abc-defg-hij').signalCodeGuessed === false
       && f('abc-defg-hij', 'Meet - Eng Team Hub').signalCodeGuessed === false && f(undefined, 'Meet - Weekly sync').signalCodeGuessed === false);
     // A link-confirmed segment; the tab comes back title-only as another real room.
-    const codes = ['tcb-hwaf-dzn'], sessionKeys = ['room:tcb-hwaf-dzn'];
+    const codes = ['ggg-hhhh-iii'], sessionKeys = ['room:ggg-hhhh-iii'];
     const title = 'Meet - xyz-wxyz-xyz';
     const backCode = C.signalMeetCode(undefined, title);
     const facts = f(undefined, title);
@@ -1784,14 +1784,14 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const TZ = 480;
   const at = (hm) => Date.parse(`2026-12-18T${hm}:00+08:00`);
   const mk = (dir, id, from, to, opts = {}) => {
-    const b = path.join(dir, opts.stem ?? `2026-12-18_${from.replace(':', '')}__tcb-hwaf-dzn__${id}`);
+    const b = path.join(dir, opts.stem ?? `2026-12-18_${from.replace(':', '')}__ggg-hhhh-iii__${id}`);
     fs.writeFileSync(`${b}.m4a`, `audio ${id}`);
     if (opts.transcript !== false) fs.writeFileSync(`${b}.transcript.txt`, `[00:01] Me: in ${path.basename(b)}\n`);
     if (opts.summary) {
       fs.writeFileSync(`${b}.summary.md`, `## TL;DR\nown summary of ${id}\n`);
       fs.writeFileSync(`${b}.note.json`, JSON.stringify({ summary: [`own note of ${id}`] }));
     }
-    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'tcb-hwaf-dzn', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
+    M.writeSegmentInfo(`${b}.m4a`, { eventId: id, title: 'ggg-hhhh-iii', meetCode: null, startedAt: at(from), endedAt: at(to), reason: 'x' });
     return b;
   };
   const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
@@ -2112,7 +2112,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
       && f('Meet - abc-defg-hij').signalCodeGuessed === false && C.isCanonicalMeetCode('abc-defg-hij') && !C.isCanonicalMeetCode('Abc-defg-hij'),
       JSON.stringify({ a: f('Meet - Eng-Team-Hub'), b: f('Meet - abc-defg-hij') }));
     // Through the grace judgment: a confirmed room, and the tab comes back as the meeting NAME "Eng-Team-Hub".
-    const codes = ['tcb-hwaf-dzn'], sessionKeys = ['room:tcb-hwaf-dzn'];
+    const codes = ['ggg-hhhh-iii'], sessionKeys = ['room:ggg-hhhh-iii'];
     const title = 'Meet - Eng-Team-Hub';
     const backCode = C.signalMeetCode(undefined, title);
     const facts = f(title);

@@ -478,7 +478,7 @@ export function localDay(ms: number, tzOffsetMin: number): string {
 
 /**
  * A title as a merge key: case, and runs of spaces / hyphens / underscores,
- * don't matter — `tcb-hwaf-dzn`, `TCB hwaf dzn` and `tcb_hwaf_dzn` are one
+ * don't matter — `ggg-hhhh-iii`, `GGG hhhh iii` and `ggg_hhhh_iii` are one
  * room. (A title rebuilt from a recording's filename has every '-' turned
  * into a space; see titleFromSafeName.)
  */
@@ -496,7 +496,7 @@ export function codeFromTitle(title: string | null | undefined): string | null {
  * Same Meet, for automatic merging:
  *  - two different calendar events never are, whatever their room code;
  *  - otherwise the room code decides — the recording's own, or a title that
- *    is a room code (`tcb-hwaf-dzn` == `tcb hwaf dzn`);
+ *    is a room code (`ggg-hhhh-iii` == `ggg hhhh iii`);
  *  - a title that is not a room code never matches on its own ("Google Meet",
  *    "Weekly sync" are shared by unrelated meetings).
  */
@@ -514,8 +514,8 @@ export function meetKey(s: SegmentInfo): string | null {
 /**
  * The title a recording with no other record gets from its filename's
  * `<safe-title>` part (record-meet.sh turns spaces into '-'). A safe title
- * that is a Meet room code keeps its hyphens: `tcb-hwaf-dzn` must not come
- * back as `tcb hwaf dzn`, which no longer looks like the room it was.
+ * that is a Meet room code keeps its hyphens: `ggg-hhhh-iii` must not come
+ * back as `ggg hhhh iii`, which no longer looks like the room it was.
  */
 export function titleFromSafeName(safe: string): string {
   return bareMeetCode(safe) ?? safe.replace(/-/g, ' ');
@@ -927,8 +927,8 @@ export function untrackedStartFailure(start: { manual: boolean; activeMeet: bool
 
 /**
  * The Meet code a detector signal names: the room in its URL, else a title
- * that is a room code once "Meet - " is stripped (`tcb-hwaf-dzn`,
- * `tcb hwaf dzn`). Anything else — a meeting subject, "Presenting…" — names
+ * that is a room code once "Meet - " is stripped (`ggg-hhhh-iii`,
+ * `ggg hhhh iii`). Anything else — a meeting subject, "Presenting…" — names
  * no code.
  */
 export function signalMeetCode(urlCode: string | null | undefined, title: string | null | undefined): string | null {

@@ -57,7 +57,7 @@ check('demo mode skips updater, recorder, Drive sync and the Apple mirror',
 const raw = loadIntentsDemo();
 const realNow = new Date(2027, 2, 3, 9, 41).getTime();
 const sh = D.shiftDemoData(raw, realNow);
-const rh = sh.events.find((e) => e.id === 'rhapsody');
+const rh = sh.events.find((e) => e.id === 'pinwheel');
 check('shift: pinned now becomes the real now (to the minute)', new Date(sh.now).getTime() === realNow);
 check('shift: the just-ended meeting still ended 20 min before now (red dot)',
   realNow - Date.parse(rh.end) === 20 * 60_000);
@@ -72,8 +72,8 @@ const seed = D.seedDemoIntents(sh.intentsDemo);
 const since = I.inboxSince(seed.intents, seed.assign);
 check('seed: intents created 4 days before now (Backfill has work to do)', realNow - since === 4 * 86_400_000);
 const inbox = I.buildInbox(sh.events, seed.assign, since, realNow);
-check('seed: the inbox has unfiled rows incl. the fresh one', inbox.unfiled.some((r) => r.event.id === 'rhapsody' && I.isFreshUnfiled(r.endMs, r.assignment, realNow)));
-check('seed: series rule files the other CEO instances', I.resolveAssignment(seed.assign, 'ceo_18', 'ceo').state === 'filed');
+check('seed: the inbox has unfiled rows incl. the fresh one', inbox.unfiled.some((r) => r.event.id === 'pinwheel' && I.isFreshUnfiled(r.endMs, r.assignment, realNow)));
+check('seed: series rule files the other Chair instances', I.resolveAssignment(seed.assign, 'chair_18', 'chair').state === 'filed');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

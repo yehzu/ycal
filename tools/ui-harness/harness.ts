@@ -29,18 +29,18 @@ function seedOps(demo: Json): Array<[number, IntentOpBody]> {
   const spec = (id: string, over: Json = {}) => ({ node: id, name: I(id)?.name ?? id, parent: I(id)?.parent ?? null, color: I(id)?.color ?? '#8a6d4f', order: 0, createdAt: c, ...over });
   const bodies: Array<[number, IntentOpBody]> = [
     ...['work', 'personal', 'family', 'body'].map((id, k): [number, IntentOpBody] => [at(6, 1, 9) + k, { kind: 'create', ...spec(id, { order: k }) }]),
-    [at(7, 6), { kind: 'fork', ...spec('asurada', { order: 1 }) }],
+    [at(7, 6), { kind: 'fork', ...spec('juniper', { order: 1 }) }],
     [at(7, 20), { kind: 'create', ...spec('tool', { name: 'Tooling budget', parent: 'work', color: '#8a6d4f', order: 9 }) }],
-    [at(8, 3), { kind: 'fork', ...spec('gonexus', { name: 'Platform', order: 2 }) }],
-    [at(8, 17), { kind: 'create', ...spec('ceo', { parent: 'personal', order: 5 }) }],
-    [at(9, 1), { kind: 'create', ...spec('sdlc', { order: 3 }) }],
-    [at(9, 15), { kind: 'fork', ...spec('sdlc-agents', { order: 1 }) }],
-    [at(9, 29), { kind: 'fork', ...spec('sdlc-adopt', { order: 2 }) }],
-    [at(10, 13), { kind: 'create', ...spec('oncall', { name: 'On-call rotation', parent: 'gonexus', color: '#b0605a', order: 1 }) }],
-    [at(10, 27), { kind: 'merge', node: 'tool', into: 'sdlc' }],
-    [at(11, 9), { kind: 'move', node: 'ceo', parent: 'work', order: 4 }],
+    [at(8, 3), { kind: 'fork', ...spec('compass', { name: 'Platform', order: 2 }) }],
+    [at(8, 17), { kind: 'create', ...spec('chair', { parent: 'personal', order: 5 }) }],
+    [at(9, 1), { kind: 'create', ...spec('studio', { order: 3 }) }],
+    [at(9, 15), { kind: 'fork', ...spec('studio-agents', { order: 1 }) }],
+    [at(9, 29), { kind: 'fork', ...spec('studio-adopt', { order: 2 }) }],
+    [at(10, 13), { kind: 'create', ...spec('oncall', { name: 'On-call rotation', parent: 'compass', color: '#b0605a', order: 1 }) }],
+    [at(10, 27), { kind: 'merge', node: 'tool', into: 'studio' }],
+    [at(11, 9), { kind: 'move', node: 'chair', parent: 'work', order: 4 }],
     [at(11, 20), { kind: 'archive', node: 'oncall' }],
-    [at(12, 2), { kind: 'rename', node: 'gonexus', name: 'GoNexus' }],
+    [at(12, 2), { kind: 'rename', node: 'compass', name: 'Compass' }],
   ];
   return bodies;
 }
@@ -79,7 +79,7 @@ function seedBusy(demo: Json): { base: IntentOpBody[]; groups: Array<[number, In
   return {
     base,
     groups: groups.map((g, k): [number, IntentOpBody[]] => [k < groups.length - 1 ? at(16, 20, 5 + k * 3) : at(18, 9, 40), g]),
-    assign: [['gx_sync', 'coord'], ['evalh', 'coord'], ['hiring', 'mentoring'], ['oneone_mei', 'mentoring'], ['gym', 'sport'], ['dinner', 'together'], ['office_hours', 'product'], ['metrics', 'upkeep'], ['ceo_11', 'house'], ['gx_demo', 'errands']],
+    assign: [['compass_sync', 'coord'], ['evalh', 'coord'], ['hiring', 'mentoring'], ['oneone_nia', 'mentoring'], ['gym', 'sport'], ['dinner', 'together'], ['office_hours', 'product'], ['metrics', 'upkeep'], ['chair_11', 'house'], ['compass_demo', 'errands']],
   };
 }
 

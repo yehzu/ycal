@@ -81,10 +81,10 @@ async function mainRun() {
     await shot('01-boot');
 
     // setup: file one demo meeting under Team adoption so the merge has events to carry
-    const asg = await ev(() => window.ycal.intentsCommand({ type: 'assign', eventId: 'office_hours', seriesId: null, ids: ['sdlc-adopt'] }));
+    const asg = await ev(() => window.ycal.intentsCommand({ type: 'assign', eventId: 'office_hours', seriesId: null, ids: ['studio-adopt'] }));
     check('setup: office_hours filed under Team adoption (LWW assignment)', asg && asg.ok !== false, JSON.stringify(asg).slice(0, 80));
-    // …and three meetings under Asurada team for the fork-carry round trip
-    for (const id of ['blocker', 'hiring']) await ev((id) => window.ycal.intentsCommand({ type: 'assign', eventId: id, seriesId: null, ids: ['asurada'] }), id);
+    // …and three meetings under Juniper team for the fork-carry round trip
+    for (const id of ['blocker', 'hiring']) await ev((id) => window.ycal.intentsCommand({ type: 'assign', eventId: id, seriesId: null, ids: ['juniper'] }), id);
     await p.reload(); await p.waitForSelector('.b-seg button', { timeout: 20000 }); await sleep(1200);
     await ev(() => document.documentElement.setAttribute('data-harness', '1'));
     const clickTab = async (name) => { await ev((n) => [...document.querySelectorAll('.b-seg button')].find((b) => b.textContent.trim().toLowerCase() === n).click(), name); await sleep(700); };
@@ -124,9 +124,9 @@ async function mainRun() {
     const ops0 = diskOps(env).length;
     const before = await live();
     // 2a rebase
-    let d = await drag(await center('ceo'), [await laneGap('asurada')], 120, '03-drag-rebase');
+    let d = await drag(await center('chair'), [await laneGap('juniper')], 120, '03-drag-rebase');
     let pn = await panel();
-    check('2 rebase drag: hint "Asurada team", one indicator at a time, draft row staged', d.fin.chip === 'k-rebase' && d.multi === 0 && pn && pn.count === 1, `${d.fin.chipText} multi=${d.multi} rows=${pn && pn.rows}`);
+    check('2 rebase drag: hint "Juniper team", one indicator at a time, draft row staged', d.fin.chip === 'k-rebase' && d.multi === 0 && pn && pn.count === 1, `${d.fin.chipText} multi=${d.multi} rows=${pn && pn.rows}`);
     // 2b sibling reorder
     await fit();
     const slots = await ev(() => __imap.slotRects());
@@ -140,7 +140,7 @@ async function mainRun() {
     check('2 sibling reorder: slot hint, draft row 2', d.fin.slot && pn && pn.count === 2, `${d.fin.chipText} rows=${pn && pn.rows}`);
     // 2c merge (dwell + confirm)
     await fit();
-    d = await drag(await center('sdlc-adopt'), [await center('sdlc-agents')], 700, '05-drag-merge-armed');
+    d = await drag(await center('studio-adopt'), [await center('studio-agents')], 700, '05-drag-merge-armed');
     const bub = await ev(() => __imap.bubble());
     check('2 merge: armed after dwell, confirm bubble', d.fin.chip === 'k-merge armed' && bub && /Merge “Team adoption” into “Agent pipeline”\?/.test(bub.text), d.fin.chipText);
     await shot('06-merge-bubble');
@@ -149,8 +149,8 @@ async function mainRun() {
     check('2 merge confirmed: draft row 3', pn && pn.count === 3, String(pn && pn.rows));
     // 2d fork via handle
     await fit();
-    const g = await rect('gonexus'); const hd = { x: g.x + g.w, y: g.y + g.h / 2 };
-    await p.hover('.imap .nd[data-id="gonexus"]'); await sleep(200);
+    const g = await rect('compass'); const hd = { x: g.x + g.w, y: g.y + g.h / 2 };
+    await p.hover('.imap .nd[data-id="compass"]'); await sleep(200);
     await drag(hd, [{ x: hd.x + 220, y: hd.y + 120 }], 60, '07-drag-fork');
     const focused = await ev(() => !!document.activeElement && document.activeElement.classList.contains('ed'));
     await p.keyboard.type('Eval harness'); await key('Enter'); await sleep(300);
@@ -165,11 +165,11 @@ async function mainRun() {
     check('2 Apply: exactly one new history entry in intent-ops/<deviceId>.json, a group of 4', ops1.length === ops0 + 1 && last.kind === 'group' && last.ops.length === 4, `${ops0}→${ops1.length} ${last.kind} ${(last.ops || []).map((o) => o.kind)}`);
     const t1 = diskTree(env);
     const forkId = Object.keys(t1).find((k) => t1[k].name === 'Eval harness');
-    check('2 intents.json (LWW) written: CEO under Asurada, Eval harness under GoNexus, Family before Body',
-      t1.ceo.parent === 'asurada' && forkId && t1[forkId].parent === 'gonexus' && t1.family.order < t1.body.order, JSON.stringify({ ceo: t1.ceo.parent, fork: forkId && t1[forkId].parent }));
-    check('2 merged source archived, NAME unchanged', t1['sdlc-adopt'].archived === true && t1['sdlc-adopt'].name === 'Team adoption', JSON.stringify(t1['sdlc-adopt']));
+    check('2 intents.json (LWW) written: Chair under Juniper, Eval harness under Compass, Family before Body',
+      t1.chair.parent === 'juniper' && forkId && t1[forkId].parent === 'compass' && t1.family.order < t1.body.order, JSON.stringify({ chair: t1.chair.parent, fork: forkId && t1[forkId].parent }));
+    check('2 merged source archived, NAME unchanged', t1['studio-adopt'].archived === true && t1['studio-adopt'].name === 'Team adoption', JSON.stringify(t1['studio-adopt']));
     const lv = await live();
-    check('2 canvas: merged counts summed', before['sdlc-adopt'].n > 0 && lv['sdlc-agents'].n === before['sdlc-agents'].n + before['sdlc-adopt'].n, `${before['sdlc-agents'].n}+${before['sdlc-adopt'].n}→${lv['sdlc-agents'].n}`);
+    check('2 canvas: merged counts summed', before['studio-adopt'].n > 0 && lv['studio-agents'].n === before['studio-agents'].n + before['studio-adopt'].n, `${before['studio-agents'].n}+${before['studio-adopt'].n}→${lv['studio-agents'].n}`);
     await shot('09-applied');
 
     // 3 undo / redo
@@ -177,25 +177,25 @@ async function mainRun() {
     await key('z', ['Meta']); await sleep(500);
     let ops = diskOps(env);
     let t = diskTree(env);
-    check('3 ⌘Z empty draft: undo entry appended, group reverted in intents.json', ops.length === ops0 + 2 && ops[ops.length - 1].kind === 'undo' && t.ceo.parent === 'work' && !t['sdlc-adopt'].archived, `${ops.length} ${ops[ops.length - 1].kind} ceo=${t.ceo.parent}`);
+    check('3 ⌘Z empty draft: undo entry appended, group reverted in intents.json', ops.length === ops0 + 2 && ops[ops.length - 1].kind === 'undo' && t.chair.parent === 'work' && !t['studio-adopt'].archived, `${ops.length} ${ops[ops.length - 1].kind} chair=${t.chair.parent}`);
     await shot('10-undo');
     await key('z', ['Meta', 'Shift']); await sleep(500);
     ops = diskOps(env); t = diskTree(env);
-    check('3 ⇧⌘Z redo: redo entry appended, group back', ops.length === ops0 + 3 && ops[ops.length - 1].kind === 'redo' && t.ceo.parent === 'asurada' && t['sdlc-adopt'].archived, `${ops.length} ${ops[ops.length - 1].kind}`);
+    check('3 ⇧⌘Z redo: redo entry appended, group back', ops.length === ops0 + 3 && ops[ops.length - 1].kind === 'redo' && t.chair.parent === 'juniper' && t['studio-adopt'].archived, `${ops.length} ${ops[ops.length - 1].kind}`);
 
     // 3b fork carrying 3 meetings → Apply → ⌘Z round trip
     await fit();
     const preA = diskAssign(env);
-    const carryKeys = ['e|gx_sync', 'e|blocker', 'e|hiring'];
-    const ga = await rect('asurada'); const ha = { x: ga.x + ga.w, y: ga.y + ga.h / 2 };
-    await p.hover('.imap .nd[data-id="asurada"]'); await sleep(200);
+    const carryKeys = ['e|compass_sync', 'e|blocker', 'e|hiring'];
+    const ga = await rect('juniper'); const ha = { x: ga.x + ga.w, y: ga.y + ga.h / 2 };
+    await p.hover('.imap .nd[data-id="juniper"]'); await sleep(200);
     await drag(ha, [{ x: ha.x + 200, y: ha.y + 60 }], 60);
     await p.keyboard.type('Platform');
     const cands0 = await ev(() => __imap.forkCands());
     for (let k = 0; k < 3; k++) await key('ArrowUp');
     const cands = await ev(() => __imap.forkCands());
     await shot('08b-fork-carry-ui');
-    check('3b carry UI: lists Asurada’s 3 meetings explicitly; ↑×3 checks all 3',
+    check('3b carry UI: lists Juniper’s 3 meetings explicitly; ↑×3 checks all 3',
       cands0 && cands0.length === 3 && cands.filter((c) => c.on).length === 3 && carryKeys.every((k) => cands.some((c) => c.key === k && c.on)),
       JSON.stringify(cands && cands.map((c) => `${c.key}:${c.on}`)));
     await key('Enter'); await sleep(300);
@@ -209,8 +209,8 @@ async function mainRun() {
     const forkC = gC.ops && gC.ops[0] && gC.ops[0].node;
     check('3b Apply: one history entry recording the 3 carried assignments (prev + next)', diskOps(env).length === nC + 1 && gC.kind === 'group' && carryOf(gC).length === 3
       && carryKeys.every((k) => canon(carryOf(gC).find((c) => c.key === k).prev) === canon(preA[k].v)), JSON.stringify(carryOf(gC)).slice(0, 160));
-    check('3b Apply: the 3 assignments now name the fork (gx_sync keeps GoNexus)',
-      aC['e|blocker'].v.ids.join() === forkC && aC['e|hiring'].v.ids.join() === forkC && aC['e|gx_sync'].v.ids.includes('gonexus') && aC['e|gx_sync'].v.ids.includes(forkC),
+    check('3b Apply: the 3 assignments now name the fork (compass_sync keeps Compass)',
+      aC['e|blocker'].v.ids.join() === forkC && aC['e|hiring'].v.ids.join() === forkC && aC['e|compass_sync'].v.ids.includes('compass') && aC['e|compass_sync'].v.ids.includes(forkC),
       canon(carryKeys.map((k) => aC[k].v)));
     await shot('08c-fork-carry-applied');
     await p.click('.imap .cv', { offset: { x: 20, y: 20 } });
@@ -220,8 +220,8 @@ async function mainRun() {
       canon(carryKeys.map((k) => aU[k].v)));
     // 3c undo after a later edit: the edited meeting is kept and the toast says so
     await fit();
-    const g3 = await rect('asurada'); const h3 = { x: g3.x + g3.w, y: g3.y + g3.h / 2 };
-    await p.hover('.imap .nd[data-id="asurada"]'); await sleep(200);
+    const g3 = await rect('juniper'); const h3 = { x: g3.x + g3.w, y: g3.y + g3.h / 2 };
+    await p.hover('.imap .nd[data-id="juniper"]'); await sleep(200);
     await drag(h3, [{ x: h3.x + 200, y: h3.y + 90 }], 60);
     await p.keyboard.type('Hiring loop');
     await key('ArrowUp');
@@ -240,15 +240,15 @@ async function mainRun() {
     check('3c ⌘Z after a later edit: that meeting is kept (still Family) and the toast says so',
       carryOf(g3e).length === 1 && later && later.ok && canon(a3[k3].v) === canon({ ids: ['family'] }) && /Undid the last applied step · 1 meeting kept — changed again since/.test(toast3 || ''),
       `key=${k3} now=${canon(a3[k3] && a3[k3].v)} toast=${toast3}`);
-    // series label: forking from CEO (its meetings come from an s| rule)
+    // series label: forking from Chair (its meetings come from an s| rule)
     await fit();
-    const gs = await rect('ceo'); const hs = { x: gs.x + gs.w, y: gs.y + gs.h / 2 };
-    await p.hover('.imap .nd[data-id="ceo"]'); await sleep(200);
+    const gs = await rect('chair'); const hs = { x: gs.x + gs.w, y: gs.y + gs.h / 2 };
+    await p.hover('.imap .nd[data-id="chair"]'); await sleep(200);
     await drag(hs, [{ x: hs.x + 200, y: hs.y + 80 }], 60);
     const sc = await ev(() => __imap.forkCands());
     const srow = await ev(() => { const r = document.querySelector('.imap .forkbar .cr.series'); return r && r.innerText; });
     await shot('08d-fork-carry-series');
-    check('3b series: a ruled series is one row labelled "Entire series (N occurrences)"', !!sc && sc.some((c) => c.series && c.key === 's|ceo') && /Entire series \(\d+ occurrences?\)/.test(srow || ''), `${JSON.stringify(sc)} row=${srow}`);
+    check('3b series: a ruled series is one row labelled "Entire series (N occurrences)"', !!sc && sc.some((c) => c.series && c.key === 's|chair') && /Entire series \(\d+ occurrences?\)/.test(srow || ''), `${JSON.stringify(sc)} row=${srow}`);
     await key('Escape');
 
     // 4 Settings rename
@@ -276,7 +276,7 @@ async function mainRun() {
     await shot('12-history');
     const hn = await ev(() => __imap.historyNotice());
     check('5 history notice: one line about what history can miss + the ~60-day counts, while viewing the past', hn === 'Edits from older builds or unsynced Macs may be missing · counts ~60 days', String(hn));
-    check('5 scrub to earliest marker: read-only banner, past tree = after the Apply, before the Settings rename', hist && /read-only/.test(hdr) && pastTree.family.name === 'Family' && pastTree.ceo.parent === 'asurada', hdr.split('\n').slice(0, 2).join(' | ') + ` marker=${first.seq}/${first.kind} of ${mk.map((m) => m.seq + m.kind).join(',')} family=${pastTree.family && pastTree.family.name}`);
+    check('5 scrub to earliest marker: read-only banner, past tree = after the Apply, before the Settings rename', hist && /read-only/.test(hdr) && pastTree.family.name === 'Family' && pastTree.chair.parent === 'juniper', hdr.split('\n').slice(0, 2).join(' | ') + ` marker=${first.seq}/${first.kind} of ${mk.map((m) => m.seq + m.kind).join(',')} family=${pastTree.family && pastTree.family.name}`);
     await p.click('.imap .cv', { offset: { x: 20, y: 20 } }).catch(() => {});
     await key('n');
     check('5 N returns to now', !(await ev(() => __imap.isHistory())) && (await live()).family.name === 'Family & home');
@@ -290,11 +290,11 @@ async function mainRun() {
     } catch (e) { out = String(e.stdout || '') + String(e.stderr || ''); }
     fs.writeFileSync(path.join(env.root, 'cli-intents.json'), out);
     let rep = null; try { rep = JSON.parse(out); } catch { /* fail below */ }
-    const tgt = rep && rep.intents.find((x) => x.id === 'sdlc-agents');
+    const tgt = rep && rep.intents.find((x) => x.id === 'studio-agents');
     const evIds = tgt ? tgt.events.map((e) => e.id) : [];
-    const srcListed = rep && rep.intents.some((x) => x.id === 'sdlc-adopt');
+    const srcListed = rep && rep.intents.some((x) => x.id === 'studio-adopt');
     check('7 CLI `ycal intents --format json` against isolated socket', !!rep, out.slice(0, 120).replace(/\n/g, ' '));
-    check('7 CLI counts merged source events under target', !!tgt && evIds.includes('office_hours') && evIds.length === lv['sdlc-agents'].n && !srcListed, `target=[${evIds}] canvas=${lv['sdlc-agents'].n} archivedSourceListed=${srcListed}`);
+    check('7 CLI counts merged source events under target', !!tgt && evIds.includes('office_hours') && evIds.length === lv['studio-agents'].n && !srcListed, `target=[${evIds}] canvas=${lv['studio-agents'].n} archivedSourceListed=${srcListed}`);
 
     // 8 other views + shortcuts
     for (const v of ['month', 'week', 'day', 'notes']) {

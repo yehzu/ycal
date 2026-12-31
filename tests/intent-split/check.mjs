@@ -33,7 +33,7 @@ cmd({ type: 'format', id: 'fmt', format: true });
 const ctx = { get intents() { return intents(); } };
 
 const NOTE = {
-  summary: ['Updates: Rollout is late; Rundeck is ready; and the load testing is done too'], decisions: ['Ship the wireframe'],
+  summary: ['Updates: Rollout is late; Runboard is ready; and the load testing is done too'], decisions: ['Ship the wireframe'],
   actions: [{ text: 'Write the runbook', owner: 'Me' }, { text: 'Ping Bob', owner: 'Ann' }, { text: 'Ping Bob', owner: 'Ann' }],
   openQuestions: ['Who signs?'], followups: [],
 };
@@ -42,7 +42,7 @@ check('lines: one per item, the same text twice gets two keys', L.length === 6 &
 const EV = 'series_20261207T023000Z';
 const good = JSON.stringify({ parts: [
   { heading: 'Rollout', intent: 'ai', lines: [{ line: 's1', quote: 'Rollout is late' }, 'd1'] },
-  { heading: 'Rundeck', intent: 'ops', lines: [{ line: 's1', quote: 'Rundeck is ready' }, 'a1'] },
+  { heading: 'Runboard', intent: 'ops', lines: [{ line: 's1', quote: 'Runboard is ready' }, 'a1'] },
   { heading: 'Bob', intent: null, lines: ['a2', 'a3'] },
 ] });
 const prompt = M.buildSplitPrompt('Daily', L, ctx);
@@ -66,7 +66,7 @@ const meeting = () => M.indexSplits(file).get(EV);
 const view = (lines = L) => M.splitView(meeting(), ctx, lines);
 const textOf = (p, lines = L) => p.refs.map((r) => lines.find((l) => l.key === r.line).text.slice(r.from, r.to));
 const part = (h, lines) => view(lines).parts.find((p) => p.heading === h);
-check('a line about several topics goes to several intents', part('Rollout').to === 'ai' && textOf(part('Rollout')).some((t) => t.includes('Rollout is late')) && textOf(part('Rundeck')).includes('Rundeck is ready'));
+check('a line about several topics goes to several intents', part('Rollout').to === 'ai' && textOf(part('Rollout')).some((t) => t.includes('Rollout is late')) && textOf(part('Runboard')).includes('Runboard is ready'));
 {
   const seen = view().parts.flatMap((p) => p.refs.map((r) => [r.line, r.from, r.to]));
   const covered = L.every((l) => { const chars = new Array(l.text.length).fill(0); for (const [k, a, b] of seen) if (k === l.key) for (let i = a; i < b; i++) chars[i]++; return chars.every((n, i) => n === 1 || (n === 0 && !/[\p{L}\p{N}]/u.test(l.text[i]))); });
@@ -105,22 +105,22 @@ check('JSON inside a code fence is read', read('```json\n' + good + '\n```').seg
 // ── corrections ───────────────────────────────────────────────────────────
 const move = (h, to, lines = L) => { const p = part(h, lines); const r = M.correctionOps(ctx, { type: 'move', eventId: EV, refs: p.refs, heading: p.heading, to, texts: textOf(p, lines) }); if (!r.ok) throw new Error(r.error); return r.ops; };
 for (const to of ['fmt', 'old', 'nope']) check(`can't move a part to ${to}`, !M.correctionOps(ctx, { type: 'move', eventId: EV, refs: part('Bob').refs, heading: 'x', to, texts: [] }).ok);
-file = M.applySplitOps(file, move('Rundeck', 'ai'), 6000);
-check('moved: under the new intent, and it says where the split had it', part('Rundeck').to === 'ai' && part('Rundeck').by === 'user' && part('Rundeck').aiTo === 'ops');
+file = M.applySplitOps(file, move('Runboard', 'ai'), 6000);
+check('moved: under the new intent, and it says where the split had it', part('Runboard').to === 'ai' && part('Runboard').by === 'user' && part('Runboard').aiTo === 'ops');
 {
   // Another split, grouping the same words differently and filing them elsewhere.
   const other = M.readSplitAnswer(JSON.stringify({ parts: [{ heading: 'All', intent: null, lines: ['s1', 'd1', 'a1', 'a2', 'a3', 'q1'] }] }), prompt, L, ctx, 9e12);
   const before = JSON.stringify(Object.entries(file.entries).filter(([k]) => k.startsWith('u|')));
   file = M.applySplitOps(file, M.splitDoneOps(EV, other), 9e12);
   check('a later split writes no correction entry', JSON.stringify(Object.entries(file.entries).filter(([k]) => k.startsWith('u|'))) === before);
-  check('…and the moved part is still where the user put it', part('Rundeck').to === 'ai' && part('Rundeck').by === 'user' && textOf(part('Rundeck')).join('|') === 'Rundeck is ready|Write the runbook', view());
+  check('…and the moved part is still where the user put it', part('Runboard').to === 'ai' && part('Runboard').by === 'user' && textOf(part('Runboard')).join('|') === 'Runboard is ready|Write the runbook', view());
   check('…the rest of the split line is not lost', textOf(part('All')).some((t) => t.includes('Rollout is late')) && textOf(part('All')).some((t) => t.includes('load testing is done')));
 }
 {
-  const undo = M.correctionOps(ctx, { type: 'forget', eventId: EV, keys: part('Rundeck').keys });
+  const undo = M.correctionOps(ctx, { type: 'forget', eventId: EV, keys: part('Runboard').keys });
   const f2 = M.applySplitOps(file, undo.ops, 9.1e12);
   check('undo: back to what the split says', !M.splitView(M.indexSplits(f2).get(EV), ctx, L).parts.some((p) => p.by === 'user'));
-  check('undo takes only this meeting’s corrections', !M.correctionOps(ctx, { type: 'forget', eventId: 'other', keys: part('Rundeck').keys }).ok && !M.correctionOps(ctx, { type: 'forget', eventId: EV, keys: [`r|${EV}`] }).ok);
+  check('undo takes only this meeting’s corrections', !M.correctionOps(ctx, { type: 'forget', eventId: 'other', keys: part('Runboard').keys }).ok && !M.correctionOps(ctx, { type: 'forget', eventId: EV, keys: [`r|${EV}`] }).ok);
 }
 {
   // Two Macs, offline: one moves a part, the other splits again. Either order.
@@ -134,12 +134,12 @@ check('moved: under the new intent, and it says where the split had it', part('R
 }
 {
   // The note was summarized again: one moved line is unchanged, the other reworded.
-  const L2 = M.noteLines({ ...NOTE, summary: ['Rollout is late and Rundeck can go'] });
+  const L2 = M.noteLines({ ...NOTE, summary: ['Rollout is late and Runboard can go'] });
   check('summarized again: known as changed', M.splitIsStale(meeting().record, L2) && !M.splitIsStale(meeting().record, L));
   const v = view(L2);
   check('…an unchanged line stays where the user put it', v.parts.find((p) => p.by === 'user' && textOf(p, L2).includes('Write the runbook'))?.to === 'ai');
-  check('…a correction whose line is gone is reported, with its heading', v.lost.length === 1 && v.lost[0].heading === 'Rundeck' && v.lost[0].to === 'ai' && v.lost[0].keys.length === 1);
-  check('…and told to the next split', M.buildSplitPrompt('Daily', L2, ctx, meeting().corrections).prompt.includes('"Rundeck is ready" → ai'));
+  check('…a correction whose line is gone is reported, with its heading', v.lost.length === 1 && v.lost[0].heading === 'Runboard' && v.lost[0].to === 'ai' && v.lost[0].keys.length === 1);
+  check('…and told to the next split', M.buildSplitPrompt('Daily', L2, ctx, meeting().corrections).prompt.includes('"Runboard is ready" → ai'));
 }
 {
   const s2 = st; cmd({ type: 'format', id: 'ai', format: true });
@@ -150,7 +150,7 @@ check('moved: under the new intent, and it says where the split had it', part('R
 {
   // One corrected part over what the split now files in two places, or only partly.
   const two = (parts) => { const r = M.readSplitAnswer(JSON.stringify({ parts }), prompt, L, ctx, 9e12); return M.splitView(M.indexSplits(M.applySplitOps(file, M.splitDoneOps(EV, r), 9.2e12)).get(EV), ctx, L).parts.find((p) => p.by === 'user'); };
-  const s1 = { line: 's1', quote: 'Rundeck is ready' };
+  const s1 = { line: 's1', quote: 'Runboard is ready' };
   check('corrected lines the split has under two intents: no one place to put them back to', two([{ heading: 'x', intent: 'ai', lines: [s1] }, { heading: 'y', intent: 'ops', lines: ['a1'] }]).aiTo === undefined);
   check('…nor when the split left one of them out', two([{ heading: 'x', intent: 'ops', lines: [s1] }]).aiTo === undefined);
   check('…all under one intent, in two parts: that one', two([{ heading: 'x', intent: 'ops', lines: [s1] }, { heading: 'y', intent: 'ops', lines: ['a1'] }]).aiTo === 'ops');

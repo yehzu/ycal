@@ -56,7 +56,7 @@ const T = checker();
     { id: 'd', start: '2026-12-04T00:00:00Z', end: '2026-12-05T00:00:00Z', allDay: true },
   ];
   const filed = { a: ['work'], b: ['pipe'], c: ['pipe', 'home'], d: ['work'] };
-  const c = S.panelCounts(evs, (e) => filed[e.id] ?? null, 'work', new Set(['work', 'sdlc', 'pipe']));
+  const c = S.panelCounts(evs, (e) => filed[e.id] ?? null, 'work', new Set(['work', 'studio', 'pipe']));
   T.check('chip: own = filed directly (as the map node), duplicates and all-day left out', c.own === 1 && c.ownMin === 60);
   T.check('chip: with sub-intents counted separately', c.withSub === 3);
 }

@@ -1711,7 +1711,7 @@ function ContextBlock({
             onChange={(e) => setDraft(e.target.value)}
             onBlur={() => { if (dirty) onSave(draft); }}
             rows={4}
-            placeholder={'e.g. This was the TW all-hands. “Rhapsody” = our AI dev pipeline; “Builders” = the four-tier program. Focus the summary on EPD decisions and any action items for my team.'}
+            placeholder={'e.g. This was the spring all-hands. “Pinwheel” = our new booking app; “Gardeners” = the volunteer program. Focus the summary on budget decisions and any action items for my team.'}
           />
           <div className="nt-context-actions">
             <span className="nt-context-note">Regenerates the summary, decisions &amp; actions from the transcript with this context. Your manual edits are preserved.</span>

@@ -878,7 +878,7 @@ export function supersededTakes(dir: string): Set<string> {
 
 /**
  * Does take `a` carry its event's note rather than `b` (notesStore: the
- * Notes row and the opened note)? The larger wins (2026-06-05: a short
+ * Notes row and the opened note)? The larger wins (seen once: a short
  * re-record must not hide the real capture) — except that a take holding a
  * merge (its primary) beats the event's other takes: a larger take the merge
  * left out (no transcript) must not hide the merged note. `merges` =

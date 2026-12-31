@@ -1,7 +1,7 @@
 {
  "a stop, loud enough": {
   "runs": [
-   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2178977817 51 126109911 70"
+   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2152428062 52 2753924284 70"
   ],
   "uploads": [
    {
@@ -27,7 +27,7 @@
  },
  "a stop, its summary fails": {
   "runs": [
-   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2178977817 51 126109911 70"
+   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2152428062 52 2753924284 70"
   ],
   "uploads": [
    {
@@ -54,7 +54,7 @@
  },
  "a stop, the script fails before the transcript": {
   "runs": [
-   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2178977817 51 126109911 70"
+   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2152428062 52 2753924284 70"
   ],
   "uploads": [
    {
@@ -89,7 +89,7 @@
  },
  "queued when yCal quit": {
   "runs": [
-   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2178977817 51 126109911 70"
+   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2152428062 52 2753924284 70"
   ],
   "uploads": [
    {
@@ -115,7 +115,7 @@
  },
  "Reprocess": {
   "runs": [
-   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_EXTRA_CONTEXT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.extra-context.txt YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2178977817 51 126109911 70 1764627230 10"
+   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_EXTRA_CONTEXT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.extra-context.txt YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2152428062 52 2753924284 70 1764627230 10"
   ],
   "uploads": [
    {
@@ -142,7 +142,7 @@
  },
  "Re-summarize": {
   "runs": [
-   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_EXTRA_CONTEXT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.extra-context.txt YCAL_SUMMARY_ONLY=1 YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2178977817 51 126109911 70 1764627230 10"
+   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_EXTRA_CONTEXT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.extra-context.txt YCAL_SUMMARY_ONLY=1 YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2152428062 52 2753924284 70 1764627230 10"
   ],
   "uploads": [
    {
@@ -169,7 +169,7 @@
  },
  "an automatic summary retry": {
   "runs": [
-   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_SUMMARY_ONLY=1 YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2178977817 51 126109911 70"
+   "2026-12-18_1000__Weekly__evt-weekly.m4a|Weekly|2|YCAL_SUMMARY_ONLY=1 YCAL_SUMMARY_PROMPT=~/Recordings/2026-12-18_1000__Weekly__evt-weekly.summary.prompt.txt YCAL_TRANSCRIPT_FILTER=~/userData/glossary-runtime/N/transcript-filter.jsonl YCAL_WHISPER_PROMPT=~/userData/glossary-runtime/N/whisper-prompt.txt  2152428062 52 2753924284 70"
   ],
   "uploads": [
    {

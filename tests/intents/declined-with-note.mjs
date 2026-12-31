@@ -15,7 +15,7 @@ const T = checker();
 
 const now = Date.parse('2026-12-22T06:00:00Z');
 const ev = (id, extra = {}) => ({
-  id, title: 'EPD Weekly Biz Review', start: '2026-12-21T16:00:00+08:00', end: '2026-12-21T17:00:00+08:00',
+  id, title: 'Garden Weekly Plan Review', start: '2026-12-21T16:00:00+08:00', end: '2026-12-21T17:00:00+08:00',
   allDay: false, eventType: 'default', rsvp: 'declined', recurringEventId: 'series_R1', ...extra,
 });
 const declined = ev('series_20261221T080000Z');
@@ -36,7 +36,7 @@ const run = (cmd, t) => {
   if (!r.ok) throw new Error(r.error);
   state = { intents: I.applyLwwOps(state.intents, r.intentOps, t), assign: I.applyLwwOps(state.assign, r.assignOps, t) };
 };
-run({ type: 'create', id: 'epd', name: 'EPD', parent: null }, 1);
+run({ type: 'create', id: 'garden', name: 'Garden', parent: null }, 1);
 const since = Date.parse('2026-12-01T00:00:00Z');
 const before = I.buildInbox([declined, declinedNoNote], state.assign, since, now);
 T.check('without the note lookup the inbox is as before (both declined left out)',
@@ -44,12 +44,12 @@ T.check('without the note lookup the inbox is as before (both declined left out)
 const inbox = () => I.buildInbox([declined, declinedNoNote], state.assign, since, now, null, (id) => withNote.has(id));
 T.check('with it, the declined meeting that has a note is an unfiled row — and only that one',
   inbox().unfiled.map((r) => r.event.id).join() === declined.id, inbox().unfiled.map((r) => r.event.id));
-run({ type: 'assign', eventId: declined.id, seriesId: declined.recurringEventId, ids: ['epd'] }, 2);
+run({ type: 'assign', eventId: declined.id, seriesId: declined.recurringEventId, ids: ['garden'] }, 2);
 const after = inbox();
 T.check('filing it moves it to filed under the intent',
-  after.unfiled.length === 0 && after.filed.length === 1 && after.filed[0].assignment.ids.join() === 'epd');
+  after.unfiled.length === 0 && after.filed.length === 1 && after.filed[0].assignment.ids.join() === 'garden');
 T.check('the summary prompt sees the filed intent (postProcess reads intentPromptBlockForEvent)',
-  /EPD/.test(I.intentPromptBlockForEvent(state, declined.id) ?? ''));
+  /Garden/.test(I.intentPromptBlockForEvent(state, declined.id) ?? ''));
 
 // The intent page's batch re-summarize cannot run a note with no audio; a
 // Meet-recording note says where its re-run lives instead.
