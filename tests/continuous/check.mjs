@@ -254,7 +254,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   const handler = SRC.slice(SRC.indexOf('    lastPresenceSkipReason = null;\n    // A Meet tab is open but no browser holds the mic'), SRC.indexOf('if (stoppedAny) lastActiveMeetStopAt = Date.now();'));
   const before = (call, stop) => {
     const i = handler.indexOf(stop);
-    return i > 0 && handler.slice(Math.max(0, i - 400), i).includes(call);
+    return i > 0 && handler.slice(Math.max(0, i - 600), i).includes(call);
   };
   check('C tripwire: no-calendar-window stop waits out the grace',
     before("holdForGrace(s, signal, 'inMeet-false-no-calendar-window'", "void stopRecording(id, 'inMeet-false-no-calendar-window')"));
@@ -1029,7 +1029,7 @@ const MAX = 4 * 60 * MIN;              // ACTIVE_MEET_MAX_SECS * 1000
   check('L3b: other browser, detector sees it, probe misses the title code → still extends at 1 h',
     J({}) === 'probe' && C.judgePresenceOverrun({ present: C.targetedProbeFor(false, true), detectorInMeet: true, startedAt: end - H, endsAt: end, extendMs: 15 * MIN, maxMs: 4 * H }) === 'extend');
   check('L3 tripwire: probes go through targetedProbeFor with the title flag (handler and tick)',
-    (SRC.match(/targetedProbeFor\(await probeMeetCodeOpen\(s\.meetCode\), s\.meetCodeFromTitle === true\)/g) || []).length === 2);
+    (SRC.match(/targetedProbeFor\(await probeMeetCodeOpen\(s\.meetCode(, \{ firefox: s\.room === 'tab', wasThere: info\.nameless \})?\), s\.meetCodeFromTitle === true\)/g) || []).length === 2);
   check('L3 tripwire: the failed-room block asks blocksFailedRoom', /if \(meetCode && blocksFailedRoom\(status\.meetCodeFromTitle === true, adHocEvent\)\) failedMeetCodes\.add\(meetCode\);/.test(SRC)
     && (SRC.match(/failedMeetCodes\.add\(/g) || []).length === 1);
   check('L3d tripwire: a synthetic event (meet-… id, no account) is ad hoc, and both failure readers are told so',

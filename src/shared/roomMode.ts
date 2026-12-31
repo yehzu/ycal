@@ -94,6 +94,8 @@ export const ROOM_MAX_EVENT_MS = 4 * 60 * 60_000;
 
 /** A handed-over session is re-checked this long after the handover. */
 export const ROOM_HANDOVER_CHECK_MS = 10 * 60_000;
+/** "Still in the meeting?" unanswered this long stops the recording. */
+export const ROOM_STILL_THERE_MS = 5 * 60_000;
 /** The browser must hold the mic in the session's own room this long before a room session follows the mic. */
 export const ROOM_PROMOTE_DEBOUNCE_MS = 60_000;
 
@@ -151,11 +153,24 @@ export function promptGoesOnAsCall(input: {
   return input.signalCode ? input.signalCode === input.sessionCode : input.source === 'title';
 }
 
+/**
+ * "Still in the meeting?" went unanswered. The room stays closed — coming back
+ * to a "You left" page must not record — but the event may be asked about.
+ */
+export const ROOM_UNANSWERED_STOP = 'room-handover-unanswered';
+/**
+ * …and this one was answered "Stop": as final for the event as a stop by hand.
+ * Its own reason, because a call that is on by then is another meeting, which
+ * a stop by hand would keep from being recorded (LATCHING_STOP_REASONS).
+ */
+export const ROOM_DECLINED_STOP = 'room-handover-declined';
+
 /** The stops that say "the mic was let go and no tab vouches for the call". */
 const CALL_LEFT_REASONS: ReadonlySet<string> = new Set([
   'inMeet-false-mic-released',
   'inMeet-false-targetedProbe-confirmed-gone',
   'inMeet-false-no-calendar-window',
+  'mic-released-early',
 ]);
 
 /**
@@ -441,7 +456,7 @@ export interface MicReleasedInput {
   /** Room code of the recording (from its calendar event). */
   meetCode?: string | null;
   /** The room tabs seen by the probe that reported the release; null = none seen. */
-  tab: Pick<RecorderRoomTab, 'codes' | 'activeCodes'> | null;
+  tab: Pick<RecorderRoomTab, 'codes' | 'activeCodes' | 'unanswered'> | null;
   presence: PresenceSample;
   /** The recording belongs to a real calendar event (not an ad-hoc Meet). */
   hasCalendarEvent: boolean;
@@ -460,49 +475,64 @@ export interface MicReleasedInput {
  *                use, its event in progress — and to be early in the
  *                recording. A "You left the meeting" tab that someone has
  *                clicked away from, or walked away from, fails here.
- *   'stop-early' — it would have been a handover but for the tab not being
- *                selected or presence not confirmed at that moment: stop,
- *                as an incidental stop.
+ *   'ask'      — it would have been a handover but for the tab not being
+ *                selected, the Mac not being in use, or there being no
+ *                calendar event: carry on as a room session, and ask at once.
+ *                It stops if nobody answers (judgeHandoverCheckpoint).
  *   'stop'     — the call was left, as before.
  */
-export function judgeMicReleased(input: MicReleasedInput): 'revert' | 'handover' | 'stop-early' | 'stop' {
+export function judgeMicReleased(input: MicReleasedInput): 'revert' | 'handover' | 'ask' | 'stop' {
   const { origin, meetCode, tab, presence, hasCalendarEvent, startedAt, eventEndsAt, now } = input;
   if (origin) return 'revert';
   // Everything but "selected" and "in use": the room's tab is still open,
   // its event still running, and the recording is only minutes old.
-  if (!meetCode || !tab || !tab.codes.includes(meetCode)) return 'stop';
-  if (!hasCalendarEvent || eventEndsAt == null || !(now < eventEndsAt)) return 'stop';
+  // (Or a browser would not say: unknown, not closed.)
+  if (!meetCode || !tab || !(tab.codes.includes(meetCode) || tab.unanswered)) return 'stop';
   if (now - startedAt > ROOM_HANDOVER_MAX_MS) return 'stop';
+  // No calendar to say that a meeting is on: only its owner can.
+  if (!hasCalendarEvent) return 'ask';
+  if (eventEndsAt == null || !(now < eventEndsAt)) return 'stop';
   if (tab.activeCodes.includes(meetCode) && inUse(presence)) return 'handover';
-  // Green room → Companion mode while looking at something else. Not
-  // enough to keep recording on (it is also what leaving early looks like),
-  // but not a decision to stop either: the recording ends without closing
-  // the room or the prompt ('mic-released-early'), and room mode may pick
-  // the meeting up again through the checks of a fresh start.
-  return 'stop-early';
+  // Green room → Companion mode while looking at something else, or leaving
+  // early with the tab open: they look the same.
+  return 'ask';
 }
 
 /**
  * The second look at a session that moved into room mode on a mic release.
  * The release itself is ambiguous (Companion mode, or a call left with the
- * tab still up), so ROOM_HANDOVER_CHECK_MS later the recording stops if the
- * room's tab is no longer the selected one, or the Mac is locked.
+ * tab still up), so ROOM_HANDOVER_CHECK_MS later the room's tab has to be the
+ * selected one. If it is not — somebody left, or is taking notes in front of
+ * it — the recording goes on and its owner is asked ('ask'); it stops when
+ * nobody has answered for ROOM_STILL_THERE_MS. The tab coming back to the
+ * front in that time is an answer too.
  *
- * Input idleness alone keeps it going — unlike a START, which needs the Mac
- * actively in use. Someone sitting in a meeting does not touch the laptop;
- * stopping on idle would end exactly the recordings room mode is for.
- * 'locked' is what powerMonitor can tell apart from idle (a closed lid
+ * A locked Mac stops it at once: nobody is there to be asked. Once the
+ * question is up, a lock only means nobody answers. Input idleness alone
+ * keeps it going — unlike a START, which needs the Mac actively in use:
+ * someone sitting in a meeting does not touch the laptop. (A closed lid
  * suspends the Mac, which stops every recording anyway; a display merely
- * asleep is not distinguishable unless it also locks). 'unknown' keeps
- * recording too. `selected` is null when this signal carried no tab
- * reading; the check then waits for one.
+ * asleep is not distinguishable unless it also locks.) 'unknown' keeps
+ * recording too. `selected` is null when nothing could say, or the tab is
+ * gone (judgeRoomTabGone decides that): the check then waits, but a question
+ * already up still runs out.
  */
 export function judgeHandoverCheckpoint(input: {
   since: number; now: number; selected: boolean | null; presence: PresenceSample;
-}): 'pending' | 'confirmed' | 'stop' {
-  if (input.now - input.since < ROOM_HANDOVER_CHECK_MS) return 'pending';
-  if (input.selected === null) return 'pending';
-  return input.selected && input.presence.idleState !== 'locked' ? 'confirmed' : 'stop';
+  /** When the question was put, if it is up. */
+  askedAt?: number;
+  /** Does the tab coming to the front answer it? Not if it was there when it was put. */
+  tabAnswers?: boolean;
+}): 'pending' | 'confirmed' | 'ask' | 'stop' {
+  const { since, now, selected, presence, askedAt, tabAnswers = true } = input;
+  const locked = presence.idleState === 'locked';
+  // The window says when it stops, so it does, whatever the tabs say by then.
+  if (askedAt !== undefined) {
+    if (selected && !locked && tabAnswers) return 'confirmed';
+    return now - askedAt >= ROOM_STILL_THERE_MS ? 'stop' : 'pending';
+  }
+  if (now - since < ROOM_HANDOVER_CHECK_MS || selected === null) return 'pending';
+  return locked ? 'stop' : selected ? 'confirmed' : 'ask';
 }
 
 /**
@@ -770,7 +800,7 @@ export function stopLeaves(stop: {
   const ended: RoomEnded = { at: stop.now, reason: stop.reason, ...(stop.micHeld ? { mic: true } : {}) };
   return {
     endedRoom: stop.meetCode ? { code: stop.meetCode, ended } : null,
-    manuallyStopped: stop.reason === 'manual-ipc',
+    manuallyStopped: stop.reason === 'manual-ipc' || stop.reason === ROOM_DECLINED_STOP,
   };
 }
 
@@ -848,7 +878,7 @@ export function promptOpenFor(input: {
   lastStopReason: string | undefined;
 }): boolean {
   if (input.prompted || input.capturing) return false;
-  return input.lastStopReason === undefined || !roomStopIsDeliberate(input.lastStopReason);
+  return input.lastStopReason === undefined || input.lastStopReason === ROOM_UNANSWERED_STOP || !roomStopIsDeliberate(input.lastStopReason);
 }
 
 // ── What must survive an app restart ────────────────────────────────────

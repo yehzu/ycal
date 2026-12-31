@@ -472,6 +472,8 @@ export interface RecorderMeetSignal {
   // matched carried no URL: a window title ("Meet - …") says a Meet is on
   // screen but not which room. null/absent when it could not be resolved.
   roomCode?: string | null;
+  /** Mic held, title only: the Meet room last looked at in Zen / Firefox. For judgeRoomPromotion. */
+  fileRoom?: string | null;
   // Epoch ms since which every probe has found the browser holding the mic
   // (null when it doesn't, or the mic probe can't answer). A value later
   // than a recording's start means the mic was let go and taken again.
@@ -505,6 +507,16 @@ export interface RecorderRoomTab {
   // app — what the person at this Mac is looking at. null when that could
   // not be determined (which is not the same as "nothing in front").
   frontCodes: string[] | null;
+  /** Rooms open in a tab that is certainly on no screen, because the browser they are in said so. A room in `codes` but neither here nor in `activeCodes`: unknown. */
+  behindCodes?: string[];
+  /** Zen or Firefox is running and its tabs could not be read: a room missing from `codes` may be open there. */
+  unanswered?: boolean;
+  /**
+   * Zen / Firefox: no window shows a Meet, but the mic has been closed ever
+   * since it went out of sight. Enough to take a call for Companion mode,
+   * not to say it was left: the signal's micInCall stays null.
+   */
+  hidden?: boolean;
 }
 
 // A finished recording sitting on disk under ~/Recordings/yCal/. The
