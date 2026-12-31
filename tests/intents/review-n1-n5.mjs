@@ -29,9 +29,9 @@ const seed = (cmds) => { let s = { intents: I.emptyLww(), assign: I.emptyLww() }
 const node = (m, id) => I.intentsFromFile(m.S.getIntentState().intents).find((i) => i.id === id);
 const base = seed([
   [{ type: 'create', id: 'tool', name: 'Tooling', parent: null }, 1000],
-  [{ type: 'create', id: 'sdlc', name: 'SDLC', parent: null }, 1100],
+  [{ type: 'create', id: 'studio', name: 'Studio', parent: null }, 1100],
   [{ type: 'assign', eventId: 'eT', ids: ['tool'] }, 1200],
-  [{ type: 'assign', eventId: 'eS', ids: ['sdlc'] }, 1300],
+  [{ type: 'assign', eventId: 'eS', ids: ['studio'] }, 1300],
 ]);
 const put = (m, s) => { m.disk.set('intents.json', JSON.stringify(s.intents)); m.disk.set('event-intents.json', JSON.stringify(s.assign)); m.S.getIntentState(); };
 const filed = (st, e) => { const a = I.resolveAssignment(st.assign, e, null, st.alias); return a.state === 'filed' ? a.ids.join() : a.state; };
@@ -45,18 +45,18 @@ const filed = (st, e) => { const a = I.resolveAssignment(st.assign, e, null, st.
 
   const A = await mac('mac-n1aaaaaa'), B = await mac('mac-n1bbbbbb');
   put(A, base); put(B, base);
-  clock += 1000; const ra = A.S.applyIntentGroup([{ kind: 'merge', node: 'tool', into: 'sdlc' }]);
-  clock += 1;    const rb = B.S.applyIntentGroup([{ kind: 'merge', node: 'sdlc', into: 'tool' }]);
+  clock += 1000; const ra = A.S.applyIntentGroup([{ kind: 'merge', node: 'tool', into: 'studio' }]);
+  clock += 1;    const rb = B.S.applyIntentGroup([{ kind: 'merge', node: 'studio', into: 'tool' }]);
   copyLww(A, B); copyLww(B, A);
   const st = A.S.getIntentState();
-  T.check('N1 both merges accepted locally, then synced into a cycle', ra.ok && rb.ok && st.alias.tool === 'sdlc' && st.alias.sdlc === 'tool');
-  T.check('N1 cycle → assignments NOT swapped (each meeting stays with its own intent)', filed(st, 'eT') === 'tool' && filed(st, 'eS') === 'sdlc', [filed(st, 'eT'), filed(st, 'eS')]);
+  T.check('N1 both merges accepted locally, then synced into a cycle', ra.ok && rb.ok && st.alias.tool === 'studio' && st.alias.studio === 'tool');
+  T.check('N1 cycle → assignments NOT swapped (each meeting stays with its own intent)', filed(st, 'eT') === 'tool' && filed(st, 'eS') === 'studio', [filed(st, 'eT'), filed(st, 'eS')]);
   const ops = O.cycleResolveBodies(st.intents);
   T.check('N1 Resolve = one unarchive per cycle node', ops.length === 2 && ops.every((o) => o.kind === 'unarchive'));
   const before = A.S.getIntentHistory().entries.length;
   clock += 1000; const r = A.S.applyIntentGroup(ops);
   const after = A.S.getIntentState();
-  T.check('N1 Resolve clears mergedInto and unarchives both', r.ok && !after.alias.tool && !after.alias.sdlc && !node(A, 'tool').archived && !node(A, 'sdlc').archived);
+  T.check('N1 Resolve clears mergedInto and unarchives both', r.ok && !after.alias.tool && !after.alias.studio && !node(A, 'tool').archived && !node(A, 'studio').archived);
   const h = A.S.getIntentHistory().entries;
   T.check('N1 Resolve is recorded as ONE history group', h.length === before + 1 && h.at(-1).kind === 'group' && r.id === h.at(-1).id);
   T.check('N1 after Resolve nothing is on a cycle any more', I.aliasCycleIds(after.alias).length === 0 && O.cycleResolveBodies(after.intents).length === 0);
@@ -66,16 +66,16 @@ const filed = (st, e) => { const a = I.resolveAssignment(st.assign, e, null, st.
 {
   const M = await mac('mac-n2aaaaaa');
   put(M, base);
-  clock += 1000; M.S.applyIntentGroup([{ kind: 'merge', node: 'tool', into: 'sdlc' }]);
-  T.check('N2 merged: tool\'s meeting counts under sdlc', filed(M.S.getIntentState(), 'eT') === 'sdlc');
+  clock += 1000; M.S.applyIntentGroup([{ kind: 'merge', node: 'tool', into: 'studio' }]);
+  T.check('N2 merged: tool\'s meeting counts under studio', filed(M.S.getIntentState(), 'eT') === 'studio');
   clock += 1000; const s = M.S.runIntentCommand({ type: 'archive', id: 'tool', archived: false }); // Settings → Unarchive
   const st = M.S.getIntentState();
   T.check('N2 Settings unarchive clears mergedInto: visible AND counts its own meetings', s.ok && !node(M, 'tool').archived && !st.alias.tool && filed(st, 'eT') === 'tool');
-  T.check('N2 Settings unarchive recorded with the mergedInto key', M.S.getIntentHistory().entries.at(-1).changes.some((c) => c.key === 'i|tool|mergedInto' && c.prev === 'sdlc' && !('next' in c)));
+  T.check('N2 Settings unarchive recorded with the mergedInto key', M.S.getIntentHistory().entries.at(-1).changes.some((c) => c.key === 'i|tool|mergedInto' && c.prev === 'studio' && !('next' in c)));
 
   const N = await mac('mac-n2bbbbbb');
   put(N, base);
-  clock += 1000; N.S.applyIntentGroup([{ kind: 'merge', node: 'tool', into: 'sdlc' }]);
+  clock += 1000; N.S.applyIntentGroup([{ kind: 'merge', node: 'tool', into: 'studio' }]);
   clock += 1000; const c = N.S.applyIntentGroup([{ kind: 'unarchive', node: 'tool' }]); // canvas → Unarchive
   const nst = N.S.getIntentState();
   T.check('N2 canvas unarchive behaves the same', c.ok && !node(N, 'tool').archived && !nst.alias.tool && filed(nst, 'eT') === 'tool');
@@ -159,7 +159,7 @@ const filed = (st, e) => { const a = I.resolveAssignment(st.assign, e, null, st.
   T.check('N5 undo still works on an entry living in a segment', M.S.undoIntentOp().ok && node(M, 'tool').name === 'T-later');
   // A genuinely new device still writes the plain <id>.json.
   const F = await mac('mac-n5ffffff'); put(F, base);
-  clock += 1000; F.S.runIntentCommand({ type: 'rename', id: 'sdlc', name: 'S' });
+  clock += 1000; F.S.runIntentCommand({ type: 'rename', id: 'studio', name: 'S' });
   T.check('N5 a fresh device writes <id>.json (no segment)', [...opsDir(F).keys()].join() === `${F.name}.json`);
 }
 

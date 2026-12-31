@@ -1229,7 +1229,7 @@ export type MeetingArtifactKind = 'audio' | 'transcript' | 'summary';
 //      what to expect.
 //   2. Post-whisper substitution — for each entry, `aliases[i] → canonical`
 //      runs as a deterministic find/replace on the raw transcript text.
-//      Catches the explicit "Sean 應該是 Shawn" pattern that whisper still
+//      Catches the explicit "Brian 應該是 Bryan" pattern that whisper still
 //      missed even with the prompt.
 //   3. Claude summary prompt — the glossary block is appended to the
 //      Claude system prompt so the note doesn't propagate raw errors

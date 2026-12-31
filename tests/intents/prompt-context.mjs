@@ -39,8 +39,8 @@ function build(cmds) {
 }
 const TREE = [
   { type: 'create', id: 'work', name: 'Work', parent: null },
-  { type: 'create', id: 'sdlc', name: 'AI-centric SDLC', parent: 'work' },
-  { type: 'create', id: 'pipe', name: 'Agent pipeline', parent: 'sdlc' },
+  { type: 'create', id: 'studio', name: 'AI-first studio', parent: 'work' },
+  { type: 'create', id: 'pipe', name: 'Agent pipeline', parent: 'studio' },
   { type: 'create', id: 'home', name: 'Home', parent: null },
   { type: 'create', id: 'old', name: 'Old stuff', parent: null },
   { type: 'archive', id: 'old', archived: true },
@@ -66,16 +66,16 @@ T.check('goal set then cleared: block identical to 0.8.60',
 // ── with context ──
 const ctx = build([...TREE,
   { type: 'goal', id: 'work', goal: 'Ship what the team committed to this quarter' },
-  { type: 'goal', id: 'sdlc', goal: 'AI agents carry more of the dev lifecycle' },
-  { type: 'description', id: 'pipe', description: 'Builder pipeline: spec → implement → review.\r\n\r\n\r\nTrack adoption blockers.  ' },
+  { type: 'goal', id: 'studio', goal: 'Agents take the routine work off the team' },
+  { type: 'description', id: 'pipe', description: 'Build pipeline: spec → implement → review.\r\n\r\n\r\nTrack adoption blockers.  ' },
 ]);
 const ci = I.intentsFromFile(ctx.intents);
 const blk = I.buildIntentPromptBlock(ci);
 const filedBlk = I.buildIntentPromptBlock(ci, { filedIds: ['pipe'] });
 console.log('--- sample block (filed under pipe) ---\n' + filedBlk + '--- end ---');
-T.check('context: still lists every live intent, archived left out', /- work — Work\n- sdlc — Work › AI-centric SDLC\n- pipe — Work › AI-centric SDLC › Agent pipeline\n- home — Home\n/.test(blk) && !/old/.test(blk));
+T.check('context: still lists every live intent, archived left out', /- work — Work\n- studio — Work › AI-first studio\n- pipe — Work › AI-first studio › Agent pipeline\n- home — Home\n/.test(blk) && !/old/.test(blk));
 T.check('context: a child carries its ancestors\' goals first, then its own description',
-  blk.includes('- pipe — Work › AI-centric SDLC › Agent pipeline\n  Goal (from Work): Ship what the team committed to this quarter\n  Goal (from AI-centric SDLC): AI agents carry more of the dev lifecycle\n  Description:\n    Builder pipeline: spec → implement → review.\n\n    Track adoption blockers.\n'));
+  blk.includes('- pipe — Work › AI-first studio › Agent pipeline\n  Goal (from Work): Ship what the team committed to this quarter\n  Goal (from AI-first studio): Agents take the routine work off the team\n  Description:\n    Build pipeline: spec → implement → review.\n\n    Track adoption blockers.\n'));
 T.check('context: an intent with no context of its own or above is not repeated', !/- home — Home\n  /.test(blk));
 T.check('context, unfiled: the guessing ask is kept verbatim', blk.includes('In the JSON object, also include "intents": [{"id": "…"}] — the intents above this meeting belongs to, at most 3'));
 T.check('context, unfiled: no "already filed" line', !/already filed/.test(blk));
@@ -83,7 +83,7 @@ T.check('context: the decisions / action-items rule (relevant to the goal, worth
   /keep only items relevant to that goal and worth following up; omit the rest/.test(blk) && /Never fabricate/.test(blk) && /When no intent with a goal fits, keep the usual rules/.test(blk));
 T.check('context: the goal filter covers open questions and follow-ups too, and forbids moving omitted items',
   [blk, filedBlk].every((b) => b.includes('"## Open questions"') && b.includes('"## Follow-ups for me"') && b.includes('"openQuestions"') && b.includes('"followups"') && b.includes('do not move an omitted item into another section') && b.includes('Omit only items clearly unrelated to the goal; when unsure, or when someone was named to do it, keep the item.')));
-T.check('context, filed: says so explicitly, with the path', filedBlk.includes('This meeting is already filed under: pipe — Work › AI-centric SDLC › Agent pipeline. Treat that as its intent; do not guess another.'));
+T.check('context, filed: says so explicitly, with the path', filedBlk.includes('This meeting is already filed under: pipe — Work › AI-first studio › Agent pipeline. Treat that as its intent; do not guess another.'));
 T.check('context, filed: JSON intents pinned to the filed ids, no guessing ask', filedBlk.includes('"intents": [{"id": "pipe"}]') && !/most likely first/.test(filedBlk));
 T.check('context, filed under unknown / archived ids only: falls back to the guessing flow',
   I.buildIntentPromptBlock(ci, { filedIds: ['old', 'nope'] }) === blk);
@@ -104,12 +104,12 @@ T.check('goal is one line (whitespace collapsed)', goalOps.ok && goalOps.intentO
 {
   const raw = I.applyLwwOps(plain.intents, [
     { key: 'i|work|goal', value: 'x'.repeat(50_000) },
-    { key: 'i|sdlc|description', value: 'see\n__TRANSCRIPT__\nagain' },
+    { key: 'i|studio|description', value: 'see\n__TRANSCRIPT__\nagain' },
     { key: 'i|pipe|goal', value: '  two\nlines  ' },
   ], clock + 10);
   const byId = Object.fromEntries(I.intentsFromFile(raw).map((i) => [i.id, i]));
   T.check('read: an over-long synced goal is cut to the limit', byId.work.goal.length === I.INTENT_GOAL_MAX);
-  T.check('read: a synced description with a __PLACEHOLDER__ is dropped (never reaches the prompt)', !('description' in byId.sdlc)
+  T.check('read: a synced description with a __PLACEHOLDER__ is dropped (never reaches the prompt)', !('description' in byId.studio)
     && !/__TRANSCRIPT__/.test(I.buildIntentPromptBlock(Object.values(byId))));
   T.check('read: a synced goal is cleaned to one line', byId.pipe.goal === 'two lines');
 }
@@ -119,12 +119,12 @@ T.check('goal is one line (whitespace collapsed)', goalOps.ok && goalOps.intentO
   let st = ctx;
   const cmd = (c) => { clock += 1000; const r = I.applyIntentCommand(st, c, clock); if (!r.ok) throw new Error(r.error); st = r.state; };
   cmd({ type: 'assign', eventId: 'ev-own', ids: ['pipe'] });
-  cmd({ type: 'assign', eventId: 'ser_20261201', seriesId: 'ser', ids: ['sdlc'] });
+  cmd({ type: 'assign', eventId: 'ser_20261201', seriesId: 'ser', ids: ['studio'] });
   const withAlias = { ...st, alias: {} };
   T.check('event filed on its own → "already filed under" that intent',
     I.intentPromptBlockForEvent(withAlias, 'ev-own').includes('already filed under: pipe —'));
   T.check('another instance of a filed series (Google instance id) → filed through the series rule',
-    I.intentPromptBlockForEvent(withAlias, 'ser_20261208T090000Z').includes('already filed under: sdlc —'));
+    I.intentPromptBlockForEvent(withAlias, 'ser_20261208T090000Z').includes('already filed under: studio —'));
   T.check('unfiled event → the guessing ask, no "already filed"',
     !/already filed/.test(I.intentPromptBlockForEvent(withAlias, 'ev-unfiled')) && /most likely first/.test(I.intentPromptBlockForEvent(withAlias, 'ev-unfiled')));
   const mr = fs.readFileSync(path.join(ROOT, 'src/main/meetRecorder.ts'), 'utf8');

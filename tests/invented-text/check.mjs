@@ -199,7 +199,7 @@ cp "$SAID/\${base##*.}.json" "$base.json"
   spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc='(2*random(0)-1)*(0.002+0.2*lt(mod(t,10),4))|(2*random(1)-1)*(0.002+0.2*between(mod(t,10),5,9))':s=48000:d=200", '-c:a', 'aac', m4a]);
   // A rule that would change its own result: applied twice it shows.
   const filter = path.join(TMP, 'filter.jsonl'), gaps = path.join(TMP, 'gaps.txt'), model = path.join(TMP, 'model');
-  fs.writeFileSync(filter, `${JSON.stringify({ from: '船期', to: '船期表' })}\n`); fs.writeFileSync(gaps, ''); fs.writeFileSync(model, 'x');
+  fs.writeFileSync(filter, `${JSON.stringify({ from: '車次', to: '車次表' })}\n`); fs.writeFileSync(gaps, ''); fs.writeFileSync(model, 'x');
   const go = (id, mic, sys, envs) => {
     const dir = path.join(TMP, id); fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, 'mic.json'), JSON.stringify({ transcription: mic })); fs.writeFileSync(path.join(dir, 'sys.json'), JSON.stringify({ transcription: sys }));
@@ -210,10 +210,10 @@ cp "$SAID/\${base##*.}.json" "$base.json"
     return { f, codes, transcript: t('meeting.transcript.txt'), summary: t('meeting.summary.md'), prompt: t('prompt.txt'), speakers: t('meeting.speakers.json'), log: t('meeting.speakers.log') };
   };
   const words = { YCAL_TRANSCRIPT_FILTER: filter };
-  const mic = Array.from({ length: 12 }, (_, i) => seg(i, `船期 point ${i}`)), sys = Array.from({ length: 12 }, (_, i) => ({ ...seg(i, `answer ${i}`), offsets: { from: i * 10_000 + 5000, to: i * 10_000 + 9000 } }));
+  const mic = Array.from({ length: 12 }, (_, i) => seg(i, `車次 point ${i}`)), sys = Array.from({ length: 12 }, (_, i) => ({ ...seg(i, `answer ${i}`), offsets: { from: i * 10_000 + 5000, to: i * 10_000 + 9000 } }));
   const one = go('one', mic, sys, [words]), two = go('two', mic, sys, [{ ...words, YCAL_TRANSCRIPT_ONLY: '1' }, { YCAL_SUMMARY_ONLY: '1' }]);
   check('post-meet.sh: in two runs it writes the same transcript, asks claude the same and writes the same note as in one',
-    one.codes[0] === 0 && two.codes.every((c) => c === 0) && /船期表 point 11/.test(one.transcript) && !/表表/.test(two.transcript)
+    one.codes[0] === 0 && two.codes.every((c) => c === 0) && /車次表 point 11/.test(one.transcript) && !/表表/.test(two.transcript)
     && ['transcript', 'summary', 'prompt', 'speakers'].every((k) => one[k] && one[k] === two[k]), { one: { ...one, prompt: one.prompt?.length }, two: { ...two, prompt: two.prompt?.length } });
   const first = go('first', mic, sys, [{ ...words, YCAL_TRANSCRIPT_ONLY: '1' }]);
   check('post-meet.sh: the first run asks claude nothing and leaves no note', first.codes[0] === 0 && first.prompt === null && first.summary === null && first.transcript === one.transcript, { ...first });

@@ -16,7 +16,7 @@ const day0 = (d) => `${ymd(d)}T00:00:00`;
 
 // One demo note has its full text too (summary.md); the others show the
 // fallback, a note with lists only.
-const RHAPSODY_MD = `## TL;DR
+const PINWHEEL_MD = `## TL;DR
 The rollout goes to **two more teams** next sprint. The rollback plan still needs an owner; see [the rollout plan](https://example.com/rollout) for the *draft* dates.
 
 ## Decisions
@@ -89,22 +89,22 @@ export function loadIntentsDemo() {
     E(d, 9, 30, 9, 45, 'Standup', 'work', { id: `standup_${d}`, recurringEventId: 'standup', ppl: 6 });
   }
   E(9, 13, 0, 14, 0, 'AI adoption metrics', 'work', { id: 'metrics' });
-  E(11, 10, 0, 11, 0, 'Weekly update to CEO', 'work', { id: 'ceo_11', recurringEventId: 'ceo', ppl: 2 });
-  E(14, 10, 0, 11, 0, 'GoNexus × Asurada sync', 'work', { id: 'gx_sync' });
+  E(11, 10, 0, 11, 0, 'Weekly update to Chair', 'work', { id: 'chair_11', recurringEventId: 'chair', ppl: 2 });
+  E(14, 10, 0, 11, 0, 'Compass × Juniper sync', 'work', { id: 'compass_sync' });
   E(14, 14, 0, 14, 30, 'Quick check: release blocker', 'work', { id: 'blocker' });
   E(14, 15, 0, 16, 0, 'Agent eval harness', 'work', { id: 'evalh' });
   E(15, 11, 0, 12, 0, 'Hiring loop: backend', 'work', { id: 'hiring', ppl: 4 });
   E(15, 18, 30, 19, 30, 'Gym', 'personal', { id: 'gym', ppl: 0, attendees: [] });
   E(16, 10, 0, 11, 0, 'Team adoption office hours', 'work', { id: 'office_hours', ppl: 8 });
-  E(16, 14, 0, 15, 0, '1:1 with Mei', 'oneone', { id: 'oneone_mei', ppl: 1 });
-  E(17, 15, 0, 16, 0, 'GoNexus demo prep', 'work', { id: 'gx_demo' });
+  E(16, 14, 0, 15, 0, '1:1 with Nia', 'oneone', { id: 'oneone_nia', ppl: 1 });
+  E(17, 15, 0, 16, 0, 'Compass demo prep', 'work', { id: 'compass_demo' });
   E(17, 8, 0, 9, 0, 'Focus block', 'work', { id: 'focus', eventType: 'focusTime', ppl: 0, attendees: [] }); // not an inbox row
   E(17, 13, 0, 13, 30, 'Declined vendor pitch', 'work', { id: 'declined', rsvp: 'declined' });
-  E(18, 11, 0, 12, 0, 'Weekly update to CEO', 'work', { id: 'ceo_18', recurringEventId: 'ceo', ppl: 2 });
-  E(18, 16, 0, 16, 45, 'Rhapsody rollout review', 'work', { id: 'rhapsody' });       // just ended → red dot
+  E(18, 11, 0, 12, 0, 'Weekly update to Chair', 'work', { id: 'chair_18', recurringEventId: 'chair', ppl: 2 });
+  E(18, 16, 0, 16, 45, 'Pinwheel rollout review', 'work', { id: 'pinwheel' });       // just ended → red dot
   E(18, 19, 0, 20, 30, 'Family dinner', 'family', { id: 'dinner', ppl: 0, attendees: [] });
   E(22, 14, 0, 15, 0, 'Agent pipeline design review', 'work', { id: 'future_agents' });
-  E(25, 11, 0, 12, 0, 'Weekly update to CEO', 'work', { id: 'ceo_25', recurringEventId: 'ceo', ppl: 2 });
+  E(25, 11, 0, 12, 0, 'Weekly update to Chair', 'work', { id: 'chair_25', recurringEventId: 'chair', ppl: 2 });
   // Excluded from the inbox: all-day, holiday, OOO, working location.
   events.push({ id: 'solstice', title: 'Winter solstice', calendarId: 'holidays', accountId: 'acct', color: color.holidays,
     start: day0(at(21, 0)), end: day0(at(22, 0)), allDay: true, location: null, description: null, colorId: null,
@@ -117,15 +117,15 @@ export function loadIntentsDemo() {
   // Recorded notes. `intentGuesses` mirror note.json "intents" from the
   // summary step; ids refer to the seeded intents below.
   const NOTES = {
-    rhapsody: { sum: 'Rollout to two more teams next sprint; rollback plan needs an owner.', dec: ['Roll out to Payments and Ops in sprint 52'], act: [['Write the rollback runbook', 'Me'], ['Book the two onboarding slots', 'Person 1'], ['Tell Payments and Ops', '[SPK2]'], ['Share the rollout plan', 'Me']], g: ['sdlc-agents', 'sdlc'], md: RHAPSODY_MD },
-    gx_demo: { sum: 'Demo flow agreed; the data seeding step is still manual.', dec: ['Demo uses the staging tenant'], act: [['Automate data seeding', 'Person 1']], g: ['gonexus'] },
-    oneone_mei: { sum: 'Career plan check-in; wants to lead the next migration.', dec: [], act: [['Share migration brief with Mei', 'Me']], g: ['asurada'] },
-    office_hours: { sum: 'Three teams asked for review-bot onboarding.', dec: ['Weekly office hours continue through January'], act: [['Publish onboarding checklist', 'Person 2']], g: ['sdlc-adopt', 'sdlc'] },
-    hiring: { sum: 'Two candidates move to final round.', dec: ['Final round on Monday'], act: [], g: ['asurada'] },
-    evalh: { sum: 'Eval harness covers 40% of agent tasks; flaky judge prompts.', dec: ['Pin the judge model'], act: [['Add regression set for tool calls', 'Person 0']], g: ['sdlc-agents'] },
-    gx_sync: { sum: 'Integration milestones aligned across both teams.', dec: ['Shared backlog in one board'], act: [['Send milestone doc', 'Me']], g: ['gonexus', 'asurada'] },
-    ceo_11: { sum: 'Reported adoption metrics and hiring status.', dec: [], act: [['Prepare Q1 budget draft', 'Me']], g: ['ceo'] },
-    metrics: { sum: 'Defined the four adoption metrics.', dec: ['Track weekly in the DevEx review'], act: [], g: ['sdlc-adopt'] },
+    pinwheel: { sum: 'Rollout to two more teams next sprint; rollback plan needs an owner.', dec: ['Roll out to Payments and Ops in sprint 52'], act: [['Write the rollback runbook', 'Me'], ['Book the two onboarding slots', 'Person 1'], ['Tell Payments and Ops', '[SPK2]'], ['Share the rollout plan', 'Me']], g: ['studio-agents', 'studio'], md: PINWHEEL_MD },
+    compass_demo: { sum: 'Demo flow agreed; the data seeding step is still manual.', dec: ['Demo uses the staging tenant'], act: [['Automate data seeding', 'Person 1']], g: ['compass'] },
+    oneone_nia: { sum: 'Career plan check-in; wants to lead the next migration.', dec: [], act: [['Share migration brief with Nia', 'Me']], g: ['juniper'] },
+    office_hours: { sum: 'Three teams asked for review-bot onboarding.', dec: ['Weekly office hours continue through January'], act: [['Publish onboarding checklist', 'Person 2']], g: ['studio-adopt', 'studio'] },
+    hiring: { sum: 'Two candidates move to final round.', dec: ['Final round on Monday'], act: [], g: ['juniper'] },
+    evalh: { sum: 'Eval harness covers 40% of agent tasks; flaky judge prompts.', dec: ['Pin the judge model'], act: [['Add regression set for tool calls', 'Person 0']], g: ['studio-agents'] },
+    compass_sync: { sum: 'Integration milestones aligned across both teams.', dec: ['Shared backlog in one board'], act: [['Send milestone doc', 'Me']], g: ['compass', 'juniper'] },
+    chair_11: { sum: 'Reported adoption metrics and hiring status.', dec: [], act: [['Prepare Q1 budget draft', 'Me']], g: ['chair'] },
+    metrics: { sum: 'Defined the four adoption metrics.', dec: ['Track weekly in the tools review'], act: [], g: ['studio-adopt'] },
   };
   const notes = [];
   const noteBodies = {};
@@ -141,7 +141,7 @@ export function loadIntentsDemo() {
     };
     // A few rows exist only as Drive archives (recorded on another Mac):
     // demo mode leaves them out of the fast local list, like the real one.
-    if (id === 'gx_demo' || id === 'hiring' || id === 'metrics') sum.driveOnly = true;
+    if (id === 'compass_demo' || id === 'hiring' || id === 'metrics') sum.driveOnly = true;
     notes.push(sum);
     noteBodies[id] = {
       ...sum, audioFile: null, summary: [x.sum], decisions: x.dec,
@@ -181,22 +181,22 @@ export function loadIntentsDemo() {
     createdAt: created,
     intents: [
       { id: 'work', name: 'Work', parent: null, color: '#4a6fa5' },
-      { id: 'sdlc', name: 'AI-centric SDLC', parent: 'work', color: '#3f7f9e' },
-      { id: 'sdlc-agents', name: 'Agent pipeline', parent: 'sdlc', color: '#3f7f9e' },
-      { id: 'sdlc-adopt', name: 'Team adoption', parent: 'sdlc', color: '#3f7f9e' },
-      { id: 'gonexus', name: 'GoNexus', parent: 'work', color: '#c07a2e' },
-      { id: 'asurada', name: 'Asurada team', parent: 'work', color: '#6d5fa3' },
-      { id: 'ceo', name: 'Reporting to CEO', parent: 'work', color: '#9a4f6a' },
+      { id: 'studio', name: 'AI-first studio', parent: 'work', color: '#3f7f9e' },
+      { id: 'studio-agents', name: 'Agent pipeline', parent: 'studio', color: '#3f7f9e' },
+      { id: 'studio-adopt', name: 'Team adoption', parent: 'studio', color: '#3f7f9e' },
+      { id: 'compass', name: 'Compass', parent: 'work', color: '#c07a2e' },
+      { id: 'juniper', name: 'Juniper team', parent: 'work', color: '#6d5fa3' },
+      { id: 'chair', name: 'Reporting to Chair', parent: 'work', color: '#9a4f6a' },
       { id: 'personal', name: 'Personal', parent: null, color: '#5f8a55' },
       { id: 'body', name: 'Body & mind', parent: 'personal', color: '#4f9273' },
       { id: 'family', name: 'Family', parent: 'personal', color: '#b0605a' },
     ],
     assign: [
-      { eventId: 'gx_sync', ids: ['gonexus', 'asurada'] },
-      { eventId: 'ceo_11', seriesId: 'ceo', ids: ['ceo'] },   // series rule → ceo_18 / ceo_25 solid
+      { eventId: 'compass_sync', ids: ['compass', 'juniper'] },
+      { eventId: 'chair_11', seriesId: 'chair', ids: ['chair'] },   // series rule → chair_18 / chair_25 solid
       { eventId: 'standup_15', seriesId: 'standup', none: true },
       { eventId: 'gym', ids: ['body'] },
-      { eventId: 'evalh', ids: ['sdlc-agents'] },
+      { eventId: 'evalh', ids: ['studio-agents'] },
     ],
   };
 

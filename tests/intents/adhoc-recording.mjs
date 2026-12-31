@@ -17,7 +17,7 @@ const T = checker();
 
 const now = Date.parse('2026-12-20T06:00:00Z');
 const note = (eventId, startedAt, extra = {}) => ({
-  id: eventId, eventId, accountId: 'acc', title: 'Quick sync with Matt', date: '2026-12-17',
+  id: eventId, eventId, accountId: 'acc', title: 'Quick sync with Nico', date: '2026-12-17',
   startedAt, durationSec: 1200, status: 'draft', speakerInitials: [], pendingTermCount: 0,
   stale: false, hasAudio: false, hasTranscript: true, hasSummary: true, hue: 10, ...extra,
 });

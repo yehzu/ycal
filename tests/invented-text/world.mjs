@@ -37,7 +37,7 @@ export async function world() {
     fs.writeFileSync(path.join(USERDATA, 'device.json'), JSON.stringify({ cloudStorage: 'local' }));
     fs.writeFileSync(path.join(USERDATA, 'settings.json'), JSON.stringify({ ui: { recordingUploadAudio: false } }));
     // A word list, so that its files are part of what the script is given.
-    fs.writeFileSync(path.join(USERDATA, 'glossary.json'), JSON.stringify({ version: 1, updatedAt: 1, entries: [{ id: 'g', canonical: 'Shawn', aliases: ['Sean'], category: 'person', addedAt: 1, source: 'manual' }] }));
+    fs.writeFileSync(path.join(USERDATA, 'glossary.json'), JSON.stringify({ version: 1, updatedAt: 1, entries: [{ id: 'g', canonical: 'Bryan', aliases: ['Brian'], category: 'person', addedAt: 1, source: 'manual' }] }));
     fs.writeFileSync(path.join(YCAL, 'record-meet.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     // One line per run: its arguments, every YCAL_ variable but the helpers'
     // paths, and checksums of the word list and extra context. Then what the real one does, in its order: transcript,
