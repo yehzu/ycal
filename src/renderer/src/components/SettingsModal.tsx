@@ -2251,9 +2251,11 @@ function PrefsRecording({
       <p className="pref-row-hint" style={{ marginTop: 0, maxWidth: '60ch' }}>
         Auto-records video meetings via ScreenCaptureKit (no BlackHole),
         transcribes locally with whisper.cpp, then runs <code>claude -p</code> to
-        produce a meeting note. Audio + transcripts live in{' '}
-        <code>~/Recordings/yCal/</code> and never leave your machine —
-        only the finished transcript is sent to the Claude API for summarisation.
+        produce a meeting note. Audio + transcripts are saved in{' '}
+        <code>~/Recordings/yCal/</code> on this Mac, then uploaded to your own
+        Google Drive. The audio upload is on by default; turn it off under
+        Cross-device storage below. The finished transcript is also sent to the
+        Claude API for summarisation.
       </p>
 
       <h3 className="pref-h" style={{ marginTop: 18 }}>Auto-record</h3>

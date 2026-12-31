@@ -561,16 +561,13 @@ recordings; the others say which one that is.
 
 ## What's not built (yet)
 
-- Editing, moving or deleting events, and creating all-day or repeating ones (yCal replies to invites and creates single events: see below)
+- Deleting events, changing all-day ones or a whole series, and creating all-day or repeating ones (yCal replies to invites, and creates and changes single events: see below)
 - Google webhook/push-driven Apple Calendar mirroring. Background sync polls
   on launch/focus/every five minutes rather than receiving instant Google
   change notifications.
 - Real-time push notifications via Google's webhook channels
-- Offline cache / persistent event storage between launches
-- Recurring-event editing UI
 - Time-zone handling beyond the system zone
-- Reminders, adding a video call to a new event
-- Search
+- Adding a video call to a new event
 - Holidays / journal sidebar sections (those were prototype-only mock content)
 
 ## Replying to invites and creating events
@@ -579,6 +576,7 @@ Off by default: yCal then only reads your calendars. Switch it on in Settings �
 
 - **Reply**: Yes / Maybe / No in an event's popover, or in the *Needs your reply* list in the left column. Of a repeating event you choose *This event* or *This and following*. The second says first how many dates it answers (the next 12 months, or the whole series if you haven't said anything to it and it hasn't begun) and which ones stay: earlier dates, and dates you answered by themselves. Google doesn't say which those are, so yCal goes by this: a date you answered with *This event* since the window was opened stays, until you answer from it on. Of the others, these change: dates without an answer, dates with the answer the series itself has, and dates with the same answer as this one if most of the dates after it have it. The rest stay, and so does a date with a note of its own. Over 60 dates, a link opens it in Google Calendar instead.
 - **Create**: drag on an empty part of the week or day view, or press + in the toolbar. The guest field suggests people from your own past meetings; anybody else needs a full email address.
+- **Change**: the pencil in the popover of an event you organize changes its title, time and guests, one date of a series at a time.
 - **Undo**: an event with guests waits 5 seconds before anything is sent; closing the window or quitting yCal within them sends nothing. A reply is sent as soon as you press it, also if you close yCal right after. If it can't be sent, your old answer is shown again and a message says so.
 - **Note to the organizer**: after Maybe or No, *Add a note* appears under the buttons. It is sent as a second reply.
 - When something could not be sent, yCal says so, in the left column too, and keeps showing what Google has.
@@ -628,6 +626,7 @@ It uses the installed Google Chrome and a temporary profile; set `CHROME_PATH` i
 ## Privacy & security notes
 
 - The app has read-only access to your Google Calendar unless you switch on *Reply to invites and create events*, and read-only access to your Google Drive, used only to download the Meet recording of a meeting nobody recorded (Notes from Meet recordings); the downloaded video and its audio are deleted once the note is made.
+- Meeting recordings are saved in `~/Recordings/yCal/` on the Mac that made them. The transcript, the summary and, by default, the audio are also uploaded to your own Google Drive (its hidden app folder), in the account the meeting belongs to. Turn the audio upload off in Settings → Recording → Cross-device storage, or with `ycal config set recordingUploadAudio false`. The transcript is also sent to the Claude API to write the summary.
 - `ycal config` never prints a secret setting's value — only whether it is set and its length.
 - Refresh tokens are encrypted via the OS keystore (Keychain on macOS) before being written to disk.
 - The renderer process runs with `contextIsolation: true` and `nodeIntegration: false`. All Google API calls happen in the main process; the renderer only sees event objects via IPC.
