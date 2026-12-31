@@ -165,7 +165,7 @@
       "identity": null,
       "gatekeeperAssess": false,
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "yCal records your microphone during scheduled video meetings so it can produce a local transcript and meeting note. Audio stays on your Mac.",
+        "NSMicrophoneUsageDescription": "yCal records your microphone during scheduled video meetings so it can produce a local transcript and meeting note. Recordings are saved on this Mac and, unless you turn that off in Settings, also uploaded to your own Google Drive.",
         "NSAppleEventsUsageDescription": "yCal uses macOS automation to read and update your Things 3 tasks, and to coordinate meeting recording helpers.",
         "NSCalendarsUsageDescription": "yCal mirrors its unified, color-coded event view into calendars you choose in iCloud.",
         "NSCalendarsFullAccessUsageDescription": "yCal mirrors its unified, color-coded event view into calendars you choose in iCloud."

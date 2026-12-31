@@ -1,8 +1,10 @@
 # yCal meeting recording — DIY pipeline
 
 Auto-records video meetings on macOS 13+, transcribes via whisper.cpp,
-and summarises via the `claude` CLI. Audio stays on the Mac; only the
-finished transcript is sent to the Claude API for the meeting note.
+and summarises via the `claude` CLI. Audio is saved on the Mac and, by
+default, also uploaded to your own Google Drive with the transcript and
+summary (`ycal config set recordingUploadAudio false` keeps the audio off
+Drive). The finished transcript is sent to the Claude API for the meeting note.
 
 ## How it fits together
 
