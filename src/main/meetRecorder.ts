@@ -162,10 +162,10 @@ const LATCHING_STOP_REASONS = new Set(['tick-endsAt-reached', 'manual-ipc', 'aut
 // in-room conversation, a Zoom call) so yCal never auto-stops them on a
 // schedule or on Meet-presence — only a manual stop or this hard ffmpeg
 // `-t` ceiling ends them, so a forgotten recording can't run the mic
-// forever. 6h (not 3h): the repo owner records multi-hour "Troika cum Yeh"
-// sessions that ran right up against a 3h cap — ffmpeg self-terminated at
-// the 3h mark mid-meeting (2026-06-05), the user re-recorded a short tail,
-// and that throwaway clip overwrote the full capture's archive. A longer
+// forever. 6h (not 3h): some in-room sessions run right up against a 3h
+// cap — ffmpeg self-terminated at the 3h mark mid-meeting, the user
+// re-recorded a short tail, and that throwaway clip overwrote the full
+// capture's archive. A longer
 // ceiling lets a genuinely-long meeting record in one piece; the silence
 // health-monitor still flags a forgotten-open mic.
 const MANUAL_MAX_SECS = 6 * 60 * 60;
@@ -648,7 +648,7 @@ function releasePowerSaveBlocker(): void {
 // m4a every HEALTH_TICK_MS and compute bytes/sec over the rolling
 // HEALTH_WINDOW_MS window. AAC at 192 kbps with actual speech lands
 // around 24 kB/s; near-pure silence drops to ~700 B/s (verified against
-// the 2026-05-26 Builder Leveling case: 1.8MB / 44min ≈ 720 B/s). If
+// a real near-silent recording: 1.8MB / 44min ≈ 720 B/s). If
 // the rolling rate stays below SILENT_BPS_THRESHOLD across the full
 // window, the recording is almost certainly capturing silence —
 // surface a warning state to the popover so the user can intervene
@@ -659,8 +659,8 @@ const SILENT_BPS_THRESHOLD = 1500;
 // dB-level silence gate. The byte-rate gate above misses recordings that
 // are large (multi-MB, well over SILENT_BPS_THRESHOLD) yet carry only
 // low-level room hiss — whisper then hallucinates a repeated phrase for
-// the whole transcript (verified against the 2026-06-02 Mazu Standup:
-// mean_volume -48.5 dB, 33 MB, "請確認您的電話號碼…" ×377). Real speech
+// the whole transcript (verified against a real recording:
+// mean_volume -48.5 dB, 33 MB, one phrase ×377). Real speech
 // averages roughly -20…-30 dB mean. Below this floor the recording is looked
 // at more closely (@shared/heardSound) — a quiet meeting in a big room is down
 // here too — and marked failed only when nothing stands out from the noise.
@@ -3429,8 +3429,8 @@ async function nothingRecorded(status: RecordingStatus, audioFile: string, elaps
     // Silence gate: catch the case where MIN_AUDIO_BYTES passed (file is
     // multi-MB) but the recording is mostly silent — both inputs delivered
     // zeros across the meeting. AAC at 192 kbps with real speech averages
-    // ~24 kB/s; pure silence drops to ~700 B/s (verified against the
-    // 2026-05-26 Builder Leveling case: 1.8 MB / 44 min ≈ 720 B/s). Don't
+    // ~24 kB/s; pure silence drops to ~700 B/s (verified against
+    // a real near-silent recording: 1.8 MB / 44 min ≈ 720 B/s). Don't
     // burn 5 min of whisper + a Claude call on what we already know is
     // hallucination-bait. We KEEP the file on disk so the user can
     // manually salvage if needed — just don't auto-process or upload.
@@ -3652,7 +3652,7 @@ async function stopRecording(
 // 30-min meeting but far too short for a multi-hour one: a 3-hour stereo
 // recording's two whisper passes alone run well past 30 min, so post-meet.sh
 // got SIGTERM'd mid-transcribe and the recording was marked "failed"
-// (2026-06-05 "Troika cum Yeh" — a ~3h, 222 MB capture). Scale the budget to
+// (seen on a ~3h, 222 MB capture). Scale the budget to
 // the audio duration, estimated from file size at our 192 kbps AAC bitrate so
 // it also works when reprocessing an arbitrary file. 30-min floor for short
 // meetings; 5-hour cap so a genuinely-hung job still gets reaped.
@@ -4860,7 +4860,7 @@ export function buildScriptEnv(envExtras?: NodeJS.ProcessEnv): NodeJS.ProcessEnv
 // system audio); measured mixed, a channel that captured nothing (-91 dB
 // digital silence: an in-room meeting, or a tap that never engaged) drags
 // the mean down ~3 dB — enough to sink a real meeting under the floor
-// (2026-10-21 Tzu-Hui/Ellier: mixed -45.7, mic channel -42.7 dB with
+// (seen on a two-person meeting: mixed -45.7, mic channel -42.7 dB with
 // -4.1 dB peaks). Synchronous + bounded: decode-only passes, well under
 // realtime. null if ffmpeg is missing / no channel parses (caller then
 // falls through and lets postProcess run, i.e. fail-open — we'd rather

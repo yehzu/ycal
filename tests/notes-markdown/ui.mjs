@@ -31,7 +31,7 @@ try {
   const p = await browser.newPage(); await p.setViewport({ width: 1500, height: 1100 });
   const errors = []; p.on('pageerror', (e) => errors.push(e.message));
   await p.goto(`http://localhost:${port}/`, { waitUntil: 'networkidle0' });
-  const overlay = () => p.evaluate(async () => (await window.ycal.notesGetOverlay()).notes.rhapsody ?? {});
+  const overlay = () => p.evaluate(async () => (await window.ycal.notesGetOverlay()).notes.pinwheel ?? {});
   const press = (text, within = 'body') => p.evaluate((t, w) => { const b = [...document.querySelector(w).querySelectorAll('button')].find((e) => e.textContent.trim().toLowerCase() === t.toLowerCase()); if (!b) throw new Error('no button ' + t); b.click(); }, text, within).then(() => sleep(120));
   const openNote = async (title) => {
     await press('Notes');
@@ -44,7 +44,7 @@ try {
   const fold = (id, root = '.nt-doc') => p.$eval(`${root} [data-section="${id}"] .nt-fold-b`, (b) => b.click()).then(() => sleep(100));
   const groups = (root) => p.$$eval(`${root} .nt-ag-g`, (gs) => gs.map((g) => [g.dataset.owner, [...g.querySelectorAll('.nt-ag-i')].map((i) => [i.querySelector('.tx').textContent, i.querySelector('.nt-ag-due')?.textContent ?? null, i.querySelector('.nt-checkbox') ? i.querySelector('.nt-checkbox').classList.contains('on') : null])]));
 
-  await openNote('Rhapsody rollout review');
+  await openNote('Pinwheel rollout review');
   const FOLDS = [['Decisions', '2', false], ['Others’ action items', '3', false], ['Open questions', '1', false], ['Follow-ups for me', '1', true]];
   eq('opens with the summary and my action items', await heads(), ['TL;DR', 'My action items']);
   eq('the rest is one line each, in the file\'s order; follow-ups open', await folds(), FOLDS);
@@ -53,7 +53,7 @@ try {
   await p.focus('.nt-doc [data-section=decisions] .nt-fold-b'); await p.keyboard.press('Enter'); await sleep(100); await fold('actions-others');
   eq('Enter or a click unfolds a line, each on its own', (await folds()).map((f) => f[2]), [true, true, false, true]);
   if (process.env.SHOT_OPEN) await p.screenshot({ path: process.env.SHOT_OPEN });
-  await openNote('GoNexus demo prep'); await openNote('Rhapsody rollout review');
+  await openNote('Compass demo prep'); await openNote('Pinwheel rollout review');
   eq('coming back to a note, it is folded again', await folds(), FOLDS);
   await p.evaluate(() => [...document.querySelectorAll('.nt-nav button')].find((b) => b.textContent.startsWith('Decisions')).click()); await sleep(150);
   eq('the Decisions tab unfolds them', (await folds())[0], ['Decisions', '2', true]);
@@ -116,17 +116,17 @@ try {
 
   // The same meeting on the intent page and in the calendar's side panel.
   await p.goto(`http://localhost:${port}/`, { waitUntil: 'networkidle0' });
-  await openNote('GoNexus demo prep');
+  await openNote('Compass demo prep');
   eq('…folded the same way', await folds(), [['Decisions', '1', false], ['Others’ action items', '1', false]]);
   eq('…and says so when nothing is mine', await p.$eval('.nt-doc [data-section=actions] .nt-none', (e) => e.textContent), 'No action items under your name.');
   eq('a note without its full text shows its lists as before', [await heads(), await p.$$eval('.nt-doc .nt-bullet .tx', (e) => e.map((x) => x.textContent)), await groups('.nt-doc')], [['Summary', 'My action items'], ['Demo flow agreed; the data seeding step is still manual.', 'Demo uses the staging tenant'], [['Person 1', [['Automate data seeding', null, null]]]]]);
-  await press('week'); await p.evaluate(() => [...document.querySelectorAll('.main *')].filter((e) => e.children.length === 0 && e.textContent.includes('Rhapsody rollout')).at(-1).click());
+  await press('week'); await p.evaluate(() => [...document.querySelectorAll('.main *')].filter((e) => e.children.length === 0 && e.textContent.includes('Pinwheel rollout')).at(-1).click());
   await p.waitForSelector('.b-np .nt-ag'); await sleep(150);
   eq('side panel: the same sections, folds and groups', [await p.$$eval('.b-np .nt-digest h4', (e) => e.map((x) => x.textContent)), await folds('.b-np'), await groups('.b-np')], [['TL;DR', 'My action items'], FOLDS, G]);
   await p.evaluate(() => document.querySelector('.b-pop [aria-label=Close], .popover [aria-label=Close]')?.click()); await sleep(150);
   if (process.env.SHOT_SIDE) await p.screenshot({ path: process.env.SHOT_SIDE });
   await p.$eval('.b-np .nt-ag-g.mine .nt-checkbox', (e) => e.click()); await sleep(120);
-  await openNote('Rhapsody rollout review');
+  await openNote('Pinwheel rollout review');
   eq('…a tick there shows in the note', (await groups('.nt-doc'))[0][1].map((x) => x[2]), [true, false]);
   eq('no error on the page', errors, []);
 } catch (e) { T.check('ran to the end', false, String(e.stack ?? e)); } finally { await browser.close(); await server.close(); fs.rmSync(profile, { recursive: true, force: true }); }

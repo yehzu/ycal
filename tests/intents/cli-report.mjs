@@ -18,8 +18,8 @@ const T = checker();
 let legacy = { intents: I.emptyLww(), assign: I.emptyLww() };
 for (const [cmd, at] of [
   [{ type: 'create', id: 'work', name: 'Work', parent: null }, 1000],
-  [{ type: 'create', id: 'sdlc', name: 'SDLC', parent: 'work' }, 1100],
-  [{ type: 'create', id: 'agents', name: 'Agents', parent: 'sdlc' }, 1200],
+  [{ type: 'create', id: 'studio', name: 'Studio', parent: 'work' }, 1100],
+  [{ type: 'create', id: 'agents', name: 'Agents', parent: 'studio' }, 1200],
   [{ type: 'create', id: 'tools', name: 'Tooling', parent: null }, 1300],
   [{ type: 'create', id: 'old', name: 'Old', parent: null }, 1400],
   [{ type: 'archive', id: 'old', archived: true }, 1500],

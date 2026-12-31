@@ -61,8 +61,8 @@ try {
   await p.evaluate(() => [...document.querySelectorAll('.c-un li')].find((e) => e.textContent.startsWith('Vendor')).querySelector('button').click()); await sleep(300);
   await p.shot('picker');
   check('File under…: no format in the list', !(await p.texts('.f-menu-it')).includes('Standups') && (await p.texts('.f-menu-it'))[0].startsWith('Not sorted'));
-  await p.click2('.f-menu-it', 'Asurada team');
-  check('filed: it leaves Not sorted, with an Undo', !(await p.texts('.c-un li')).some((t) => t.startsWith('Vendor')) && (await p.texts('.c-x-toast'))[0].startsWith('Moved to Asurada team'));
+  await p.click2('.f-menu-it', 'Juniper team');
+  check('filed: it leaves Not sorted, with an Undo', !(await p.texts('.c-un li')).some((t) => t.startsWith('Vendor')) && (await p.texts('.c-x-toast'))[0].startsWith('Moved to Juniper team'));
   await p.click2('.c-x-toast button', 'Undo');
   check('Undo: it is back', (await p.texts('.c-un li')).some((t) => t.startsWith('Vendor')));
   await p.close();
@@ -71,15 +71,15 @@ try {
   await w.map(); await w.node('Standups');
   check('a format has no "What belongs here": nothing is filed under it', !(await w.texts('.isp-l')).some((t) => /what belongs here/i.test(t)));
   const steps = () => w.evaluate(() => window.ycal.intentsHistory().then((r) => r.history.entries.length)), had = await steps();
-  await w.node('GoNexus'); await w.click2('.isp-add', 'Say what belongs here');
+  await w.node('Compass'); await w.click2('.isp-add', 'Say what belongs here');
   await w.keyboard.type('Demos and customers'); await w.keyboard.down('Meta'); await w.keyboard.press('Enter'); await w.keyboard.up('Meta'); await sleep(500); await w.shot('panel-hint');
   check('What belongs here: typed in the panel, kept, and no history step', (await w.texts('.isp-v')).includes('Demos and customers') && await steps() === had && !w.errors.length, await w.texts('.isp-v'));
   await w.close();
 
   const g = await open('?split=on');
-  await g.page('GoNexus'); await g.shot('page-goal');
+  await g.page('Compass'); await g.shot('page-goal');
   const row = async () => (await g.texts('.c-x'));
-  check('goal page: only the lines about it, from which meeting', (await row()).length === 1 && /GoNexus demo/.test((await row())[0]) && /from Standup/.test((await row())[0]) && /Move the GoNexus demo invite/.test((await row())[0]) && !/Payments|lunch/.test((await row())[0]), await row());
+  check('goal page: only the lines about it, from which meeting', (await row()).length === 1 && /Compass demo/.test((await row())[0]) && /from Standup/.test((await row())[0]) && /Move the Compass demo invite/.test((await row())[0]) && !/Payments|lunch/.test((await row())[0]), await row());
   await g.click2('.c-x-mv'); await g.click2('.f-menu-it', 'Team adoption');
   check('moved away: gone from here', (await row()).length === 0);
   await g.close();
@@ -97,7 +97,7 @@ try {
 
   const r = await open('?split=on');
   // Moved, then summarized again in other words — before this window has read the note.
-  await r.evaluate(() => { window.__split.move('standup_17', 'Rollout to Payments', 'sdlc-agents'); window.__split.reword('standup_17', 'Rollout to Payments starts Monday', 'Payments gets it on Monday'); });
+  await r.evaluate(() => { window.__split.move('standup_17', 'Rollout to Payments', 'studio-agents'); window.__split.reword('standup_17', 'Rollout to Payments starts Monday', 'Payments gets it on Monday'); });
   await r.page('Standups');
   await r.shot('page-lost');
   check('a correction the new note has no text for is said, not dropped', (await r.texts('.c-split.bad')).some((t) => /You had filed “Rollout to Payments” under Agent pipeline, but the note no longer has that text/.test(t)) && (await r.texts('.c-split')).some((t) => /the note has changed since/.test(t)), await r.texts('.c-split'));
@@ -106,11 +106,11 @@ try {
   await r.close();
 
   const n = await open('?split=on');
-  await n.evaluate(() => window.__split.add('standup_18', 'Call the GoNexus landlord'));
+  await n.evaluate(() => window.__split.add('standup_18', 'Call the Compass landlord'));
   await n.page('Standups');
   await n.evaluate(() => [...document.querySelectorAll('.c-un li')].find((e) => e.textContent.includes('landlord')).querySelector('button').click()); await sleep(300);
-  await n.click2('.f-menu-it', 'Reporting to CEO');
-  await n.click2('.f-back'); await n.node('Reporting to CEO');
+  await n.click2('.f-menu-it', 'Reporting to Chair');
+  await n.click2('.f-back'); await n.node('Reporting to Chair');
   check('a line added after the split, filed by hand: on the panel…', (await n.texts('.isp-chip.xc')).join() === '¶ 1 excerpt', await n.texts('.isp-chip'));
   await n.click2('.isp-open'); await sleep(500);
   check('…and on the page it was filed to', (await n.texts('.c-x')).some((t) => /landlord/.test(t)), await n.texts('.c-x'));
@@ -130,19 +130,19 @@ try {
 
   // In the note itself.
   const v = await open('?split=on');
-  await v.page('GoNexus'); await v.click2('.c-x-src'); await sleep(500); await v.shot('note-from-part');
+  await v.page('Compass'); await v.click2('.c-x-src'); await sleep(500); await v.shot('note-from-part');
   const sp = () => v.evaluate(() => { const e = document.querySelector('.nt-sp'); const lit = e?.querySelector('.lit'); const r = lit?.getBoundingClientRect(); return { line: e?.querySelector('.nt-sp-line').innerText.replace(/\s+/g, ' '), open: e?.querySelector('.nt-fold-b').getAttribute('aria-expanded'), lit: lit?.innerText.replace(/\s+/g, ' '), onScreen: !!r && r.top > 0 && r.bottom < innerHeight, parts: [...(e?.querySelectorAll('.nt-sp-p') ?? [])].map((x) => x.innerText.replace(/\s+/g, ' ')) }; });
   const from = await sp();
-  check('opened from a part: the note unfolds By intent, and that part is on screen and marked', from.open === 'true' && /GoNexus demo/.test(from.lit) && from.onScreen, from);
-  check('it says where every part went, the not sorted ones too', /Team adoption 1 GoNexus 1 · 1 not sorted/.test(from.line) && from.parts.length === 3 && from.parts.some((t) => /Team lunch/.test(t)), from);
+  check('opened from a part: the note unfolds By intent, and that part is on screen and marked', from.open === 'true' && /Compass demo/.test(from.lit) && from.onScreen, from);
+  check('it says where every part went, the not sorted ones too', /Team adoption 1 Compass 1 · 1 not sorted/.test(from.line) && from.parts.length === 3 && from.parts.some((t) => /Team lunch/.test(t)), from);
   await v.evaluate(() => [...document.querySelectorAll('.nt-sp-p')].find((e) => e.textContent.includes('Team lunch')).querySelector('.c-x-mv').click()); await sleep(300);
-  await v.click2('.f-menu-it', 'Asurada team');
+  await v.click2('.f-menu-it', 'Juniper team');
   const moved = await sp();
-  check('filed from the note: there, and it says by whom and from where', moved.parts.some((t) => /Asurada team.*Team lunch.*Filed by you; the split had it under Not sorted ?Undo/.test(t)) && (await v.texts('.c-x-toast'))[0]?.startsWith('Moved to Asurada team'), moved);
+  check('filed from the note: there, and it says by whom and from where', moved.parts.some((t) => /Juniper team.*Team lunch.*Filed by you; the split had it under Not sorted ?Undo/.test(t)) && (await v.texts('.c-x-toast'))[0]?.startsWith('Moved to Juniper team'), moved);
   await v.click2('.nt-sp-was .f-lnk', 'Undo');
   check('Undo: back to not sorted', !(await sp()).parts.some((t) => /Filed by you/.test(t)));
-  await v.click2('.nt-sp .f-tag', 'GoNexus');
-  check('a tag opens its intent', (await v.texts('h1')).some((t) => /GoNexus/.test(t)), await v.texts('h1'));
+  await v.click2('.nt-sp .f-tag', 'Compass');
+  check('a tag opens its intent', (await v.texts('h1')).some((t) => /Compass/.test(t)), await v.texts('h1'));
   await v.close();
 
   const o = await open('?split=on');
@@ -161,7 +161,7 @@ try {
   await t.close();
 
   // Switched off, the note page of a FORMAT meeting that WAS split is, byte for byte, the page without the line.
-  for (const [id, what] of [['Agent pipeline', 'from its full text'], ['GoNexus', 'from its lists']]) {
+  for (const [id, what] of [['Agent pipeline', 'from its full text'], ['Compass', 'from its lists']]) {
     const y = await open('?split=on');
     await y.page(id); await y.click2('.c-x-src'); await sleep(3000);   // the mark has gone
     const [on, off2, line] = await y.evaluate(async () => {
@@ -177,8 +177,8 @@ try {
   for (const [q, what] of [['', 'OFF'], ['?split=on', 'a meeting under an ordinary intent']]) {
     const x = await open(q);
     await x.click2('button', 'notes'); await sleep(400);
-    await x.evaluate(() => [...document.querySelectorAll('button, .f-ttl')].find((e) => /GoNexus × Asurada sync/.test(e.textContent))?.click()); await sleep(600);
-    check(`${what}: the note has no By intent`, (await x.texts('.nt-title')).join().includes('GoNexus') && (await x.texts('.nt-sp')).length === 0, await x.texts('.nt-title'));
+    await x.evaluate(() => [...document.querySelectorAll('button, .f-ttl')].find((e) => /Compass × Juniper sync/.test(e.textContent))?.click()); await sleep(600);
+    check(`${what}: the note has no By intent`, (await x.texts('.nt-title')).join().includes('Compass') && (await x.texts('.nt-sp')).length === 0, await x.texts('.nt-title'));
     await x.close();
   }
 

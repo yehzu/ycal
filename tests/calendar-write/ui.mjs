@@ -33,6 +33,8 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ycal-write-ui
 const old = path.join(tmp, 'v0.8.80');
 fs.mkdirSync(old);
 execFileSync('sh', ['-c', 'git archive v0.8.80 | tar -x -C "$0"', old], { cwd: ROOT });
+// The same demo data on both sides: what is compared is the window, not the example names.
+fs.copyFileSync(path.join(ROOT, 'tools/ui-harness/demo-intents.mjs'), path.join(old, 'tools/ui-harness/demo-intents.mjs'));
 fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(old, 'node_modules'));
 async function serve(root, port) {
   process.env.HARNESS_PORT = String(port);

@@ -45,38 +45,38 @@ T.check('0.8.58 sources extracted (depth limit present there, not here)',
   const sync = (from, to, file) => { const b = from.cloud.disk.get(file); to.cloud.disk.set(file, b); to.ingestRemoteIntents(file, b); };
   clock += 1000; N.runIntentCommand({ type: 'create', id: 'work', name: 'Work', parent: null });
   clock += 1000; N.runIntentCommand({ type: 'create', id: 'tool', name: 'Tooling', parent: 'work' });
-  clock += 1000; N.runIntentCommand({ type: 'create', id: 'sdlc', name: 'SDLC', parent: 'work' });
+  clock += 1000; N.runIntentCommand({ type: 'create', id: 'studio', name: 'Studio', parent: 'work' });
   clock += 1000; N.runIntentCommand({ type: 'create', id: 'kid', name: 'Kid', parent: 'tool' });
   clock += 1000; N.runIntentCommand({ type: 'assign', eventId: 'e1', ids: ['tool'] });
   clock += 1000; N.runIntentCommand({ type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['tool'] });
-  clock += 1000; const g = N.applyIntentGroup([{ kind: 'merge', node: 'tool', into: 'sdlc' }, { kind: 'fork', node: 'deep', name: 'Deep', parent: 'kid', color: '#4a6fa5', order: 1, createdAt: clock }]);
+  clock += 1000; const g = N.applyIntentGroup([{ kind: 'merge', node: 'tool', into: 'studio' }, { kind: 'fork', node: 'deep', name: 'Deep', parent: 'kid', color: '#4a6fa5', order: 1, createdAt: clock }]);
   T.check('new: merge + 4th-level fork applied', g.ok, g.error);
   sync(N, Old, 'intents.json'); sync(N, Old, 'event-intents.json');
   const oldState = Old.getIntentState();
-  T.check('0.8.58 read: keeps the mergedInto key in its merged copy', oldState.intents.entries['i|tool|mergedInto']?.v === 'sdlc');
+  T.check('0.8.58 read: keeps the mergedInto key in its merged copy', oldState.intents.entries['i|tool|mergedInto']?.v === 'studio');
   T.check('0.8.58 read: shows the tree (merged source archived, child under target, deep node under kid)',
-    (() => { const t = Object.fromEntries(I.intentsFromFile(oldState.intents).map((i) => [i.id, i])); return t.tool.archived && t.kid.parent === 'sdlc' && t.deep.parent === 'kid'; })());
-  clock += 1000; const r1 = Old.runIntentCommand({ type: 'rename', id: 'sdlc', name: 'SDLC (old Mac)' });
-  clock += 1000; const r2 = Old.runIntentCommand({ type: 'assign', eventId: 'e2', ids: ['sdlc'] });
+    (() => { const t = Object.fromEntries(I.intentsFromFile(oldState.intents).map((i) => [i.id, i])); return t.tool.archived && t.kid.parent === 'studio' && t.deep.parent === 'kid'; })());
+  clock += 1000; const r1 = Old.runIntentCommand({ type: 'rename', id: 'studio', name: 'Studio (old Mac)' });
+  clock += 1000; const r2 = Old.runIntentCommand({ type: 'assign', eventId: 'e2', ids: ['studio'] });
   clock += 1000; const r3 = Old.runIntentCommand({ type: 'move', id: 'kid', parent: 'work' });
   T.check('0.8.58 writes go through', r1.ok && r2.ok && r3.ok);
   const oldDisk = JSON.parse(Old.cloud.disk.get('intents.json'));
-  T.check('0.8.58 write: mergedInto entry survives on disk, clock unchanged', oldDisk.entries['i|tool|mergedInto']?.v === 'sdlc'
+  T.check('0.8.58 write: mergedInto entry survives on disk, clock unchanged', oldDisk.entries['i|tool|mergedInto']?.v === 'studio'
     && oldDisk.entries['i|tool|mergedInto'].c === JSON.parse(N.cloud.disk.get('intents.json')).entries['i|tool|mergedInto'].c);
   T.check('0.8.58 known gap: it ignores the alias (e1 still resolves to the merged source there)', I.resolveAssignment(Old.getIntentState().assign, 'e1').ids[0] === 'tool');
   sync(Old, N, 'intents.json'); sync(Old, N, 'event-intents.json');
   const st = N.getIntentState();
   const t = Object.fromEntries(I.intentsFromFile(st.intents).map((i) => [i.id, i]));
-  T.check('new reads the old Mac\'s edits: rename, move, assignment', t.sdlc.name === 'SDLC (old Mac)' && t.kid.parent === 'work' && I.resolveAssignment(st.assign, 'e2', null, st.alias).ids[0] === 'sdlc');
+  T.check('new reads the old Mac\'s edits: rename, move, assignment', t.studio.name === 'Studio (old Mac)' && t.kid.parent === 'work' && I.resolveAssignment(st.assign, 'e2', null, st.alias).ids[0] === 'studio');
   T.check('new: alias still in force after the round trip (e1 + series under the target)',
-    I.resolveAssignment(st.assign, 'e1', null, st.alias).ids[0] === 'sdlc' && I.resolveAssignment(st.assign, 'r_9', 'R', st.alias).ids[0] === 'sdlc');
+    I.resolveAssignment(st.assign, 'e1', null, st.alias).ids[0] === 'studio' && I.resolveAssignment(st.assign, 'r_9', 'R', st.alias).ids[0] === 'studio');
   T.check('new: event-intents.json was never rewritten for the merge', JSON.parse(N.cloud.disk.get('event-intents.json')).entries['e|e1'].v.ids[0] === 'tool');
   clock += 1000; const u = N.undoIntentOp(g.id);
   T.check('new: undo of the merge after old-Mac edits keeps the edited key (kid moved by old Mac) and says so',
     u.ok && !O.aliasFromLww(u.state.intents).tool && JSON.parse(N.cloud.disk.get('intents.json')).entries['i|kid|parent'].v === 'work' && /kept/.test(u.notice ?? ''), u);
   sync(N, Old, 'intents.json');
   T.check('0.8.58 accepts the unmerge (mergedInto tombstone) without losing anything', Old.getIntentState().intents.entries['i|tool|mergedInto'].v === undefined
-    && I.intentsFromFile(Old.getIntentState().intents).find((i) => i.id === 'sdlc').name === 'SDLC (old Mac)');
+    && I.intentsFromFile(Old.getIntentState().intents).find((i) => i.id === 'studio').name === 'Studio (old Mac)');
 }
 
 // ── B. write-path parity ──

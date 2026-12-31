@@ -397,7 +397,7 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   const ev = '364a0000000000000000000000000001';
   take('2026-12-18_0900__room__meet-20a', 'meet-20a', '09:00', '09:20'); take('2026-12-18_0925__room__meet-20b', 'meet-20b', '09:25', '09:50');
   const all = () => JSON.stringify(fs.readdirSync(REC).sort().map((n) => [n, read(path.join(REC, n))]));
-  const before = all(), go = (o) => MR.mergeRecordingsCli(['meet-20a', 'meet-20b'], { dryRun: false, force: false, into: ev, title: '金叔讀書會', background: true, ...o });
+  const before = all(), go = (o) => MR.mergeRecordingsCli(['meet-20a', 'meet-20b'], { dryRun: false, force: false, into: ev, title: '山徑讀書會', background: true, ...o });
   globalThis.__ycalOwner = null;
   const no = await go({}), dryNo = await go({ dryRun: true });
   check('20: nobody can tell whose event it is → refused before anything is written, the dry run too', !no.ok && !dryNo.ok && /which signed-in account/.test(no.refused) && /--account/.test(no.text) && all() === before, no.text);
@@ -410,11 +410,11 @@ const clean = () => { for (const f of fs.readdirSync(REC)) fs.rmSync(path.join(R
   check('20: run again while its summary is being written: nothing to do, nothing changed', r.ok && again.ok && again.plan.upToDate === true && !again.plan.written, again.text);
   const rec = path.join(REC, fs.readdirSync(REC).find((n) => n.endsWith(`__${ev}.merge.json`)).replace('.merge.json', ''));
   await until(() => uploads().some((u) => u.eventId === ev));
-  check('20: the merged note goes to that account, once', uploads().length === 1 && uploads()[0].accountId === 'acct' && uploads()[0].transcript.startsWith('[merged transcript of 2 ') && !fs.existsSync(`${rec}.upload-pending.json`) && JSON.parse(read(`${rec}.context.json`)).title === '金叔讀書會', JSON.stringify(uploads()));
+  check('20: the merged note goes to that account, once', uploads().length === 1 && uploads()[0].accountId === 'acct' && uploads()[0].transcript.startsWith('[merged transcript of 2 ') && !fs.existsSync(`${rec}.upload-pending.json`) && JSON.parse(read(`${rec}.context.json`)).title === '山徑讀書會', JSON.stringify(uploads()));
   globalThis.__ycalAsked.length = 0; await until(() => MR.listRecordings().every((x) => x.state === 'done' || x.state === 'failed'));
 
   // The state 0.8.69 left on the Mac that merged: pending, no account known. The next retry finds it.
-  fs.writeFileSync(`${rec}.upload-pending.json`, JSON.stringify({ eventId: ev, title: '金叔讀書會', accountId: null, startedAt: at('09:00'), endsAt: null, error: 'owning account not found' }));
+  fs.writeFileSync(`${rec}.upload-pending.json`, JSON.stringify({ eventId: ev, title: '山徑讀書會', accountId: null, startedAt: at('09:00'), endsAt: null, error: 'owning account not found' }));
   uploads().length = 0;
   await MR.retryPendingUploads();
   check('20: a merged note 0.8.69 left pending without an account goes up by itself', uploads().length === 1 && uploads()[0].accountId === 'acct' && !fs.existsSync(`${rec}.upload-pending.json`), JSON.stringify(uploads()));

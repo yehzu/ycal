@@ -52,45 +52,45 @@ for (const [ver, rev] of VERSIONS) {
   T.check(`${ver}: the extracted code has no goal field`, !fs.readFileSync(path.join(dir, 'src/shared/intents.ts'), 'utf8').includes("'goal'"));
 
   clock += 1000; N.runIntentCommand({ type: 'create', id: 'work', name: 'Work', parent: null });
-  clock += 1000; N.runIntentCommand({ type: 'create', id: 'sdlc', name: 'SDLC', parent: 'work' });
+  clock += 1000; N.runIntentCommand({ type: 'create', id: 'studio', name: 'Studio', parent: 'work' });
   clock += 1000; N.runIntentCommand({ type: 'create', id: 'home', name: 'Home', parent: null });
   clock += 1000; N.runIntentCommand({ type: 'goal', id: 'work', goal: 'Ship the quarter' });
-  clock += 1000; N.runIntentCommand({ type: 'description', id: 'sdlc', description: 'Agents do more.\nHumans review.' });
+  clock += 1000; N.runIntentCommand({ type: 'description', id: 'studio', description: 'Agents do more.\nHumans review.' });
   const newDisk = JSON.parse(N.cloud.disk.get('intents.json'));
   sync(N, Old, 'intents.json'); sync(N, Old, 'event-intents.json');
 
   let oldState;
   try { oldState = Old.getIntentState(); } catch (e) { oldState = null; }
   T.check(`${ver} read: no error, keeps the goal / description entries in its copy`, !!oldState
-    && oldState.intents.entries['i|work|goal']?.v === 'Ship the quarter' && oldState.intents.entries['i|sdlc|description']?.v === 'Agents do more.\nHumans review.');
+    && oldState.intents.entries['i|work|goal']?.v === 'Ship the quarter' && oldState.intents.entries['i|studio|description']?.v === 'Agents do more.\nHumans review.');
   T.check(`${ver} read: same tree as the new version shows (fields aside)`,
     JSON.stringify(OldI.intentsFromFile(oldState.intents)) === JSON.stringify(tree(N.getIntentState().intents)));
 
   const results = [];
   clock += 1000; results.push(Old.runIntentCommand({ type: 'rename', id: 'work', name: 'Work (old Mac)' }));
   clock += 1000; results.push(Old.runIntentCommand({ type: 'move', id: 'home', parent: 'work' }));
-  clock += 1000; results.push(Old.runIntentCommand({ type: 'color', id: 'sdlc', color: '#9a4f6a' }));
+  clock += 1000; results.push(Old.runIntentCommand({ type: 'color', id: 'studio', color: '#9a4f6a' }));
   clock += 1000; results.push(Old.runIntentCommand({ type: 'archive', id: 'home', archived: true }));
-  clock += 1000; results.push(Old.runIntentCommand({ type: 'assign', eventId: 'e1', ids: ['sdlc'] }));
+  clock += 1000; results.push(Old.runIntentCommand({ type: 'assign', eventId: 'e1', ids: ['studio'] }));
   if (typeof Old.applyIntentGroup === 'function') {
-    clock += 1000; const g = Old.applyIntentGroup([{ kind: 'rename', node: 'sdlc', name: 'SDLC (tab)' }]);
+    clock += 1000; const g = Old.applyIntentGroup([{ kind: 'rename', node: 'studio', name: 'Studio (tab)' }]);
     results.push(g);
     clock += 1000; results.push(Old.undoIntentOp(g.id));
   }
   T.check(`${ver} writes go through (${results.length})`, results.every((r) => r.ok), results.filter((r) => !r.ok));
   const oldDisk = JSON.parse(Old.cloud.disk.get('intents.json'));
   T.check(`${ver} write: goal / description entries survive on disk, value and clock unchanged`,
-    ['i|work|goal', 'i|sdlc|description'].every((key) => JSON.stringify(oldDisk.entries[key]) === JSON.stringify(newDisk.entries[key])));
+    ['i|work|goal', 'i|studio|description'].every((key) => JSON.stringify(oldDisk.entries[key]) === JSON.stringify(newDisk.entries[key])));
 
   sync(Old, N, 'intents.json'); sync(Old, N, 'event-intents.json');
   const t = Object.fromEntries(I.intentsFromFile(N.getIntentState().intents).map((i) => [i.id, i]));
   T.check(`new reads ${ver}'s edits and the fields intact`, t.work.name === 'Work (old Mac)' && t.home.parent === 'work' && t.home.archived
-    && t.sdlc.color === '#9a4f6a' && t.sdlc.name === 'SDLC' && t.work.goal === 'Ship the quarter' && t.sdlc.description === 'Agents do more.\nHumans review.'
-    && I.resolveAssignment(N.getIntentState().assign, 'e1').ids[0] === 'sdlc');
+    && t.studio.color === '#9a4f6a' && t.studio.name === 'Studio' && t.work.goal === 'Ship the quarter' && t.studio.description === 'Agents do more.\nHumans review.'
+    && I.resolveAssignment(N.getIntentState().assign, 'e1').ids[0] === 'studio');
 
   clock += 1000; N.runIntentCommand({ type: 'goal', id: 'work', goal: 'Ship the quarter, v2' });
   sync(N, Old, 'intents.json');
-  clock += 1000; Old.runIntentCommand({ type: 'rename', id: 'sdlc', name: 'SDLC again' });
+  clock += 1000; Old.runIntentCommand({ type: 'rename', id: 'studio', name: 'Studio again' });
   sync(Old, N, 'intents.json');
   T.check(`${ver}: a later goal edit on the new Mac survives the old Mac's next write`,
     I.intentsFromFile(N.getIntentState().intents).find((i) => i.id === 'work').goal === 'Ship the quarter, v2');

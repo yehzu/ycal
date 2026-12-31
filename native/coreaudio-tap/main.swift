@@ -439,7 +439,7 @@ final class SystemAudioTap: NSObject, SCStreamDelegate, SCStreamOutput {
             // Downstream wedge: the writer is parked inside out.write, so ffmpeg
             // isn't draining the FIFO — its filtergraph deadlocked (the `join`
             // hard-sync starves whenever EITHER input, mic OR sys, stops). This
-            // is the 2026-06-02 ACE-meeting freeze signature.
+            // is the 2026-06-02 mid-meeting freeze signature.
             if inFlight && writeAge > 5 && !alreadyWarned {
                 elog("WARNING writer BLOCKED on stdout write for \(Int(writeAge))s — ffmpeg not draining FIFO (downstream join wedged? suspect the mic/avfoundation input #1)")
                 stateLock.lock(); blockedWarned = true; stateLock.unlock()

@@ -31,11 +31,11 @@ const run = (state, cmd, at) => {
 const tryRun = (state, cmd, at) => I.applyIntentCommand(state, cmd, at);
 const names = (s) => I.intentsFromFile(s.intents).map((i) => `${i.name}<${i.parent ?? '-'}>${i.archived ? '[A]' : ''}`).sort();
 
-// A small tree used by several cases: work › sdlc › agents ; personal.
+// A small tree used by several cases: work › studio › agents ; personal.
 let tree = empty();
 tree = run(tree, { type: 'create', id: 'work', name: 'Work', parent: null }, 1000);
-tree = run(tree, { type: 'create', id: 'sdlc', name: 'AI-centric SDLC', parent: 'work' }, 1100);
-tree = run(tree, { type: 'create', id: 'agents', name: 'Agent pipeline', parent: 'sdlc' }, 1200);
+tree = run(tree, { type: 'create', id: 'studio', name: 'AI-first studio', parent: 'work' }, 1100);
+tree = run(tree, { type: 'create', id: 'agents', name: 'Agent pipeline', parent: 'studio' }, 1200);
 tree = run(tree, { type: 'create', id: 'personal', name: 'Personal', parent: null }, 1300);
 
 const CASES = [
@@ -44,7 +44,7 @@ const CASES = [
     () => [I.intentPath(I.intentsFromFile(tree.intents), 'agents'),
       I.intentDepth(I.intentsFromFile(tree.intents), 'agents'),
       I.firstIntentAt(I.intentsFromFile(tree.intents))],
-    ['Work › AI-centric SDLC › Agent pipeline', 3, 1000]],
+    ['Work › AI-first studio › Agent pipeline', 3, 1000]],
   ['no depth limit any more: a 4th level is accepted',
     () => I.intentDepth(I.intentsFromFile(run(tree, { type: 'create', id: 'deep', name: 'Deep', parent: 'agents' }, 2000).intents), 'deep'),
     4],
@@ -54,14 +54,14 @@ const CASES = [
     [false, false]],
   ['rename changes only the name',
     () => names(run(tree, { type: 'rename', id: 'personal', name: '  Life  ' }, 2000)),
-    ['AI-centric SDLC<work>', 'Agent pipeline<sdlc>', 'Life<->', 'Work<->']],
+    ['AI-first studio<work>', 'Agent pipeline<studio>', 'Life<->', 'Work<->']],
   ['move re-parents a subtree when depth allows',
-    () => names(run(tree, { type: 'move', id: 'sdlc', parent: 'personal' }, 2000)),
-    ['AI-centric SDLC<personal>', 'Agent pipeline<sdlc>', 'Personal<->', 'Work<->']],
+    () => names(run(tree, { type: 'move', id: 'studio', parent: 'personal' }, 2000)),
+    ['AI-first studio<personal>', 'Agent pipeline<studio>', 'Personal<->', 'Work<->']],
   ['no depth limit any more: a move making 4 levels is accepted',
     () => {
       const t = run(tree, { type: 'create', id: 'p2', name: 'Craft', parent: 'personal' }, 2000);
-      return I.intentDepth(I.intentsFromFile(run(t, { type: 'move', id: 'sdlc', parent: 'p2' }, 2100).intents), 'agents');
+      return I.intentDepth(I.intentsFromFile(run(t, { type: 'move', id: 'studio', parent: 'p2' }, 2100).intents), 'agents');
     },
     4],
   ['move under its own descendant is refused',
@@ -69,16 +69,16 @@ const CASES = [
     false],
   ['archive hides the subtree from active intents (and from new children)',
     () => {
-      const t = run(tree, { type: 'archive', id: 'sdlc', archived: true }, 2000);
+      const t = run(tree, { type: 'archive', id: 'studio', archived: true }, 2000);
       const all = I.intentsFromFile(t.intents);
       return [I.activeIntents(all).map((i) => i.id).sort(),
-        tryRun(t, { type: 'create', id: 'n', name: 'New', parent: 'sdlc' }, 2100).ok];
+        tryRun(t, { type: 'create', id: 'n', name: 'New', parent: 'studio' }, 2100).ok];
     },
     [['personal', 'work'], false]],
   ['unarchive brings it back',
     () => {
-      let t = run(tree, { type: 'archive', id: 'sdlc', archived: true }, 2000);
-      t = run(t, { type: 'archive', id: 'sdlc', archived: false }, 2100);
+      let t = run(tree, { type: 'archive', id: 'studio', archived: true }, 2000);
+      t = run(t, { type: 'archive', id: 'studio', archived: false }, 2100);
       return I.activeIntents(I.intentsFromFile(t.intents)).length;
     },
     4],
@@ -108,18 +108,18 @@ const CASES = [
     [{ state: 'none' }, { state: 'unfiled' }]],
   ['confirming one instance files the rest of the series (solid)',
     () => {
-      const t = run(tree, { type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['sdlc'] }, 3000);
+      const t = run(tree, { type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['studio'] }, 3000);
       return I.resolveAssignment(t.assign, 'r_2', 'R');
     },
-    { state: 'filed', ids: ['sdlc'], via: 'series' }],
+    { state: 'filed', ids: ['studio'], via: 'series' }],
   ['item 2: series is A; changing one instance to B keeps the rule A and the other instances A',
     () => {
-      let t = run(tree, { type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['sdlc'] }, 3000);
+      let t = run(tree, { type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['studio'] }, 3000);
       t = run(t, { type: 'assign', eventId: 'r_2', seriesId: 'R', ids: ['personal'] }, 3100);
       return [I.seriesRule(t.assign, 'R'), I.resolveAssignment(t.assign, 'r_1', 'R').ids,
         I.resolveAssignment(t.assign, 'r_2', 'R').ids, I.resolveAssignment(t.assign, 'r_9', 'R')];
     },
-    [['sdlc'], ['sdlc'], ['personal'], { state: 'filed', ids: ['sdlc'], via: 'series' }]],
+    [['studio'], ['studio'], ['personal'], { state: 'filed', ids: ['studio'], via: 'series' }]],
   ['item 2: the first confirmation on a rule-less series still writes the series rule',
     () => {
       const t = run(tree, { type: 'assign', eventId: 'r_5', seriesId: 'NEW', ids: ['work'] }, 3000);
@@ -131,14 +131,14 @@ const CASES = [
     null],
   ['a per-instance override wins over the series rule (incl. none and un-filed)',
     () => {
-      let t = run(tree, { type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['sdlc'] }, 3000);
+      let t = run(tree, { type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['studio'] }, 3000);
       t = run(t, { type: 'assign', eventId: 'r_2', seriesId: null, ids: ['personal'] }, 3100);
       t = run(t, { type: 'none', eventId: 'r_3' }, 3200);
       t = run(t, { type: 'assign', eventId: 'r_4', ids: [] }, 3300);
       return ['r_2', 'r_3', 'r_4', 'r_5'].map((id) => I.resolveAssignment(t.assign, id, 'R').state
         + (I.resolveAssignment(t.assign, id, 'R').ids ?? []).join(''));
     },
-    ['filedpersonal', 'none', 'unfiled', 'filedsdlc']],
+    ['filedpersonal', 'none', 'unfiled', 'filedstudio']],
   ['inbox starts when the first intent is created; backfill reaches further back (never forward)',
     () => {
       const a = I.inboxSince(tree.intents, tree.assign);
@@ -200,12 +200,12 @@ const CASES = [
   // ── per-entry clock merge ──
   ['concurrent rename (Mac A) and move (Mac B) both survive, either order',
     () => {
-      const a = run(tree, { type: 'rename', id: 'sdlc', name: 'SDLC' }, 5000);
-      const b = run(tree, { type: 'move', id: 'sdlc', parent: 'personal' }, 5100);
+      const a = run(tree, { type: 'rename', id: 'studio', name: 'Studio' }, 5000);
+      const b = run(tree, { type: 'move', id: 'studio', parent: 'personal' }, 5100);
       return [names({ intents: I.mergeLww(a.intents, b.intents) }), names({ intents: I.mergeLww(b.intents, a.intents) })];
     },
-    [['Agent pipeline<sdlc>', 'Personal<->', 'SDLC<personal>', 'Work<->'],
-     ['Agent pipeline<sdlc>', 'Personal<->', 'SDLC<personal>', 'Work<->']]],
+    [['Agent pipeline<studio>', 'Personal<->', 'Studio<personal>', 'Work<->'],
+     ['Agent pipeline<studio>', 'Personal<->', 'Studio<personal>', 'Work<->']]],
   ['a stale peer copy cannot revert a newer filing or archive',
     () => {
       const stale = tree;
@@ -257,14 +257,14 @@ const CASES = [
 
   // ── guess parsing (note.json "intents") ──
   ['valid guesses keep claude\'s order',
-    () => I.parseNoteJsonIntents(JSON.stringify({ summary: [], intents: [{ id: 'sdlc' }, { id: 'work' }] }), new Set(['work', 'sdlc'])),
-    ['sdlc', 'work']],
+    () => I.parseNoteJsonIntents(JSON.stringify({ summary: [], intents: [{ id: 'studio' }, { id: 'work' }] }), new Set(['work', 'studio'])),
+    ['studio', 'work']],
   ['more than 3 are truncated',
     () => I.parseIntentGuesses([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }]),
     ['a', 'b', 'c']],
   ['unknown ids and duplicates are dropped',
-    () => I.parseIntentGuesses([{ id: 'ghost' }, { id: 'work' }, { id: 'work' }, 'sdlc'], new Set(['work', 'sdlc'])),
-    ['work', 'sdlc']],
+    () => I.parseIntentGuesses([{ id: 'ghost' }, { id: 'work' }, { id: 'work' }, 'studio'], new Set(['work', 'studio'])),
+    ['work', 'studio']],
   ['malformed JSON / absent / wrong shape give no guesses',
     () => [I.parseNoteJsonIntents('{not json'), I.parseNoteJsonIntents('{"summary":[]}'),
       I.parseNoteJsonIntents('{"intents":"work"}'), I.parseNoteJsonIntents('[1,2]'),
@@ -274,30 +274,30 @@ const CASES = [
   // ── local heuristics (no recording) ──
   ['heuristics: series first, then same title, attendees, then name words; max 3, live only',
     () => {
-      let t = run(tree, { type: 'create', id: 'gonexus', name: 'GoNexus', parent: 'work' }, 1400);
+      let t = run(tree, { type: 'create', id: 'compass', name: 'Compass', parent: 'work' }, 1400);
       t = run(t, { type: 'archive', id: 'personal', archived: true }, 1500);
       const intents = I.intentsFromFile(t.intents);
       const history = [
-        { title: 'Standup', recurringEventId: 'S', ids: ['sdlc'] },
+        { title: 'Standup', recurringEventId: 'S', ids: ['studio'] },
         { title: 'Weekly sync', ids: ['agents'] },
         { title: 'Other', attendees: ['a@x', 'b@x'], ids: ['work', 'personal'] },
       ];
       return [
         I.heuristicGuesses({ title: 'Weekly sync', recurringEventId: 'S', attendees: ['a@x', 'b@x'] }, history, intents),
-        I.heuristicGuesses({ title: 'GoNexus demo prep' }, history, intents),
+        I.heuristicGuesses({ title: 'Compass demo prep' }, history, intents),
         I.heuristicGuesses({ title: 'Lunch' }, history, intents),
       ];
     },
-    [['sdlc', 'agents', 'work'], ['gonexus'], []]],
+    [['studio', 'agents', 'work'], ['compass'], []]],
   ['combineGuesses: note first, then local, no archived',
-    () => I.combineGuesses(['agents', 'ghost'], ['agents', 'work', 'personal', 'sdlc'], I.intentsFromFile(tree.intents)),
+    () => I.combineGuesses(['agents', 'ghost'], ['agents', 'work', 'personal', 'studio'], I.intentsFromFile(tree.intents)),
     ['agents', 'work', 'personal']],
 
   // ── prompt block ──
   ['prompt block lists active intents with path names, empty when none',
     () => {
       const b = I.buildIntentPromptBlock(I.intentsFromFile(tree.intents));
-      return [b.includes('- agents — Work › AI-centric SDLC › Agent pipeline'), b.includes('"intents": [{"id"'),
+      return [b.includes('- agents — Work › AI-first studio › Agent pipeline'), b.includes('"intents": [{"id"'),
         I.buildIntentPromptBlock([])];
     },
     [true, true, '']],

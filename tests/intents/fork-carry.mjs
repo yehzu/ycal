@@ -16,17 +16,17 @@ let clock = 1_800_000_000_000;
 Date.now = () => clock;
 const tick = () => { clock += 1000; };
 
-// 0.8.58-format seed: Work › SDLC, Home; four meetings + one series rule under SDLC.
+// 0.8.58-format seed: Work › Studio, Home; four meetings + one series rule under Studio.
 let legacy = { intents: I.emptyLww(), assign: I.emptyLww() };
 for (const [cmd, at] of [
   [{ type: 'create', id: 'work', name: 'Work', parent: null }, 1000],
-  [{ type: 'create', id: 'sdlc', name: 'SDLC', parent: 'work' }, 1100],
+  [{ type: 'create', id: 'studio', name: 'Studio', parent: 'work' }, 1100],
   [{ type: 'create', id: 'home', name: 'Home', parent: null }, 1200],
-  [{ type: 'assign', eventId: 'e1', ids: ['sdlc'] }, 1300],
-  [{ type: 'assign', eventId: 'e2', ids: ['sdlc', 'home'] }, 1310],
-  [{ type: 'assign', eventId: 'e3', ids: ['sdlc'] }, 1320],
-  [{ type: 'assign', eventId: 'e4', ids: ['sdlc'] }, 1330],
-  [{ type: 'assign', eventId: 'ser1_a', seriesId: 'ser1', ids: ['sdlc'] }, 1340],   // first confirmation → s|ser1 rule
+  [{ type: 'assign', eventId: 'e1', ids: ['studio'] }, 1300],
+  [{ type: 'assign', eventId: 'e2', ids: ['studio', 'home'] }, 1310],
+  [{ type: 'assign', eventId: 'e3', ids: ['studio'] }, 1320],
+  [{ type: 'assign', eventId: 'e4', ids: ['studio'] }, 1330],
+  [{ type: 'assign', eventId: 'ser1_a', seriesId: 'ser1', ids: ['studio'] }, 1340],   // first confirmation → s|ser1 rule
 ]) legacy = I.applyIntentCommand(legacy, cmd, at).state;
 
 const mac = async (name) => {
@@ -55,7 +55,7 @@ const beforeClocks = Object.fromEntries(['e|e1', 'e|e2', 'e|e3'].map((k) => [k, 
 
 // 1 fork carrying 3 meetings → Apply
 tick();
-let r = A.S.applyIntentGroup([fork('evals', 'sdlc', 'Evals')], ['e1', 'e2', 'e3'].map((e) => ({ key: `e|${e}`, from: 'sdlc', to: 'evals' })));
+let r = A.S.applyIntentGroup([fork('evals', 'studio', 'Evals')], ['e1', 'e2', 'e3'].map((e) => ({ key: `e|${e}`, from: 'studio', to: 'evals' })));
 T.check('apply: fork + carry of 3 accepted', r.ok, r.error);
 let g = lastOp(A);
 T.check('apply: ONE history entry; it records key + prev + next for the 3 meetings',
@@ -86,7 +86,7 @@ tick(); A.S.redoIntentOp();
 
 // 3 series: a meeting governed by s|ser1 moves as the whole series rule
 tick();
-r = A.S.applyIntentGroup([fork('ops', 'sdlc', 'Ops review')], [{ key: 's|ser1', from: 'sdlc', to: 'ops' }]);
+r = A.S.applyIntentGroup([fork('ops', 'studio', 'Ops review')], [{ key: 's|ser1', from: 'studio', to: 'ops' }]);
 const sAfter = assignOf(A);
 T.check('series: the rule moved; every rule-governed instance resolves to the fork',
   r.ok && same(val(A, 's|ser1'), { ids: ['ops'] }) && I.resolveAssignment(sAfter, 'ser1_b', 'ser1').ids?.[0] === 'ops' && I.resolveAssignment(sAfter, 'ser1_zzz', 'ser1').ids?.[0] === 'ops');
@@ -97,7 +97,7 @@ tick(); A.S.redoIntentOp(); tick(); A.S.undoIntentOp();
 
 // 4 a later user edit is not clobbered by undo, and is reported
 tick();
-r = A.S.applyIntentGroup([fork('hiring', 'sdlc', 'Hiring')], [{ key: 'e|e4', from: 'sdlc', to: 'hiring' }, { key: 's|ser1', from: 'sdlc', to: 'hiring' }]);
+r = A.S.applyIntentGroup([fork('hiring', 'studio', 'Hiring')], [{ key: 'e|e4', from: 'studio', to: 'hiring' }, { key: 's|ser1', from: 'studio', to: 'hiring' }]);
 T.check('later edit: apply ok', r.ok, r.error);
 tick();
 A.S.runIntentCommand({ type: 'assign', eventId: 'e4', ids: ['home'] });
@@ -118,13 +118,13 @@ T.check('other device: its timeline lists A\'s entries', B.S.getIntentHistory().
 
 // 6 refusals
 tick();
-r = A.S.applyIntentGroup([fork('x1', 'sdlc', 'X')], [{ key: 'e|e1', from: 'home', to: 'x1' }]);
+r = A.S.applyIntentGroup([fork('x1', 'studio', 'X')], [{ key: 'e|e1', from: 'home', to: 'x1' }]);
 T.check('refused: carry whose `from` is not the fork’s parent', !r.ok);
-r = A.S.applyIntentGroup([fork('x2', 'sdlc', 'X')], [{ key: 'e|e4', from: 'sdlc', to: 'x2' }]);
+r = A.S.applyIntentGroup([fork('x2', 'studio', 'X')], [{ key: 'e|e4', from: 'studio', to: 'x2' }]);
 T.check('refused: a meeting no longer filed under the parent (nothing written)', !r.ok && same(val(A, 'e|e4'), { ids: ['home'] }));
-r = A.S.applyIntentGroup([fork('x3', 'sdlc', 'X')], [{ key: 'i|work|name', from: 'sdlc', to: 'x3' }]);
+r = A.S.applyIntentGroup([fork('x3', 'studio', 'X')], [{ key: 'i|work|name', from: 'studio', to: 'x3' }]);
 T.check('refused: a non-assignment key', !r.ok);
 T.check('shape: isIntentOpBody accepts a draft op, rejects nested groups and undo',
-  O.isIntentOpBody(fork('z', 'sdlc', 'Z')) && !O.isIntentOpBody({ kind: 'group', ops: [] }) && !O.isIntentOpBody({ kind: 'undo', target: 'x' }));
+  O.isIntentOpBody(fork('z', 'studio', 'Z')) && !O.isIntentOpBody({ kind: 'group', ops: [] }) && !O.isIntentOpBody({ kind: 'undo', target: 'x' }));
 
 T.done();

@@ -267,7 +267,7 @@ export function ancestorIds(intents: readonly Intent[], id: string): string[] {
   return out.reverse();
 }
 
-/** "Work › AI-centric SDLC › Agent pipeline". */
+/** "Work › AI-first studio › Agent pipeline". */
 export function intentPath(intents: readonly Intent[], id: string, sep = ' › '): string {
   const byId = new Map(intents.map((i) => [i.id, i]));
   return [...ancestorIds(intents, id), id].map((x) => byId.get(x)?.name ?? '').filter(Boolean).join(sep);

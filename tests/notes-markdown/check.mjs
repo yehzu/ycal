@@ -101,7 +101,7 @@ const speakers = [spk('SPK1', 'Ann', { status: 'auto', name: 'Ann', personId: 'e
 const rules = (owners, over = {}) => { const r = O.ownerRules({ me, speakers, owners, ...over }); return owners.map((o) => r.isMine(o)); };
 const mineCells = ['Me', '[Me]', '**Me**', '我', '我（小羅）', 'Me（錄音者）', 'Robin Vale', 'robin', 'robin.vale', 'RV', '小羅', '[SPK2]', 'SPK2', 'SPK5', 'Me / Dana', 'Dana + 我', '小羅 + Sam（推測）', 'Dana, Me, Carl', 'Robin Vale (absent)', '所有成員（含 SPK1、我）', '全員（包含：小羅）', 'Everyone (including Dana, me)'];
 eq('the user\'s own', mineCells.filter((_, i) => !rules(mineCells)[i]), []);
-const notMine = [null, '', '—', 'Me?', 'Robin?', '[SPK3]', '[SPK4]', '[SPK9]', 'Ann', '[SPK1]', 'Robin 團隊', 'Team', 'Everyone', '所有成員（含 SPK1、Dana）', '所有成員（不含我）', 'Everyone (includingme)', 'Dana（我會提醒）', 'Mei', 'James', '未明確（有人說「我來改」）'];
+const notMine = [null, '', '—', 'Me?', 'Robin?', '[SPK3]', '[SPK4]', '[SPK9]', 'Ann', '[SPK1]', 'Robin 團隊', 'Team', 'Everyone', '所有成員（含 SPK1、Dana）', '所有成員（不含我）', 'Everyone (includingme)', 'Dana（我會提醒）', 'Nia', 'James', '未明確（有人說「我來改」）'];
 eq('somebody else, or unsure', notMine.filter((_, i) => rules(notMine)[i]), []);
 eq('a name with an underscore, from the address or the setting; emphasis around one', ['robin_vale', '_r_v_', '__Me__'].map((o) => O.ownerRules({ me: { accounts: [{ name: null, email: 'robin_vale@example.com' }], aliases: ['_r_v'] }, speakers: [], owners: [o] }).isMine(o)), [true, true, true]);
 eq('no alias set → the nickname is somebody else', O.ownerRules({ me: { ...me, aliases: [] }, speakers, owners: ['小羅'] }).isMine('小羅'), false);

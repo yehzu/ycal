@@ -32,11 +32,11 @@ const quietErr = console.error; console.error = (...a) => { if (String(a[0]).sta
 let seed = { intents: I.emptyLww(), assign: I.emptyLww() };
 for (const [cmd, at] of [
   [{ type: 'create', id: 'work', name: 'Work', parent: null }, 1000],
-  [{ type: 'create', id: 'sdlc', name: 'SDLC', parent: 'work' }, 1100],
+  [{ type: 'create', id: 'studio', name: 'Studio', parent: 'work' }, 1100],
   [{ type: 'create', id: 'tool', name: 'Tooling', parent: 'work' }, 1200],
   [{ type: 'create', id: 'home', name: 'Home', parent: null }, 1300],
   [{ type: 'assign', eventId: 'e1', ids: ['tool'] }, 1400],
-  [{ type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['sdlc'] }, 1500],
+  [{ type: 'assign', eventId: 'r_1', seriesId: 'R', ids: ['studio'] }, 1500],
 ]) seed = I.applyIntentCommand(seed, cmd, at).state;
 
 const DEV = 'mac-hist0001';
@@ -51,7 +51,7 @@ const opsDir = (m) => { if (!m.dirs.has('intent-ops')) m.dirs.set('intent-ops', 
 const base = await mac();
 base.disk.set('intents.json', JSON.stringify(seed.intents, null, 2));
 base.disk.set('event-intents.json', JSON.stringify(seed.assign, null, 2));
-clock += 1000; base.S.applyIntentGroup([{ kind: 'merge', node: 'tool', into: 'sdlc' }]);
+clock += 1000; base.S.applyIntentGroup([{ kind: 'merge', node: 'tool', into: 'studio' }]);
 clock += 1000; base.S.runIntentCommand({ type: 'rename', id: 'home', name: 'Family' });
 clock += 1000; base.S.runIntentCommand({ type: 'rename', id: 'work', name: 'Job' });
 clock += 1000; base.S.undoIntentOp();
@@ -81,15 +81,15 @@ const cloneFrom = async (src, mutate) => {
 };
 
 const WRITES = [
-  ['create', (S) => S.runIntentCommand({ type: 'create', id: 'new1', name: 'New', parent: 'sdlc', color: '#4a6fa5' })],
-  ['rename', (S) => S.runIntentCommand({ type: 'rename', id: 'sdlc', name: 'SDLC 2' })],
+  ['create', (S) => S.runIntentCommand({ type: 'create', id: 'new1', name: 'New', parent: 'studio', color: '#4a6fa5' })],
+  ['rename', (S) => S.runIntentCommand({ type: 'rename', id: 'studio', name: 'Studio 2' })],
   ['move', (S) => S.runIntentCommand({ type: 'move', id: 'new1', parent: 'home' })],
   ['color', (S) => S.runIntentCommand({ type: 'color', id: 'home', color: '#5f8a55' })],
   ['archive', (S) => S.runIntentCommand({ type: 'archive', id: 'new1', archived: true })],
   ['reorder', (S) => S.runIntentCommand({ type: 'reorder', id: 'home', order: 3 })],
   ['assign', (S) => S.runIntentCommand({ type: 'assign', eventId: 'e9', ids: ['home'] })],
   ['merge (Apply)', (S) => S.applyIntentGroup([{ kind: 'merge', node: 'home', into: 'work' }])],
-  ['Apply group + carry', (S) => S.applyIntentGroup([{ kind: 'fork', node: 'f1', name: 'Evals', parent: 'sdlc', color: '#3f6fb5', order: 7, createdAt: 7 }, { kind: 'rename', node: 'f1', name: 'Evals!' }], [{ key: 's|R', from: 'sdlc', to: 'f1' }])],
+  ['Apply group + carry', (S) => S.applyIntentGroup([{ kind: 'fork', node: 'f1', name: 'Evals', parent: 'studio', color: '#3f6fb5', order: 7, createdAt: 7 }, { kind: 'rename', node: 'f1', name: 'Evals!' }], [{ key: 's|R', from: 'studio', to: 'f1' }])],
 ];
 const runWrites = (m, t0) => WRITES.map(([name, fn], k) => { clock = t0 + k * 1000; const r = fn(m.S); return [name, r.ok ? 'ok' : r.error]; });
 
@@ -110,7 +110,7 @@ const SCENARIOS = [
   }],
   ['wild-clock entries (own +100 y, peer −50 y / NaN-ish)', (m) => {
     const own = O.parseHistoryFile(opsDir(m).get(`${DEV}.json`));
-    own.entries.push({ id: `${DEV}:99`, t: 5e12, kind: 'command', changes: [{ f: 'i', key: 'i|sdlc|name', prev: 'Zzz', next: 'SDLC' }] });
+    own.entries.push({ id: `${DEV}:99`, t: 5e12, kind: 'command', changes: [{ f: 'i', key: 'i|studio|name', prev: 'Zzz', next: 'Studio' }] });
     opsDir(m).set(`${DEV}.json`, JSON.stringify(own));
     opsDir(m).set('mac-peer0002.json', JSON.stringify({ version: 2, device: 'mac-peer0002', entries: [
       { id: 'mac-peer0002:1', t: -1.5e12, kind: 'group', changes: [{ f: 'a', key: 'e|e1', prev: { ids: ['home'] }, next: { ids: ['tool'] } }] },
@@ -125,12 +125,12 @@ for (const [label, mutate] of SCENARIOS) {
   T.check(`invariant [${label}]: every write command succeeds`, results.every(([, r]) => r === 'ok'), results);
   T.check(`invariant [${label}]: …and writes exactly what the control wrote`, snapshot(m) === controlAfter);
   const h = m.S.getIntentHistory();
-  T.check(`invariant [${label}]: the history view still answers (entries + current files)`, Array.isArray(h.entries) && h.intents.entries['i|sdlc|name'].v === 'SDLC 2');
+  T.check(`invariant [${label}]: the history view still answers (entries + current files)`, Array.isArray(h.entries) && h.intents.entries['i|studio|name'].v === 'Studio 2');
 }
 {
   // placeholder own file: entries wait in memory and are written once it reads again — never over the placeholder
   const m = await cloneFrom(base, (x) => { opsDir(x).delete(`${DEV}.json`); x.cloud.placeholders.add(`intent-ops/${DEV}.json`); });
-  m.S.runIntentCommand({ type: 'rename', id: 'sdlc', name: 'Later' });
+  m.S.runIntentCommand({ type: 'rename', id: 'studio', name: 'Later' });
   T.check('placeholder own file: not overwritten', !opsDir(m).has(`${DEV}.json`));
   opsDir(m).set(`${DEV}.json`, opsDir(base).get(`${DEV}.json`)); m.cloud.placeholders.delete(`intent-ops/${DEV}.json`);
   m.S.ingestRemoteIntentOps();
@@ -153,7 +153,7 @@ for (const [label, mutate] of SCENARIOS) {
     && I.stableJson(own()[0].changes) === I.stableJson([{ f: 'i', key: 'i|home|name', prev: 'Home', next: 'Home 2' }]));
   clock += 1000; m.S.runIntentCommand({ type: 'rename', id: 'home', name: 'Home 2' });
   T.check('history: a command that changed nothing adds nothing', own().length === 1);
-  clock += 1000; const g = m.S.applyIntentGroup([{ kind: 'rename', node: 'sdlc', name: 'S' }, { kind: 'archive', node: 'tool' }]);
+  clock += 1000; const g = m.S.applyIntentGroup([{ kind: 'rename', node: 'studio', name: 'S' }, { kind: 'archive', node: 'tool' }]);
   T.check('history: Apply = ONE entry carrying the draft ops; id returned', own().length === 2 && own()[1].kind === 'group' && own()[1].ops.length === 2 && g.id === own()[1].id);
   clock += 1000; m.S.undoIntentOp(g.id);
   clock += 1000; m.S.redoIntentOp();
@@ -181,7 +181,7 @@ for (const [label, mutate] of SCENARIOS) {
     fs.readFileSync(path.resolve('src/renderer/src/components/intentsMap.ts'), 'utf8').includes("toast(r.notice ? `${m} · ${r.notice}` : m)"));
   clock += 1000;
   T.check('undo scope: nothing left (Settings edits from other Macs are never undone here)', !m.S.undoIntentOp().ok);
-  clock += 1000; const g2 = m.S.applyIntentGroup([{ kind: 'rename', node: 'sdlc', name: 'S1' }]);
+  clock += 1000; const g2 = m.S.applyIntentGroup([{ kind: 'rename', node: 'studio', name: 'S1' }]);
   clock += 1000; m.S.runIntentCommand({ type: 'rename', id: 'work', name: 'W1' });
   T.check('undo scope: a target that is not this device\'s newest step is refused', !m.S.undoIntentOp(g2.id).ok);
   T.check('undo scope: a peer entry id is refused', !m.S.undoIntentOp('mac-peer0001:1').ok);
